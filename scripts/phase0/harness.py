@@ -536,22 +536,26 @@ def user_op_viewport_gate() -> str:
 
     root = Path(__file__).resolve().parents[2]
     viewer_path = root / "scripts" / "phase1" / "viewer.py"
+    history_path = root / "scripts" / "phase2" / "history.py"
     html = (root / "scripts" / "phase1" / "static" / "index.html").read_text(
         encoding="utf-8"
     )
-    tree = ast.parse(viewer_path.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        names = []
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names = [node.module]
-        if any(name == "usd_brep" or name.startswith("usd_brep.") for name in names):
-            raise RegressionFail("viewport imports raw usd-brep")
+    for path in (viewer_path, history_path):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            if any(name == "usd_brep" or name.startswith("usd_brep.") for name in names):
+                raise RegressionFail(f"{path.name} imports raw usd-brep")
     if "remove_fillet" in html:
         raise RegressionFail("viewport must not expose remove_fillet")
     if "時間軸" in html:
         raise RegressionFail("command log must not be labeled a timeline")
+    if 'id="history"' not in html:
+        raise RegressionFail("viewport missing replayable history list")
     for needed in (
         "revolve",
         "sweep",
@@ -619,6 +623,53 @@ def user_op_macro_replay() -> str:
     )
 
 
+def _load_history():
+    path = Path(__file__).resolve().parents[1] / "phase2" / "history.py"
+    spec = importlib.util.spec_from_file_location("phase2_history", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase2_history"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def user_op_history_edit() -> str:
+    hist = _load_history()
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add("translate", {"offset": [5.0, 0.0, 0.0]})
+    dag.edit(dag.order[1], {"offset": [10.0, 0.0, 0.0]})
+    lo, hi = dag.body.bounding_box(True)
+    if abs(lo[0] - 10.0) > 0.2 or abs(hi[0] - 20.0) > 0.2:
+        raise RegressionFail(f"history edit translate bbox x=[{lo[0]}, {hi[0]}]")
+    before_vol = dag.body.volume()
+    try:
+        dag.edit(dag.order[0], {"length": 0.0})
+    except hist.HistoryReplayError:
+        if not dag.last_error:
+            raise RegressionFail("failed replay did not surface last_error")
+        after_lo, after_hi = dag.body.bounding_box(True)
+        if abs(after_lo[0] - 10.0) > 0.2 or abs(dag.body.volume() - before_vol) > 0.1:
+            raise RegressionFail("failed replay mutated the last-good body")
+    else:
+        raise RegressionFail("box length=0 replay looked like success")
+
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add("fillet", {"radius": 1.0}, {"kind": "edge", "near": [10.0, 0.0, 5.0]})
+    if dag.nodes[dag.order[1]].query is None:
+        raise RegressionFail("fillet must store a geometric query, not a pointer")
+    dag.edit(dag.order[1], {"radius": 0.5})
+    if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
+        raise RegressionFail("query fillet edit did not keep a filleted solid")
+    return (
+        f"user history edit [{dag.body.backend}]: "
+        f"translate x=[{lo[0]:.2f}, {hi[0]:.2f}] "
+        f"failed box length=0 surfaced query-fillet r=0.5"
+    )
+
+
 def run_user_ops() -> int:
     print(f"User-facing ops; usd-brep pin =={PINNED_KERNEL} when present; OCCT fallback")
     refusals = regression_product_refusals()
@@ -640,6 +691,7 @@ def run_user_ops() -> int:
         user_op_sweep,
         user_op_contour,
         user_op_macro_replay,
+        user_op_history_edit,
         user_op_viewport_gate,
     )
     failed = 0

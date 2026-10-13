@@ -16,7 +16,7 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
       font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-    #app { display: grid; grid-template-columns: 220px 1fr 240px; height: 100%; }
+    #app { display: grid; grid-template-columns: 220px 1fr 300px; height: 100%; }
     aside, #logpane { background: var(--panel); padding: 14px 12px;
       display: flex; flex-direction: column; gap: 8px; overflow: auto; }
     aside { border-right: 1px solid var(--line); }
@@ -36,10 +36,17 @@
       color: var(--muted); pointer-events: none; }
     #status strong { color: var(--text); font-weight: 600; }
     #err { color: #f0a0a0; }
-    #commands { list-style: none; margin: 0; padding: 0; }
-    #commands li { padding: 4px 6px; border-left: 2px solid var(--line);
-      margin: 3px 0; color: var(--muted); word-break: break-word; }
-    #commands li:last-child { color: var(--text); border-color: var(--accent); }
+    #history { list-style: none; margin: 0; padding: 0; }
+    #history li { padding: 8px 8px 10px; border-left: 2px solid var(--line);
+      margin: 6px 0; color: var(--muted); background: #161b22; border-radius: 0 6px 6px 0; }
+    #history li:last-child { color: var(--text); border-color: var(--accent); }
+    #history .op { color: var(--text); font-weight: 600; }
+    #history .query { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+    #history .fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    #history label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
+    #history input { width: 64px; background: #242b35; border: 1px solid var(--line);
+      color: var(--text); border-radius: 4px; padding: 4px 6px; }
+    #history .replay-one { padding: 4px 8px; font-size: 12px; }
   </style>
   <script type="importmap">
   {
@@ -80,13 +87,13 @@
       <div id="status">Loading…</div>
     </div>
     <section id="logpane">
-      <h1>Command log</h1>
-      <p class="hint">Replayable macro. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face.</p>
-      <button id="replay">Replay macro</button>
+      <h1>Replayable history</h1>
+      <p class="hint">Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face.</p>
+      <button id="replay">Replay from root</button>
       <button id="reset">Reset</button>
       <div id="sel" class="hint">Nothing picked</div>
       <div id="plane" class="hint"></div>
-      <ol id="commands"></ol>
+      <ol id="history"></ol>
     </section>
   </div>
   <script type="module">
@@ -221,19 +228,92 @@
       const pl = mesh.plane;
       document.getElementById("plane").textContent =
         `${pl.name} @ (${pl.origin.map((n) => n.toFixed(1)).join(", ")})`;
-      const list = document.getElementById("commands");
-      list.innerHTML = "";
-      (mesh.log || []).forEach((cmd) => {
-        const li = document.createElement("li");
-        li.textContent = cmd.op;
-        list.appendChild(li);
-      });
+      renderHistory(mesh.history || mesh.log || []);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
       status.innerHTML =
         `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
         `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}`;
+    }
+
+    function fieldValue(node, key) {
+      const value = (node.params || {})[key];
+      if (Array.isArray(value)) return value.map((n) => Number(n));
+      return value;
+    }
+
+    function collectParams(li, node) {
+      const params = {};
+      (node.editable || []).forEach((key) => {
+        if (key === "offset") {
+          params.offset = ["dx", "dy", "dz"].map((axis) =>
+            Number(li.querySelector(`[data-field="${axis}"]`).value)
+          );
+          return;
+        }
+        params[key] = Number(li.querySelector(`[data-field="${key}"]`).value);
+      });
+      return params;
+    }
+
+    function renderHistory(nodes) {
+      const list = document.getElementById("history");
+      list.innerHTML = "";
+      nodes.forEach((node) => {
+        const li = document.createElement("li");
+        li.dataset.id = node.id;
+        const title = document.createElement("div");
+        title.className = "op";
+        title.textContent = node.op;
+        li.appendChild(title);
+        if (node.query && node.query.near) {
+          const q = document.createElement("div");
+          q.className = "query";
+          const near = node.query.near.map((n) => Number(n).toFixed(1)).join(", ");
+          q.textContent = `${node.query.kind} near (${near})`;
+          li.appendChild(q);
+        }
+        if ((node.editable || []).length) {
+          const fields = document.createElement("div");
+          fields.className = "fields";
+          const keys = node.editable;
+          if (keys.includes("offset")) {
+            const off = fieldValue(node, "offset") || [0, 0, 0];
+            [["dx", off[0]], ["dy", off[1]], ["dz", off[2]]].forEach(([name, val]) => {
+              const label = document.createElement("label");
+              label.textContent = name;
+              const input = document.createElement("input");
+              input.type = "number";
+              input.step = "0.1";
+              input.dataset.field = name;
+              input.value = val;
+              label.appendChild(input);
+              fields.appendChild(label);
+            });
+          } else {
+            keys.forEach((key) => {
+              const label = document.createElement("label");
+              label.textContent = key;
+              const input = document.createElement("input");
+              input.type = "number";
+              input.step = "0.1";
+              input.dataset.field = key;
+              input.value = fieldValue(node, key);
+              label.appendChild(input);
+              fields.appendChild(label);
+            });
+          }
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "replay-one";
+          btn.textContent = "Replay";
+          btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
+          fields.appendChild(btn);
+          li.appendChild(fields);
+        }
+        list.appendChild(li);
+      });
     }
 
     function paintSelection(sel) {
@@ -260,6 +340,12 @@
       });
     }
 
+    function surfaceFailure(data, fallback) {
+      if (data && data.positions) show(data);
+      const message = (data && data.error) || fallback || "Replay failed";
+      status.innerHTML = `<span id="err">${message}</span>`;
+    }
+
     async function post(path, body) {
       const res = await fetch(path, {
         method: "POST",
@@ -267,7 +353,11 @@
         body: JSON.stringify(body || {}),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok || data.ok === false) {
+        const err = new Error(data.error || res.statusText);
+        err.payload = data;
+        throw err;
+      }
       return data;
     }
 
@@ -277,7 +367,19 @@
       try {
         show(await post("/api/session/apply", { op, args: args || {} }));
       } catch (err) {
-        status.innerHTML = `<span id="err">${err.message}</span>`;
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      }
+    }
+
+    async function editNode(id, params) {
+      document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      status.textContent = `Replaying from root via safe.py…`;
+      try {
+        show(await post("/api/session/edit", { id, params }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
       } finally {
         document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
       }
@@ -288,11 +390,11 @@
     });
     document.getElementById("replay").addEventListener("click", async () => {
       try { show(await post("/api/session/replay", {})); }
-      catch (err) { status.innerHTML = `<span id="err">${err.message}</span>`; }
+      catch (err) { surfaceFailure(err.payload, err.message); }
     });
     document.getElementById("reset").addEventListener("click", async () => {
       try { show(await post("/api/session/reset", {})); }
-      catch (err) { status.innerHTML = `<span id="err">${err.message}</span>`; }
+      catch (err) { surfaceFailure(err.payload, err.message); }
     });
 
     let pointerDown = null;

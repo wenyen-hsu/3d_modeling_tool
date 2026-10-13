@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Phase 1 single-part viewport.
+"""Phase 1 single-part viewport with Phase 2 application-layer history.
 
 May only call scripts/phase0/safe.py. No raw usd-brep, no lying APIs,
 no sketch solver, feature tree, joints, or remove_fillet button.
 
-Session is a replayable command log (a macro). Do not call it a timeline.
+History is a replayable DAG of op + params + selection query. Do not
+call it a timeline.
 """
 
 from __future__ import annotations
@@ -20,211 +21,106 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
-SAFE_PATH = HERE.parent / "phase0" / "safe.py"
+HISTORY_PATH = HERE.parent / "phase2" / "history.py"
 STATIC = HERE / "static"
 
-CREATE_OPS = (
-    "box",
-    "extrude",
-    "revolve",
-    "sweep",
-    "contour",
-    "boolean",
-    "mirror",
-)
-MODIFY_OPS = (
-    "fillet",
-    "shell",
-    "planar_cut",
-    "translate",
-    "unfillet_recognized",
-    "unfillet_replay",
-)
-PLANE_OPS = ("plane_xy", "plane_xz", "plane_yz", "plane_offset")
-ALL_OPS = CREATE_OPS + MODIFY_OPS + PLANE_OPS
 
-
-def _load_safe():
-    spec = importlib.util.spec_from_file_location("phase0_safe", SAFE_PATH)
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {SAFE_PATH}")
+        raise RuntimeError(f"cannot load {path}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-def _forbid_raw_kernel() -> None:
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "usd_brep" or alias.name.startswith("usd_brep."):
-                    raise RuntimeError("viewport must not import usd-brep")
-        if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "usd_brep" or node.module.startswith("usd_brep."):
-                raise RuntimeError("viewport must not import usd-brep")
+def _load_history():
+    return _load_module("phase2_history", HISTORY_PATH)
 
 
-def _run_command(safe, cmd: dict, body, pre_fillet, plane):
-    op = cmd["op"]
-    if op == "box":
-        return safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0), None, plane
-    if op == "extrude":
-        return safe.extrude((2.0, 2.0), (1.0, 0.0, 1.0), 3.0), None, plane
-    if op == "revolve":
-        return safe.revolve(inner=0.0, outer=2.0, height=10.0), None, plane
-    if op == "sweep":
-        return safe.sweep(), None, plane
-    if op == "contour":
-        used = cmd.get("plane") or plane
-        return safe.extrude_contour(plane=used), None, plane
-    if op == "boolean":
-        slab = safe.box((0.0, 0.0, 0.0), 20.0, 20.0, 10.0)
-        hole = safe.cylinder((10.0, 10.0, 0.0), 2.0, 10.0)
-        return safe.boolean_difference(slab, hole), None, plane
-    if op == "mirror":
-        return (
-            safe.mirror_union(
-                safe.official_symmetric_part(), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)
-            ),
-            None,
-            plane,
-        )
-    if op == "fillet":
-        if body is None:
-            raise RuntimeError("fillet needs a part")
-        kept = body.copy()
-        ids = cmd.get("edge_ids") or []
-        if ids:
-            return safe.fillet_by_ids(body, ids, radius=1.0), kept, plane
-        return safe.fillet_own_edges(body, radius=1.0), kept, plane
-    if op == "shell":
-        if body is None:
-            raise RuntimeError("shell needs a part")
-        return safe.shell(body, -1.0), pre_fillet, plane
-    if op == "planar_cut":
-        if body is None:
-            raise RuntimeError("planar_cut needs a part")
-        point = tuple(cmd.get("point") or (5.0, 0.0, 0.0))
-        normal = tuple(cmd.get("normal") or (1.0, 0.0, 0.0))
-        return safe.planar_cut(body, point, normal), pre_fillet, plane
-    if op == "translate":
-        if body is None:
-            raise RuntimeError("translate needs a part")
-        offset = tuple(cmd.get("offset") or (5.0, 0.0, 0.0))
-        return safe.translate(body, offset), pre_fillet, plane
-    if op == "unfillet_recognized":
-        if body is None:
-            raise RuntimeError("unfillet needs a part")
-        return safe.remove_recognized_fillets(body), None, plane
-    if op == "unfillet_replay":
-        return safe.replay_unfillet(pre_fillet), None, plane
-    if op == "plane_xy":
-        return body, pre_fillet, safe.work_plane("xy")
-    if op == "plane_xz":
-        return body, pre_fillet, safe.work_plane("xz")
-    if op == "plane_yz":
-        return body, pre_fillet, safe.work_plane("yz")
-    if op == "plane_offset":
-        if body is None:
-            raise RuntimeError("offset plane needs a part")
-        face_id = cmd.get("face_id")
-        distance = float(cmd.get("distance") or 2.0)
-        if face_id is None:
-            nxt = safe.offset_work_plane(plane, distance)
-        else:
-            nxt = safe.face_work_plane(body, int(face_id), distance)
-        return body, pre_fillet, nxt
-    raise ValueError(f"unknown op {op!r}")
+_hist = _load_history()
+CREATE_OPS = _hist.CREATE_OPS
+MODIFY_OPS = _hist.MODIFY_OPS
+PLANE_OPS = _hist.PLANE_OPS
+ALL_OPS = _hist.ALL_OPS
+HistoryDAG = _hist.HistoryDAG
+HistoryReplayError = _hist.HistoryReplayError
+query_from_selection = _hist.query_from_selection
+
+
+def _forbid_raw_kernel(*paths: Path) -> None:
+    if not paths:
+        paths = (Path(__file__), HISTORY_PATH)
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "usd_brep" or alias.name.startswith("usd_brep."):
+                        raise RuntimeError(f"{path.name} must not import usd-brep")
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if node.module == "usd_brep" or node.module.startswith("usd_brep."):
+                    raise RuntimeError(f"{path.name} must not import usd-brep")
 
 
 class Session:
     def __init__(self):
-        self.safe = _load_safe()
-        self.log: list[dict] = []
-        self.selection: dict | None = None
-        self.body = None
-        self.plane = self.safe.work_plane("xy")
-        self.mesh: dict | None = None
+        self.dag = HistoryDAG()
 
-    def rebuild(self) -> dict:
-        body = None
-        pre_fillet = None
-        plane = self.safe.work_plane("xy")
-        for cmd in self.log:
-            body, pre_fillet, plane = _run_command(
-                self.safe, cmd, body, pre_fillet, plane
-            )
-        self.body = body
-        self.plane = plane
-        if body is None:
-            self.mesh = {
-                "positions": [],
-                "indices": [],
-                "edges": [],
-                "tri_face_ids": [],
-                "face_frames": [],
-                "edge_frames": [],
-                "volume": 0.0,
-                "faces": 0,
-                "manifold": False,
-                "backend": "none",
-                "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]},
-            }
-        else:
-            self.mesh = self.safe.tessellate(body)
-        return self.payload()
+    @property
+    def log(self) -> list[dict]:
+        return self.dag.to_list()
+
+    @property
+    def mesh(self):
+        return self.dag.mesh
 
     def apply(self, op: str, extra: dict | None = None) -> dict:
-        if op not in ALL_OPS:
-            raise ValueError(f"unknown op {op!r}")
-        cmd = {"op": op}
-        if extra:
-            cmd.update(extra)
-        if op in CREATE_OPS:
-            self.log = []
-            self.selection = None
-        if op == "fillet" and self.selection and self.selection.get("kind") == "edge":
-            cmd.setdefault("edge_ids", [int(self.selection["id"])])
-        if op == "planar_cut" and self.selection and self.selection.get("kind") == "face":
-            frame = (self.mesh or {}).get("face_frames", [])
-            fid = int(self.selection["id"])
-            if 0 <= fid < len(frame):
-                cmd.setdefault("point", frame[fid]["centroid"])
-                cmd.setdefault("normal", frame[fid]["normal"])
-        if op == "plane_offset" and self.selection and self.selection.get("kind") == "face":
-            cmd.setdefault("face_id", int(self.selection["id"]))
+        extra = dict(extra or {})
+        query = extra.get("query")
+        if query is None and op in ("fillet", "planar_cut", "plane_offset"):
+            query = query_from_selection(self.dag.selection, self.dag.mesh)
         if op == "contour":
-            cmd.setdefault("plane", dict(self.plane))
-        self.log.append(cmd)
-        try:
-            return self.rebuild()
-        except Exception:
-            self.log.pop()
-            raise
+            extra.setdefault("plane", dict(self.dag.plane))
+        self.dag.add(op, extra, query)
+        return self.payload()
+
+    def edit(self, node_id: str, params: dict) -> dict:
+        self.dag.edit(node_id, params)
+        return self.payload()
 
     def select(self, kind: str | None, ident: int | None) -> dict:
         if kind in ("face", "edge") and ident is not None:
-            self.selection = {"kind": kind, "id": int(ident)}
+            self.dag.selection = {"kind": kind, "id": int(ident)}
         else:
-            self.selection = None
+            self.dag.selection = None
         return self.payload()
 
     def replay(self) -> dict:
-        return self.rebuild()
+        self.dag.rebuild()
+        return self.payload()
 
     def reset(self) -> dict:
-        self.log = []
-        self.selection = None
-        return self.apply("box")
+        self.dag.reset()
+        return self.payload()
 
     def payload(self) -> dict:
-        mesh = dict(self.mesh or {})
-        mesh["op"] = self.log[-1]["op"] if self.log else "empty"
-        mesh["log"] = list(self.log)
-        mesh["plane"] = dict(self.plane)
-        mesh["selection"] = self.selection
+        mesh = dict(self.dag.mesh or _hist.empty_mesh())
+        mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
+        mesh["log"] = self.dag.to_list()
+        mesh["history"] = self.dag.to_list()
+        mesh["plane"] = dict(self.dag.plane)
+        mesh["selection"] = self.dag.selection
+        mesh["ok"] = True
+        mesh["error"] = None
         return mesh
+
+    def fail_payload(self, exc: BaseException) -> dict:
+        payload = self.payload()
+        payload["ok"] = False
+        payload["error"] = str(exc)
+        return payload
 
 
 SESSION = Session()
@@ -238,6 +134,9 @@ def check_demos() -> int:
         return 1
     if "時間軸" in html:
         print("FAIL  viewport labels the macro as a timeline")
+        return 1
+    if 'id="history"' not in html:
+        print("FAIL  viewport missing replayable history list")
         return 1
     session = Session()
     session.reset()
@@ -290,6 +189,47 @@ def check_demos() -> int:
         print(f"FAIL  plane offset replay {replayed['plane']}")
         return 1
     print("PASS  command log replay (offset plane z=2)")
+
+    session = Session()
+    session.apply("box")
+    session.apply("translate", {"offset": [5.0, 0.0, 0.0]})
+    moved = session.edit(session.log[1]["id"], {"offset": [10.0, 0.0, 0.0]})
+    lo, hi = moved["bbox"]["min"][0], moved["bbox"]["max"][0]
+    if abs(lo - 10.0) > 0.2 or abs(hi - 20.0) > 0.2:
+        print(f"FAIL  history edit translate bbox x=[{lo}, {hi}]")
+        return 1
+    print("PASS  history edit translate 5→10")
+
+    before = session.payload()
+    try:
+        session.edit(session.log[0]["id"], {"length": 0.0})
+        print("FAIL  history edit box length=0 looked like success")
+        return 1
+    except HistoryReplayError:
+        after = session.payload()
+        if after["ok"] is not True:
+            print("FAIL  last-good payload lost ok flag")
+            return 1
+        if abs(after["bbox"]["min"][0] - 10.0) > 0.2 or after["volume"] != before["volume"]:
+            print("FAIL  failed replay mutated the last-good body")
+            return 1
+        if not session.dag.last_error:
+            print("FAIL  failed replay did not record last_error")
+            return 1
+    print("PASS  failed history edit surfaces and keeps last-good body")
+
+    session = Session()
+    session.apply("box")
+    mid = [10.0, 0.0, 5.0]
+    session.apply("fillet", {"query": {"kind": "edge", "near": mid}, "radius": 1.0})
+    edited = session.edit(session.log[1]["id"], {"radius": 0.5})
+    if edited["faces"] <= 6 or not edited["manifold"]:
+        print(f"FAIL  query fillet edit faces={edited['faces']}")
+        return 1
+    if session.log[1].get("query", {}).get("kind") != "edge":
+        print("FAIL  fillet stored a pointer instead of a query")
+        return 1
+    print("PASS  query-based fillet edit (radius 1→0.5)")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -345,6 +285,12 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))
                 return
+            if parsed.path == "/api/session/edit":
+                self._json(
+                    200,
+                    SESSION.edit(str(data.get("id") or ""), data.get("params") or {}),
+                )
+                return
             if parsed.path == "/api/session/select":
                 self._json(200, SESSION.select(data.get("kind"), data.get("id")))
                 return
@@ -355,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, SESSION.reset())
                 return
         except Exception as exc:
-            self._json(400, {"error": str(exc)})
+            self._json(400, SESSION.fail_payload(exc))
             return
         self._send(404, b"not found", "text/plain")
 
