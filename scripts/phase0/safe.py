@@ -1,9 +1,10 @@
 """User-facing script solids. usd-brep stays pinned where it is correct.
 
 Broken usd-brep paths (scale-mirror union, public oblique linear_sweep,
-cross-brep fillet, remove_fillet) are not called. Those ops use a 180°
-rotate union, non_manifold_linear_sweep, own-body edges, or a pre-fillet
-copy — or OCCT, then convert back when usd-brep can read .brep.
+cross-brep fillet, remove_fillet) are not called. Mirror uses OCCT
+gp_Trsf.SetMirror, not reflecting scale. Fillet delete uses OCCT
+defeaturing of recognized blend faces — never usd-brep remove_fillet.
+replay_unfillet stays for history-free undo.
 
 No viewport, sketch, or feature tree.
 """
@@ -133,6 +134,107 @@ class Solid:
                 except Exception:
                     continue
         return self
+
+
+def _unit(v: Sequence[float]) -> tuple[float, float, float]:
+    x, y, z = (float(v[0]), float(v[1]), float(v[2]))
+    n = math.sqrt(x * x + y * y + z * z)
+    if n == 0:
+        raise KernelAssertError("zero-length direction")
+    return (x / n, y / n, z / n)
+
+
+def reflect_point(
+    p: Sequence[float], point: Sequence[float], normal: Sequence[float]
+) -> tuple[float, float, float]:
+    nx, ny, nz = _unit(normal)
+    dx = float(p[0]) - float(point[0])
+    dy = float(p[1]) - float(point[1])
+    dz = float(p[2]) - float(point[2])
+    d = dx * nx + dy * ny + dz * nz
+    return (float(p[0]) - 2 * d * nx, float(p[1]) - 2 * d * ny, float(p[2]) - 2 * d * nz)
+
+
+def bbox_symmetric(
+    lo: Sequence[float],
+    hi: Sequence[float],
+    point: Sequence[float],
+    normal: Sequence[float],
+    *,
+    tol: float = 0.2,
+) -> bool:
+    """True if reflecting every bbox corner still lands inside the bbox."""
+    corners = (
+        (x, y, z)
+        for x in (lo[0], hi[0])
+        for y in (lo[1], hi[1])
+        for z in (lo[2], hi[2])
+    )
+    for corner in corners:
+        rx, ry, rz = reflect_point(corner, point, normal)
+        if (
+            rx < lo[0] - tol
+            or rx > hi[0] + tol
+            or ry < lo[1] - tol
+            or ry > hi[1] + tol
+            or rz < lo[2] - tol
+            or rz > hi[2] + tol
+        ):
+            return False
+    return True
+
+
+def _as_occt(body: Solid) -> Solid:
+    if body.backend == "occt":
+        return body.copy()
+    _require_occt()
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    sm = require_kernel() if usd_brep_available() else None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "part.brep"
+        writers = []
+        raw = body.raw
+        for name in ("write_to_file", "write", "save"):
+            fn = getattr(raw, name, None)
+            if callable(fn):
+                writers.append(fn)
+        if sm is not None:
+            for name in ("write_brep", "write_to_file"):
+                fn = getattr(sm, name, None)
+                if callable(fn):
+                    writers.append(lambda p, _fn=fn: _fn(raw, str(p)))
+        for writer in writers:
+            try:
+                writer(str(path))
+            except TypeError:
+                try:
+                    writer(path)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+            if not path.exists() or path.stat().st_size == 0:
+                continue
+            shape = TopoDS_Shape()
+            if BRepTools.Read_s(shape, str(path), BRep_Builder()):
+                return Solid("occt", shape)
+    raise RuntimeError("cannot convert body to OCCT for mirror/unfillet")
+
+
+def _occt_faces(shape):
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out = []
+    exp = TopExp_Explorer(shape, TopAbs_FACE)
+    while exp.More():
+        out.append(TopoDS.Face_s(exp.Current()))
+        exp.Next()
+    return out
 
 
 def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
@@ -632,4 +734,113 @@ def translate(body: Solid, offset: Sequence[float] = (5.0, 0.0, 0.0)) -> Solid:
     raw = BRepBuilderAPI_Transform(body.copy().raw, tr, True).Shape()
     out = Solid("occt", raw).to_usd_brep()
     assert_solid(out, label="translate")
+    return out
+
+
+def _occt_mirror_shape(shape, point: Sequence[float], normal: Sequence[float]):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
+
+    nx, ny, nz = _unit(normal)
+    tr = gp_Trsf()
+    tr.SetMirror(gp_Ax2(gp_Pnt(*point), gp_Dir(nx, ny, nz)))
+    return BRepBuilderAPI_Transform(shape, tr, True).Shape()
+
+
+def mirror(
+    body: Solid,
+    point: Sequence[float] = (0.0, 0.0, 0.0),
+    normal: Sequence[float] = (1.0, 0.0, 0.0),
+) -> Solid:
+    """Reflect a solid across an arbitrary plane. Never usd-brep scale-mirror."""
+    src = _as_occt(body)
+    raw = _occt_mirror_shape(src.raw, point, normal)
+    out = Solid("occt", raw).to_usd_brep()
+    vol = assert_solid(out, label="mirror")
+    if abs(vol - src.volume()) > 0.5:
+        raise KernelAssertError(f"mirror: volume {vol} != source {src.volume()}")
+    return out
+
+
+def mirror_union(
+    body: Solid | None = None,
+    point: Sequence[float] = (0.0, 0.0, 0.0),
+    normal: Sequence[float] = (1.0, 0.0, 0.0),
+) -> Solid:
+    """True Mirror: union the body with its reflection across the plane."""
+    if body is None:
+        body = official_symmetric_part()
+    src = _as_occt(body)
+    mirrored = _occt_mirror_shape(src.copy().raw, point, normal)
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+
+    fused = BRepAlgoAPI_Fuse(src.copy().raw, mirrored).Shape()
+    out = Solid("occt", fused).to_usd_brep()
+    assert_solid(out, label="mirror_union")
+    lo, hi = out.bounding_box(True)
+    if not bbox_symmetric(lo, hi, point, normal):
+        raise KernelAssertError(
+            f"mirror_union: bbox {lo}..{hi} is not symmetric across {point} {normal}"
+        )
+    return out
+
+
+_BLEND_U_SPAN_MAX = math.pi * 2.0 - 1e-3
+
+
+def _recognized_blend_faces(shape) -> list:
+    """Constant-radius cylindrical / toroidal / spherical blend faces.
+
+    Full cylinders (U-span ≈ 2π: holes, primitive cylinders) are excluded.
+    Chamfers, variable-radius, and intended partial-cylinder features are
+    not claimed — those still need replay_unfillet.
+    """
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
+
+    found = []
+    for face in _occt_faces(shape):
+        surf = BRepAdaptor_Surface(face)
+        kind = surf.GetType()
+        if kind == GeomAbs_Cylinder:
+            span = surf.LastUParameter() - surf.FirstUParameter()
+            if span < _BLEND_U_SPAN_MAX:
+                found.append(face)
+        elif kind in (GeomAbs_Torus, GeomAbs_Sphere):
+            found.append(face)
+    return found
+
+
+def remove_recognized_fillets(body: Solid) -> Solid:
+    """Delete recognized constant-radius blends. Never call usd-brep remove_fillet.
+
+    Identification is only for cylindrical blends with U-span < 2π plus
+    spherical / toroidal corner blends. If none are found, or defeaturing
+    does not change the body, this raises instead of returning a lie.
+    replay_unfillet remains the guaranteed path when a pre-fillet copy exists.
+    """
+    src = _as_occt(body)
+    faces = _recognized_blend_faces(src.raw)
+    if not faces:
+        raise KernelAssertError(
+            "remove_recognized_fillets: no constant-radius blend faces; "
+            "use replay_unfillet with a pre-fillet copy"
+        )
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
+
+    mk = BRepAlgoAPI_Defeaturing()
+    mk.SetShape(src.raw)
+    for face in faces:
+        mk.AddFaceToRemove(face)
+    mk.Build()
+    if not mk.IsDone():
+        raise KernelAssertError(
+            "remove_recognized_fillets: defeaturing failed; use replay_unfillet"
+        )
+    out = Solid("occt", mk.Shape()).to_usd_brep()
+    vol = assert_solid(out, label="remove_recognized_fillets")
+    if out.face_count() >= src.face_count() and abs(vol - src.volume()) < 1e-3:
+        raise KernelAssertError(
+            "remove_recognized_fillets: body unchanged (would be a lying remove)"
+        )
     return out

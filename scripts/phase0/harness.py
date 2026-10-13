@@ -455,6 +455,82 @@ def user_op_translate() -> str:
     )
 
 
+def user_op_mirror() -> str:
+    safe = _load_safe()
+    part = safe.official_symmetric_part()
+    out = safe.mirror_union(part, (0, 0, 0), (1, 0, 0))
+    vol = out.volume()
+    lo, hi = out.bounding_box(True)
+    if abs(vol - 3913.17) > 1.0:
+        raise RegressionFail(f"mirror_union official volume {vol} != 3913.17")
+    if lo[0] > -29.5 or hi[0] < 29.5:
+        raise RegressionFail(f"mirror_union official bbox x=[{lo[0]}, {hi[0]}]")
+    if not safe.bbox_symmetric(lo, hi, (0, 0, 0), (1, 0, 0)):
+        raise RegressionFail("mirror_union official bbox is not symmetric")
+
+    box = safe.box((5, 0, 0), 10, 4, 3)
+    reflected = safe.mirror(box, (0, 0, 0), (1, 0, 0))
+    if abs(reflected.volume() - 120.0) > 0.1:
+        raise RegressionFail(f"mirror volume {reflected.volume()} != 120")
+    rlo, rhi = reflected.bounding_box(True)
+    if abs(rlo[0] + 15.0) > 0.2 or abs(rhi[0] + 5.0) > 0.2:
+        raise RegressionFail(f"mirror bbox x=[{rlo[0]}, {rhi[0]}] expected [-15, -5]")
+
+    tilted = safe.box((2, 0, 0), 4, 3, 5)
+    joined = safe.mirror_union(tilted, (0, 0, 0), (1, 1, 0))
+    if abs(joined.volume() - 120.0) > 1.0:
+        raise RegressionFail(f"oblique mirror_union volume {joined.volume()} != 120")
+    jlo, jhi = joined.bounding_box(True)
+    if not safe.bbox_symmetric(jlo, jhi, (0, 0, 0), (1, 1, 0), tol=0.3):
+        raise RegressionFail(f"oblique mirror_union bbox not symmetric {jlo} {jhi}")
+    return (
+        f"user mirror [{out.backend}]: official={vol:.2f} "
+        f"reflect x=[{rlo[0]:.2f}, {rhi[0]:.2f}] oblique={joined.volume():.3f}"
+    )
+
+
+def user_op_remove_recognized_fillets() -> str:
+    import math
+
+    safe = _load_safe()
+    filleted = safe.fillet_own_edges(safe.box((0, 0, 0), 10, 10, 10), radius=1)
+    restored = safe.remove_recognized_fillets(filleted)
+    if restored.face_count() != 6 or abs(restored.volume() - 1000.0) > 0.1:
+        raise RegressionFail(
+            f"remove_recognized_fillets faces={restored.face_count()} "
+            f"volume={restored.volume()}"
+        )
+
+    slab = safe.box((0, 0, 0), 20, 20, 10)
+    hole = safe.cylinder((10, 10, 0), 2, 10)
+    with_hole = safe.fillet_own_edges(safe.boolean_difference(slab, hole), radius=1)
+    kept = safe.remove_recognized_fillets(with_hole)
+    expect = 4000.0 - 40 * math.pi
+    if abs(kept.volume() - expect) > 0.5:
+        raise RegressionFail(
+            f"remove_recognized_fillets ate the hole: {kept.volume()} != {expect}"
+        )
+
+    cyl = safe.cylinder((0, 0, 0), 2, 10)
+    try:
+        safe.remove_recognized_fillets(cyl)
+    except safe.KernelAssertError:
+        pass
+    else:
+        raise RegressionFail("cylinder primitive must not be treated as a fillet")
+
+    try:
+        safe.refuse_remove_fillet()
+    except safe.RefusedProductApi:
+        pass
+    else:
+        raise RegressionFail("raw remove_fillet must stay unexposed")
+    return (
+        f"user remove_recognized_fillets [{restored.backend}]: "
+        f"box faces=6 vol=1000 hole-kept={kept.volume():.4f}"
+    )
+
+
 def run_user_ops() -> int:
     print(f"User-facing ops; usd-brep pin =={PINNED_KERNEL} when present; OCCT fallback")
     refusals = regression_product_refusals()
@@ -471,6 +547,8 @@ def run_user_ops() -> int:
         user_op_shell,
         user_op_planar_cut,
         user_op_translate,
+        user_op_mirror,
+        user_op_remove_recognized_fillets,
     )
     failed = 0
     passed = []

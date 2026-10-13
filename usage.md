@@ -6,7 +6,7 @@ Start here: `docs/project-plan.md`. Phase 0 is done. Phase 1 **script** basics a
 
 `scripts/phase0/safe.py`
 
-Tested: primitives, extrude (incl. oblique), revolve, general boolean, symmetric union, own-body fillet, fillet-remove via copy, shell both directions, planar cut, translate.
+Tested: primitives, extrude (incl. oblique), revolve, general boolean, symmetric union, true Mirror (arbitrary plane via OCCT), own-body fillet, remove recognized constant-radius fillets (OCCT defeaturing; raw `remove_fillet` still refused), fillet-remove via copy, shell both directions, planar cut, translate.
 
 ```text
 python3 scripts/phase0/harness.py
