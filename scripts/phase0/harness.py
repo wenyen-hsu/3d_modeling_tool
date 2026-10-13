@@ -4,20 +4,17 @@
 Script tools only: no viewport, no sketch, no feature tree.
 Does not switch the kernel.
 
-Product wrappers:
-- copy() before every boolean
-- manifold + volume asserts after every destructive call
-- refuse mirror-union, oblique linear_sweep, cross-brep fillet, remove_fillet
-
-``python scripts/phase0/harness.py`` runs the known-issue regressions.
-A reproduced defect is a pass. API success with wrong geometry is a fail.
+Default: four user-facing ops must pass under manifold/volume asserts.
+``--kernel-bugs`` still reproduces the raw usd-brep silent defects.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import math
 import sys
+from pathlib import Path
 from typing import Sequence
 
 PINNED_KERNEL = "1.0.0"
@@ -285,6 +282,103 @@ def regression_remove_fillet(sm) -> str:
     )
 
 
+def _load_safe():
+    path = Path(__file__).with_name("safe.py")
+    spec = importlib.util.spec_from_file_location("phase0_safe", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def user_op_symmetric_union() -> str:
+    safe = _load_safe()
+    out = safe.symmetric_union()
+    vol = out.volume()
+    (lo, hi) = out.bounding_box(True)
+    if abs(vol - 3913.17) > 1.0:
+        raise RegressionFail(f"symmetric_union volume {vol} != 3913.17")
+    if lo[0] > -29.5 or hi[0] < 29.5:
+        raise RegressionFail(f"symmetric_union bbox x=[{lo[0]}, {hi[0]}] expected [-30, 30]")
+    return (
+        f"user symmetric_union [{out.backend}]: volume={vol:.2f} "
+        f"bbox x=[{lo[0]:.2f}, {hi[0]:.2f}] manifold=True"
+    )
+
+
+def user_op_oblique_extrude() -> str:
+    safe = _load_safe()
+    out = safe.extrude((2, 2), (1, 0, 1), 3)
+    vol = out.volume()
+    if abs(vol - 8.4853) > 0.05:
+        raise RegressionFail(f"oblique extrude volume {vol} != 8.4853")
+    return f"user oblique extrude [{out.backend}]: volume={vol:.4f} manifold=True"
+
+
+def user_op_own_edge_fillet() -> str:
+    safe = _load_safe()
+    out = safe.fillet_own_edges(safe.box((0, 0, 0), 10, 10, 10), radius=1)
+    vol = out.volume()
+    if out.face_count() < 8:
+        raise RegressionFail(f"own-edge fillet faces {out.face_count()} (expected >6)")
+    if not (990.0 < vol < 995.0):
+        raise RegressionFail(f"own-edge fillet volume {vol} expected ~991.4")
+    return (
+        f"user own-edge fillet [{out.backend}]: faces={out.face_count()} "
+        f"volume={vol:.3f} manifold=True"
+    )
+
+
+def user_op_replay_unfillet() -> str:
+    safe = _load_safe()
+    original = safe.box((0, 0, 0), 10, 10, 10)
+    kept = original.copy()
+    filleted = safe.fillet_own_edges(original, radius=1)
+    safe.assert_solid(filleted, label="fillet_before_replay")
+    restored = safe.replay_unfillet(kept)
+    vol = restored.volume()
+    if restored.face_count() != 6 or abs(vol - 1000.0) > 0.1:
+        raise RegressionFail(
+            f"replay_unfillet faces={restored.face_count()} volume={vol}"
+        )
+    try:
+        safe.refuse_remove_fillet()
+    except safe.RefusedProductApi:
+        pass
+    else:
+        raise RegressionFail("remove_fillet must stay unexposed")
+    return (
+        f"user replay_unfillet [{restored.backend}]: faces={restored.face_count()} "
+        f"volume={vol:.3f} (remove_fillet not called)"
+    )
+
+
+def run_user_ops() -> int:
+    print(f"User-facing ops; usd-brep pin =={PINNED_KERNEL} when present; OCCT fallback")
+    refusals = regression_product_refusals()
+    for line in refusals:
+        print(f"PASS  {line}")
+    cases = (
+        user_op_symmetric_union,
+        user_op_oblique_extrude,
+        user_op_own_edge_fillet,
+        user_op_replay_unfillet,
+    )
+    failed = 0
+    for case in cases:
+        try:
+            print(f"PASS  {case()}")
+        except (RegressionFail, KernelAssertError) as exc:
+            failed += 1
+            print(f"FAIL  {exc}")
+    if failed:
+        print(f"{failed} user-facing op(s) failed")
+        return 1
+    print("four user-facing ops passed; still no UI")
+    return 0
+
+
 def regression_product_refusals() -> list[str]:
     notes = []
     try:
@@ -344,12 +438,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Check product-API refusals without importing usd-brep",
     )
+    parser.add_argument(
+        "--kernel-bugs",
+        action="store_true",
+        help="Reproduce raw usd-brep silent defects (not user-facing ops)",
+    )
     args = parser.parse_args(argv)
     if args.refusals_only:
         for line in regression_product_refusals():
             print(f"PASS  {line}")
         return 0
-    return run_regressions()
+    if args.kernel_bugs:
+        return run_regressions()
+    return run_user_ops()
 
 
 if __name__ == "__main__":
