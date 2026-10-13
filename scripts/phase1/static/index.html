@@ -16,7 +16,7 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
       font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-    #app { display: grid; grid-template-columns: 220px 1fr 300px; height: 100%; }
+    #app { display: grid; grid-template-columns: 236px 1fr 300px; height: 100%; }
     aside, #logpane { background: var(--panel); padding: 14px 12px;
       display: flex; flex-direction: column; gap: 8px; overflow: auto; }
     aside { border-right: 1px solid var(--line); }
@@ -88,20 +88,36 @@
       <button data-op="shell">Shell</button>
       <button data-op="planar_cut">Planar cut</button>
       <button data-op="translate">Move</button>
+      <button data-op="press_pull">Press/Pull</button>
       <button data-op="unfillet_recognized">Unfillet (recognized)</button>
       <button data-op="unfillet_replay">Unfillet (replay copy)</button>
-      <h2>Work plane</h2>
+      <h2>Work planes</h2>
       <button data-op="plane_xy">World XY</button>
       <button data-op="plane_xz">World XZ</button>
       <button data-op="plane_yz">World YZ</button>
       <button data-op="plane_offset">Offset from face / plane</button>
+      <button data-op="plane_points">Plane from 3 points</button>
+      <button data-op="plane_axis_point">Plane from axis + point</button>
+      <button data-op="plane_mid">Midplane</button>
+      <h2>Work axes</h2>
+      <button data-op="axis_x">World X</button>
+      <button data-op="axis_y">World Y</button>
+      <button data-op="axis_z">World Z</button>
+      <button data-op="axis_points">Axis from 2 points</button>
+      <button data-op="axis_planes">Axis from 2 planes</button>
+      <button data-op="axis_edge">Axis from edge</button>
+      <h2>Work points</h2>
+      <button data-op="point_origin">Origin</button>
+      <button data-op="point_xyz">Point XYZ</button>
+      <button data-op="point_mid">Midpoint</button>
+      <button data-op="point_intersect">Axis ∩ plane</button>
     </aside>
     <div id="view">
       <div id="status">Loading…</div>
     </div>
     <section id="logpane">
       <h1>時間軸</h1>
-      <p class="hint">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
+      <p class="hint">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
       <button id="replay">Replay from root</button>
       <button id="reset">Reset</button>
       <div id="sel" class="hint">Nothing picked</div>
@@ -136,6 +152,7 @@
     let faceMesh = null;
     let edgeLines = [];
     let planeHelper = null;
+    let workGroup = null;
     let sketchGroup = null;
     let current = null;
     let sketchTool = null;
@@ -238,6 +255,7 @@
       scene.add(partGroup);
       paintSelection(mesh.selection);
       showPlane(mesh.plane, mesh.bbox);
+      showWorks(mesh.works);
       showSketch(mesh.sketch);
       let box = mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
@@ -252,8 +270,10 @@
         ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
         : "Nothing picked";
       const pl = mesh.plane;
+      const ax = mesh.axis || {};
+      const pt = mesh.point || {};
       document.getElementById("plane").textContent =
-        `${pl.name} @ (${pl.origin.map((n) => n.toFixed(1)).join(", ")})`;
+        `plane ${pl.name} · axis ${ax.name || "—"} · pt ${pt.name || "—"}`;
       renderHistory(mesh.history || mesh.log || []);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
@@ -267,6 +287,33 @@
       status.innerHTML =
         `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
         `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}${extra}`;
+    }
+
+    function showWorks(works) {
+      if (workGroup) scene.remove(workGroup);
+      workGroup = new THREE.Group();
+      if (!works) {
+        scene.add(workGroup);
+        return;
+      }
+      Object.values(works.axes || {}).forEach((axis) => {
+        const o = new THREE.Vector3().fromArray(axis.origin);
+        const d = new THREE.Vector3().fromArray(axis.direction).normalize();
+        const geo = new THREE.BufferGeometry();
+        const a = o.clone().addScaledVector(d, -12);
+        const b = o.clone().addScaledVector(d, 12);
+        geo.setAttribute("position", new THREE.Float32BufferAttribute([...a.toArray(), ...b.toArray()], 3));
+        workGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xc47ad0 })));
+      });
+      Object.values(works.points || {}).forEach((pt) => {
+        const mark = new THREE.Mesh(
+          new THREE.SphereGeometry(0.22, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0x7ad07a })
+        );
+        mark.position.fromArray(pt.origin);
+        workGroup.add(mark);
+      });
+      scene.add(workGroup);
     }
 
     function showSketch(sketch) {
@@ -325,8 +372,8 @@
     function collectParams(li, node) {
       const params = {};
       (node.editable || []).forEach((key) => {
-        if (key === "offset") {
-          params.offset = ["dx", "dy", "dz"].map((axis) =>
+        if (key === "offset" || key === "origin") {
+          params[key] = ["dx", "dy", "dz"].map((axis) =>
             Number(li.querySelector(`[data-field="${axis}"]`).value)
           );
           return;
@@ -357,8 +404,8 @@
           const fields = document.createElement("div");
           fields.className = "fields";
           const keys = node.editable;
-          if (keys.includes("offset")) {
-            const off = fieldValue(node, "offset") || [0, 0, 0];
+          if (keys.includes("offset") || keys.includes("origin")) {
+            const off = fieldValue(node, keys.includes("offset") ? "offset" : "origin") || [0, 0, 0];
             [["dx", off[0]], ["dy", off[1]], ["dz", off[2]]].forEach(([name, val]) => {
               const label = document.createElement("label");
               label.textContent = name;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 1 single-part viewport with Phase 2 history and Phase 3 sketch.
+"""Phase 1 single-part viewport with history, sketch, and Phase 4 work features.
 
 May only call scripts/phase0/safe.py for solids. No raw usd-brep, no
 lying APIs, no joints, no remove_fillet button.
@@ -44,6 +44,7 @@ _hist = _load_history()
 CREATE_OPS = _hist.CREATE_OPS
 MODIFY_OPS = _hist.MODIFY_OPS
 PLANE_OPS = _hist.PLANE_OPS
+WORK_OPS = _hist.WORK_OPS
 ALL_OPS = _hist.ALL_OPS
 HistoryDAG = _hist.HistoryDAG
 HistoryReplayError = _hist.HistoryReplayError
@@ -80,10 +81,19 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
-        if query is None and op in ("fillet", "planar_cut", "plane_offset"):
+        if query is None and op in ("fillet", "planar_cut", "plane_offset", "press_pull", "axis_edge"):
             query = query_from_selection(self.dag.selection, self.dag.mesh)
-        if op == "contour":
+        if op in ("contour", "sketch"):
             extra.setdefault("plane", dict(self.dag.plane))
+            if self.dag.plane.get("name"):
+                extra.setdefault("plane_ref", self.dag.plane["name"])
+        axis_name = (self.dag.axis or {}).get("name")
+        if (
+            op in ("sketch_extrude", "sketch_revolve", "extrude", "contour")
+            and axis_name
+            and axis_name not in ("world-z", "z")
+        ):
+            extra.setdefault("axis_ref", axis_name)
         self.dag.add(op, extra, query)
         return self.payload()
 
@@ -112,6 +122,9 @@ class Session:
         mesh["log"] = self.dag.to_list()
         mesh["history"] = self.dag.to_list()
         mesh["plane"] = dict(self.dag.plane)
+        mesh["axis"] = dict(self.dag.axis)
+        mesh["point"] = dict(self.dag.point)
+        mesh["works"] = self.dag.works.as_dict()
         mesh["selection"] = self.dag.selection
         mesh["ok"] = True
         mesh["error"] = None
@@ -149,10 +162,16 @@ class Session:
     def sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
         if action == "new":
-            return self.apply("sketch", {"plane": dict(self.dag.plane)})
+            args = {"plane": dict(self.dag.plane)}
+            if self.dag.plane.get("name"):
+                args["plane_ref"] = self.dag.plane["name"]
+            return self.apply("sketch", args)
         nid = self.dag.sketch_node_id()
         if nid is None:
-            self.apply("sketch", {"plane": dict(self.dag.plane)})
+            args = {"plane": dict(self.dag.plane)}
+            if self.dag.plane.get("name"):
+                args["plane_ref"] = self.dag.plane["name"]
+            self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
         sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
         if action == "line":
@@ -224,6 +243,10 @@ def check_demos() -> int:
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
         return 1
+    for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid"):
+        if f'data-op="{needed}"' not in html:
+            print(f"FAIL  viewport missing work feature {needed}")
+            return 1
     session = Session()
     session.reset()
     mesh = session.mesh
@@ -335,6 +358,45 @@ def check_demos() -> int:
         print(f"FAIL  sketch_revolve vol={revolved['volume']}")
         return 1
     print(f"PASS  sketch revolve via safe.py vol={revolved['volume']:.3f}")
+
+    session = Session()
+    session.apply("box")
+    pulled = session.apply(
+        "press_pull",
+        {"distance": 3.0, "query": {"kind": "face", "near": [10.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]}},
+    )
+    if abs(pulled["volume"] - 1300.0) > 1.0 or not pulled["manifold"]:
+        print(f"FAIL  press_pull vol={pulled['volume']}")
+        return 1
+    edited = session.edit(session.log[-1]["id"], {"distance": 5.0})
+    if abs(edited["volume"] - 1500.0) > 1.0:
+        print(f"FAIL  press_pull edit vol={edited['volume']}")
+        return 1
+    before = session.payload()
+    try:
+        session.edit(session.log[-1]["id"], {"distance": 0.0})
+        print("FAIL  press_pull distance=0 looked like success")
+        return 1
+    except HistoryReplayError:
+        after = session.payload()
+        if abs(after["volume"] - before["volume"]) > 0.1:
+            print("FAIL  failed press_pull mutated last-good body")
+            return 1
+    print("PASS  press_pull grow 3→5 and failed edit keeps last-good body")
+
+    session = Session()
+    session.apply("plane_mid")
+    session.apply("axis_points")
+    session.apply("point_xyz")
+    sketched = session.apply("sketch")
+    works = sketched.get("works") or {}
+    if "midplane" not in (works.get("planes") or {}) or "axis-pts" not in (works.get("axes") or {}):
+        print(f"FAIL  work features missing {works}")
+        return 1
+    if sketched["plane"].get("name") != "midplane":
+        print(f"FAIL  sketch did not reference midplane {sketched['plane']}")
+        return 1
+    print("PASS  sketch references named midplane; axes/points persist")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -373,6 +435,7 @@ class Handler(BaseHTTPRequestHandler):
                     "create": list(CREATE_OPS),
                     "modify": list(MODIFY_OPS),
                     "planes": list(PLANE_OPS),
+                    "works": list(WORK_OPS),
                 },
             )
             return

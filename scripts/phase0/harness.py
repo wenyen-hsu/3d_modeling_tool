@@ -573,6 +573,11 @@ def user_op_viewport_gate() -> str:
         "sketch",
         "sketch_extrude",
         "sketch_revolve",
+        "press_pull",
+        "axis_x",
+        "point_origin",
+        "plane_points",
+        "plane_mid",
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
@@ -738,6 +743,86 @@ def user_op_sketch_constraints() -> str:
     )
 
 
+def user_op_work_features() -> str:
+    safe = _load_safe()
+    hist = _load_history()
+    notes = []
+
+    mid = safe.midplane((0.0, 0.0, 0.0), (10.0, 0.0, 0.0))
+    if abs(mid["origin"][0] - 5.0) > 1e-6:
+        raise RegressionFail(f"midplane {mid}")
+    notes.append("midplane")
+
+    pl3 = safe.plane_from_points((0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0))
+    if abs(pl3["normal"][2] - 1.0) > 1e-6:
+        raise RegressionFail(f"plane-3pt {pl3}")
+    notes.append("plane-3pt")
+
+    ax = safe.axis_from_planes(safe.work_plane("xy"), safe.work_plane("xz"))
+    if abs(abs(ax["direction"][0]) - 1.0) > 1e-6:
+        raise RegressionFail(f"axis-from-planes {ax}")
+    notes.append("axis-from-planes")
+
+    hit = safe.point_axis_plane(safe.work_axis("z"), safe.work_plane("xy"))
+    if max(abs(c) for c in hit["origin"]) > 1e-6:
+        raise RegressionFail(f"axis∩plane {hit}")
+    notes.append("point-intersect")
+
+    grown = safe.press_pull(safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0), (10.0, 5.0, 5.0), (1.0, 0.0, 0.0), 3.0)
+    if abs(grown.volume() - 1300.0) > 1.0 or grown.face_count() != 6:
+        raise RegressionFail(f"press_pull grow vol={grown.volume()} faces={grown.face_count()}")
+    cut = safe.press_pull(safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0), (10.0, 5.0, 5.0), (1.0, 0.0, 0.0), -3.0)
+    if abs(cut.volume() - 700.0) > 1.0 or not cut.is_manifold_solid():
+        raise RegressionFail(f"press_pull cut vol={cut.volume()}")
+    notes.append("press-pull")
+
+    dag = hist.HistoryDAG()
+    dag.add("plane_offset", {"distance": 2.0})
+    dag.add("axis_points")
+    dag.add("point_xyz")
+    dag.add("sketch")
+    if abs(dag.plane["origin"][2] - 2.0) > 0.2:
+        raise RegressionFail(f"sketch did not sit on offset plane {dag.plane}")
+    if "axis-pts" not in dag.works.axes or "pt" not in dag.works.points:
+        raise RegressionFail(f"named axis/point missing {dag.works.as_dict()}")
+    dag.add("sketch_extrude", {"distance": 4.0})
+    if abs(dag.body.volume() - 128.0) > 1.0:
+        raise RegressionFail(f"sketch on work plane vol={dag.body.volume()}")
+    lo, _hi = dag.body.bounding_box(True)
+    if lo[2] < 1.5:
+        raise RegressionFail(f"offset-plane extrude z0={lo[2]}")
+    notes.append("sketch-on-offset-plane")
+
+    dag.add("box")
+    if "axis-pts" not in dag.works.axes:
+        raise RegressionFail("create wiped work axes")
+    notes.append("work-refs-persist")
+
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add(
+        "press_pull",
+        {"distance": 3.0},
+        {"kind": "face", "near": [10.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]},
+    )
+    if abs(dag.body.volume() - 1300.0) > 1.0:
+        raise RegressionFail(f"history press_pull vol={dag.body.volume()}")
+    dag.edit(dag.order[-1], {"distance": 5.0})
+    if abs(dag.body.volume() - 1500.0) > 1.0:
+        raise RegressionFail(f"history press_pull edit vol={dag.body.volume()}")
+    before = dag.body.volume()
+    try:
+        dag.edit(dag.order[-1], {"distance": 0.0})
+    except hist.HistoryReplayError:
+        if not dag.last_error or abs(dag.body.volume() - before) > 0.1:
+            raise RegressionFail("failed press_pull did not keep last-good body")
+    else:
+        raise RegressionFail("press_pull distance=0 looked like success")
+    notes.append("press-pull-history")
+
+    return f"user work features [{grown.backend}]: " + ", ".join(notes)
+
+
 def user_op_history_edit() -> str:
     hist = _load_history()
     dag = hist.HistoryDAG()
@@ -797,6 +882,7 @@ def run_user_ops() -> int:
         user_op_macro_replay,
         user_op_history_edit,
         user_op_sketch_constraints,
+        user_op_work_features,
         user_op_viewport_gate,
     )
     failed = 0

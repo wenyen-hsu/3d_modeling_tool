@@ -738,6 +738,101 @@ def translate(body: Solid, offset: Sequence[float] = (5.0, 0.0, 0.0)) -> Solid:
     return out
 
 
+def _best_occt_face(body: Solid, point: Sequence[float], normal: Sequence[float] | None):
+    """Match a geometric query to an OCCT face (same skip rules as tessellate)."""
+    src = _as_occt(body)
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    BRepMesh_IncrementalMesh(src.raw, 0.2, False, 0.5, True)
+    near = _vec3(point)
+    nrm = _unit(normal) if normal is not None else None
+    exp = TopExp_Explorer(src.raw, TopAbs_FACE)
+    best = None
+    best_score = None
+    while exp.More():
+        face = TopoDS.Face_s(exp.Current())
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is None:
+            exp.Next()
+            continue
+        trsf = loc.Transformation()
+        nodes = []
+        for i in range(1, tri.NbNodes() + 1):
+            pnt = tri.Node(i)
+            if not loc.IsIdentity():
+                pnt.Transform(trsf)
+            nodes.append((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
+        centroid = (
+            sum(p[0] for p in nodes) / len(nodes),
+            sum(p[1] for p in nodes) / len(nodes),
+            sum(p[2] for p in nodes) / len(nodes),
+        )
+        n1, n2, n3 = tri.Triangle(1).Get()
+        if face.Orientation() == TopAbs_REVERSED:
+            n1, n2, n3 = n1, n3, n2
+        a, b, c = nodes[n1 - 1], nodes[n2 - 1], nodes[n3 - 1]
+        face_n = _unit(_cross((b[0] - a[0], b[1] - a[1], b[2] - a[2]), (c[0] - a[0], c[1] - a[1], c[2] - a[2])))
+        dist = math.sqrt(
+            (centroid[0] - near[0]) ** 2
+            + (centroid[1] - near[1]) ** 2
+            + (centroid[2] - near[2]) ** 2
+        )
+        score = dist if nrm is None else dist + (1.0 - abs(_dot3(nrm, face_n))) * 2.0
+        if best_score is None or score < best_score:
+            best, best_score = (face, face_n), score
+        exp.Next()
+    if best is None:
+        raise KernelAssertError("press_pull: no face matched the query")
+    return best
+
+
+def press_pull(
+    body: Solid,
+    point: Sequence[float] = (10.0, 5.0, 5.0),
+    normal: Sequence[float] = (1.0, 0.0, 0.0),
+    distance: float = 2.0,
+) -> Solid:
+    """Offset a planar face along its normal. History stores a query + distance.
+
+    Positive distance grows the solid (fuse a prism). Negative cuts inward.
+    Zero is refused so a failed edit cannot look like success.
+    """
+    if abs(float(distance)) < 1e-6:
+        raise KernelAssertError("press_pull: distance must be non-zero")
+    face, face_n = _best_occt_face(body, point, normal)
+    outward = _unit(normal) if _dot3(normal, face_n) >= 0 else tuple(-c for c in _unit(normal))
+    _require_occt()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    from OCP.gp import gp_Vec
+
+    grow = float(distance) > 0
+    step = outward if grow else (-outward[0], -outward[1], -outward[2])
+    vec = gp_Vec(*step)
+    vec.Normalize()
+    vec.Scale(abs(float(distance)))
+    prism = BRepPrimAPI_MakePrism(face, vec).Shape()
+    src = _as_occt(body).copy()
+    if grow:
+        raw = BRepAlgoAPI_Fuse(src.raw, prism).Shape()
+        label = "press_pull.grow"
+    else:
+        raw = BRepAlgoAPI_Cut(src.raw, prism).Shape()
+        label = "press_pull.cut"
+    unif = ShapeUpgrade_UnifySameDomain(raw)
+    unif.Build()
+    out = Solid("occt", unif.Shape()).to_usd_brep()
+    assert_solid(out, label=label)
+    return out
+
+
 def _occt_mirror_shape(shape, point: Sequence[float], normal: Sequence[float]):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
@@ -862,6 +957,14 @@ def _arbitrary_xdir(normal: Sequence[float]) -> tuple[float, float, float]:
     return _unit((nz, 0.0, -nx))
 
 
+def _vec3(value: Sequence[float]) -> tuple[float, float, float]:
+    return (float(value[0]), float(value[1]), float(value[2]))
+
+
+def _dot3(a: Sequence[float], b: Sequence[float]) -> float:
+    return float(a[0]) * float(b[0]) + float(a[1]) * float(b[1]) + float(a[2]) * float(b[2])
+
+
 def work_plane(kind: str = "xy") -> dict:
     """World work plane. No sketch solver — just origin + normal + xdir."""
     table = {
@@ -873,6 +976,146 @@ def work_plane(kind: str = "xy") -> dict:
         raise KernelAssertError(f"unknown world plane {kind!r}")
     origin, normal, xdir = table[kind]
     return {"name": f"world-{kind}", "kind": kind, "origin": origin, "normal": normal, "xdir": xdir}
+
+
+def work_axis(kind: str = "x") -> dict:
+    """World work axis."""
+    table = {
+        "x": ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+        "y": ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        "z": ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
+    }
+    if kind not in table:
+        raise KernelAssertError(f"unknown world axis {kind!r}")
+    origin, direction = table[kind]
+    return {"name": f"world-{kind}", "kind": kind, "origin": origin, "direction": direction}
+
+
+def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> dict:
+    """Named construction point."""
+    return {"name": name, "kind": "xyz", "origin": _vec3(xyz)}
+
+
+def plane_from_points(
+    a: Sequence[float],
+    b: Sequence[float],
+    c: Sequence[float],
+    name: str = "plane-3pt",
+) -> dict:
+    a3, b3, c3 = _vec3(a), _vec3(b), _vec3(c)
+    xdir = _unit((b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2]))
+    ac = (c3[0] - a3[0], c3[1] - a3[1], c3[2] - a3[2])
+    normal = _unit(_cross(xdir, ac))
+    return {"name": name, "kind": "points", "origin": a3, "normal": normal, "xdir": xdir}
+
+
+def plane_from_axis_point(axis: dict, point: Sequence[float], name: str = "plane-axis") -> dict:
+    """Plane that contains the axis and the point."""
+    origin = _vec3(axis["origin"])
+    direction = _unit(axis["direction"])
+    pt = _vec3(point)
+    offset = (pt[0] - origin[0], pt[1] - origin[1], pt[2] - origin[2])
+    crossed = _cross(direction, offset)
+    if math.sqrt(_dot3(crossed, crossed)) < 1e-9:
+        normal = _arbitrary_xdir(direction)
+    else:
+        normal = _unit(crossed)
+    return {
+        "name": name,
+        "kind": "axis-point",
+        "origin": origin,
+        "normal": normal,
+        "xdir": direction,
+    }
+
+
+def midplane(a: Sequence[float], b: Sequence[float], name: str = "midplane") -> dict:
+    a3, b3 = _vec3(a), _vec3(b)
+    origin = ((a3[0] + b3[0]) / 2.0, (a3[1] + b3[1]) / 2.0, (a3[2] + b3[2]) / 2.0)
+    normal = _unit((b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2]))
+    return {
+        "name": name,
+        "kind": "mid",
+        "origin": origin,
+        "normal": normal,
+        "xdir": _arbitrary_xdir(normal),
+    }
+
+
+def axis_from_points(a: Sequence[float], b: Sequence[float], name: str = "axis-pts") -> dict:
+    a3, b3 = _vec3(a), _vec3(b)
+    return {
+        "name": name,
+        "kind": "points",
+        "origin": a3,
+        "direction": _unit((b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])),
+    }
+
+
+def axis_from_planes(plane_a: dict, plane_b: dict, name: str = "axis-pln") -> dict:
+    n1 = _unit(plane_a["normal"])
+    n2 = _unit(plane_b["normal"])
+    direction = _cross(n1, n2)
+    if math.sqrt(_dot3(direction, direction)) < 1e-9:
+        raise KernelAssertError("axis_from_planes: planes are parallel")
+    direction = _unit(direction)
+    d1 = _dot3(n1, plane_a["origin"])
+    d2 = _dot3(n2, plane_b["origin"])
+    c1 = _cross(n2, direction)
+    c2 = _cross(direction, n1)
+    denom = _dot3(direction, direction)
+    origin = (
+        (d1 * c1[0] + d2 * c2[0]) / denom,
+        (d1 * c1[1] + d2 * c2[1]) / denom,
+        (d1 * c1[2] + d2 * c2[2]) / denom,
+    )
+    return {"name": name, "kind": "planes", "origin": origin, "direction": direction}
+
+
+def axis_from_edge(body: Solid, edge_id: int, name: str = "axis-edge") -> dict:
+    frames = tessellate(body)["edge_frames"]
+    if edge_id < 0 or edge_id >= len(frames):
+        raise KernelAssertError(f"axis_from_edge: edge {edge_id} out of range")
+    frame = frames[edge_id]
+    start = frame.get("start") or frame["mid"]
+    direction = frame.get("direction")
+    if direction is None:
+        raise KernelAssertError("axis_from_edge: edge has no direction")
+    return {
+        "name": name,
+        "kind": "edge",
+        "origin": _vec3(start),
+        "direction": _unit(direction),
+    }
+
+
+def point_midpoint(a: Sequence[float], b: Sequence[float], name: str = "midpoint") -> dict:
+    a3, b3 = _vec3(a), _vec3(b)
+    return {
+        "name": name,
+        "kind": "mid",
+        "origin": ((a3[0] + b3[0]) / 2.0, (a3[1] + b3[1]) / 2.0, (a3[2] + b3[2]) / 2.0),
+    }
+
+
+def point_axis_plane(axis: dict, plane: dict, name: str = "intersect") -> dict:
+    n = _unit(plane["normal"])
+    direction = _unit(axis["direction"])
+    denom = _dot3(n, direction)
+    if abs(denom) < 1e-9:
+        raise KernelAssertError("point_axis_plane: axis is parallel to plane")
+    o_a = _vec3(axis["origin"])
+    o_p = _vec3(plane["origin"])
+    t = _dot3(n, (o_p[0] - o_a[0], o_p[1] - o_a[1], o_p[2] - o_a[2])) / denom
+    return {
+        "name": name,
+        "kind": "intersect",
+        "origin": (
+            o_a[0] + direction[0] * t,
+            o_a[1] + direction[1] * t,
+            o_a[2] + direction[2] * t,
+        ),
+    }
 
 
 def offset_work_plane(plane: dict, distance: float) -> dict:
@@ -1150,10 +1393,19 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
     edge_frames = []
     for i, pts in enumerate(polylines):
         mid_i = (len(pts) // 3 // 2) * 3
+        start = (pts[0], pts[1], pts[2])
+        end = (pts[-3], pts[-2], pts[-1])
+        try:
+            direction = list(_unit((end[0] - start[0], end[1] - start[1], end[2] - start[2])))
+        except KernelAssertError:
+            direction = [0.0, 0.0, 1.0]
         edge_frames.append(
             {
                 "id": i,
                 "mid": [pts[mid_i], pts[mid_i + 1], pts[mid_i + 2]],
+                "start": list(start),
+                "end": list(end),
+                "direction": direction,
                 "npoints": len(pts) // 3,
             }
         )
