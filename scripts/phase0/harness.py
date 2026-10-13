@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Phase-0 script harness for usd-brep 1.0.0.
+
+Script tools only: no viewport, no sketch, no feature tree.
+Does not switch the kernel.
+
+Product wrappers:
+- copy() before every boolean
+- manifold + volume asserts after every destructive call
+- refuse mirror-union, oblique linear_sweep, cross-brep fillet, remove_fillet
+
+``python scripts/phase0/harness.py`` runs the known-issue regressions.
+A reproduced defect is a pass. API success with wrong geometry is a fail.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from typing import Sequence
+
+PINNED_KERNEL = "1.0.0"
+VOLUME_ACCURACY = 1e-6
+ORTHOGONAL_DOT_MIN = 0.999
+
+
+class RefusedProductApi(RuntimeError):
+    """Kernel path that must not be sold as a product API."""
+
+
+class KernelAssertError(RuntimeError):
+    """Destructive call returned a body that failed geometry asserts."""
+
+
+class RegressionFail(RuntimeError):
+    """Known defect did not reproduce, or a baseline path broke."""
+
+
+def _require_kernel():
+    try:
+        import usd_brep as sm
+    except ImportError as exc:
+        raise SystemExit(
+            "usd-brep is not installed. Use Python 3.12 and "
+            "`pip install -r requirements.txt` (pins usd-brep==1.0.0)."
+        ) from exc
+    version = getattr(sm, "__version__", None)
+    if version is not None and version != PINNED_KERNEL:
+        raise SystemExit(
+            f"usd-brep {version} is loaded; Phase 0 pins =={PINNED_KERNEL}."
+        )
+    return sm
+
+
+def assert_solid(brep, *, label: str, min_volume: float = 1e-9) -> float:
+    """Fail if the body is not a manifold solid with positive volume."""
+    sm = _require_kernel()
+    manifold = brep.is_manifold_solid()
+    volume = sm.compute_volume(brep, VOLUME_ACCURACY)
+    if not manifold or volume <= min_volume:
+        raise KernelAssertError(
+            f"{label}: manifold={manifold} volume={volume:.6f} "
+            "(API success is not a pass)"
+        )
+    return volume
+
+
+def is_reflection_scale(scale: Sequence[float]) -> bool:
+    return any(component < 0 for component in scale)
+
+
+def is_oblique_direction(
+    direction: Sequence[float], profile_normal: Sequence[float]
+) -> bool:
+    dx, dy, dz = direction
+    nx, ny, nz = profile_normal
+    dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
+    nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if dlen == 0 or nlen == 0:
+        return True
+    dot = abs((dx * nx + dy * ny + dz * nz) / (dlen * nlen))
+    return dot < ORTHOGONAL_DOT_MIN
+
+
+def _same_brep(edge_brep, target) -> bool:
+    if edge_brep is target:
+        return True
+    try:
+        return bool(edge_brep == target)
+    except Exception:
+        return False
+
+
+def refuse_mirror_union() -> None:
+    raise RefusedProductApi(
+        "mirror-union (boolean after a reflecting scale) is not a product API"
+    )
+
+
+def refuse_oblique_linear_sweep() -> None:
+    raise RefusedProductApi(
+        "oblique linear_sweep is not a product API; "
+        "direction must be perpendicular to the profile"
+    )
+
+
+def refuse_cross_brep_fillet() -> None:
+    raise RefusedProductApi(
+        "cross-brep fillet_edges is not a product API; "
+        "every edge must belong to the target body"
+    )
+
+
+def refuse_remove_fillet() -> None:
+    raise RefusedProductApi("remove_fillet is not a product API")
+
+
+def product_scale(target, scale: Sequence[float]):
+    if is_reflection_scale(scale):
+        refuse_mirror_union()
+    sm = _require_kernel()
+    out = sm.scale(target, tuple(scale))
+    return out
+
+
+def product_boolean_union(left, right):
+    """Boolean union that copies inputs first, then asserts the result."""
+    sm = _require_kernel()
+    out = sm.boolean_union(left.copy(), right.copy())
+    assert_solid(out, label="boolean_union")
+    return out
+
+
+def product_boolean_difference(left, right):
+    sm = _require_kernel()
+    out = sm.boolean_difference(left.copy(), right.copy())
+    assert_solid(out, label="boolean_difference")
+    return out
+
+
+def product_boolean_intersection(left, right):
+    sm = _require_kernel()
+    out = sm.boolean_intersection(left.copy(), right.copy())
+    assert_solid(out, label="boolean_intersection")
+    return out
+
+
+def product_linear_sweep(curves, direction: Sequence[float], distance: float, *,
+                         profile_normal: Sequence[float] = (0.0, 0.0, 1.0)):
+    if is_oblique_direction(direction, profile_normal):
+        refuse_oblique_linear_sweep()
+    sm = _require_kernel()
+    out = sm.linear_sweep(curves, tuple(direction), distance)
+    assert_solid(out, label="linear_sweep")
+    return out
+
+
+def product_fillet_edges(brep, edges: Sequence, *, radius: float):
+    for edge in edges:
+        owner = edge.brep()
+        if not _same_brep(owner, brep):
+            refuse_cross_brep_fillet()
+    sm = _require_kernel()
+    out = sm.fillet_edges(brep, edges, radius=radius)
+    assert_solid(out, label="fillet_edges")
+    return out
+
+
+def product_remove_fillet(*_args, **_kwargs):
+    refuse_remove_fillet()
+
+
+def product_circular_fillet(brep, radius: float):
+    sm = _require_kernel()
+    out = sm.circular_fillet(brep, radius)
+    assert_solid(out, label="circular_fillet")
+    return out
+
+
+def product_shell_brep(brep, distance: float):
+    sm = _require_kernel()
+    out = sm.shell_brep(brep.copy() if hasattr(brep, "copy") else brep, distance)
+    assert_solid(out, label="shell_brep")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Known-issue regressions (raw kernel — expect the defect)
+# ---------------------------------------------------------------------------
+
+def _issue1_part(sm):
+    return sm.boolean_union(
+        sm.create_box((0, -5, 0), 30, 10, 6).copy(),
+        sm.create_cylinder((0, 0, 0), 8, 6).copy(),
+    )
+
+
+def regression_issue1_mirror_union(sm) -> str:
+    a = _issue1_part(sm)
+    mirrored = sm.scale(a.copy(), (-1.0, 1.0, 1.0))
+    rotated = sm.rotate(a.copy(), (0, 0, 0), (0, 0, 1), 180.0)
+    good = sm.boolean_union(a.copy(), rotated.copy())
+    good_vol = sm.compute_volume(good, VOLUME_ACCURACY)
+    if not good.is_manifold_solid() or abs(good_vol - 3913.17) > 1.0:
+        raise RegressionFail(f"rotate-union baseline broke: volume={good_vol}")
+
+    bad = sm.boolean_union(a.copy(), mirrored.copy())
+    bad_vol = sm.compute_volume(bad, VOLUME_ACCURACY)
+    a_vol = sm.compute_volume(a, VOLUME_ACCURACY)
+    # Defect: API succeeds, manifold True, mirrored half dropped.
+    if not bad.is_manifold_solid():
+        raise RegressionFail("issue #1: expected silent drop with manifold=True")
+    if abs(bad_vol - a_vol) > 1.0:
+        raise RegressionFail(
+            f"issue #1 did not reproduce: union volume {bad_vol} != a {a_vol}"
+        )
+    return (
+        f"issue #1 reproduced: mirror-union volume={bad_vol:.2f} "
+        f"(equals a, expected {good_vol:.2f})"
+    )
+
+
+def regression_issue2_cross_brep_fillet(sm) -> str:
+    def vertical(body):
+        return [
+            e
+            for e in body.edges()
+            if abs(e.start_vertex().point()[2] - e.end_vertex().point()[2]) > 1
+        ]
+
+    a = sm.create_box((0, 0, 0), 10, 10, 10)
+    b = sm.create_box((20, 0, 0), 10, 10, 10)
+    before_faces, before_edges = a.face_count(), a.edge_count()
+    try:
+        sm.fillet_edges(b, vertical(a), radius=1)
+        raise RegressionFail("issue #2: foreign fillet was expected to raise")
+    except RuntimeError:
+        pass
+    after_faces, after_edges = a.face_count(), a.edge_count()
+    if after_faces == before_faces and after_edges == before_edges:
+        raise RegressionFail("issue #2 did not reproduce: a was not mutated")
+    if not a.is_manifold_solid():
+        raise RegressionFail("issue #2: expected a to stay manifold after damage")
+    return (
+        f"issue #2 reproduced: a {before_faces}/{before_edges} -> "
+        f"{after_faces}/{after_edges} after foreign fillet"
+    )
+
+
+def regression_issue3_oblique_sweep(sm) -> str:
+    ortho = sm.linear_sweep(sm.create_rectangle((0, 0, 0), 2, 2), (0, 0, 1), 3)
+    if not ortho.is_manifold_solid():
+        raise RegressionFail("orthogonal linear_sweep baseline is not manifold")
+    ortho_vol = ortho.volume(VOLUME_ACCURACY)
+    if abs(ortho_vol - 12.0) > 1e-3:
+        raise RegressionFail(f"orthogonal sweep volume {ortho_vol} != 12")
+
+    oblique = sm.linear_sweep(sm.create_rectangle((0, 0, 0), 2, 2), (1, 0, 1), 3)
+    vol = oblique.volume(VOLUME_ACCURACY)
+    if oblique.is_manifold_solid() or vol > 1e-6:
+        raise RegressionFail(
+            f"issue #3 did not reproduce: manifold={oblique.is_manifold_solid()} volume={vol}"
+        )
+    return (
+        f"issue #3 reproduced: oblique linear_sweep manifold=False volume={vol:.4f}"
+    )
+
+
+def regression_remove_fillet(sm) -> str:
+    box = sm.create_box((0, 0, 0), 10, 10, 10)
+    filleted = sm.circular_fillet(box, 1)
+    faces_before = filleted.face_count()
+    vol_before = sm.compute_volume(filleted, VOLUME_ACCURACY)
+    out = sm.remove_fillet(filleted)
+    faces_after = out.face_count()
+    vol_after = sm.compute_volume(out, VOLUME_ACCURACY)
+    if faces_after != faces_before or abs(vol_after - vol_before) > 1e-3:
+        raise RegressionFail(
+            "remove_fillet unexpectedly changed topology "
+            f"{faces_before}->{faces_after} vol {vol_before}->{vol_after}"
+        )
+    return (
+        f"remove_fillet reproduced: faces={faces_after} volume={vol_after:.3f} unchanged"
+    )
+
+
+def regression_product_refusals() -> list[str]:
+    notes = []
+    try:
+        product_remove_fillet(None)
+    except RefusedProductApi:
+        notes.append("product remove_fillet refused")
+    else:
+        raise RegressionFail("product remove_fillet must refuse")
+
+    try:
+        product_scale(object(), (-1.0, 1.0, 1.0))
+    except RefusedProductApi:
+        notes.append("product reflecting scale refused")
+    else:
+        raise RegressionFail("product reflecting scale must refuse")
+
+    try:
+        product_linear_sweep([], (1, 0, 1), 3, profile_normal=(0, 0, 1))
+    except RefusedProductApi:
+        notes.append("product oblique linear_sweep refused")
+    else:
+        raise RegressionFail("product oblique linear_sweep must refuse")
+    return notes
+
+
+def run_regressions() -> int:
+    print(f"Phase 0 harness; kernel pin usd-brep=={PINNED_KERNEL}")
+    refusals = regression_product_refusals()
+    for line in refusals:
+        print(f"PASS  {line}")
+
+    sm = _require_kernel()
+    cases = (
+        regression_issue1_mirror_union,
+        regression_issue2_cross_brep_fillet,
+        regression_issue3_oblique_sweep,
+        regression_remove_fillet,
+    )
+    failed = 0
+    for case in cases:
+        try:
+            print(f"PASS  {case(sm)}")
+        except RegressionFail as exc:
+            failed += 1
+            print(f"FAIL  {exc}")
+    if failed:
+        print(f"{failed} regression(s) failed")
+        return 1
+    print("known-issue regressions reproduced; stay on script tools")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--refusals-only",
+        action="store_true",
+        help="Check product-API refusals without importing usd-brep",
+    )
+    args = parser.parse_args(argv)
+    if args.refusals_only:
+        for line in regression_product_refusals():
+            print(f"PASS  {line}")
+        return 0
+    return run_regressions()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
