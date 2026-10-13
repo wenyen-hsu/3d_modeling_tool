@@ -550,18 +550,72 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail("viewport imports raw usd-brep")
     if "remove_fillet" in html:
         raise RegressionFail("viewport must not expose remove_fillet")
-    for forbidden in ("sketch", "timeline", "joint"):
-        if f"data-op=\"{forbidden}\"" in html:
-            raise RegressionFail(f"viewport exposes {forbidden}")
+    if "時間軸" in html:
+        raise RegressionFail("command log must not be labeled a timeline")
+    for needed in (
+        "revolve",
+        "sweep",
+        "contour",
+        "planar_cut",
+        "translate",
+        "unfillet_recognized",
+        "unfillet_replay",
+        "plane_xy",
+        "plane_offset",
+    ):
+        if f'data-op="{needed}"' not in html:
+            raise RegressionFail(f"viewport missing {needed}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
-    if len(mesh["indices"]) < 12 or len(mesh["edges"]) < 12:
+    if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
         raise RegressionFail(
-            f"tessellate too thin: tris={len(mesh['indices'])//3} edges={len(mesh['edges'])}"
+            f"pick ids faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])}"
         )
     return (
         f"user viewport gate: safe-only, "
-        f"box tris={len(mesh['indices'])//3} edges={len(mesh['edges'])}"
+        f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])}"
+    )
+
+
+def user_op_sweep() -> str:
+    safe = _load_safe()
+    out = safe.sweep()
+    if not (70.0 < out.volume() < 90.0):
+        raise RegressionFail(f"sweep volume {out.volume()} expected ~80")
+    return f"user sweep [{out.backend}]: volume={out.volume():.3f} manifold=True"
+
+
+def user_op_contour() -> str:
+    safe = _load_safe()
+    xy = safe.extrude_contour()
+    if abs(xy.volume() - 156.0) > 1.0:
+        raise RegressionFail(f"contour XY volume {xy.volume()} != 156")
+    off = safe.offset_work_plane(safe.work_plane("xy"), 2.0)
+    lifted = safe.extrude_contour(plane=off)
+    lo, _hi = lifted.bounding_box(True)
+    if abs(lifted.volume() - 156.0) > 1.0 or lo[2] < 1.5:
+        raise RegressionFail(f"contour on offset plane vol={lifted.volume()} z0={lo[2]}")
+    return (
+        f"user contour [{xy.backend}]: volume=156 offset-plane z>={lo[2]:.2f}"
+    )
+
+
+def user_op_macro_replay() -> str:
+    safe = _load_safe()
+    body = safe.box((0, 0, 0), 10, 10, 10)
+    kept = body.copy()
+    filleted = safe.fillet_own_edges(body, radius=1)
+    restored = safe.replay_unfillet(kept)
+    recognized = safe.remove_recognized_fillets(filleted)
+    if restored.face_count() != 6 or recognized.face_count() != 6:
+        raise RegressionFail("macro unfillet did not restore 6 faces")
+    moved = safe.translate(safe.box((0, 0, 0), 10, 10, 10), (5, 0, 0))
+    lo, hi = moved.bounding_box(True)
+    if abs(lo[0] - 5.0) > 0.2:
+        raise RegressionFail("macro translate bbox")
+    return (
+        f"user macro replay [{restored.backend}]: "
+        f"unfillet 6/1000 move x=[{lo[0]:.2f}, {hi[0]:.2f}]"
     )
 
 
@@ -583,6 +637,9 @@ def run_user_ops() -> int:
         user_op_translate,
         user_op_mirror,
         user_op_remove_recognized_fillets,
+        user_op_sweep,
+        user_op_contour,
+        user_op_macro_replay,
         user_op_viewport_gate,
     )
     failed = 0

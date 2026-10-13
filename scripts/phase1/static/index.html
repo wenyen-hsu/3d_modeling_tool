@@ -12,18 +12,20 @@
       --text: #e8edf4;
       --muted: #8b97a8;
       --accent: #6ea8d6;
-      --face: #8aa4b8;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
       font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-    #app { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
-    aside { background: var(--panel); border-right: 1px solid var(--line);
-      padding: 16px 14px; display: flex; flex-direction: column; gap: 10px; }
-    h1 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
-    p.note { color: var(--muted); margin: 0 0 8px; }
+    #app { display: grid; grid-template-columns: 220px 1fr 240px; height: 100%; }
+    aside, #logpane { background: var(--panel); padding: 14px 12px;
+      display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+    aside { border-right: 1px solid var(--line); }
+    #logpane { border-left: 1px solid var(--line); }
+    h1, h2 { font-size: 13px; font-weight: 600; margin: 8px 0 2px; }
+    h1 { font-size: 14px; margin-top: 0; }
+    p.note, .hint { color: var(--muted); margin: 0 0 6px; }
     button { appearance: none; border: 1px solid var(--line); background: #242b35;
-      color: var(--text); border-radius: 6px; padding: 8px 10px; text-align: left;
+      color: var(--text); border-radius: 6px; padding: 7px 10px; text-align: left;
       cursor: pointer; }
     button:hover { border-color: var(--accent); }
     button.active { background: #2b4056; border-color: var(--accent); }
@@ -34,6 +36,10 @@
       color: var(--muted); pointer-events: none; }
     #status strong { color: var(--text); font-weight: 600; }
     #err { color: #f0a0a0; }
+    #commands { list-style: none; margin: 0; padding: 0; }
+    #commands li { padding: 4px 6px; border-left: 2px solid var(--line);
+      margin: 3px 0; color: var(--muted); word-break: break-word; }
+    #commands li:last-child { color: var(--text); border-color: var(--accent); }
   </style>
   <script type="importmap">
   {
@@ -48,17 +54,40 @@
   <div id="app">
     <aside>
       <h1>Single-part viewer</h1>
-      <p class="note">Wrapped API only. Shaded faces + B-Rep edges. No sketch, timeline, joints, or remove fillet.</p>
+      <p class="note">Wrapped API only. No sketch solver, feature tree, joints, or lying unfillet API.</p>
+      <h2>Create</h2>
       <button data-op="box">Box</button>
       <button data-op="extrude">Extrude</button>
+      <button data-op="revolve">Revolve</button>
+      <button data-op="sweep">Sweep</button>
+      <button data-op="contour">Contour extrude</button>
       <button data-op="boolean">Boolean</button>
-      <button data-op="fillet">Fillet</button>
       <button data-op="mirror">Mirror</button>
+      <h2>Modify</h2>
+      <button data-op="fillet">Fillet</button>
       <button data-op="shell">Shell</button>
+      <button data-op="planar_cut">Planar cut</button>
+      <button data-op="translate">Move</button>
+      <button data-op="unfillet_recognized">Unfillet (recognized)</button>
+      <button data-op="unfillet_replay">Unfillet (replay copy)</button>
+      <h2>Work plane</h2>
+      <button data-op="plane_xy">World XY</button>
+      <button data-op="plane_xz">World XZ</button>
+      <button data-op="plane_yz">World YZ</button>
+      <button data-op="plane_offset">Offset from face / plane</button>
     </aside>
     <div id="view">
       <div id="status">Loading…</div>
     </div>
+    <section id="logpane">
+      <h1>Command log</h1>
+      <p class="hint">Replayable macro. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face.</p>
+      <button id="replay">Replay macro</button>
+      <button id="reset">Reset</button>
+      <div id="sel" class="hint">Nothing picked</div>
+      <div id="plane" class="hint"></div>
+      <ol id="commands"></ol>
+    </section>
   </div>
   <script type="module">
     import * as THREE from "three";
@@ -81,7 +110,13 @@
     scene.add(new THREE.HemisphereLight(0xb8c8d8, 0x2a3038, 0.35));
     const axes = new THREE.AxesHelper(8);
     scene.add(axes);
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
     let partGroup = new THREE.Group();
+    let faceMesh = null;
+    let edgeLines = [];
+    let planeHelper = null;
+    let current = null;
     scene.add(partGroup);
 
     function resize() {
@@ -108,14 +143,40 @@
       controls.update();
     }
 
+    function showPlane(plane, bbox) {
+      if (planeHelper) scene.remove(planeHelper);
+      const size = Math.max(
+        bbox.max[0] - bbox.min[0],
+        bbox.max[1] - bbox.min[1],
+        bbox.max[2] - bbox.min[2],
+        8
+      );
+      const geo = new THREE.PlaneGeometry(size * 1.2, size * 1.2);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x6ea8d6,
+        transparent: true,
+        opacity: 0.12,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      planeHelper = new THREE.Mesh(geo, mat);
+      const n = new THREE.Vector3().fromArray(plane.normal).normalize();
+      planeHelper.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+      planeHelper.position.fromArray(plane.origin);
+      scene.add(planeHelper);
+    }
+
     function show(mesh) {
+      current = mesh;
       scene.remove(partGroup);
       partGroup = new THREE.Group();
+      faceMesh = null;
+      edgeLines = [];
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(mesh.positions, 3));
       geo.setIndex(mesh.indices);
       geo.computeVertexNormals();
-      const faces = new THREE.Mesh(
+      faceMesh = new THREE.Mesh(
         geo,
         new THREE.MeshStandardMaterial({
           color: 0x8aa4b8,
@@ -125,48 +186,144 @@
           polygonOffset: true,
           polygonOffsetFactor: 1,
           polygonOffsetUnits: 1,
+          vertexColors: true,
         })
       );
-      partGroup.add(faces);
-      const edgePos = [];
-      for (const poly of mesh.edges) {
+      const colors = new Float32Array((mesh.positions.length / 3) * 3);
+      for (let i = 0; i < colors.length; i += 3) {
+        colors[i] = 0.54; colors[i + 1] = 0.64; colors[i + 2] = 0.72;
+      }
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      partGroup.add(faceMesh);
+
+      mesh.edges.forEach((poly, edgeId) => {
+        const edgePos = [];
         for (let i = 0; i + 5 < poly.length; i += 3) {
           edgePos.push(poly[i], poly[i + 1], poly[i + 2], poly[i + 3], poly[i + 4], poly[i + 5]);
         }
-      }
-      const edgeGeo = new THREE.BufferGeometry();
-      edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePos, 3));
-      partGroup.add(new THREE.LineSegments(
-        edgeGeo,
-        new THREE.LineBasicMaterial({ color: 0x0b1016 })
-      ));
+        const edgeGeo = new THREE.BufferGeometry();
+        edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePos, 3));
+        const line = new THREE.LineSegments(
+          edgeGeo,
+          new THREE.LineBasicMaterial({ color: 0x0b1016 })
+        );
+        line.userData.edgeId = edgeId;
+        edgeLines.push(line);
+        partGroup.add(line);
+      });
       scene.add(partGroup);
+      paintSelection(mesh.selection);
+      showPlane(mesh.plane, mesh.bbox);
       fit(mesh.bbox);
+      document.getElementById("sel").textContent = mesh.selection
+        ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
+        : "Nothing picked";
+      const pl = mesh.plane;
+      document.getElementById("plane").textContent =
+        `${pl.name} @ (${pl.origin.map((n) => n.toFixed(1)).join(", ")})`;
+      const list = document.getElementById("commands");
+      list.innerHTML = "";
+      (mesh.log || []).forEach((cmd) => {
+        const li = document.createElement("li");
+        li.textContent = cmd.op;
+        list.appendChild(li);
+      });
+      document.querySelectorAll("button[data-op]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.op === mesh.op);
+      });
       status.innerHTML =
         `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
         `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}`;
     }
 
-    async function load(op) {
-      document.querySelectorAll("button[data-op]").forEach((b) => {
-        b.disabled = true;
-        b.classList.toggle("active", b.dataset.op === op);
+    function paintSelection(sel) {
+      if (!faceMesh || !current) return;
+      const colors = faceMesh.geometry.getAttribute("color");
+      for (let i = 0; i < colors.count; i++) {
+        colors.setXYZ(i, 0.54, 0.64, 0.72);
+      }
+      if (sel && sel.kind === "face") {
+        const ids = current.tri_face_ids || [];
+        for (let t = 0; t < ids.length; t++) {
+          if (ids[t] !== sel.id) continue;
+          for (let k = 0; k < 3; k++) {
+            const vi = current.indices[t * 3 + k];
+            colors.setXYZ(vi, 0.92, 0.74, 0.32);
+          }
+        }
+      }
+      colors.needsUpdate = true;
+      edgeLines.forEach((line) => {
+        line.material.color.setHex(
+          sel && sel.kind === "edge" && line.userData.edgeId === sel.id ? 0xf0c040 : 0x0b1016
+        );
       });
-      status.textContent = `Building ${op} via safe.py…`;
+    }
+
+    async function post(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+
+    async function apply(op, args) {
+      document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      status.textContent = `Running ${op} via safe.py…`;
       try {
-        const res = await fetch(`/api/part?op=${encodeURIComponent(op)}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || res.statusText);
-        show(data);
+        show(await post("/api/session/apply", { op, args: args || {} }));
       } catch (err) {
         status.innerHTML = `<span id="err">${err.message}</span>`;
       } finally {
-        document.querySelectorAll("button[data-op]").forEach((b) => { b.disabled = false; });
+        document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
       }
     }
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
-      b.addEventListener("click", () => load(b.dataset.op));
+      b.addEventListener("click", () => apply(b.dataset.op));
+    });
+    document.getElementById("replay").addEventListener("click", async () => {
+      try { show(await post("/api/session/replay", {})); }
+      catch (err) { status.innerHTML = `<span id="err">${err.message}</span>`; }
+    });
+    document.getElementById("reset").addEventListener("click", async () => {
+      try { show(await post("/api/session/reset", {})); }
+      catch (err) { status.innerHTML = `<span id="err">${err.message}</span>`; }
+    });
+
+    let pointerDown = null;
+    view.addEventListener("pointerdown", (ev) => {
+      if (ev.button === 0) pointerDown = { x: ev.clientX, y: ev.clientY };
+    });
+    view.addEventListener("pointerup", async (ev) => {
+      if (!faceMesh || ev.button !== 0 || !pointerDown) return;
+      const dragged = Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) > 5;
+      pointerDown = null;
+      if (dragged) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
+      const faceHit = raycaster.intersectObject(faceMesh, false)[0];
+      let kind = null, id = null;
+      if (edgeHit && (!faceHit || edgeHit.distance < faceHit.distance + 0.02)) {
+        kind = "edge";
+        id = edgeHit.object.userData.edgeId;
+      } else if (faceHit && current) {
+        kind = "face";
+        id = (current.tri_face_ids || [])[faceHit.faceIndex];
+      }
+      if (kind == null) return;
+      try {
+        show(await post("/api/session/select", { kind, id }));
+      } catch (err) {
+        status.innerHTML = `<span id="err">${err.message}</span>`;
+      }
     });
 
     function tick() {
@@ -175,7 +332,10 @@
       requestAnimationFrame(tick);
     }
     tick();
-    load("box");
+
+    fetch("/api/session").then((r) => r.json()).then(show).catch((err) => {
+      status.innerHTML = `<span id="err">${err.message}</span>`;
+    });
   </script>
 </body>
 </html>

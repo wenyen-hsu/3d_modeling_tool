@@ -847,50 +847,65 @@ def remove_recognized_fillets(body: Solid) -> Solid:
     return out
 
 
-def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
-    """Shaded-face triangles plus B-Rep edge polylines for the viewport.
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return (
+        float(a[1]) * float(b[2]) - float(a[2]) * float(b[1]),
+        float(a[2]) * float(b[0]) - float(a[0]) * float(b[2]),
+        float(a[0]) * float(b[1]) - float(a[1]) * float(b[0]),
+    )
 
-    Display only. Does not call usd-brep tessellation or any refused API.
-    """
-    src = _as_occt(body)
-    from OCP.BRep import BRep_Tool
+
+def _arbitrary_xdir(normal: Sequence[float]) -> tuple[float, float, float]:
+    nx, ny, nz = _unit(normal)
+    if abs(nz) < 0.9:
+        return _unit((-ny, nx, 0.0))
+    return _unit((nz, 0.0, -nx))
+
+
+def work_plane(kind: str = "xy") -> dict:
+    """World work plane. No sketch solver — just origin + normal + xdir."""
+    table = {
+        "xy": ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)),
+        "xz": ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)),
+        "yz": ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+    }
+    if kind not in table:
+        raise KernelAssertError(f"unknown world plane {kind!r}")
+    origin, normal, xdir = table[kind]
+    return {"name": f"world-{kind}", "kind": kind, "origin": origin, "normal": normal, "xdir": xdir}
+
+
+def offset_work_plane(plane: dict, distance: float) -> dict:
+    n = _unit(plane["normal"])
+    o = plane["origin"]
+    return {
+        "name": f"{plane.get('name', 'plane')}-off{distance:g}",
+        "kind": "offset",
+        "origin": (o[0] + n[0] * distance, o[1] + n[1] * distance, o[2] + n[2] * distance),
+        "normal": n,
+        "xdir": tuple(plane.get("xdir") or _arbitrary_xdir(n)),
+    }
+
+
+def plane_point_uv(plane: dict, u: float, v: float) -> tuple[float, float, float]:
+    o = plane["origin"]
+    n = _unit(plane["normal"])
+    x = _unit(plane.get("xdir") or _arbitrary_xdir(n))
+    y = _unit(_cross(n, x))
+    return (o[0] + x[0] * u + y[0] * v, o[1] + x[1] * u + y[1] * v, o[2] + x[2] * u + y[2] * v)
+
+
+def _unique_edge_polylines(shape, deflection: float):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.GCPnts import GCPnts_QuasiUniformDeflection
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
 
-    BRepMesh_IncrementalMesh(src.raw, float(deflection), False, 0.5, True)
-    positions: list[float] = []
-    indices: list[int] = []
-    exp = TopExp_Explorer(src.raw, TopAbs_FACE)
-    while exp.More():
-        face = TopoDS.Face_s(exp.Current())
-        loc = TopLoc_Location()
-        tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is None:
-            exp.Next()
-            continue
-        trsf = loc.Transformation()
-        base = len(positions) // 3
-        reversed_face = face.Orientation() == TopAbs_REVERSED
-        for i in range(1, tri.NbNodes() + 1):
-            pnt = tri.Node(i)
-            if not loc.IsIdentity():
-                pnt.Transform(trsf)
-            positions.extend((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
-        for i in range(1, tri.NbTriangles() + 1):
-            n1, n2, n3 = tri.Triangle(i).Get()
-            if reversed_face:
-                n1, n2, n3 = n1, n3, n2
-            indices.extend((base + n1 - 1, base + n2 - 1, base + n3 - 1))
-        exp.Next()
-
-    edges: list[list[float]] = []
-    seen_edges: set[tuple] = set()
-    exp = TopExp_Explorer(src.raw, TopAbs_EDGE)
+    edges = []
+    raw_edges = []
+    seen: set[tuple] = set()
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
     while exp.More():
         edge = TopoDS.Edge_s(exp.Current())
         try:
@@ -910,16 +925,211 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
             a = (round(pts[0], 6), round(pts[1], 6), round(pts[2], 6))
             b = (round(pts[-3], 6), round(pts[-2], 6), round(pts[-1], 6))
             key = tuple(sorted((a, b)))
-            if key not in seen_edges:
-                seen_edges.add(key)
+            if key not in seen:
+                seen.add(key)
                 edges.append(pts)
+                raw_edges.append(edge)
         exp.Next()
+    return edges, raw_edges
+
+
+def fillet_by_ids(body: Solid, edge_ids: Sequence[int], *, radius: float = 1.0) -> Solid:
+    """Fillet selected own-body edges. Empty ids → vertical own-edge fillet."""
+    ids = [int(i) for i in edge_ids]
+    if not ids:
+        return fillet_own_edges(body, radius=radius)
+    src = _as_occt(body)
+    _polylines, raw_edges = _unique_edge_polylines(src.raw, 0.2)
+    chosen = []
+    for i in ids:
+        if i < 0 or i >= len(raw_edges):
+            raise KernelAssertError(f"fillet_by_ids: edge {i} out of range")
+        chosen.append(raw_edges[i])
+    _require_occt()
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+
+    mk = BRepFilletAPI_MakeFillet(src.raw)
+    for edge in chosen:
+        mk.Add(radius, edge)
+    out = Solid("occt", mk.Shape()).to_usd_brep()
+    assert_solid(out, label="fillet_by_ids")
+    return out
+
+
+def extrude_contour(
+    points_uv: Sequence[Sequence[float]] | None = None,
+    distance: float = 4.0,
+    plane: dict | None = None,
+    direction: Sequence[float] | None = None,
+) -> Solid:
+    """Unconstrained closed polygon on a work plane, then extrude. No 2D solver."""
+    plane = plane or work_plane("xy")
+    if points_uv is None:
+        points_uv = ((0, 0), (8, 0), (8, 3), (3, 3), (3, 8), (0, 8))
+    if len(points_uv) < 3:
+        raise KernelAssertError("extrude_contour: need a closed contour")
+    pts3 = [plane_point_uv(plane, float(p[0]), float(p[1])) for p in points_uv]
+    direction = tuple(direction) if direction is not None else tuple(_unit(plane["normal"]))
+    _require_occt()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for pt in pts3:
+        poly.Add(gp_Pnt(*pt))
+    poly.Close()
+    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
+    vec = gp_Vec(*direction)
+    if vec.Magnitude() == 0:
+        raise KernelAssertError("extrude_contour: zero direction")
+    vec.Normalize()
+    vec.Scale(float(distance))
+    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape()).to_usd_brep()
+    assert_solid(out, label="extrude_contour")
+    return out
+
+
+def sweep(
+    size_xy: tuple[float, float] = (2.0, 2.0),
+    path: Sequence[Sequence[float]] | None = None,
+) -> Solid:
+    """Simple sweep: rectangular profile along a polyline (right-corner pipe)."""
+    if path is None:
+        path = ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0))
+    if len(path) < 2:
+        raise KernelAssertError("sweep: path needs two or more points")
+    _require_occt()
+    from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakePolygon,
+        BRepBuilderAPI_TransitionMode,
+    )
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for pt in path:
+        poly.Add(gp_Pnt(float(pt[0]), float(pt[1]), float(pt[2])))
+    spine = poly.Wire()
+    p0, p1 = path[0], path[1]
+    direction = _unit((p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]))
+    ax = gp_Ax2(gp_Pnt(float(p0[0]), float(p0[1]), float(p0[2])), gp_Dir(*direction))
+    xdir, ydir, loc = ax.XDirection(), ax.YDirection(), ax.Location()
+    hx, hy = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
+    prof = BRepBuilderAPI_MakePolygon()
+    for sx, sy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
+        prof.Add(
+            gp_Pnt(
+                loc.X() + xdir.X() * sx + ydir.X() * sy,
+                loc.Y() + xdir.Y() * sx + ydir.Y() * sy,
+                loc.Z() + xdir.Z() * sx + ydir.Z() * sy,
+            )
+        )
+    prof.Close()
+    mk = BRepOffsetAPI_MakePipeShell(spine)
+    mk.SetTransitionMode(BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner)
+    mk.Add(prof.Wire())
+    mk.Build()
+    if not mk.IsDone():
+        raise KernelAssertError("sweep: pipe shell failed")
+    mk.MakeSolid()
+    out = Solid("occt", mk.Shape()).to_usd_brep()
+    assert_solid(out, label="sweep")
+    return out
+
+
+def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
+    frames = tessellate(body)["face_frames"]
+    if face_id < 0 or face_id >= len(frames):
+        raise KernelAssertError(f"face_work_plane: face {face_id} out of range")
+    frame = frames[face_id]
+    base = {
+        "name": f"face-{face_id}",
+        "kind": "face",
+        "origin": tuple(frame["centroid"]),
+        "normal": tuple(frame["normal"]),
+        "xdir": _arbitrary_xdir(frame["normal"]),
+    }
+    return offset_work_plane(base, distance) if distance else base
+
+
+def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
+    """Shaded-face triangles plus B-Rep edge polylines for the viewport.
+
+    Display only. Does not call usd-brep tessellation or any refused API.
+    """
+    src = _as_occt(body)
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    BRepMesh_IncrementalMesh(src.raw, float(deflection), False, 0.5, True)
+    positions: list[float] = []
+    indices: list[int] = []
+    tri_face_ids: list[int] = []
+    face_frames: list[dict] = []
+    exp = TopExp_Explorer(src.raw, TopAbs_FACE)
+    face_id = 0
+    while exp.More():
+        face = TopoDS.Face_s(exp.Current())
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is None:
+            exp.Next()
+            continue
+        trsf = loc.Transformation()
+        base = len(positions) // 3
+        reversed_face = face.Orientation() == TopAbs_REVERSED
+        for i in range(1, tri.NbNodes() + 1):
+            pnt = tri.Node(i)
+            if not loc.IsIdentity():
+                pnt.Transform(trsf)
+            positions.extend((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
+        first_tri = len(indices) // 3
+        for i in range(1, tri.NbTriangles() + 1):
+            n1, n2, n3 = tri.Triangle(i).Get()
+            if reversed_face:
+                n1, n2, n3 = n1, n3, n2
+            indices.extend((base + n1 - 1, base + n2 - 1, base + n3 - 1))
+            tri_face_ids.append(face_id)
+        # centroid + normal from the first triangle of this face
+        i0, i1, i2 = indices[first_tri * 3 : first_tri * 3 + 3]
+        ax = [positions[i1 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
+        bx = [positions[i2 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
+        normal = _unit(_cross(ax, bx))
+        n_nodes = tri.NbNodes()
+        cx = sum(positions[(base + i) * 3] for i in range(n_nodes)) / n_nodes
+        cy = sum(positions[(base + i) * 3 + 1] for i in range(n_nodes)) / n_nodes
+        cz = sum(positions[(base + i) * 3 + 2] for i in range(n_nodes)) / n_nodes
+        face_frames.append(
+            {"id": face_id, "centroid": [cx, cy, cz], "normal": list(normal)}
+        )
+        face_id += 1
+        exp.Next()
+
+    polylines, _raw = _unique_edge_polylines(src.raw, deflection)
+    edge_frames = []
+    for i, pts in enumerate(polylines):
+        mid_i = (len(pts) // 3 // 2) * 3
+        edge_frames.append(
+            {
+                "id": i,
+                "mid": [pts[mid_i], pts[mid_i + 1], pts[mid_i + 2]],
+                "npoints": len(pts) // 3,
+            }
+        )
 
     lo, hi = body.bounding_box(True)
     return {
         "positions": positions,
         "indices": indices,
-        "edges": edges,
+        "edges": polylines,
+        "tri_face_ids": tri_face_ids,
+        "face_frames": face_frames,
+        "edge_frames": edge_frames,
         "volume": body.volume(),
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),
