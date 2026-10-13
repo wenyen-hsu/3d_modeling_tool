@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Phase 5 joint-driven motion.
+
+UsdPhysics prims are the file truth. Pinocchio open-chain FK writes
+component Xforms. Solids still come from scripts/phase0/safe.py.
+
+Drive sweeps a generalized coordinate (Fusion Drive Joint), not a
+PhysX spring. Closed loops are refused (open-chain only). No contact,
+collision response, or FEA.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pinocchio as pin
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
+
+SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
+
+FUSION_DRIVEN = ("rigid", "revolute", "slider", "cylindrical")
+FUSION_AUTHORED = FUSION_DRIVEN + ("ball",)
+DEG = math.pi / 180.0
+
+
+class JointError(RuntimeError):
+    """Assembly graph or drive failed. Not a kernel assert."""
+
+
+def _load_safe():
+    spec = importlib.util.spec_from_file_location("phase0_safe", SAFE_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {SAFE_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_safe = _load_safe()
+
+
+def _unit(v) -> np.ndarray:
+    a = np.array(v, dtype=float)
+    n = np.linalg.norm(a)
+    if n < 1e-12:
+        raise JointError("zero-length axis")
+    return a / n
+
+
+def _arbitrary_x(z: np.ndarray) -> np.ndarray:
+    if abs(z[2]) < 0.9:
+        return _unit((-z[1], z[0], 0.0))
+    return _unit((z[2], 0.0, -z[0]))
+
+
+def axis_frame(origin, axis) -> pin.SE3:
+    z = _unit(axis)
+    x = _arbitrary_x(z)
+    y = np.cross(z, x)
+    rot = np.column_stack((x, y, z))
+    return pin.SE3(rot, np.array(origin, dtype=float))
+
+
+def se3_to_list(m: pin.SE3) -> list[list[float]]:
+    t = np.eye(4)
+    t[:3, :3] = m.rotation
+    t[:3, 3] = m.translation
+    return t.tolist()
+
+
+def transform_points(positions: list[float], matrix: np.ndarray) -> list[float]:
+    out: list[float] = []
+    for i in range(0, len(positions), 3):
+        p = matrix @ np.array([positions[i], positions[i + 1], positions[i + 2], 1.0])
+        out.extend((float(p[0]), float(p[1]), float(p[2])))
+    return out
+
+
+def _mesh_bbox(positions: list[float]) -> dict:
+    if len(positions) < 3:
+        return {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]}
+    xs, ys, zs = positions[0::3], positions[1::3], positions[2::3]
+    return {
+        "min": [min(xs), min(ys), min(zs)],
+        "max": [max(xs), max(ys), max(zs)],
+    }
+
+
+class Part:
+    def __init__(self, pid: str, mesh: dict, local_from_joint: pin.SE3 | None = None):
+        self.id = pid
+        self.mesh = mesh
+        self.local_from_joint = local_from_joint or pin.SE3.Identity()
+        self.xform = pin.SE3.Identity()
+
+
+class Joint:
+    def __init__(
+        self,
+        jid: str,
+        kind: str,
+        parent: str,
+        child: str,
+        origin=(0.0, 0.0, 0.0),
+        axis=(0.0, 0.0, 1.0),
+        lower: float | None = None,
+        upper: float | None = None,
+        drive: str | None = None,
+    ):
+        if kind not in ("fixed", "revolute", "prismatic", "spherical", "cylindrical"):
+            raise JointError(f"unknown joint kind {kind!r}")
+        self.id = jid
+        self.kind = kind
+        self.parent = parent
+        self.child = child
+        self.origin = tuple(float(c) for c in origin)
+        self.axis = tuple(float(c) for c in axis)
+        self.lower = lower
+        self.upper = upper
+        self.drive = drive or ("angular" if kind in ("revolute", "spherical", "cylindrical") else "linear")
+        self.target = 0.0
+        self.q_index: int | None = None
+        self.slide_index: int | None = None
+        self.nq = 0
+
+
+class Assembly:
+    """Open-chain assembly. UsdPhysics author + Pinocchio FK."""
+
+    def __init__(self, name: str = "assembly"):
+        self.name = name
+        self.parts: dict[str, Part] = {}
+        self.joints: dict[str, Joint] = {}
+        self.order: list[str] = []
+        self.root: str | None = None
+        self.model: pin.Model | None = None
+        self.data: pin.Data | None = None
+        self.q = np.zeros(0)
+        self.stage: Usd.Stage | None = None
+        self.backend = "pinocchio"
+
+    def add_part(self, pid: str, body=None, mesh: dict | None = None, local_from_joint=None) -> Part:
+        if pid in self.parts:
+            raise JointError(f"duplicate part {pid}")
+        if mesh is None:
+            if body is None:
+                body = _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0)
+            mesh = _safe.tessellate(body)
+        part = Part(pid, mesh, local_from_joint)
+        self.parts[pid] = part
+        if self.root is None:
+            self.root = pid
+        return part
+
+    def add_joint(self, jid: str, kind: str, parent: str, child: str, **kwargs) -> Joint:
+        if jid in self.joints:
+            raise JointError(f"duplicate joint {jid}")
+        if parent not in self.parts or child not in self.parts:
+            raise JointError(f"joint {jid} references a missing part")
+        if parent == child:
+            raise JointError("joint cannot connect a part to itself")
+        if self._creates_cycle(parent, child):
+            raise JointError("open-chain only: joint would close a loop")
+        joint = Joint(jid, kind, parent, child, **kwargs)
+        self.joints[jid] = joint
+        self.order.append(jid)
+        return joint
+
+    def _parent_of(self, pid: str) -> str | None:
+        for joint in self.joints.values():
+            if joint.child == pid:
+                return joint.parent
+        return None
+
+    def _creates_cycle(self, parent: str, child: str) -> bool:
+        if self._parent_of(child) is not None:
+            return True
+        walk = parent
+        seen: set[str] = set()
+        while walk is not None:
+            if walk == child or walk in seen:
+                return True
+            seen.add(walk)
+            walk = self._parent_of(walk)
+        return False
+
+    def _children(self, pid: str) -> list[Joint]:
+        return [self.joints[jid] for jid in self.order if self.joints[jid].parent == pid]
+
+    def build(self) -> None:
+        if not self.parts:
+            raise JointError("assembly has no parts")
+        self.model = pin.Model()
+        self.model.name = self.name
+        self.q = np.zeros(0)
+        frame_of = {self.root: 0}
+        stack = [self.root]
+        while stack:
+            pid = stack.pop()
+            parent_frame = frame_of[pid]
+            for joint in self._children(pid):
+                placement = axis_frame(joint.origin, joint.axis)
+                if pid != self.root:
+                    parent_world = self.parts[pid].xform
+                    placement = parent_world.inverse() * placement
+                jname = joint.id
+                if joint.kind == "fixed":
+                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname)
+                    joint.q_index = int(self.model.joints[jid].idx_q)
+                    joint.nq = 0
+                elif joint.kind == "revolute":
+                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname)
+                    joint.q_index = int(self.model.joints[jid].idx_q)
+                    joint.nq = 1
+                elif joint.kind == "prismatic":
+                    jid = self.model.addJoint(parent_frame, pin.JointModelPZ(), placement, jname)
+                    joint.q_index = int(self.model.joints[jid].idx_q)
+                    joint.nq = 1
+                elif joint.kind == "cylindrical":
+                    jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname + "_rev")
+                    joint.q_index = int(self.model.joints[jid].idx_q)
+                    sid = self.model.addJoint(jid, pin.JointModelPZ(), pin.SE3.Identity(), jname + "_slide")
+                    joint.slide_index = int(self.model.joints[sid].idx_q)
+                    joint.nq = 2
+                    jid = sid
+                elif joint.kind == "spherical":
+                    jid = self.model.addJoint(parent_frame, pin.JointModelSpherical(), placement, jname)
+                    joint.q_index = int(self.model.joints[jid].idx_q)
+                    joint.nq = 4
+                else:
+                    raise JointError(f"unsupported kind {joint.kind}")
+                self.model.appendBodyToJoint(jid, pin.Inertia.Identity(), pin.SE3.Identity())
+                frame_of[joint.child] = jid
+                stack.append(joint.child)
+        self.data = self.model.createData()
+        self.q = pin.neutral(self.model)
+        for joint in self.joints.values():
+            if joint.kind == "fixed" and joint.q_index is not None:
+                self.q[joint.q_index] = 0.0
+        self.author_usd()
+        self.fk()
+
+    def fk(self) -> None:
+        if self.model is None or self.data is None:
+            self.build()
+            return
+        pin.forwardKinematics(self.model, self.data, self.q)
+        if self.root:
+            self.parts[self.root].xform = pin.SE3.Identity()
+        for joint in self.joints.values():
+            if joint.kind == "cylindrical":
+                jid = self.model.getJointId(joint.id + "_slide")
+            else:
+                jid = self.model.getJointId(joint.id)
+            world_joint = self.data.oMi[jid]
+            self.parts[joint.child].xform = world_joint * self.parts[joint.child].local_from_joint
+        self._write_xforms()
+
+    def set_q(self, jid: str, value: float, *, slide: float | None = None) -> dict:
+        if self.model is None:
+            self.build()
+        joint = self.joints[jid]
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no drive DOF")
+        if joint.kind in ("revolute", "cylindrical"):
+            lo = -math.pi if joint.lower is None else float(joint.lower) * DEG
+            hi = math.pi if joint.upper is None else float(joint.upper) * DEG
+            rad = max(lo, min(hi, float(value) * DEG))
+            self.q[joint.q_index] = rad
+            joint.target = rad / DEG
+            if joint.kind == "cylindrical" and slide is not None and joint.slide_index is not None:
+                self.q[joint.slide_index] = float(slide)
+        elif joint.kind == "prismatic":
+            lo = -1e6 if joint.lower is None else float(joint.lower)
+            hi = 1e6 if joint.upper is None else float(joint.upper)
+            qv = max(lo, min(hi, float(value)))
+            self.q[joint.q_index] = qv
+            joint.target = qv
+        elif joint.kind == "spherical":
+            # Drive one angle about the joint axis; remaining spherical DOF stay 0.
+            angle = float(value) * DEG
+            quat = pin.Quaternion(pin.AngleAxis(angle, np.array([0.0, 0.0, 1.0])))
+            self.q[joint.q_index : joint.q_index + 4] = quat.coeffs()
+            joint.target = float(value)
+        self._write_drive_target(joint)
+        self.fk()
+        return self.snapshot()
+
+    def drive(self, jid: str, start: float, end: float, steps: int = 12) -> list[dict]:
+        if steps < 1:
+            raise JointError("drive needs at least one step")
+        frames = []
+        for i in range(steps + 1):
+            t = i / steps
+            frames.append(self.set_q(jid, start + (end - start) * t))
+        return frames
+
+    def author_usd(self) -> Usd.Stage:
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetMetadata("comment", "UsdPhysics joints; Pinocchio FK. Not PhysX.")
+        world = UsdGeom.Xform.Define(stage, "/World")
+        UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
+        for pid, part in self.parts.items():
+            xf = UsdGeom.Xform.Define(stage, f"/World/{pid}")
+            UsdPhysics.RigidBodyAPI.Apply(xf.GetPrim())
+            self._set_prim_xform(xf, part.xform)
+        UsdGeom.Xform.Define(stage, "/World/joints")
+        for joint in self.joints.values():
+            path = f"/World/joints/{joint.id}"
+            if joint.kind == "fixed":
+                prim_j = UsdPhysics.FixedJoint.Define(stage, path)
+            elif joint.kind == "revolute":
+                prim_j = UsdPhysics.RevoluteJoint.Define(stage, path)
+                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                if joint.lower is not None:
+                    prim_j.CreateLowerLimitAttr(float(joint.lower))
+                if joint.upper is not None:
+                    prim_j.CreateUpperLimitAttr(float(joint.upper))
+                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular")
+                drive.CreateTargetPositionAttr(float(joint.target))
+            elif joint.kind == "prismatic":
+                prim_j = UsdPhysics.PrismaticJoint.Define(stage, path)
+                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                if joint.lower is not None:
+                    prim_j.CreateLowerLimitAttr(float(joint.lower))
+                if joint.upper is not None:
+                    prim_j.CreateUpperLimitAttr(float(joint.upper))
+                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "linear")
+                drive.CreateTargetPositionAttr(float(joint.target))
+            elif joint.kind == "cylindrical":
+                # File truth: coaxial revolute + prismatic, not a PhysX D6.
+                rev = UsdPhysics.RevoluteJoint.Define(stage, path + "_rev")
+                rev.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                rev.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
+                rev.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
+                self._set_joint_locals(rev, joint)
+                UsdPhysics.DriveAPI.Apply(rev.GetPrim(), "angular").CreateTargetPositionAttr(float(joint.target))
+                sl = UsdPhysics.PrismaticJoint.Define(stage, path + "_slide")
+                sl.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                sl.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
+                sl.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
+                self._set_joint_locals(sl, joint)
+                UsdPhysics.DriveAPI.Apply(sl.GetPrim(), "linear").CreateTargetPositionAttr(0.0)
+                continue
+            else:
+                prim_j = UsdPhysics.SphericalJoint.Define(stage, path)
+                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular").CreateTargetPositionAttr(float(joint.target))
+            prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
+            prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
+            prim_j.CreateCollisionEnabledAttr(False)
+            self._set_joint_locals(prim_j, joint)
+        self.stage = stage
+        return stage
+
+    def _set_joint_locals(self, prim_j, joint: Joint) -> None:
+        prim_j.CreateLocalPos0Attr().Set(Gf.Vec3f(*joint.origin))
+        child_origin = self.parts[joint.child].local_from_joint.inverse().translation
+        prim_j.CreateLocalPos1Attr().Set(Gf.Vec3f(float(child_origin[0]), float(child_origin[1]), float(child_origin[2])))
+
+    def _set_prim_xform(self, xf: UsdGeom.Xform, pose: pin.SE3) -> None:
+        xf.ClearXformOpOrder()
+        mat = Gf.Matrix4d()
+        t = np.eye(4)
+        t[:3, :3] = pose.rotation
+        t[:3, 3] = pose.translation
+        mat.SetRow(0, Gf.Vec4d(*t[0]))
+        mat.SetRow(1, Gf.Vec4d(*t[1]))
+        mat.SetRow(2, Gf.Vec4d(*t[2]))
+        mat.SetRow(3, Gf.Vec4d(*t[3]))
+        xf.AddTransformOp().Set(mat)
+
+    def _write_xforms(self) -> None:
+        if self.stage is None:
+            return
+        for pid, part in self.parts.items():
+            prim = self.stage.GetPrimAtPath(f"/World/{pid}")
+            if prim:
+                self._set_prim_xform(UsdGeom.Xform(prim), part.xform)
+
+    def _write_drive_target(self, joint: Joint) -> None:
+        if self.stage is None:
+            return
+        path = f"/World/joints/{joint.id}"
+        if joint.kind == "cylindrical":
+            path = path + "_rev"
+        prim = self.stage.GetPrimAtPath(path)
+        if not prim:
+            return
+        name = "angular" if joint.kind in ("revolute", "spherical", "cylindrical") else "linear"
+        if prim.HasAPI(UsdPhysics.DriveAPI, name):
+            UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(joint.target))
+
+    def usda(self) -> str:
+        if self.stage is None:
+            self.author_usd()
+        return self.stage.GetRootLayer().ExportToString()
+
+    def world_mesh(self, pid: str) -> dict:
+        part = self.parts[pid]
+        t = np.array(se3_to_list(part.xform))
+        positions = transform_points(part.mesh["positions"], t)
+        edges = [transform_points(poly, t) for poly in part.mesh.get("edges") or []]
+        bbox = _mesh_bbox(positions)
+        return {
+            "id": pid,
+            "positions": positions,
+            "indices": list(part.mesh.get("indices") or []),
+            "edges": edges,
+            "xform": se3_to_list(part.xform),
+            "volume": part.mesh.get("volume", 0.0),
+            "faces": part.mesh.get("faces", 0),
+            "manifold": part.mesh.get("manifold", False),
+            "backend": part.mesh.get("backend", "occt"),
+            "bbox": bbox,
+        }
+
+    def snapshot(self) -> dict:
+        parts = [self.world_mesh(pid) for pid in self.parts]
+        xs = [p["bbox"]["min"][0] for p in parts] + [p["bbox"]["max"][0] for p in parts]
+        ys = [p["bbox"]["min"][1] for p in parts] + [p["bbox"]["max"][1] for p in parts]
+        zs = [p["bbox"]["min"][2] for p in parts] + [p["bbox"]["max"][2] for p in parts]
+        joints = []
+        for jid in self.order:
+            joint = self.joints[jid]
+            joints.append(
+                {
+                    "id": jid,
+                    "kind": joint.kind,
+                    "fusion": {
+                        "fixed": "Rigid",
+                        "revolute": "Revolute",
+                        "prismatic": "Slider",
+                        "cylindrical": "Cylindrical",
+                        "spherical": "Ball",
+                    }[joint.kind],
+                    "parent": joint.parent,
+                    "child": joint.child,
+                    "target": joint.target,
+                    "drives": joint.kind in ("revolute", "prismatic", "cylindrical", "spherical"),
+                }
+            )
+        return {
+            "name": self.name,
+            "parts": parts,
+            "joints": joints,
+            "q": [float(v) for v in self.q],
+            "solver": "pinocchio",
+            "open_chain": True,
+            "bbox": {
+                "min": [min(xs), min(ys), min(zs)],
+                "max": [max(xs), max(ys), max(zs)],
+            },
+            "usda": self.usda(),
+        }
+
+
+def _hinge_local() -> pin.SE3:
+    # Arm box (8x2x2 at origin) hinged at local (0, 1, 1).
+    return pin.SE3(np.eye(3), np.array([0.0, -1.0, -1.0]))
+
+
+def demo_revolute() -> Assembly:
+    asm = Assembly("revolute")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part("arm", _safe.box((0.0, 0.0, 0.0), 8.0, 2.0, 2.0), local_from_joint=_hinge_local())
+    asm.add_joint(
+        "hinge",
+        "revolute",
+        "base",
+        "arm",
+        origin=(10.0, 5.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-180.0,
+        upper=180.0,
+    )
+    asm.build()
+    return asm
+
+
+def demo_slider() -> Assembly:
+    asm = Assembly("slider")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part("slide", _safe.box((0.0, 0.0, 0.0), 3.0, 3.0, 3.0), local_from_joint=_hinge_local())
+    asm.add_joint(
+        "rail",
+        "prismatic",
+        "base",
+        "slide",
+        origin=(10.0, 5.0, 1.0),
+        axis=(1.0, 0.0, 0.0),
+        lower=0.0,
+        upper=8.0,
+    )
+    asm.build()
+    return asm
+
+
+def demo_rigid() -> Assembly:
+    asm = Assembly("rigid")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part("cap", _safe.box((0.0, 0.0, 0.0), 4.0, 4.0, 2.0), local_from_joint=pin.SE3.Identity())
+    asm.add_joint("weld", "fixed", "base", "cap", origin=(12.0, 3.0, 0.0), axis=(0.0, 0.0, 1.0))
+    asm.build()
+    return asm
+
+
+def demo_cylindrical() -> Assembly:
+    asm = Assembly("cylindrical")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part("arm", _safe.box((0.0, 0.0, 0.0), 8.0, 2.0, 2.0), local_from_joint=_hinge_local())
+    asm.add_joint(
+        "cyl",
+        "cylindrical",
+        "base",
+        "arm",
+        origin=(10.0, 5.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-180.0,
+        upper=180.0,
+    )
+    asm.build()
+    return asm
+
+
+def demo_spherical() -> Assembly:
+    asm = Assembly("spherical")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part("arm", _safe.box((0.0, 0.0, 0.0), 8.0, 2.0, 2.0), local_from_joint=_hinge_local())
+    asm.add_joint("ball", "spherical", "base", "arm", origin=(10.0, 5.0, 1.0), axis=(0.0, 0.0, 1.0))
+    asm.build()
+    return asm
+
+
+DEMOS = {
+    "revolute": demo_revolute,
+    "slider": demo_slider,
+    "rigid": demo_rigid,
+    "cylindrical": demo_cylindrical,
+    "spherical": demo_spherical,
+}
+
+
+def demo(kind: str) -> Assembly:
+    if kind not in DEMOS:
+        raise JointError(f"unknown assembly demo {kind!r}")
+    return DEMOS[kind]()

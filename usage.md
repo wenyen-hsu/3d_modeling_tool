@@ -1,6 +1,6 @@
 # Usage
 
-Start here: `docs/project-plan.md`. Phase 0–4 are in. Solids still go through `scripts/phase0/safe.py` only. **Do not switch the kernel.**
+Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through `scripts/phase0/safe.py` only. **Do not switch the kernel.**
 
 ## Safe script API
 
@@ -14,44 +14,36 @@ python3 scripts/phase0/harness.py
 
 `--kernel-bugs` reproduces raw usd-brep defects (needs the 1.0.0 wheel). `--refusals-only` needs no kernel.
 
-Pins `usd-brep==1.0.0` when that wheel exists. Broken ops (or no wheel) use OCCT/OCP. Manifold + volume after every destructive call. `copy()` before booleans.
+Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` and `usd-core==26.8` (UsdPhysics author + Pinocchio FK). Broken B-Rep ops (or no usd-brep wheel) use OCCT/OCP. Manifold + volume after every destructive call. `copy()` before booleans.
 
-## Viewport + history + sketch + work features
+## Viewport + history + sketch + work features + joints
 
-`scripts/phase1/viewer.py` — single-part viewer. Solids via `safe.py`. History: `scripts/phase2/history.py`. Sketch: `scripts/phase3/sketch.py` + `scripts/phase3/solver.py`. Work features are named planes / axes / points on the same DAG.
+`scripts/phase1/viewer.py` — single-part viewer plus an open-chain assembly. Solids via `safe.py`. History: `scripts/phase2/history.py`. Sketch: `scripts/phase3/sketch.py` + `scripts/phase3/solver.py`. Work features are named planes / axes / points on the same DAG. Joints: `scripts/phase5/joints.py`.
 
 ```text
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including sketch extrude/revolve and Press/Pull, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including sketch, Press/Pull, and joint drive, then exits.
 
-**Work features** (usable now): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane. New sketch / contour sit on the current named plane (`plane_ref`). Extrude / revolve pick up a non-default current axis (`axis_ref`). Create / new sketch keep work-feature nodes so references survive replay.
+**Joints** (UsdPhysics prims + Pinocchio `forwardKinematics`; Drive sweeps `q`, not PhysX force):
 
-**Sketch** lives on the current work plane. New sketch is a replay node (default constrained 8×4 rectangle). Draw line / circle; add coincident, horizontal, vertical, parallel, tangent, linear dim, radial dim. Under-constrained points can drag. Over-constrained sketches diagnose (error text, not a silent success). Extrude / revolve send the closed loop into `safe.extrude_contour` / `safe.revolve_contour`.
-
-**Press/Pull** offsets a picked planar face along its normal. It is a history node (query + distance). Edit the distance and replay from the root. Zero distance is refused and keeps the last-good body.
-
-Because the sketch is a history node, the right-hand list is labeled **時間軸**. Edit a parameter and replay from the root. Failed replay keeps the last-good body.
-
-What you can edit and replay:
-
-| Node | Editable params |
+| Fusion type | What actually drives |
 |---|---|
-| box | length, width, height |
-| extrude | distance |
-| revolve | outer, height |
-| contour | distance |
-| fillet | radius (edge via query) |
-| shell | distance |
-| translate | offset x/y/z |
-| plane_offset | distance |
-| press_pull | distance (face via query) |
-| point_xyz | origin x/y/z |
-| sketch | live constraints / drag (then replay dependents) |
-| sketch_extrude | distance |
+| Rigid | Authors `PhysicsFixedJoint`. Weld / 0-DOF hold. No sweep. |
+| Revolute | Authors `PhysicsRevoluteJoint` + `DriveAPI:angular`. Drive 0→90° writes Xforms. |
+| Slider | Authors `PhysicsPrismaticJoint` + `DriveAPI:linear`. Drive 0→5 writes Xforms. |
+| Cylindrical | Coaxial revolute+prismatic (not a PhysX D6). Drive rotation and/or slide. |
+| Ball | Authors `PhysicsSphericalJoint`. One-axis angle drive about the joint axis. Not a Fusion 3-DOF drag. |
+| Pin-Slot / Planar | Not implemented. Closed loops refused (open-chain only). |
 
-No joints, Fusion-style feature tree, or `remove_fillet` button.
+**Work features** (usable): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
+
+**Sketch** lives on the current work plane. New sketch is a replay node. Because the sketch is a history node, the right-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+
+**Press/Pull** offsets a picked planar face along its normal (query + distance).
+
+No Fusion-style feature tree, contact/collision, PhysX, FEA, or `remove_fillet` button.
 
 UI gate: wrapped API only + `harness.py` green.
 

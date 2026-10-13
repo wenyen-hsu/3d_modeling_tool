@@ -1,6 +1,6 @@
 # 下一步計畫（腳本層修好四個基本操作之後）
 
-**版本：** 1.3  
+**版本：** 1.4  
 **日期：** 2026-10-14  
 **不矛盾：** [`project-plan.md`](project-plan.md)、[`fusion-modeling-scope.md`](fusion-modeling-scope.md)、[`phase-0-kernel-validation.md`](phase-0-kernel-validation.md)  
 **核：** 仍是 usd-brep `==1.0.0`。不能向上游提 PR，也不換核。
@@ -9,7 +9,7 @@
 
 ## 1. 現在真實到哪裡
 
-第 0 期驗證已完成：issue #1–#3 與 `remove_fillet` 假成功穩定重現，靜默錯不當通過。**第 1 期 MVP viewport 已開**（`scripts/phase1/viewer.py`，只准呼叫 `scripts/phase0/safe.py`）。**第 2 期應用層歷史已接上。** **第 3 期 2D 草圖＋約束已接上：** `scripts/phase3/solver.py`（獨立 Newton／LM，SolveSpace 等價）＋ `scripts/phase3/sketch.py`。草圖活在工作平面，封閉輪廓餵 `safe.extrude_contour`／`safe.revolve_contour`。草圖是重播節點，右側列表現在叫**時間軸**。**第 4 期工作特徵＋直接編輯已接上：** 具名平面／軸／點可被草圖與擠出／旋轉引用；Press/Pull 是歷史節點（幾何查詢＋距離），改距離從根重播，失敗保留上一件。單零件歷史在此期結束時穩定——第 5 期閘已開，但關節還沒做。
+第 0 期驗證已完成：issue #1–#3 與 `remove_fillet` 假成功穩定重現，靜默錯不當通過。**第 1–4 期已在 viewport。** **第 5 期關節＋驅動已接上：** `scripts/phase5/joints.py` 把關節寫成 UsdPhysics prim（`PhysicsFixedJoint`／`RevoluteJoint`／`PrismaticJoint`／`SphericalJoint` + `PhysicsDriveAPI`），用 Pinocchio `forwardKinematics` 掃 `q` 再寫回 Xform。Drive 是運動學掃參，不是 PhysX 彈簧。閉環拒絕（僅開鏈）。固體仍只經 `safe.py`。
 
 使用者要先把「基本操作」在腳本 API 做對。我們沒有改 NVIDIA 核，只改**我們的呼叫路徑**：
 
@@ -24,8 +24,8 @@
 
 usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。**核修不了的操作改走 OCCT（OCP），能轉回 `.brep` 再交 usd-brep。** 本機 macOS 沒有 usd-brep wheel，基本操作用 OCCT 過斷言。
 
-**包裝解鎖的（已測綠，且在 viewport 可操作）：** 盒、斜向擠出、無約束封閉輪廓擠出、旋轉、簡單掃掠、布林、真 Mirror、倒圓（可點邊）、抽殼、平面切割（可點面）、平移、Press/Pull（點面沿法向，可回頭改距離）、辨識刪倒圓、副本重播撤倒圓、工作平面（世界／偏移／面／三點／軸＋點／中面）、工作軸（世界／兩點／兩平面／邊）、工作點（原點／座標／中點／軸∩平面）、面／邊選取、第 2 期指令 DAG、第 3 期草圖約束（重合、水平／垂直、平行、相切、線性／徑向尺寸；欠約束可拖、過約束會診斷；擠出／旋轉走 `safe.py`）。草圖與擠出／旋轉可引用具名平面／軸。  
-**仍然沒有的：** Fusion 式完整特徵樹、關節、USD 存檔 UI、CAM／工程圖／協作／模擬／渲染／電子。viewport **沒有** `remove_fillet` 按鈕。倒圓辨識不含倒角、變半徑、或「故意做成的缺角圓柱」。核 bug 還在；誰直接打裸 usd-brep API 仍會踩到。主核沒換成 OCCT。
+**包裝解鎖的（已測綠，且在 viewport 可操作）：** 盒、斜向擠出、無約束封閉輪廓擠出、旋轉、簡單掃掠、布林、真 Mirror、倒圓（可點邊）、抽殼、平面切割（可點面）、平移、Press/Pull（點面沿法向，可回頭改距離）、辨識刪倒圓、副本重播撤倒圓、工作平面（世界／偏移／面／三點／軸＋點／中面）、工作軸（世界／兩點／兩平面／邊）、工作點（原點／座標／中點／軸∩平面）、面／邊選取、第 2 期指令 DAG、第 3 期草圖約束、第 5 期開鏈關節驅動（Rigid 焊死；Revolute／Slider／Cylindrical 可 Drive；Ball 已作者＋單軸掃角；Pin-Slot／Planar 無）。草圖與擠出／旋轉可引用具名平面／軸。  
+**仍然沒有的：** Fusion 式完整特徵樹、閉環機構、接觸／碰撞、PhysX、FEA、USD 存檔 UI、CAM／工程圖／協作／模擬／渲染／電子。viewport **沒有** `remove_fillet` 按鈕。倒圓辨識不含倒角、變半徑、或「故意做成的缺角圓柱」。核 bug 還在；誰直接打裸 usd-brep API 仍會踩到。主核沒換成 OCCT。
 
 ---
 
@@ -51,18 +51,18 @@ usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。
 | **工作特徵** | 建構平面／軸／點 | 平面／軸／點齊全，草圖與擠出／旋轉可引用 | 同左 | 第 4 期已接 |
 | **選取持久化** | 重播後仍是「那條邊」 | 存幾何查詢（近點／法向），重播時對當前鑲嵌最近面／邊；不存指標、不存 USD index | 不要存 USD index | 第 3 期再強化 |
 | **顯示／檔案** | 著色＋邊、存 .f3d | 單零件 viewport：鑲嵌著色＋B-Rep 邊＋選取；尚無存檔 UI | 只經包裝 API | omniSolid 存檔後期 |
-| **組裝／關節** | 七種 Joint、Drive Joint | **無** | **無（不進 MVP）** | 第 5 期 UsdPhysics＋Pinocchio FK，非 PhysX／接觸／FEA |
+| **組裝／關節** | 七種 Joint、Drive Joint | 開鏈 UsdPhysics＋Pinocchio FK。Rigid／Revolute／Slider／Cylindrical 可 Drive；Ball 作者＋單軸；Pin-Slot／Planar 無；閉環拒絕 | 第 5 期已接這批 | 閉環／接觸後期 |
 | **CAM／工程圖／協作／模擬／渲染／電子** | 別的工作區 | **排除** | **排除** | 不進路線圖 |
 
-一句話：第 1–4 期（包裝實體、歷史重播、2D 草圖約束、工作特徵＋Press/Pull）已在 viewport。這**不是** Fusion Design。
+一句話：第 1–5 期（包裝實體、歷史重播、2D 草圖約束、工作特徵＋Press/Pull、開鏈關節驅動）已在 viewport。這**不是** Fusion Design。
 
 ---
 
-## 3. 下一步（工作特徵已開，關節還沒做）
+## 3. 下一步（路線圖 0–5 已落地）
 
-1. 保持 `usd-brep==1.0.0`，單執行緒，固體只經 `scripts/phase0/safe.py`。草圖只經 `scripts/phase3/solver.py`。  
-2. **UI 閘：畫面固體只准呼叫包裝 API，且 `harness.py` 維持綠。** 不要接裸 usd-brep、lying API 或關節。失敗重播／過約束必須露出錯誤。  
-3. 不要開 Fusion 式完整特徵樹、關節。不要加 `remove_fillet` 按鈕。草圖已是重播節點，列表可以叫時間軸。  
-4. **第 5 期才是關節**（UsdPhysics prim + Pinocchio 開鏈 FK）。單零件歷史已穩定，但這一期不要做關節、元件樹或驅動。
+1. 保持 `usd-brep==1.0.0`，單執行緒，固體只經 `scripts/phase0/safe.py`。草圖只經 `scripts/phase3/solver.py`。關節只經 `scripts/phase5/joints.py`（Pinocchio FK，讀 `PhysicsDriveAPI.targetPosition`，不跑彈簧力）。  
+2. **UI 閘：畫面固體只准呼叫包裝 API，且 `harness.py` 維持綠。** 不要接裸 usd-brep、lying API、PhysX 或接觸。失敗重播／過約束／閉環必須露出錯誤。  
+3. 不要開 Fusion 式完整特徵樹。不要加 `remove_fillet` 按鈕。草圖已是重播節點，列表可以叫時間軸。  
+4. 不做接觸集、碰撞回應、FEA、Pin-Slot／Planar、閉環四連桿。那些不是第 5 期完成定義。
 
 核若之後修好 #1／#3，包裝可以改回官方 API，但成功仍以流形／體積為準，不以 API 回碼為準。

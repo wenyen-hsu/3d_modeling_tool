@@ -539,10 +539,11 @@ def user_op_viewport_gate() -> str:
     history_path = root / "scripts" / "phase2" / "history.py"
     sketch_path = root / "scripts" / "phase3" / "sketch.py"
     solver_path = root / "scripts" / "phase3" / "solver.py"
+    joints_path = root / "scripts" / "phase5" / "joints.py"
     html = (root / "scripts" / "phase1" / "static" / "index.html").read_text(
         encoding="utf-8"
     )
-    for path in (viewer_path, history_path, sketch_path, solver_path):
+    for path in (viewer_path, history_path, sketch_path, solver_path, joints_path):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
@@ -581,6 +582,9 @@ def user_op_viewport_gate() -> str:
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
+    for needed in ("revolute", "slider", "rigid", "cylindrical", "spherical"):
+        if f'data-asm="{needed}"' not in html:
+            raise RegressionFail(f"viewport missing joint demo {needed}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -743,6 +747,81 @@ def user_op_sketch_constraints() -> str:
     )
 
 
+def _load_joints():
+    path = Path(__file__).resolve().parents[1] / "phase5" / "joints.py"
+    spec = importlib.util.spec_from_file_location("phase5_joints", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase5_joints"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def user_op_joints() -> str:
+    joints = _load_joints()
+    notes = []
+
+    rev = joints.demo_revolute()
+    usda = rev.usda()
+    if "PhysicsRevoluteJoint" not in usda or "PhysicsDriveAPI:angular" not in usda:
+        raise RegressionFail("revolute USDA missing UsdPhysics prims")
+    if "PhysX" in usda and "Not PhysX" not in usda:
+        raise RegressionFail("USD stage must not depend on PhysX")
+    rev.set_q("hinge", 90.0)
+    arm = rev.world_mesh("arm")["bbox"]
+    if abs(arm["min"][1] - 5.0) > 0.3 or arm["max"][1] < 12.0:
+        raise RegressionFail(f"revolute 90 bbox {arm}")
+    notes.append("Revolute")
+
+    sl = joints.demo_slider()
+    if "PhysicsPrismaticJoint" not in sl.usda():
+        raise RegressionFail("slider USDA missing PhysicsPrismaticJoint")
+    sl.set_q("rail", 5.0)
+    block = sl.world_mesh("slide")["bbox"]
+    if abs(block["min"][0] - 14.0) > 0.3:
+        raise RegressionFail(f"slider 5 bbox {block}")
+    notes.append("Slider")
+
+    rigid = joints.demo_rigid()
+    if "PhysicsFixedJoint" not in rigid.usda():
+        raise RegressionFail("rigid USDA missing PhysicsFixedJoint")
+    cap = rigid.world_mesh("cap")["bbox"]
+    if abs(cap["min"][0] - 12.0) > 0.3:
+        raise RegressionFail(f"rigid cap {cap}")
+    notes.append("Rigid")
+
+    cyl = joints.demo_cylindrical()
+    cyl.set_q("cyl", 90.0, slide=2.0)
+    arm = cyl.world_mesh("arm")["bbox"]
+    if arm["min"][2] < 1.5 or arm["max"][1] < 12.0:
+        raise RegressionFail(f"cylindrical bbox {arm}")
+    notes.append("Cylindrical")
+
+    ball = joints.demo_spherical()
+    if "PhysicsSphericalJoint" not in ball.usda():
+        raise RegressionFail("ball USDA missing PhysicsSphericalJoint")
+    ball.set_q("ball", 45.0)
+    notes.append("Ball-authored")
+
+    try:
+        loop = joints.Assembly("loop")
+        loop.add_part("a", joints._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+        loop.add_part("b", joints._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+        loop.add_part("c", joints._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0))
+        loop.add_joint("j1", "revolute", "a", "b")
+        loop.add_joint("j2", "revolute", "b", "c")
+        loop.add_joint("j3", "revolute", "c", "a")
+    except joints.JointError as exc:
+        if "open-chain" not in str(exc):
+            raise RegressionFail(f"closed loop error {exc}")
+        notes.append("open-chain-only")
+    else:
+        raise RegressionFail("closed loop was accepted")
+
+    return f"user joints [pinocchio]: " + ", ".join(notes)
+
+
 def user_op_work_features() -> str:
     safe = _load_safe()
     hist = _load_history()
@@ -883,6 +962,7 @@ def run_user_ops() -> int:
         user_op_history_edit,
         user_op_sketch_constraints,
         user_op_work_features,
+        user_op_joints,
         user_op_viewport_gate,
     )
     failed = 0

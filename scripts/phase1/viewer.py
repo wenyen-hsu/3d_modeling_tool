@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Phase 1 single-part viewport with history, sketch, and Phase 4 work features.
+"""Single-part viewport plus Phase 5 open-chain joint drive.
 
-May only call scripts/phase0/safe.py for solids. No raw usd-brep, no
-lying APIs, no joints, no remove_fillet button.
+Solids only via scripts/phase0/safe.py. Joints are UsdPhysics prims +
+Pinocchio FK (not PhysX, not contact, not FEA). No raw usd-brep, no
+lying unfillet API.
 
 Sketch is a replay node, so the history list is labeled 時間軸.
 """
@@ -23,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
 SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
 SOLVER_PATH = HERE.parent / "phase3" / "solver.py"
+JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
 STATIC = HERE / "static"
 
 
@@ -53,7 +55,7 @@ query_from_selection = _hist.query_from_selection
 
 def _forbid_raw_kernel(*paths: Path) -> None:
     if not paths:
-        paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH)
+        paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH, JOINTS_PATH)
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -66,9 +68,14 @@ def _forbid_raw_kernel(*paths: Path) -> None:
                     raise RuntimeError(f"{path.name} must not import usd-brep")
 
 
+_joints = _load_module("phase5_joints", JOINTS_PATH)
+JointError = _joints.JointError
+
+
 class Session:
     def __init__(self):
         self.dag = HistoryDAG()
+        self.assembly = None
 
     @property
     def log(self) -> list[dict]:
@@ -114,7 +121,39 @@ class Session:
 
     def reset(self) -> dict:
         self.dag.reset()
+        self.assembly = None
         return self.payload()
+
+    def assembly_action(self, action: str, data: dict | None = None) -> dict:
+        data = dict(data or {})
+        if action in _joints.DEMOS:
+            self.assembly = _joints.demo(action)
+            return self.payload()
+        if self.assembly is None:
+            self.assembly = _joints.demo_revolute()
+        if action == "drive":
+            jid = data.get("joint") or next(
+                (j.id for j in self.assembly.joints.values() if j.kind != "fixed"),
+                None,
+            )
+            if jid is None:
+                raise JointError("no driveable joint")
+            joint = self.assembly.joints[jid]
+            if joint.kind == "prismatic":
+                start, end = float(data.get("start", 0.0)), float(data.get("end", 5.0))
+            else:
+                start, end = float(data.get("start", 0.0)), float(data.get("end", 90.0))
+            self.assembly.drive(jid, start, end, int(data.get("steps") or 8))
+            return self.payload()
+        if action == "set_q":
+            slide = data.get("slide")
+            self.assembly.set_q(
+                str(data.get("joint") or "hinge"),
+                float(data.get("value") or 0.0),
+                slide=None if slide is None else float(slide),
+            )
+            return self.payload()
+        raise JointError(f"unknown assembly action {action!r}")
 
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
@@ -129,6 +168,7 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
+        mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         return mesh
 
     def _sketch_payload(self) -> dict | None:
@@ -397,6 +437,55 @@ def check_demos() -> int:
         print(f"FAIL  sketch did not reference midplane {sketched['plane']}")
         return 1
     print("PASS  sketch references named midplane; axes/points persist")
+
+    for needed in ("revolute", "slider", "rigid", "cylindrical", "spherical"):
+        if f'data-asm="{needed}"' not in html:
+            print(f"FAIL  viewport missing joint demo {needed}")
+            return 1
+    session = Session()
+    revolute = session.assembly_action("revolute")
+    usda = (revolute.get("assembly") or {}).get("usda") or ""
+    if "PhysicsRevoluteJoint" not in usda or "PhysicsDriveAPI:angular" not in usda:
+        print("FAIL  revolute demo did not author UsdPhysics prims")
+        return 1
+    arm0 = next(p for p in revolute["assembly"]["parts"] if p["id"] == "arm")
+    driven = session.assembly_action("drive", {"joint": "hinge", "start": 0, "end": 90, "steps": 2})
+    arm1 = next(p for p in driven["assembly"]["parts"] if p["id"] == "arm")
+    if abs(arm1["bbox"]["min"][1] - 5.0) > 0.3 or arm1["bbox"]["max"][1] < 12.0:
+        print(f"FAIL  revolute drive bbox {arm1['bbox']}")
+        return 1
+    if abs(arm0["bbox"]["max"][0] - arm1["bbox"]["max"][0]) < 2.0:
+        print("FAIL  revolute drive did not swing the arm")
+        return 1
+    print("PASS  revolute Drive 0→90 via Pinocchio FK")
+
+    slider = session.assembly_action("slider")
+    session.assembly_action("drive", {"joint": "rail", "start": 0, "end": 5, "steps": 2})
+    block = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "slide")
+    if abs(block["bbox"]["min"][0] - 14.0) > 0.3:
+        print(f"FAIL  slider drive bbox {block['bbox']}")
+        return 1
+    print("PASS  slider Drive 0→5 via Pinocchio FK")
+
+    rigid = session.assembly_action("rigid")
+    if "PhysicsFixedJoint" not in (rigid["assembly"]["usda"] or ""):
+        print("FAIL  rigid demo missing PhysicsFixedJoint")
+        return 1
+    print("PASS  rigid / Fusion Rigid authored as PhysicsFixedJoint")
+
+    cyl = session.assembly_action("cylindrical")
+    session.assembly.set_q("cyl", 90.0, slide=2.0)
+    arm = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "arm")
+    if arm["bbox"]["min"][2] < 1.5 or arm["bbox"]["max"][1] < 12.0:
+        print(f"FAIL  cylindrical drive bbox {arm['bbox']}")
+        return 1
+    print("PASS  cylindrical (coaxial revolute+prismatic) drives")
+
+    ball = session.assembly_action("spherical")
+    if "PhysicsSphericalJoint" not in (ball["assembly"]["usda"] or ""):
+        print("FAIL  spherical demo missing PhysicsSphericalJoint")
+        return 1
+    print("PASS  ball / spherical authored; one-axis drive available")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -436,6 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                     "modify": list(MODIFY_OPS),
                     "planes": list(PLANE_OPS),
                     "works": list(WORK_OPS),
+                    "joints": list(_joints.FUSION_AUTHORED),
                 },
             )
             return
@@ -470,6 +560,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/sketch":
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)
+                if result.get("ok") is False:
+                    self._json(400, result)
+                    return
+                self._json(200, result)
+                return
+            if parsed.path == "/api/assembly":
+                result = SESSION.assembly_action(str(data.get("action") or ""), data)
                 if result.get("ok") is False:
                     self._json(400, result)
                     return
