@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Single-part viewer</title>
+  <style>
+    :root {
+      --bg: #12151a;
+      --panel: #1b2028;
+      --line: #2c3440;
+      --text: #e8edf4;
+      --muted: #8b97a8;
+      --accent: #6ea8d6;
+      --face: #8aa4b8;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
+    #app { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
+    aside { background: var(--panel); border-right: 1px solid var(--line);
+      padding: 16px 14px; display: flex; flex-direction: column; gap: 10px; }
+    h1 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+    p.note { color: var(--muted); margin: 0 0 8px; }
+    button { appearance: none; border: 1px solid var(--line); background: #242b35;
+      color: var(--text); border-radius: 6px; padding: 8px 10px; text-align: left;
+      cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.active { background: #2b4056; border-color: var(--accent); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    #view { position: relative; min-width: 0; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #status { position: absolute; left: 12px; bottom: 12px; right: 12px;
+      color: var(--muted); pointer-events: none; }
+    #status strong { color: var(--text); font-weight: 600; }
+    #err { color: #f0a0a0; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <aside>
+      <h1>Single-part viewer</h1>
+      <p class="note">Wrapped API only. Shaded faces + B-Rep edges. No sketch, timeline, joints, or remove fillet.</p>
+      <button data-op="box">Box</button>
+      <button data-op="extrude">Extrude</button>
+      <button data-op="boolean">Boolean</button>
+      <button data-op="fillet">Fillet</button>
+      <button data-op="mirror">Mirror</button>
+      <button data-op="shell">Shell</button>
+    </aside>
+    <div id="view">
+      <div id="status">Loading…</div>
+    </div>
+  </div>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    const view = document.getElementById("view");
+    const status = document.getElementById("status");
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x12151a);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    view.appendChild(renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+    const key = new THREE.DirectionalLight(0xffffff, 0.85);
+    key.position.set(40, 60, 30);
+    scene.add(key);
+    scene.add(new THREE.HemisphereLight(0xb8c8d8, 0x2a3038, 0.35));
+    const axes = new THREE.AxesHelper(8);
+    scene.add(axes);
+    let partGroup = new THREE.Group();
+    scene.add(partGroup);
+
+    function resize() {
+      const w = view.clientWidth, h = view.clientHeight;
+      camera.aspect = w / Math.max(h, 1);
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function fit(bbox) {
+      const min = new THREE.Vector3().fromArray(bbox.min);
+      const max = new THREE.Vector3().fromArray(bbox.max);
+      const center = min.clone().add(max).multiplyScalar(0.5);
+      const size = Math.max(max.distanceTo(min), 1);
+      controls.target.copy(center);
+      camera.position.copy(center).add(new THREE.Vector3(size * 0.9, size * 0.7, size * 1.15));
+      camera.near = size / 200;
+      camera.far = size * 30;
+      camera.updateProjectionMatrix();
+      axes.position.copy(center);
+      axes.scale.setScalar(size * 0.08);
+      controls.update();
+    }
+
+    function show(mesh) {
+      scene.remove(partGroup);
+      partGroup = new THREE.Group();
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(mesh.positions, 3));
+      geo.setIndex(mesh.indices);
+      geo.computeVertexNormals();
+      const faces = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          color: 0x8aa4b8,
+          metalness: 0.12,
+          roughness: 0.48,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        })
+      );
+      partGroup.add(faces);
+      const edgePos = [];
+      for (const poly of mesh.edges) {
+        for (let i = 0; i + 5 < poly.length; i += 3) {
+          edgePos.push(poly[i], poly[i + 1], poly[i + 2], poly[i + 3], poly[i + 4], poly[i + 5]);
+        }
+      }
+      const edgeGeo = new THREE.BufferGeometry();
+      edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePos, 3));
+      partGroup.add(new THREE.LineSegments(
+        edgeGeo,
+        new THREE.LineBasicMaterial({ color: 0x0b1016 })
+      ));
+      scene.add(partGroup);
+      fit(mesh.bbox);
+      status.innerHTML =
+        `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
+        `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}`;
+    }
+
+    async function load(op) {
+      document.querySelectorAll("button[data-op]").forEach((b) => {
+        b.disabled = true;
+        b.classList.toggle("active", b.dataset.op === op);
+      });
+      status.textContent = `Building ${op} via safe.py…`;
+      try {
+        const res = await fetch(`/api/part?op=${encodeURIComponent(op)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        show(data);
+      } catch (err) {
+        status.innerHTML = `<span id="err">${err.message}</span>`;
+      } finally {
+        document.querySelectorAll("button[data-op]").forEach((b) => { b.disabled = false; });
+      }
+    }
+
+    document.querySelectorAll("button[data-op]").forEach((b) => {
+      b.addEventListener("click", () => load(b.dataset.op));
+    });
+
+    function tick() {
+      controls.update();
+      renderer.render(scene, camera);
+      requestAnimationFrame(tick);
+    }
+    tick();
+    load("box");
+  </script>
+</body>
+</html>

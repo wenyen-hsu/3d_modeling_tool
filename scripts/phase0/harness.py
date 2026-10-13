@@ -531,6 +531,40 @@ def user_op_remove_recognized_fillets() -> str:
     )
 
 
+def user_op_viewport_gate() -> str:
+    import ast
+
+    root = Path(__file__).resolve().parents[2]
+    viewer_path = root / "scripts" / "phase1" / "viewer.py"
+    html = (root / "scripts" / "phase1" / "static" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    tree = ast.parse(viewer_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module]
+        if any(name == "usd_brep" or name.startswith("usd_brep.") for name in names):
+            raise RegressionFail("viewport imports raw usd-brep")
+    if "remove_fillet" in html:
+        raise RegressionFail("viewport must not expose remove_fillet")
+    for forbidden in ("sketch", "timeline", "joint"):
+        if f"data-op=\"{forbidden}\"" in html:
+            raise RegressionFail(f"viewport exposes {forbidden}")
+    safe = _load_safe()
+    mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
+    if len(mesh["indices"]) < 12 or len(mesh["edges"]) < 12:
+        raise RegressionFail(
+            f"tessellate too thin: tris={len(mesh['indices'])//3} edges={len(mesh['edges'])}"
+        )
+    return (
+        f"user viewport gate: safe-only, "
+        f"box tris={len(mesh['indices'])//3} edges={len(mesh['edges'])}"
+    )
+
+
 def run_user_ops() -> int:
     print(f"User-facing ops; usd-brep pin =={PINNED_KERNEL} when present; OCCT fallback")
     refusals = regression_product_refusals()
@@ -549,6 +583,7 @@ def run_user_ops() -> int:
         user_op_translate,
         user_op_mirror,
         user_op_remove_recognized_fillets,
+        user_op_viewport_gate,
     )
     failed = 0
     passed = []
@@ -563,7 +598,7 @@ def run_user_ops() -> int:
     if failed:
         print(f"{failed} user-facing op(s) failed")
         return 1
-    print(f"{len(passed)} basic modeling ops passed; still no UI")
+    print(f"{len(passed)} basic modeling ops passed; viewport is safe.py only")
     return 0
 
 

@@ -6,7 +6,8 @@ gp_Trsf.SetMirror, not reflecting scale. Fillet delete uses OCCT
 defeaturing of recognized blend faces — never usd-brep remove_fillet.
 replay_unfillet stays for history-free undo.
 
-No viewport, sketch, or feature tree.
+Viewport (scripts/phase1/viewer.py) may only call this module.
+No sketch solver, feature tree, or joints.
 """
 
 from __future__ import annotations
@@ -844,3 +845,85 @@ def remove_recognized_fillets(body: Solid) -> Solid:
             "remove_recognized_fillets: body unchanged (would be a lying remove)"
         )
     return out
+
+
+def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
+    """Shaded-face triangles plus B-Rep edge polylines for the viewport.
+
+    Display only. Does not call usd-brep tessellation or any refused API.
+    """
+    src = _as_occt(body)
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.GCPnts import GCPnts_QuasiUniformDeflection
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    BRepMesh_IncrementalMesh(src.raw, float(deflection), False, 0.5, True)
+    positions: list[float] = []
+    indices: list[int] = []
+    exp = TopExp_Explorer(src.raw, TopAbs_FACE)
+    while exp.More():
+        face = TopoDS.Face_s(exp.Current())
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is None:
+            exp.Next()
+            continue
+        trsf = loc.Transformation()
+        base = len(positions) // 3
+        reversed_face = face.Orientation() == TopAbs_REVERSED
+        for i in range(1, tri.NbNodes() + 1):
+            pnt = tri.Node(i)
+            if not loc.IsIdentity():
+                pnt.Transform(trsf)
+            positions.extend((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
+        for i in range(1, tri.NbTriangles() + 1):
+            n1, n2, n3 = tri.Triangle(i).Get()
+            if reversed_face:
+                n1, n2, n3 = n1, n3, n2
+            indices.extend((base + n1 - 1, base + n2 - 1, base + n3 - 1))
+        exp.Next()
+
+    edges: list[list[float]] = []
+    seen_edges: set[tuple] = set()
+    exp = TopExp_Explorer(src.raw, TopAbs_EDGE)
+    while exp.More():
+        edge = TopoDS.Edge_s(exp.Current())
+        try:
+            curve = BRepAdaptor_Curve(edge)
+            if curve.LastParameter() - curve.FirstParameter() <= 0:
+                exp.Next()
+                continue
+            disc = GCPnts_QuasiUniformDeflection(curve, float(deflection))
+        except Exception:
+            exp.Next()
+            continue
+        pts: list[float] = []
+        for i in range(1, disc.NbPoints() + 1):
+            pnt = disc.Value(i)
+            pts.extend((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
+        if len(pts) >= 6:
+            a = (round(pts[0], 6), round(pts[1], 6), round(pts[2], 6))
+            b = (round(pts[-3], 6), round(pts[-2], 6), round(pts[-1], 6))
+            key = tuple(sorted((a, b)))
+            if key not in seen_edges:
+                seen_edges.add(key)
+                edges.append(pts)
+        exp.Next()
+
+    lo, hi = body.bounding_box(True)
+    return {
+        "positions": positions,
+        "indices": indices,
+        "edges": edges,
+        "volume": body.volume(),
+        "faces": body.face_count(),
+        "manifold": body.is_manifold_solid(),
+        "backend": body.backend,
+        "bbox": {"min": [float(lo[0]), float(lo[1]), float(lo[2])],
+                 "max": [float(hi[0]), float(hi[1]), float(hi[2])]},
+    }
