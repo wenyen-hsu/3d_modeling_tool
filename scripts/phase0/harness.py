@@ -4,8 +4,9 @@
 Script tools only: no viewport, no sketch, no feature tree.
 Does not switch the kernel.
 
-Default: four user-facing ops must pass under manifold/volume asserts.
-``--kernel-bugs`` still reproduces the raw usd-brep silent defects.
+Default: every Phase 1 script-level basic must pass under
+manifold/volume asserts. ``--kernel-bugs`` still reproduces the raw
+usd-brep silent defects.
 """
 
 from __future__ import annotations
@@ -354,6 +355,106 @@ def user_op_replay_unfillet() -> str:
     )
 
 
+def user_op_primitives() -> str:
+    import math
+
+    safe = _load_safe()
+    b = safe.box((0, 0, 0), 10, 4, 3)
+    if abs(b.volume() - 120.0) > 0.1:
+        raise RegressionFail(f"box volume {b.volume()}")
+    c = safe.cylinder((0, 0, 0), 2, 10)
+    if abs(c.volume() - 40 * math.pi) > 0.2:
+        raise RegressionFail(f"cylinder volume {c.volume()}")
+    s = safe.sphere(5)
+    if abs(s.volume() - (4.0 / 3.0) * math.pi * 125.0) > 0.5:
+        raise RegressionFail(f"sphere volume {s.volume()}")
+    return (
+        f"user primitives [{b.backend}]: box=120 cyl={c.volume():.4f} "
+        f"sphere={s.volume():.4f}"
+    )
+
+
+def user_op_revolve() -> str:
+    import math
+
+    safe = _load_safe()
+    out = safe.revolve(inner=0.0, outer=2.0, height=10.0)
+    expect = 40 * math.pi
+    if abs(out.volume() - expect) > 0.3:
+        raise RegressionFail(f"revolve volume {out.volume()} != {expect}")
+    return f"user revolve [{out.backend}]: volume={out.volume():.4f} manifold=True"
+
+
+def user_op_booleans() -> str:
+    import math
+
+    safe = _load_safe()
+    a = safe.box((0, 0, 0), 10, 10, 10)
+    overlap = safe.box((5, 0, 0), 10, 10, 10)
+    far = safe.box((20, 0, 0), 10, 10, 10)
+    u_dis = safe.boolean_union(a, far)
+    u_ov = safe.boolean_union(a, overlap)
+    inter = safe.boolean_intersection(a, overlap)
+    if abs(u_dis.volume() - 2000.0) > 1.0:
+        raise RegressionFail(f"disjoint union {u_dis.volume()}")
+    if abs(u_ov.volume() - 1500.0) > 1.0:
+        raise RegressionFail(f"overlap union {u_ov.volume()}")
+    if abs(inter.volume() - 500.0) > 1.0:
+        raise RegressionFail(f"intersection {inter.volume()}")
+    slab = safe.box((0, 0, 0), 20, 20, 10)
+    hole = safe.cylinder((10, 10, 0), 2, 10)
+    diff = safe.boolean_difference(slab, hole)
+    expect = 4000.0 - 40 * math.pi
+    if abs(diff.volume() - expect) > 0.5:
+        raise RegressionFail(f"difference {diff.volume()} != {expect}")
+    return (
+        f"user booleans [{diff.backend}]: disjoint=2000 overlap=1500 "
+        f"inter=500 diff={diff.volume():.4f}"
+    )
+
+
+def user_op_shell() -> str:
+    safe = _load_safe()
+    body = safe.box((0, 0, 0), 10, 10, 10)
+    outward = safe.shell(body, 1.0)
+    inward = safe.shell(body, -1.0)
+    if abs(outward.volume() - 728.0) > 1.0:
+        raise RegressionFail(f"shell +1 volume {outward.volume()} != 728")
+    if abs(inward.volume() - 488.0) > 1.0:
+        raise RegressionFail(f"shell -1 volume {inward.volume()} != 488")
+    return (
+        f"user shell [{outward.backend}]: +1={outward.volume():.3f} "
+        f"-1={inward.volume():.3f}"
+    )
+
+
+def user_op_planar_cut() -> str:
+    safe = _load_safe()
+    body = safe.box((0, 0, 0), 10, 10, 10)
+    kept = safe.planar_cut(body, (5, 0, 0), (1, 0, 0))
+    if abs(kept.volume() - 500.0) > 1.0:
+        raise RegressionFail(f"planar_cut volume {kept.volume()} != 500")
+    lo, hi = kept.bounding_box(True)
+    if lo[0] < 4.5:
+        raise RegressionFail(f"planar_cut kept wrong half x=[{lo[0]}, {hi[0]}]")
+    return f"user planar_cut [{kept.backend}]: volume={kept.volume():.3f} x>={lo[0]:.2f}"
+
+
+def user_op_translate() -> str:
+    safe = _load_safe()
+    body = safe.box((0, 0, 0), 10, 10, 10)
+    moved = safe.translate(body, (5, 0, 0))
+    if abs(moved.volume() - 1000.0) > 0.1:
+        raise RegressionFail(f"translate volume changed {moved.volume()}")
+    lo, hi = moved.bounding_box(True)
+    if abs(lo[0] - 5.0) > 0.2 or abs(hi[0] - 15.0) > 0.2:
+        raise RegressionFail(f"translate bbox x=[{lo[0]}, {hi[0]}]")
+    return (
+        f"user translate [{moved.backend}]: volume={moved.volume():.3f} "
+        f"bbox x=[{lo[0]:.2f}, {hi[0]:.2f}]"
+    )
+
+
 def run_user_ops() -> int:
     print(f"User-facing ops; usd-brep pin =={PINNED_KERNEL} when present; OCCT fallback")
     refusals = regression_product_refusals()
@@ -364,18 +465,27 @@ def run_user_ops() -> int:
         user_op_oblique_extrude,
         user_op_own_edge_fillet,
         user_op_replay_unfillet,
+        user_op_primitives,
+        user_op_revolve,
+        user_op_booleans,
+        user_op_shell,
+        user_op_planar_cut,
+        user_op_translate,
     )
     failed = 0
+    passed = []
     for case in cases:
         try:
-            print(f"PASS  {case()}")
+            msg = case()
+            print(f"PASS  {msg}")
+            passed.append(case.__name__)
         except (RegressionFail, KernelAssertError) as exc:
             failed += 1
-            print(f"FAIL  {exc}")
+            print(f"FAIL  {case.__name__}: {exc}")
     if failed:
         print(f"{failed} user-facing op(s) failed")
         return 1
-    print("four user-facing ops passed; still no UI")
+    print(f"{len(passed)} basic modeling ops passed; still no UI")
     return 0
 
 

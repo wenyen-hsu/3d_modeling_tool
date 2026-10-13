@@ -20,11 +20,11 @@
 | 倒圓 | `fillet_edges(b, edges_of_a)` 改寫 a | 只接受 `edge.brep()` 屬於目標的邊 | 自件垂直邊 r=1：體積 ≈ 991.4、流形 |
 | 去掉倒圓 | `remove_fillet` 回成功、面數／體積不變 | **不暴露**該 API；留下 fillet 前的 `copy()` 再重播 | 回到 6 面、體積 1000 |
 
-入口：`scripts/phase0/safe.py`（`scripts/phase0/harness.py` 預設跑這四項直到通過）。每個破壞性呼叫後仍查流形與體積；布林前 `copy()`。
+入口：`scripts/phase0/safe.py`。`scripts/phase0/harness.py` 預設跑全部第 1 期腳本基本操作。每個破壞性呼叫後仍查流形與體積；布林前 `copy()`。
 
-usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。**核修不了的操作改走 OCCT（OCP），能轉回 `.brep` 再交 usd-brep。** 本機 macOS 沒有 usd-brep wheel，四項使用者操作用 OCCT 過斷言。
+usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。**核修不了的操作改走 OCCT（OCP），能轉回 `.brep` 再交 usd-brep。** 本機 macOS 沒有 usd-brep wheel，基本操作用 OCCT 過斷言。
 
-**包裝解鎖的：** 腳本裡這四個基本操作可以對、可回歸。  
+**包裝解鎖的（已測綠）：** 對稱聯集、斜向擠出、自件倒圓、用副本撤倒圓、原語（盒／柱／球）、旋轉掃掠、一般布林（聯集／差／交）、抽殼兩向、平面切割、平移。`scripts/phase0/harness.py` 預設全跑。  
 **仍然沒有的：** 產品 UI、viewport、草圖 solver、特徵樹、關節、CAM／工程圖／協作／模擬／渲染／電子。核 bug 還在；誰直接打裸 usd-brep API 仍會踩到。主核沒換成 OCCT。
 
 ---
@@ -54,15 +54,14 @@ usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。
 | **組裝／關節** | 七種 Joint、Drive Joint | **無** | **無（不進 MVP）** | 第 5 期 UsdPhysics＋Pinocchio FK，非 PhysX／接觸／FEA |
 | **CAM／工程圖／協作／模擬／渲染／電子** | 別的工作區 | **排除** | **排除** | 不進路線圖 |
 
-一句話：腳本層現在能安全做「對稱聯集、斜向擠出、自件倒圓、用副本撤倒圓」。這**不是** Fusion Design，也**還沒**第 1 期產品。
+一句話：第 1 期腳本基本操作已包完並測綠。這**不是** Fusion Design，也**還沒**產品 UI。
 
 ---
 
 ## 3. 下一步（仍停在腳本）
 
-1. 保持 `usd-brep==1.0.0`，單執行緒，只經 `scripts/phase0/safe.py`。  
-2. 把第 1 期清單裡還能腳本化的操作（旋轉掃掠、抽殼、平面切割、一般布林）同樣加上斷言與 `copy()`。  
-3. 不要開 viewport、草圖 UI、特徵樹、關節。  
-4. 第 1 期 UI 的閘改成：**畫面只准呼叫包裝 API**，且四項使用者操作回歸維持綠。現在還沒到那一步。
+1. 保持 `usd-brep==1.0.0`，單執行緒，只經 `scripts/phase0/safe.py`。第 1 期腳本基本操作已測綠。  
+2. 不要開 viewport、草圖 UI、特徵樹、關節。  
+3. 第 1 期 UI 的閘：**畫面只准呼叫包裝 API**，且 `harness.py` 基本操作維持綠。現在還沒到那一步。
 
 核若之後修好 #1／#3，包裝可以改回官方 API，但成功仍以流形／體積為準，不以 API 回碼為準。

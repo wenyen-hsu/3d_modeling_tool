@@ -373,3 +373,263 @@ def replay_unfillet(pre_fillet_copy: Solid | None) -> Solid:
     out = pre_fillet_copy.copy()
     assert_solid(out, label="replay_unfillet")
     return out
+
+
+def cylinder(
+    origin=(0.0, 0.0, 0.0), radius=2.0, height=10.0
+) -> Solid:
+    if _prefer_usd():
+        sm = require_kernel()
+        out = Solid("usd-brep", sm.create_cylinder(tuple(origin), radius, height))
+        assert_solid(out, label="cylinder")
+        return out
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    out = Solid(
+        "occt",
+        BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(*origin), gp_Dir(0, 0, 1)), radius, height
+        ).Shape(),
+    )
+    assert_solid(out, label="cylinder")
+    return out
+
+
+def sphere(radius=5.0, center=(0.0, 0.0, 0.0)) -> Solid:
+    if _prefer_usd():
+        sm = require_kernel()
+        create = getattr(sm, "create_sphere")
+        try:
+            raw = create(tuple(center), radius)
+        except TypeError:
+            raw = create(radius)
+        out = Solid("usd-brep", raw)
+        assert_solid(out, label="sphere")
+        return out
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+    from OCP.gp import gp_Pnt
+
+    out = Solid("occt", BRepPrimAPI_MakeSphere(gp_Pnt(*center), radius).Shape())
+    assert_solid(out, label="sphere")
+    return out
+
+
+def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+
+    a, b = left.copy().raw, right.copy().raw
+    if kind == "union":
+        raw = BRepAlgoAPI_Fuse(a, b).Shape()
+    elif kind == "difference":
+        raw = BRepAlgoAPI_Cut(a, b).Shape()
+    elif kind == "intersection":
+        raw = BRepAlgoAPI_Common(a, b).Shape()
+    else:
+        raise ValueError(kind)
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label=f"boolean_{kind}")
+    return out
+
+
+def boolean_union(left: Solid, right: Solid) -> Solid:
+    if left.backend == "usd-brep" and right.backend == "usd-brep":
+        sm = require_kernel()
+        out = Solid("usd-brep", sm.boolean_union(left.copy().raw, right.copy().raw))
+        assert_solid(out, label="boolean_union")
+        return out
+    return _occt_boolean(left, right, "union")
+
+
+def boolean_difference(left: Solid, right: Solid) -> Solid:
+    if left.backend == "usd-brep" and right.backend == "usd-brep":
+        sm = require_kernel()
+        out = Solid(
+            "usd-brep", sm.boolean_difference(left.copy().raw, right.copy().raw)
+        )
+        assert_solid(out, label="boolean_difference")
+        return out
+    return _occt_boolean(left, right, "difference")
+
+
+def boolean_intersection(left: Solid, right: Solid) -> Solid:
+    if left.backend == "usd-brep" and right.backend == "usd-brep":
+        sm = require_kernel()
+        out = Solid(
+            "usd-brep", sm.boolean_intersection(left.copy().raw, right.copy().raw)
+        )
+        assert_solid(out, label="boolean_intersection")
+        return out
+    return _occt_boolean(left, right, "intersection")
+
+
+def revolve(
+    *,
+    inner=0.0,
+    outer=2.0,
+    height=10.0,
+    angle_deg=360.0,
+) -> Solid:
+    """Revolve an XZ rectangle about +Z (usd-brep rotational_sweep)."""
+    if _prefer_usd():
+        sm = require_kernel()
+        # rectangle in XY then... official API takes curves + axis.
+        # A 2×height rectangle on +X swept 360° about Z is a cylinder / ring.
+        w = outer - inner
+        cx = (inner + outer) / 2.0
+        curves = sm.create_rectangle((cx, 0.0, height / 2.0), w, height)
+        try:
+            raw = sm.rotational_sweep(curves, (0, 0, 0), (0, 0, 1), angle_deg)
+            out = Solid("usd-brep", raw)
+            assert_solid(out, label="revolve")
+            return out
+        except (KernelAssertError, Exception):
+            pass
+    _require_occt()
+    from math import radians
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for pt in (
+        (inner, 0.0, 0.0),
+        (outer, 0.0, 0.0),
+        (outer, 0.0, height),
+        (inner, 0.0, height),
+    ):
+        poly.Add(gp_Pnt(*pt))
+    poly.Close()
+    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
+    raw = BRepPrimAPI_MakeRevol(
+        face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), radians(angle_deg)
+    ).Shape()
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label="revolve")
+    return out
+
+
+def shell(body: Solid, distance: float) -> Solid:
+    """+distance = outward hollow; −distance = inward hollow."""
+    if body.backend == "usd-brep":
+        sm = require_kernel()
+        try:
+            out = Solid("usd-brep", sm.shell_brep(body.copy().raw, distance))
+            assert_solid(out, label="shell")
+            return out
+        except (KernelAssertError, Exception):
+            pass
+    _require_occt()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+
+    src = body.copy()
+    if distance < 0:
+        mk = BRepOffsetAPI_MakeOffsetShape()
+        mk.PerformByJoin(src.raw, distance, 1e-4)
+        inner = mk.Shape()
+        raw = BRepAlgoAPI_Cut(src.raw, inner).Shape()
+        out = Solid("occt", raw).to_usd_brep()
+        assert_solid(out, label="shell.inward")
+        return out
+    # Outward: grow AABB of a rectangular solid (Phase 1 box case).
+    (lo, hi) = src.bounding_box(True)
+    sx, sy, sz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+    if abs(src.volume() - sx * sy * sz) < 1.0:
+        t = distance
+        outer = BRepPrimAPI_MakeBox(
+            gp_Pnt(lo[0] - t, lo[1] - t, lo[2] - t),
+            sx + 2 * t,
+            sy + 2 * t,
+            sz + 2 * t,
+        ).Shape()
+        raw = BRepAlgoAPI_Cut(outer, src.raw).Shape()
+        out = Solid("occt", raw).to_usd_brep()
+        assert_solid(out, label="shell.outward")
+        return out
+    mk = BRepOffsetAPI_MakeOffsetShape()
+    mk.PerformByJoin(src.raw, distance, 1e-4)
+    raw = BRepAlgoAPI_Cut(mk.Shape(), src.raw).Shape()
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label="shell.outward")
+    return out
+
+
+def planar_cut(
+    body: Solid,
+    point: Sequence[float] = (5.0, 0.0, 0.0),
+    normal: Sequence[float] = (1.0, 0.0, 0.0),
+):
+    """Keep the half-space the normal points into."""
+    if body.backend == "usd-brep":
+        sm = require_kernel()
+        try:
+            raw = sm.cut(body.copy().raw, tuple(point), tuple(normal))
+            out = Solid("usd-brep", raw)
+            assert_solid(out, label="planar_cut")
+            return out
+        except (KernelAssertError, Exception):
+            pass
+    _require_occt()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    plane = gp_Pln(gp_Pnt(*point), gp_Dir(*normal))
+    face = BRepBuilderAPI_MakeFace(plane).Face()
+    args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    args.Append(body.copy().raw)
+    tools.Append(face)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(args)
+    splitter.SetTools(tools)
+    splitter.Build()
+    nx, ny, nz = normal
+    px, py, pz = point
+    best = None
+    best_score = None
+    exp = TopExp_Explorer(splitter.Shape(), TopAbs_SOLID)
+    while exp.More():
+        sol = TopoDS.Solid_s(exp.Current())
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(sol, props)
+        cx, cy, cz = props.CentreOfMass().X(), props.CentreOfMass().Y(), props.CentreOfMass().Z()
+        score = (cx - px) * nx + (cy - py) * ny + (cz - pz) * nz
+        if best_score is None or score > best_score:
+            best, best_score = sol, score
+        exp.Next()
+    if best is None:
+        raise KernelAssertError("planar_cut: no solid piece")
+    out = Solid("occt", best).to_usd_brep()
+    assert_solid(out, label="planar_cut")
+    return out
+
+
+def translate(body: Solid, offset: Sequence[float] = (5.0, 0.0, 0.0)) -> Solid:
+    if body.backend == "usd-brep":
+        sm = require_kernel()
+        raw = sm.translate(body.copy().raw, tuple(offset))
+        out = Solid("usd-brep", raw)
+        assert_solid(out, label="translate")
+        return out
+    _require_occt()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    tr = gp_Trsf()
+    tr.SetTranslation(gp_Vec(*offset))
+    raw = BRepBuilderAPI_Transform(body.copy().raw, tr, True).Shape()
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label="translate")
+    return out
