@@ -61,7 +61,20 @@
   <div id="app">
     <aside>
       <h1>Single-part viewer</h1>
-      <p class="note">Wrapped API only. No sketch solver, feature tree, joints, or lying unfillet API.</p>
+      <p class="note">Wrapped API only. No joints or lying unfillet API. Sketch is a replay node.</p>
+      <h2>Sketch</h2>
+      <button data-op="sketch">New sketch</button>
+      <button id="sk-line" type="button">Line</button>
+      <button id="sk-circle" type="button">Circle</button>
+      <button data-constrain="coincident">Coincident</button>
+      <button data-constrain="horizontal">Horizontal</button>
+      <button data-constrain="vertical">Vertical</button>
+      <button data-constrain="parallel">Parallel</button>
+      <button data-constrain="tangent">Tangent</button>
+      <button data-constrain="distance">Linear dim</button>
+      <button data-constrain="radius">Radial dim</button>
+      <button data-op="sketch_extrude">Extrude sketch</button>
+      <button data-op="sketch_revolve">Revolve sketch</button>
       <h2>Create</h2>
       <button data-op="box">Box</button>
       <button data-op="extrude">Extrude</button>
@@ -87,8 +100,8 @@
       <div id="status">Loading…</div>
     </div>
     <section id="logpane">
-      <h1>Replayable history</h1>
-      <p class="hint">Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face.</p>
+      <h1>時間軸</h1>
+      <p class="hint">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet uses a picked edge; cut / offset plane use a picked face. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
       <button id="replay">Replay from root</button>
       <button id="reset">Reset</button>
       <div id="sel" class="hint">Nothing picked</div>
@@ -123,7 +136,11 @@
     let faceMesh = null;
     let edgeLines = [];
     let planeHelper = null;
+    let sketchGroup = null;
     let current = null;
+    let sketchTool = null;
+    let sketchPending = [];
+    let sketchPick = [];
     scene.add(partGroup);
 
     function resize() {
@@ -221,7 +238,16 @@
       scene.add(partGroup);
       paintSelection(mesh.selection);
       showPlane(mesh.plane, mesh.bbox);
-      fit(mesh.bbox);
+      showSketch(mesh.sketch);
+      let box = mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
+      const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
+      if (xyz.length && (!mesh.faces || mesh.volume === 0)) {
+        box = {
+          min: [Math.min(...xyz.map((p) => p[0])), Math.min(...xyz.map((p) => p[1])), Math.min(...xyz.map((p) => p[2]))],
+          max: [Math.max(...xyz.map((p) => p[0])), Math.max(...xyz.map((p) => p[1])), Math.max(...xyz.map((p) => p[2]))],
+        };
+      }
+      fit(box);
       document.getElementById("sel").textContent = mesh.selection
         ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
         : "Nothing picked";
@@ -232,9 +258,62 @@
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
+      const sk = mesh.sketch;
+      let extra = "";
+      if (sk) {
+        extra = ` · sketch ${sk.status || ""} dof=${sk.dof ?? "?"} `;
+        if (sk.diagnosis) extra += `<span id="err">${sk.diagnosis}</span>`;
+      }
       status.innerHTML =
         `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
-        `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}`;
+        `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}${extra}`;
+    }
+
+    function showSketch(sketch) {
+      if (sketchGroup) scene.remove(sketchGroup);
+      sketchGroup = new THREE.Group();
+      if (!sketch) {
+        scene.add(sketchGroup);
+        return;
+      }
+      const pts3 = sketch.points3 || {};
+      Object.entries(sketch.lines || {}).forEach(([lid, ends]) => {
+        const a = pts3[ends[0]], b = pts3[ends[1]];
+        if (!a || !b) return;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute([...a, ...b], 3));
+        const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xf0c040 }));
+        line.userData.sketchId = lid;
+        line.userData.sketchKind = "line";
+        sketchGroup.add(line);
+      });
+      const plane = sketch.plane || (current && current.plane);
+      (sketch.circles3 || []).forEach((circ) => {
+        const pts = [];
+        const n = new THREE.Vector3().fromArray((plane && plane.normal) || [0, 0, 1]).normalize();
+        const x = new THREE.Vector3().fromArray((plane && plane.xdir) || [1, 0, 0]).normalize();
+        const y = new THREE.Vector3().crossVectors(n, x).normalize();
+        const c = new THREE.Vector3().fromArray(circ.center);
+        for (let i = 0; i <= 32; i++) {
+          const a = (i / 32) * Math.PI * 2;
+          const p = c.clone().add(x.clone().multiplyScalar(Math.cos(a) * circ.r)).add(y.clone().multiplyScalar(Math.sin(a) * circ.r));
+          pts.push(p.x, p.y, p.z);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+        sketchGroup.add(new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 })));
+      });
+      Object.entries(pts3).forEach(([pid, xyz]) => {
+        const mark = new THREE.Mesh(
+          new THREE.SphereGeometry(0.18, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0xf0c040 })
+        );
+        mark.position.fromArray(xyz);
+        mark.userData.sketchId = pid;
+        mark.userData.sketchKind = "point";
+        sketchGroup.add(mark);
+      });
+      scene.add(sketchGroup);
     }
 
     function fieldValue(node, key) {
@@ -388,6 +467,64 @@
     document.querySelectorAll("button[data-op]").forEach((b) => {
       b.addEventListener("click", () => apply(b.dataset.op));
     });
+    document.getElementById("sk-line").addEventListener("click", () => {
+      sketchTool = "line"; sketchPending = [];
+      status.textContent = "Sketch line: click two points on the work plane";
+    });
+    document.getElementById("sk-circle").addEventListener("click", () => {
+      sketchTool = "circle"; sketchPending = [];
+      status.textContent = "Sketch circle: click center, then a rim point";
+    });
+    document.querySelectorAll("button[data-constrain]").forEach((b) => {
+      b.addEventListener("click", () => constrain(b.dataset.constrain));
+    });
+
+    async function sketchPost(body) {
+      try { show(await post("/api/sketch", body)); }
+      catch (err) { surfaceFailure(err.payload, err.message); }
+    }
+
+    async function constrain(kind) {
+      const needTwo = ["coincident", "parallel", "tangent", "distance"].includes(kind);
+      if (needTwo && sketchPick.length < 2) {
+        status.textContent = `Pick two sketch entities, then ${kind}`;
+        return;
+      }
+      if (!needTwo && sketchPick.length < 1) {
+        status.textContent = `Pick a sketch line or circle, then ${kind}`;
+        return;
+      }
+      const payload = { action: "constrain", kind, a: sketchPick[0] };
+      if (needTwo) payload.b = sketchPick[1];
+      if (kind === "distance" && current && current.sketch) {
+        const pts = current.sketch.points || {};
+        const a = pts[sketchPick[0]], b = pts[sketchPick[1]];
+        if (a && b) payload.value = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      }
+      if (kind === "radius" && current && current.sketch) {
+        const circ = current.sketch.circles[sketchPick[0]];
+        if (circ) payload.value = circ.r;
+      }
+      sketchPick = [];
+      await sketchPost(payload);
+    }
+
+    function planeUV(ev, plane) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const n = new THREE.Vector3().fromArray(plane.normal).normalize();
+      const o = new THREE.Vector3().fromArray(plane.origin);
+      const denom = raycaster.ray.direction.dot(n);
+      if (Math.abs(denom) < 1e-8) return null;
+      const t = o.clone().sub(raycaster.ray.origin).dot(n) / denom;
+      const p = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, t);
+      const x = new THREE.Vector3().fromArray(plane.xdir || [1, 0, 0]).normalize();
+      const y = new THREE.Vector3().crossVectors(n, x).normalize();
+      const d = p.sub(o);
+      return [d.dot(x), d.dot(y)];
+    }
     document.getElementById("replay").addEventListener("click", async () => {
       try { show(await post("/api/session/replay", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
@@ -399,17 +536,62 @@
 
     let pointerDown = null;
     view.addEventListener("pointerdown", (ev) => {
-      if (ev.button === 0) pointerDown = { x: ev.clientX, y: ev.clientY };
-    });
-    view.addEventListener("pointerup", async (ev) => {
-      if (!faceMesh || ev.button !== 0 || !pointerDown) return;
-      const dragged = Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) > 5;
-      pointerDown = null;
-      if (dragged) return;
+      if (ev.button !== 0) return;
+      pointerDown = { x: ev.clientX, y: ev.clientY, id: null };
+      if (!sketchGroup) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      const hit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchKind === "point");
+      if (hit) pointerDown.id = hit.object.userData.sketchId;
+    });
+    view.addEventListener("pointerup", async (ev) => {
+      if (ev.button !== 0 || !pointerDown) return;
+      const dragged = Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) > 5;
+      const startId = pointerDown.id;
+      pointerDown = null;
+      const plane = (current && current.sketch && current.sketch.plane) || (current && current.plane);
+      if (dragged && startId && plane && current && current.sketch && current.sketch.can_drag) {
+        const uv = planeUV(ev, plane);
+        if (uv) {
+          await sketchPost({ action: "drag", id: startId, u: uv[0], v: uv[1] });
+          return;
+        }
+      }
+      if (dragged) return;
+      if (sketchTool && plane) {
+        const uv = planeUV(ev, plane);
+        if (uv) {
+          sketchPending.push(uv);
+          if (sketchTool === "line" && sketchPending.length >= 2) {
+            await sketchPost({ action: "line", a: sketchPending[0], b: sketchPending[1] });
+            sketchPending = [];
+          } else if (sketchTool === "circle" && sketchPending.length >= 2) {
+            const a = sketchPending[0], b = sketchPending[1];
+            await sketchPost({
+              action: "circle",
+              center: a,
+              radius: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1,
+            });
+            sketchPending = [];
+          }
+          return;
+        }
+      }
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      if (sketchGroup) {
+        const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
+        if (skHit) {
+          sketchPick.push(skHit.object.userData.sketchId);
+          status.textContent = `Sketch pick ${sketchPick.join(", ")}`;
+          return;
+        }
+      }
+      if (!faceMesh) return;
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
       let kind = null, id = null;

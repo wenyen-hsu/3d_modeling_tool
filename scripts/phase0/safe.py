@@ -990,6 +990,42 @@ def extrude_contour(
     return out
 
 
+def revolve_contour(
+    points_uv: Sequence[Sequence[float]] | None = None,
+    plane: dict | None = None,
+    angle_deg: float = 360.0,
+    axis_origin: Sequence[float] | None = None,
+    axis_dir: Sequence[float] | None = None,
+) -> Solid:
+    """Revolve a closed sketch contour about an axis. Curves come from Phase 3."""
+    plane = plane or work_plane("xz")
+    if points_uv is None:
+        points_uv = ((0.0, 0.0), (2.0, 0.0), (2.0, 10.0), (0.0, 10.0))
+    if len(points_uv) < 3:
+        raise KernelAssertError("revolve_contour: need a closed contour")
+    pts3 = [plane_point_uv(plane, float(p[0]), float(p[1])) for p in points_uv]
+    origin = tuple(axis_origin or plane["origin"])
+    direction = tuple(axis_dir or _unit(_cross(plane.get("xdir") or _arbitrary_xdir(plane["normal"]), plane["normal"])))
+    _require_occt()
+    from math import radians
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for pt in pts3:
+        poly.Add(gp_Pnt(*pt))
+    poly.Close()
+    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
+    raw = BRepPrimAPI_MakeRevol(
+        face, gp_Ax1(gp_Pnt(*origin), gp_Dir(*direction)), radians(float(angle_deg))
+    ).Shape()
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label="revolve_contour")
+    return out
+
+
 def sweep(
     size_xy: tuple[float, float] = (2.0, 2.0),
     path: Sequence[Sequence[float]] | None = None,

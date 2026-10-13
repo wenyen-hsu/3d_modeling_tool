@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 1 single-part viewport with Phase 2 application-layer history.
+"""Phase 1 single-part viewport with Phase 2 history and Phase 3 sketch.
 
-May only call scripts/phase0/safe.py. No raw usd-brep, no lying APIs,
-no sketch solver, feature tree, joints, or remove_fillet button.
+May only call scripts/phase0/safe.py for solids. No raw usd-brep, no
+lying APIs, no joints, no remove_fillet button.
 
-History is a replayable DAG of op + params + selection query. Do not
-call it a timeline.
+Sketch is a replay node, so the history list is labeled 時間軸.
 """
 
 from __future__ import annotations
@@ -22,6 +21,8 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
+SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
+SOLVER_PATH = HERE.parent / "phase3" / "solver.py"
 STATIC = HERE / "static"
 
 
@@ -51,7 +52,7 @@ query_from_selection = _hist.query_from_selection
 
 def _forbid_raw_kernel(*paths: Path) -> None:
     if not paths:
-        paths = (Path(__file__), HISTORY_PATH)
+        paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH)
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -114,7 +115,89 @@ class Session:
         mesh["selection"] = self.dag.selection
         mesh["ok"] = True
         mesh["error"] = None
+        mesh["sketch"] = self._sketch_payload()
         return mesh
+
+    def _sketch_payload(self) -> dict | None:
+        sk = self.dag.current_sketch()
+        if not sk or not sk.get("points"):
+            return None
+        plane = sk.get("plane") or self.dag.plane
+        pts3 = {}
+        for pid, uv in sk["points"].items():
+            pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
+        circles3 = []
+        for circ in sk.get("circles", {}).values():
+            c = pts3.get(circ["center"])
+            if not c:
+                continue
+            circles3.append({"center": c, "r": float(circ["r"]), "id": circ.get("center")})
+        return {
+            "points": sk["points"],
+            "points3": pts3,
+            "lines": sk["lines"],
+            "circles": sk.get("circles") or {},
+            "circles3": circles3,
+            "constraints": sk.get("constraints") or [],
+            "status": (sk.get("_solved") or {}).get("status"),
+            "dof": (sk.get("_solved") or {}).get("dof"),
+            "can_drag": (sk.get("_solved") or {}).get("can_drag"),
+            "diagnosis": (sk.get("_solved") or {}).get("diagnosis"),
+            "plane": plane,
+        }
+
+    def sketch_action(self, action: str, data: dict) -> dict:
+        skmod = _hist._sketch
+        if action == "new":
+            return self.apply("sketch", {"plane": dict(self.dag.plane)})
+        nid = self.dag.sketch_node_id()
+        if nid is None:
+            self.apply("sketch", {"plane": dict(self.dag.plane)})
+            nid = self.dag.sketch_node_id()
+        sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
+        if action == "line":
+            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
+        elif action == "circle":
+            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
+        elif action == "constrain":
+            kind = data.get("kind")
+            extra = {k: data[k] for k in ("a", "b", "value", "id") if k in data and data[k] is not None}
+            skmod.add_constraint(sk, kind, **extra)
+            solved = skmod.solve(sk)
+            self.dag.nodes[nid].params = sk
+            self.dag.nodes[nid].params["_solved"] = {
+                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+            }
+            if solved["status"] == "overconstrained":
+                payload = self.payload()
+                payload["ok"] = False
+                payload["error"] = solved.get("diagnosis") or "over-constrained"
+                return payload
+            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
+                return self.edit(nid, sk)
+            return self.payload()
+        elif action == "drag":
+            solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
+            self.dag.nodes[nid].params = sk
+            self.dag.nodes[nid].params["_solved"] = {
+                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+            }
+            if not solved.get("ok"):
+                payload = self.payload()
+                payload["ok"] = False
+                payload["error"] = solved.get("diagnosis") or "cannot drag"
+                return payload
+            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
+                return self.edit(nid, sk)
+            return self.payload()
+        else:
+            raise ValueError(f"unknown sketch action {action!r}")
+        solved = skmod.solve(sk)
+        self.dag.nodes[nid].params = sk
+        self.dag.nodes[nid].params["_solved"] = {
+            k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+        }
+        return self.payload()
 
     def fail_payload(self, exc: BaseException) -> dict:
         payload = self.payload()
@@ -132,11 +215,14 @@ def check_demos() -> int:
     if "remove_fillet" in html:
         print("FAIL  viewport exposes remove_fillet")
         return 1
-    if "時間軸" in html:
-        print("FAIL  viewport labels the macro as a timeline")
+    if "時間軸" not in html:
+        print("FAIL  sketch is a replay node; history list must be labeled 時間軸")
         return 1
     if 'id="history"' not in html:
         print("FAIL  viewport missing replayable history list")
+        return 1
+    if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
+        print("FAIL  viewport missing sketch tools")
         return 1
     session = Session()
     session.reset()
@@ -230,6 +316,25 @@ def check_demos() -> int:
         print("FAIL  fillet stored a pointer instead of a query")
         return 1
     print("PASS  query-based fillet edit (radius 1→0.5)")
+
+    session = Session()
+    sketched = session.apply("sketch")
+    if not sketched.get("sketch") or sketched["sketch"].get("status") not in (
+        "solved",
+        "underconstrained",
+    ):
+        print(f"FAIL  sketch node {sketched.get('sketch')}")
+        return 1
+    extruded = session.apply("sketch_extrude", {"distance": 4.0})
+    if abs(extruded["volume"] - 128.0) > 1.0 or not extruded["manifold"]:
+        print(f"FAIL  sketch_extrude vol={extruded['volume']}")
+        return 1
+    print("PASS  sketch extrude via safe.py vol=128")
+    revolved = session.apply("sketch_revolve")
+    if revolved["volume"] < 10 or not revolved["manifold"]:
+        print(f"FAIL  sketch_revolve vol={revolved['volume']}")
+        return 1
+    print(f"PASS  sketch revolve via safe.py vol={revolved['volume']:.3f}")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -299,6 +404,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/session/reset":
                 self._json(200, SESSION.reset())
+                return
+            if parsed.path == "/api/sketch":
+                result = SESSION.sketch_action(str(data.get("action") or ""), data)
+                if result.get("ok") is False:
+                    self._json(400, result)
+                    return
+                self._json(200, result)
                 return
         except Exception as exc:
             self._json(400, SESSION.fail_payload(exc))

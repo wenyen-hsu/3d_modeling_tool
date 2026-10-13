@@ -6,7 +6,7 @@ and not a USD index). Editing a parameter replays from the root through
 ``scripts/phase0/safe.py`` only. Failed replay restores the last good
 graph and raises; it must not look like success.
 
-This is a parameterizable macro. Do not call it a timeline.
+Sketch is a replay node, so the viewer list may be labeled 時間軸.
 """
 
 from __future__ import annotations
@@ -17,6 +17,22 @@ from pathlib import Path
 from typing import Any
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
+SKETCH_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch.py"
+
+
+def _load_sketch():
+    spec = importlib.util.spec_from_file_location("phase3_sketch", SKETCH_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {SKETCH_PATH}")
+    import sys
+
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase3_sketch"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_sketch = _load_sketch()
 
 CREATE_OPS = (
     "box",
@@ -26,7 +42,10 @@ CREATE_OPS = (
     "contour",
     "boolean",
     "mirror",
+    "sketch_extrude",
+    "sketch_revolve",
 )
+SKETCH_OPS = ("sketch",)
 MODIFY_OPS = (
     "fillet",
     "shell",
@@ -36,7 +55,7 @@ MODIFY_OPS = (
     "unfillet_replay",
 )
 PLANE_OPS = ("plane_xy", "plane_xz", "plane_yz", "plane_offset")
-ALL_OPS = CREATE_OPS + MODIFY_OPS + PLANE_OPS
+ALL_OPS = CREATE_OPS + MODIFY_OPS + PLANE_OPS + SKETCH_OPS
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -47,6 +66,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "shell": ("distance",),
     "translate": ("offset",),
     "plane_offset": ("distance",),
+    "sketch_extrude": ("distance",),
 }
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
@@ -71,6 +91,9 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "plane_xz": {},
     "plane_yz": {},
     "plane_offset": {"distance": 2.0},
+    "sketch": {},
+    "sketch_extrude": {"distance": 4.0},
+    "sketch_revolve": {},
 }
 
 
@@ -202,6 +225,15 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     extra.pop("query", None)
     extra.pop("edge_ids", None)
     extra.pop("face_id", None)
+    if op == "sketch" and "points" not in extra:
+        plane = extra.get("plane")
+        params = _sketch.default_extrude_sketch(plane)
+        params.update(extra)
+        return params
+    if op == "sketch_extrude" and "sketch" not in extra:
+        params["sketch"] = _sketch.default_extrude_sketch(extra.get("plane"))
+    if op == "sketch_revolve" and "sketch" not in extra:
+        params["sketch"] = _sketch.default_revolve_sketch(extra.get("plane"))
     params.update(extra)
     return params
 
@@ -303,7 +335,39 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, plane)
         else:
             nxt = safe.face_work_plane(body, int(face_id), distance)
         return body, pre_fillet, nxt
+    if op == "sketch":
+        sk = _sketch_doc(p, plane)
+        solved = _sketch.solve(sk)
+        node.params.update({k: copy.deepcopy(sk[k]) for k in ("points", "lines", "circles", "constraints") if k in sk})
+        node.params["_solved"] = {k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")}
+        used = sk.get("plane") or plane
+        return body, pre_fillet, used
+    if op in ("sketch_extrude", "sketch_revolve"):
+        sk = _sketch_doc(p.get("sketch") or p, plane)
+        solved = _sketch.solve(sk)
+        if solved["status"] == "overconstrained":
+            raise HistoryReplayError(solved.get("diagnosis") or "sketch over-constrained")
+        pts = _sketch.closed_loop_uv(sk)
+        used = sk.get("plane") or plane
+        if op == "sketch_extrude":
+            return (
+                safe.extrude_contour(pts, float(p.get("distance", 4.0)), used),
+                None,
+                used,
+            )
+        if used is None or used.get("kind") == "xy":
+            used = safe.work_plane("xz")
+            sk["plane"] = used
+        return safe.revolve_contour(pts, used), None, used
     raise HistoryReplayError(f"unknown op {op!r}")
+
+
+def _sketch_doc(raw, plane) -> dict:
+    if isinstance(raw, dict) and raw.get("points"):
+        sk = copy.deepcopy(raw)
+        sk.setdefault("plane", copy.deepcopy(plane))
+        return sk
+    return _sketch.default_extrude_sketch(plane)
 
 
 class HistoryNode:
@@ -408,10 +472,24 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         snap = self._snapshot()
-        if op in CREATE_OPS:
+        if op == "sketch" or (op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve")):
             self.nodes = {}
             self.order = []
             self.selection = None
+        elif op in ("sketch_extrude", "sketch_revolve"):
+            kept = [nid for nid in self.order if self.nodes[nid].op == "sketch"]
+            if kept:
+                last = kept[-1]
+                self.nodes = {last: self.nodes[last]}
+                self.order = [last]
+                self.selection = None
+                if params is None or "sketch" not in params:
+                    params = dict(params or {})
+                    params["sketch"] = copy.deepcopy(self.nodes[last].params)
+            else:
+                self.nodes = {}
+                self.order = []
+                self.selection = None
         node = HistoryNode(
             id=self._new_id(),
             op=op,
@@ -451,3 +529,18 @@ class HistoryDAG:
         self.last_error = None
         self.add("box")
         return self.mesh or empty_mesh()
+
+    def current_sketch(self) -> dict | None:
+        for nid in reversed(self.order):
+            node = self.nodes[nid]
+            if node.op == "sketch":
+                return copy.deepcopy(node.params)
+            if node.op in ("sketch_extrude", "sketch_revolve") and node.params.get("sketch"):
+                return copy.deepcopy(node.params["sketch"])
+        return None
+
+    def sketch_node_id(self) -> str | None:
+        for nid in reversed(self.order):
+            if self.nodes[nid].op == "sketch":
+                return nid
+        return None

@@ -1,6 +1,6 @@
 # 下一步計畫（腳本層修好四個基本操作之後）
 
-**版本：** 1.1  
+**版本：** 1.2  
 **日期：** 2026-10-14  
 **不矛盾：** [`project-plan.md`](project-plan.md)、[`fusion-modeling-scope.md`](fusion-modeling-scope.md)、[`phase-0-kernel-validation.md`](phase-0-kernel-validation.md)  
 **核：** 仍是 usd-brep `==1.0.0`。不能向上游提 PR，也不換核。
@@ -9,7 +9,7 @@
 
 ## 1. 現在真實到哪裡
 
-第 0 期驗證已完成：issue #1–#3 與 `remove_fillet` 假成功穩定重現，靜默錯不當通過。**第 1 期 MVP viewport 已開，且基本建模功能在產品裡可用（不只 harness）：** `scripts/phase1/viewer.py`，畫面只准呼叫 `scripts/phase0/safe.py`。**第 2 期應用層歷史已接上：** `scripts/phase2/history.py`，viewport 右側是可重播歷史列表（不叫時間軸）。
+第 0 期驗證已完成：issue #1–#3 與 `remove_fillet` 假成功穩定重現，靜默錯不當通過。**第 1 期 MVP viewport 已開**（`scripts/phase1/viewer.py`，只准呼叫 `scripts/phase0/safe.py`）。**第 2 期應用層歷史已接上。** **第 3 期 2D 草圖＋約束已接上：** `scripts/phase3/solver.py`（獨立 Newton／LM，SolveSpace 等價）＋ `scripts/phase3/sketch.py`。草圖活在工作平面，封閉輪廓餵 `safe.extrude_contour`／`safe.revolve_contour`。草圖是重播節點，右側列表現在叫**時間軸**。
 
 使用者要先把「基本操作」在腳本 API 做對。我們沒有改 NVIDIA 核，只改**我們的呼叫路徑**：
 
@@ -24,8 +24,8 @@
 
 usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。**核修不了的操作改走 OCCT（OCP），能轉回 `.brep` 再交 usd-brep。** 本機 macOS 沒有 usd-brep wheel，基本操作用 OCCT 過斷言。
 
-**包裝解鎖的（已測綠，且在 viewport 可操作）：** 盒、斜向擠出、無約束封閉輪廓擠出、旋轉、簡單掃掠、布林、真 Mirror、倒圓（可點邊）、抽殼、平面切割（可點面）、平移、辨識刪倒圓、副本重播撤倒圓、世界／偏移／面工作平面、面／邊選取、第 2 期指令 DAG（節點 = 操作 + 參數 + 幾何選取查詢；改參數從根經 `safe.py` 重播；失敗會露出錯誤並保留上一版幾何）。  
-**仍然沒有的：** 2D 約束 solver、Fusion 式可編輯特徵樹、關節、USD 存檔 UI、CAM／工程圖／協作／模擬／渲染／電子。viewport **沒有** `remove_fillet` 按鈕，歷史列表**不叫時間軸**。倒圓辨識不含倒角、變半徑、或「故意做成的缺角圓柱」。核 bug 還在；誰直接打裸 usd-brep API 仍會踩到。主核沒換成 OCCT。
+**包裝解鎖的（已測綠，且在 viewport 可操作）：** 盒、斜向擠出、無約束封閉輪廓擠出、旋轉、簡單掃掠、布林、真 Mirror、倒圓（可點邊）、抽殼、平面切割（可點面）、平移、辨識刪倒圓、副本重播撤倒圓、世界／偏移／面工作平面、面／邊選取、第 2 期指令 DAG、第 3 期草圖約束（重合、水平／垂直、平行、相切、線性／徑向尺寸；欠約束可拖、過約束會診斷；擠出／旋轉走 `safe.py`）。  
+**仍然沒有的：** Fusion 式完整特徵樹、關節、USD 存檔 UI、CAM／工程圖／協作／模擬／渲染／電子。viewport **沒有** `remove_fillet` 按鈕。倒圓辨識不含倒角、變半徑、或「故意做成的缺角圓柱」。核 bug 還在；誰直接打裸 usd-brep API 仍會踩到。主核沒換成 OCCT。
 
 ---
 
@@ -35,9 +35,9 @@ usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。
 
 | Fusion Design 能力 | Fusion 裡是什麼 | 我們現在（腳本層） | 第 1 期 MVP 才准承諾 | 更後期 |
 |---|---|---|---|---|
-| **草圖** | 平面上畫線／圓／弧／矩形／樣條，投影邊、封閉輪廓 | 無約束封閉輪廓可擠出；**沒有** 2D solver | 不要承諾約束 | 第 3 期才接 2D solver |
-| **約束** | 幾何＋尺寸＋變數；欠約束可拖、過約束可診斷 | **無** | **不要承諾** | 第 3 期整顆 solver |
-| **時間軸** | 特徵可回頭編輯、失敗可停在該步 | 第 2 期 DAG：改參數從根重播；選取是幾何查詢。UI **不叫時間軸**，也還不是 Fusion 特徵樹 | 不要叫時間軸 | 第 3 期草圖接上後才像時間軸 |
+| **草圖** | 平面上畫線／圓／弧／矩形／樣條，投影邊、封閉輪廓 | 工作平面上線／圓；封閉輪廓擠出／旋轉。尚無樣條／投影邊 | 第 3 期已接 | 樣條／投影後期 |
+| **約束** | 幾何＋尺寸＋變數；欠約束可拖、過約束可診斷 | 重合、水平／垂直、平行、相切、線性／徑向；欠約束可拖、過約束診斷 | 第 3 期已接這批 | 等式／變數後期 |
+| **時間軸** | 特徵可回頭編輯、失敗可停在該步 | 草圖是重播節點，列表叫**時間軸**。改參數從根重播；失敗露出錯誤 | 草圖已在樹上才准叫時間軸 | 第 4 期再穩 |
 | **原語** | 盒、柱… | 可用（`create_box`／`create_cylinder`…） | 同左，經斷言 | — |
 | **擠出** | 輪廓沿方向長出固體，含斜向 | 正交：`linear_sweep`。斜向：**不**走公開 `linear_sweep`，改 `non_manifold_linear_sweep` | 只暴露包裝後的擠出 | — |
 | **旋轉** | 輪廓繞軸 | 核 `rotational_sweep` 基線可用 | 包裝＋斷言 | — |
@@ -54,14 +54,14 @@ usd-brep 在 Linux／Windows 且操作正確時仍是預設核（`==1.0.0`）。
 | **組裝／關節** | 七種 Joint、Drive Joint | **無** | **無（不進 MVP）** | 第 5 期 UsdPhysics＋Pinocchio FK，非 PhysX／接觸／FEA |
 | **CAM／工程圖／協作／模擬／渲染／電子** | 別的工作區 | **排除** | **排除** | 不進路線圖 |
 
-一句話：第 1 期基本建模已在 viewport 可操作，第 2 期可改參數從根重播。這**不是** Fusion Design。
+一句話：第 1–3 期（包裝實體、歷史重播、2D 草圖約束）已在 viewport。這**不是** Fusion Design。
 
 ---
 
-## 3. 下一步（歷史已開，閘仍在）
+## 3. 下一步（草圖已開，閘仍在）
 
-1. 保持 `usd-brep==1.0.0`，單執行緒，只經 `scripts/phase0/safe.py`。改參數只准從根重播，不准就地改核指標。  
-2. **UI 閘：畫面只准呼叫包裝 API，且 `harness.py` 維持綠。** 不要在畫面裡接裸 usd-brep 或 lying API。失敗重播必須露出錯誤。  
-3. 不要開 2D 約束 solver、Fusion 式特徵樹、關節。不要加 `remove_fillet` 按鈕。歷史列表不要改名叫時間軸。
+1. 保持 `usd-brep==1.0.0`，單執行緒，固體只經 `scripts/phase0/safe.py`。草圖只經 `scripts/phase3/solver.py`。  
+2. **UI 閘：畫面固體只准呼叫包裝 API，且 `harness.py` 維持綠。** 不要接裸 usd-brep、lying API 或關節。失敗重播／過約束必須露出錯誤。  
+3. 不要開 Fusion 式完整特徵樹、關節。不要加 `remove_fillet` 按鈕。草圖已是重播節點，列表可以叫時間軸。
 
 核若之後修好 #1／#3，包裝可以改回官方 API，但成功仍以流形／體積為準，不以 API 回碼為準。

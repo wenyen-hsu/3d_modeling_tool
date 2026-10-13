@@ -537,10 +537,12 @@ def user_op_viewport_gate() -> str:
     root = Path(__file__).resolve().parents[2]
     viewer_path = root / "scripts" / "phase1" / "viewer.py"
     history_path = root / "scripts" / "phase2" / "history.py"
+    sketch_path = root / "scripts" / "phase3" / "sketch.py"
+    solver_path = root / "scripts" / "phase3" / "solver.py"
     html = (root / "scripts" / "phase1" / "static" / "index.html").read_text(
         encoding="utf-8"
     )
-    for path in (viewer_path, history_path):
+    for path in (viewer_path, history_path, sketch_path, solver_path):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             names = []
@@ -552,10 +554,12 @@ def user_op_viewport_gate() -> str:
                 raise RegressionFail(f"{path.name} imports raw usd-brep")
     if "remove_fillet" in html:
         raise RegressionFail("viewport must not expose remove_fillet")
-    if "時間軸" in html:
-        raise RegressionFail("command log must not be labeled a timeline")
+    if "時間軸" not in html:
+        raise RegressionFail("sketch is a replay node; history list must be labeled 時間軸")
     if 'id="history"' not in html:
         raise RegressionFail("viewport missing replayable history list")
+    if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
+        raise RegressionFail("viewport missing sketch tools")
     for needed in (
         "revolve",
         "sweep",
@@ -566,6 +570,9 @@ def user_op_viewport_gate() -> str:
         "unfillet_replay",
         "plane_xy",
         "plane_offset",
+        "sketch",
+        "sketch_extrude",
+        "sketch_revolve",
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
@@ -634,6 +641,103 @@ def _load_history():
     return mod
 
 
+def _load_sketch():
+    path = Path(__file__).resolve().parents[1] / "phase3" / "sketch.py"
+    spec = importlib.util.spec_from_file_location("phase3_sketch", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase3_sketch"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def user_op_sketch_constraints() -> str:
+    sk = _load_sketch()
+    safe = _load_safe()
+    notes = []
+
+    s = sk.empty_sketch()
+    sk.add_point(s, 0, 0, "a")
+    sk.add_point(s, 1, 2, "b")
+    sk.add_constraint(s, "coincident", a="a", b="b")
+    out = sk.solve(s)
+    if not out["ok"] or abs(s["points"]["a"][0] - s["points"]["b"][0]) > 1e-4:
+        raise RegressionFail(f"coincident {out}")
+    notes.append("coincident")
+
+    rect = sk.rectangle(0, 0, 8, 4, constrained=True)
+    out = sk.solve(rect)
+    if not out["ok"] or abs(rect["points"]["p1"][0] - 8) > 1e-3:
+        raise RegressionFail(f"H/V+linear {out}")
+    notes.append("horizontal/vertical")
+    notes.append("linear")
+
+    s = sk.empty_sketch()
+    sk.add_line(s, (0, 0), (4, 0.4), "l0")
+    sk.add_line(s, (0, 2), (4, 3), "l1")
+    sk.add_constraint(s, "parallel", a="l0", b="l1")
+    out = sk.solve(s)
+    u = (
+        s["points"]["p2"][0] - s["points"]["p1"][0],
+        s["points"]["p2"][1] - s["points"]["p1"][1],
+    )
+    v = (
+        s["points"]["p4"][0] - s["points"]["p3"][0],
+        s["points"]["p4"][1] - s["points"]["p3"][1],
+    )
+    if not out["ok"] or abs(u[0] * v[1] - u[1] * v[0]) > 1e-3:
+        raise RegressionFail(f"parallel {out}")
+    notes.append("parallel")
+
+    s = sk.empty_sketch()
+    sk.add_line(s, (0, 0), (6, 0), "l0")
+    sk.add_constraint(s, "horizontal", a="l0")
+    sk.add_circle(s, (3, 2.2), 2.0, "k0")
+    sk.add_constraint(s, "tangent", a="l0", b="k0")
+    out = sk.solve(s)
+    if not out["ok"]:
+        raise RegressionFail(f"tangent {out}")
+    notes.append("tangent")
+
+    s = sk.empty_sketch()
+    sk.add_circle(s, (0, 0), 3.0, "k0")
+    sk.add_constraint(s, "radius", a="k0", value=5.0)
+    out = sk.solve(s)
+    if not out["ok"] or abs(s["circles"]["k0"]["r"] - 5.0) > 1e-3:
+        raise RegressionFail(f"radius {out}")
+    notes.append("radial")
+
+    free = sk.rectangle(0, 0, 8, 4, constrained=False)
+    dragged = sk.drag(free, "p1", 12, 1)
+    if not dragged["can_drag"] or abs(dragged["points"]["p1"][0] - 12) > 0.2:
+        raise RegressionFail(f"underconstrained drag {dragged}")
+    notes.append("underconstrained-drag")
+
+    bad = sk.rectangle(0, 0, 8, 4, constrained=True)
+    sk.add_constraint(bad, "distance", a="p0", b="p1", value=3.0, id="c_bad")
+    over = sk.solve(bad)
+    if over["status"] != "overconstrained" or not over.get("diagnosis"):
+        raise RegressionFail(f"overconstrained did not diagnose {over}")
+    notes.append("overconstrained-diagnose")
+
+    profile = sk.default_extrude_sketch()
+    sk.solve(profile)
+    body = safe.extrude_contour(sk.closed_loop_uv(profile), 4.0, profile.get("plane") or safe.work_plane("xy"))
+    if abs(body.volume() - 128.0) > 1.0:
+        raise RegressionFail(f"sketch extrude volume {body.volume()}")
+    rev = sk.default_revolve_sketch()
+    sk.solve(rev)
+    spun = safe.revolve_contour(sk.closed_loop_uv(rev), rev["plane"])
+    if spun.volume() < 20:
+        raise RegressionFail(f"sketch revolve volume {spun.volume()}")
+    return (
+        f"user sketch constraints [{body.backend}]: "
+        + ", ".join(notes)
+        + f" extrude=128 revolve={spun.volume():.2f}"
+    )
+
+
 def user_op_history_edit() -> str:
     hist = _load_history()
     dag = hist.HistoryDAG()
@@ -692,6 +796,7 @@ def run_user_ops() -> int:
         user_op_contour,
         user_op_macro_replay,
         user_op_history_edit,
+        user_op_sketch_constraints,
         user_op_viewport_gate,
     )
     failed = 0
