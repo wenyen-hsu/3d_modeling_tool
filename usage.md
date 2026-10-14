@@ -49,6 +49,8 @@ No Fusion-style feature tree, contact/collision, PhysX, FEA, or `remove_fillet` 
 
 UI gate: wrapped API only + `harness.py` green.
 
+After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
+
 ## Plans
 
 `docs/project-plan.md`  
