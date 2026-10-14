@@ -3,50 +3,199 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Single-part viewer</title>
+  <title>Untitled — Part 1</title>
   <style>
     :root {
-      --bg: #12151a;
-      --panel: #1b2028;
-      --line: #2c3440;
-      --text: #e8edf4;
-      --muted: #8b97a8;
-      --accent: #6ea8d6;
+      --bg: #2f3338;
+      --docbar: #23262b;
+      --chrome: #2c3036;
+      --panel: #2a2e34;
+      --view: #454950;
+      --line: #1b1d21;
+      --hair: #3d424a;
+      --text: #e6e8eb;
+      --muted: #9aa3ad;
+      --accent: #2b8cee;
+      --accent-dim: #1c5f9e;
+      --btn: #353a41;
+      --warn: #e07070;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-      font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-    #app { display: grid; grid-template-columns: 236px 1fr 300px; height: 100%; }
-    aside, #logpane { background: var(--panel); padding: 14px 12px;
-      display: flex; flex-direction: column; gap: 8px; overflow: auto; }
-    aside { border-right: 1px solid var(--line); }
-    #logpane { border-left: 1px solid var(--line); }
-    h1, h2 { font-size: 13px; font-weight: 600; margin: 8px 0 2px; }
-    h1 { font-size: 14px; margin-top: 0; }
-    p.note, .hint { color: var(--muted); margin: 0 0 6px; }
-    button { appearance: none; border: 1px solid var(--line); background: #242b35;
-      color: var(--text); border-radius: 6px; padding: 7px 10px; text-align: left;
-      cursor: pointer; }
-    button:hover { border-color: var(--accent); }
-    button.active { background: #2b4056; border-color: var(--accent); }
-    button:disabled { opacity: 0.5; cursor: wait; }
-    #view { position: relative; min-width: 0; }
+      font: 11px/1.35 "Segoe UI", "IBM Plex Sans", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+      letter-spacing: 0.01em; overflow: hidden; }
+    #app {
+      display: grid;
+      grid-template-rows: 30px auto 1fr 22px;
+      grid-template-columns: 248px 1fr;
+      height: 100%;
+    }
+    #docbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 10px;
+      background: var(--docbar);
+      border-bottom: 1px solid var(--line);
+      color: var(--text);
+    }
+    #docbar .mark {
+      width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto;
+    }
+    #docbar .doc-name { font-weight: 600; font-size: 12px; }
+    #docbar .doc-tab {
+      background: var(--chrome);
+      border: 1px solid var(--hair);
+      border-bottom-color: var(--chrome);
+      padding: 3px 10px 4px;
+      border-radius: 3px 3px 0 0;
+      color: var(--text);
+      font-weight: 600;
+    }
+    #docbar .spacer { flex: 1; }
+    #docbar .meta { color: var(--muted); font-size: 10px; }
+    #toolbar {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: stretch;
+      background: var(--chrome);
+      border-bottom: 1px solid var(--line);
+      padding: 3px 4px 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+    .tg {
+      display: flex;
+      flex-direction: column;
+      flex: 0 0 auto;
+      padding: 1px 7px 0 6px;
+      border-right: 1px solid var(--hair);
+    }
+    .tg:last-child { border-right: 0; }
+    .tg-name {
+      font-size: 8px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin: 0 0 2px 2px;
+    }
+    .tg-tools { display: flex; flex-wrap: wrap; gap: 1px; }
+    #toolbar button {
+      appearance: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      min-width: 40px;
+      height: 40px;
+      padding: 2px 4px;
+      margin: 0;
+      border: 1px solid transparent;
+      border-radius: 3px;
+      background: transparent;
+      color: var(--text);
+      font: 9px/1.1 inherit;
+      cursor: pointer;
+    }
+    #toolbar button svg { width: 16px; height: 16px; display: block; }
+    #toolbar button:hover { background: var(--btn); border-color: var(--hair); }
+    #toolbar button.active { background: #20364c; border-color: var(--accent); color: #d6ecff; }
+    #toolbar button:disabled { opacity: 0.45; cursor: wait; }
+    #logpane {
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: auto;
+    }
+    .tree-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 8px 6px;
+      border-bottom: 1px solid var(--line);
+      position: sticky;
+      top: 0;
+      background: var(--panel);
+      z-index: 1;
+    }
+    .tree-head h1 {
+      font-size: 11px;
+      font-weight: 650;
+      margin: 0;
+      flex: 1;
+    }
+    .tree-head button {
+      appearance: none;
+      border: 1px solid var(--hair);
+      background: var(--btn);
+      color: var(--text);
+      border-radius: 3px;
+      padding: 3px 7px;
+      font: 10px inherit;
+      cursor: pointer;
+    }
+    .tree-head button:hover { border-color: var(--accent); }
+    .tree-head button:disabled { opacity: 0.45; cursor: wait; }
+    .tree-meta { padding: 6px 10px 4px; border-bottom: 1px solid var(--line); }
+    p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
+    #sel, #plane { color: var(--text); }
+    .tree-note { padding: 6px 10px 8px; }
+    #view { position: relative; min-width: 0; min-height: 0; background: var(--view); }
     canvas { display: block; width: 100%; height: 100%; }
-    #status { position: absolute; left: 12px; bottom: 12px; right: 12px;
-      color: var(--muted); pointer-events: none; }
-    #status strong { color: var(--text); font-weight: 600; }
-    #err { color: #f0a0a0; }
+    #statusbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      padding: 0 10px;
+      background: var(--docbar);
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 10px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #status strong { color: var(--text); font-weight: 650; }
+    #err { color: var(--warn); }
     #history { list-style: none; margin: 0; padding: 0; }
-    #history li { padding: 8px 8px 10px; border-left: 2px solid var(--line);
-      margin: 6px 0; color: var(--muted); background: #161b22; border-radius: 0 6px 6px 0; }
-    #history li:last-child { color: var(--text); border-color: var(--accent); }
-    #history .op { color: var(--text); font-weight: 600; }
-    #history .query { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
-    #history .fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    #history label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--muted); }
-    #history input { width: 64px; background: #242b35; border: 1px solid var(--line);
-      color: var(--text); border-radius: 4px; padding: 4px 6px; }
-    #history .replay-one { padding: 4px 8px; font-size: 12px; }
+    #history li {
+      position: relative;
+      padding: 6px 8px 7px 24px;
+      margin: 0;
+      border-bottom: 1px solid var(--hair);
+      color: var(--muted);
+      background: transparent;
+    }
+    #history li::before {
+      content: "";
+      position: absolute;
+      left: 9px;
+      top: 9px;
+      width: 7px;
+      height: 7px;
+      border: 1.5px solid var(--muted);
+      border-radius: 1px;
+    }
+    #history li:last-child { color: var(--text); background: #243140; }
+    #history li:last-child::before { border-color: var(--accent); background: var(--accent); }
+    #history .op { color: var(--text); font-weight: 650; font-size: 11px; }
+    #history .query { color: var(--muted); font-size: 10px; margin: 2px 0 5px; }
+    #history .fields { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    #history label { display: flex; flex-direction: column; gap: 1px; font-size: 9px; color: var(--muted); }
+    #history input {
+      width: 56px; background: #1f2328; border: 1px solid var(--hair);
+      color: var(--text); border-radius: 2px; padding: 3px 5px; font: 11px inherit;
+    }
+    #history .replay-one {
+      appearance: none; border: 1px solid var(--accent-dim); background: #20364c;
+      color: var(--text); border-radius: 3px; padding: 3px 7px; font-size: 10px; cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: wait; }
   </style>
   <script type="importmap">
   {
@@ -58,79 +207,148 @@
   </script>
 </head>
 <body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute">
+    <symbol id="i-mark" viewBox="0 0 16 16"><path fill="currentColor" d="M2 11.2 8 14l6-2.8V4.8L8 2 2 4.8v6.4Zm1.2-5.7L8 3.4l4.8 2.1L8 7.7 3.2 5.5Zm0 1.5 4.2 1.9v4.4L3.2 10V7Zm9.6 0V10L8.6 11.8V7.4L12.8 5.5Z"/></symbol>
+    <symbol id="i-sketch" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3 12.5h10M4 11V4.5h8V11"/><path fill="currentColor" d="M9.2 3.2 12.8 6l-.8.8-3.6-2.8.8-.8Z"/></symbol>
+    <symbol id="i-line" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.4" d="M3.5 12.5 12.5 3.5"/><circle fill="currentColor" cx="3.5" cy="12.5" r="1.5"/><circle fill="currentColor" cx="12.5" cy="3.5" r="1.5"/></symbol>
+    <symbol id="i-circle" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 16 16"><circle cx="6.2" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="9.8" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-horiz" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.5" d="M2.5 8h11"/><circle fill="currentColor" cx="3.5" cy="8" r="1.3"/><circle fill="currentColor" cx="12.5" cy="8" r="1.3"/></symbol>
+    <symbol id="i-vert" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.5" d="M8 2.5v11"/><circle fill="currentColor" cx="8" cy="3.5" r="1.3"/><circle fill="currentColor" cx="8" cy="12.5" r="1.3"/></symbol>
+    <symbol id="i-par" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.4" d="M4 13 9 3M8 13l5-10"/></symbol>
+    <symbol id="i-tan" viewBox="0 0 16 16"><circle cx="6" cy="9" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path stroke="currentColor" stroke-width="1.4" d="M2 4.4h12"/></symbol>
+    <symbol id="i-dim" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.2" d="M3 4v8M13 4v8M3 8h10"/><path fill="currentColor" d="m5.6 6.4-2.4 1.6 2.4 1.6zm4.8 0 2.4 1.6-2.4 1.6z"/></symbol>
+    <symbol id="i-rad" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M13 8A5 5 0 1 1 8 3"/><path stroke="currentColor" stroke-width="1.2" d="M8 8h5"/><circle cx="8" cy="8" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-box" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3 5.4 8 3.2l5 2.2v6.2L8 13.8 3 11.6z"/><path stroke="currentColor" stroke-width="1.2" d="M3 5.4 8 7.6l5-2.2M8 7.6V13.8"/></symbol>
+    <symbol id="i-extrude" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3.5 12h9v-3h-9z"/><path stroke="currentColor" stroke-width="1.3" d="M8 9V3.2"/><path fill="currentColor" d="m8 2.2 2.2 2.6H5.8z"/></symbol>
+    <symbol id="i-revolve" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M4 3.5v9M6.5 4.5c4 .6 6 2 6 3.5s-2 2.9-6 3.5"/><path fill="currentColor" d="m6.2 10.2 2.6 2.1-3.2.4z"/></symbol>
+    <symbol id="i-sweep" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3 12c2-6 8-8 10-3"/><rect x="9.2" y="3.2" width="3.4" height="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+    <symbol id="i-contour" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3 11.5 5.5 4h5L13 11.5H3z"/></symbol>
+    <symbol id="i-bool" viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="7.5" height="7.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="6" y="5.5" width="7.5" height="7.5" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-mirror" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.5 1.4" d="M8 2.5v11"/><path fill="currentColor" d="M6.4 4.2 2.8 8l3.6 3.8zm3.2 0V11.8L13.2 8z"/></symbol>
+    <symbol id="i-fillet" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M3 13V8.2A5.2 5.2 0 0 1 8.2 3H13"/></symbol>
+    <symbol id="i-shell" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.6" y="5.6" width="4.8" height="4.8" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+    <symbol id="i-cut" viewBox="0 0 16 16"><rect x="3" y="3.5" width="10" height="9" fill="none" stroke="currentColor" stroke-width="1.3"/><path stroke="currentColor" stroke-width="1.4" d="m4.2 12.2 7.6-8"/></symbol>
+    <symbol id="i-move" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.3" d="M8 2.6v10.8M2.6 8h10.8"/><path fill="currentColor" d="m8 1.6 1.6 2H6.4zm0 12.8 1.6-2H6.4zM1.6 8l2-1.6v3.2zm12.8 0-2-1.6v3.2z"/></symbol>
+    <symbol id="i-press" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M3 12.4h10V8.6H3z"/><path stroke="currentColor" stroke-width="1.3" d="M8 8.6V3.4"/><path fill="currentColor" d="m8 2.4 2 2.3H6z"/></symbol>
+    <symbol id="i-unfillet" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M3 13V4h9"/></symbol>
+    <symbol id="i-plane" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M2.8 10.8 6.2 3.6h7.2L10.2 10.8z"/></symbol>
+    <symbol id="i-axis" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.5" d="M3 13 13 3"/><circle cx="3" cy="13" r="1.2" fill="currentColor"/><circle cx="13" cy="3" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-point" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.2" d="M8 2.5v11M2.5 8h11"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-joint" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M3 8h4.2M8.8 8H13"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 16 16"><path fill="currentColor" d="M5.2 3.6v8.8L13 8z"/></symbol>
+  </svg>
   <div id="app">
-    <aside>
-      <h1>Single-part viewer</h1>
-      <p class="note">Wrapped API only. Solids via safe.py. Joints are UsdPhysics + Pinocchio FK, not PhysX. Sketch is a replay node.</p>
-      <h2>Sketch</h2>
-      <button data-op="sketch">New sketch</button>
-      <button id="sk-line" type="button">Line</button>
-      <button id="sk-circle" type="button">Circle</button>
-      <button data-constrain="coincident">Coincident</button>
-      <button data-constrain="horizontal">Horizontal</button>
-      <button data-constrain="vertical">Vertical</button>
-      <button data-constrain="parallel">Parallel</button>
-      <button data-constrain="tangent">Tangent</button>
-      <button data-constrain="distance">Linear dim</button>
-      <button data-constrain="radius">Radial dim</button>
-      <button data-op="sketch_extrude">Extrude sketch</button>
-      <button data-op="sketch_revolve">Revolve sketch</button>
-      <h2>Create</h2>
-      <button data-op="box">Box</button>
-      <button data-op="extrude">Extrude</button>
-      <button data-op="revolve">Revolve</button>
-      <button data-op="sweep">Sweep</button>
-      <button data-op="contour">Contour extrude</button>
-      <button data-op="boolean">Boolean</button>
-      <button data-op="mirror">Mirror</button>
-      <h2>Modify</h2>
-      <button data-op="fillet">Fillet</button>
-      <button data-op="shell">Shell</button>
-      <button data-op="planar_cut">Planar cut</button>
-      <button data-op="translate">Move</button>
-      <button data-op="press_pull">Press/Pull</button>
-      <button data-op="unfillet_recognized">Unfillet (recognized)</button>
-      <button data-op="unfillet_replay">Unfillet (replay copy)</button>
-      <h2>Work planes</h2>
-      <button data-op="plane_xy">World XY</button>
-      <button data-op="plane_xz">World XZ</button>
-      <button data-op="plane_yz">World YZ</button>
-      <button data-op="plane_offset">Offset from face / plane</button>
-      <button data-op="plane_points">Plane from 3 points</button>
-      <button data-op="plane_axis_point">Plane from axis + point</button>
-      <button data-op="plane_mid">Midplane</button>
-      <h2>Work axes</h2>
-      <button data-op="axis_x">World X</button>
-      <button data-op="axis_y">World Y</button>
-      <button data-op="axis_z">World Z</button>
-      <button data-op="axis_points">Axis from 2 points</button>
-      <button data-op="axis_planes">Axis from 2 planes</button>
-      <button data-op="axis_edge">Axis from edge</button>
-      <h2>Work points</h2>
-      <button data-op="point_origin">Origin</button>
-      <button data-op="point_xyz">Point XYZ</button>
-      <button data-op="point_mid">Midpoint</button>
-      <button data-op="point_intersect">Axis ∩ plane</button>
-      <h2>Joints</h2>
-      <button data-asm="revolute">Revolute</button>
-      <button data-asm="slider">Slider</button>
-      <button data-asm="rigid">Rigid</button>
-      <button data-asm="cylindrical">Cylindrical</button>
-      <button data-asm="spherical">Ball</button>
-      <button id="asm-drive" type="button">Drive joint</button>
-    </aside>
-    <div id="view">
-      <div id="status">Loading…</div>
-    </div>
+    <header id="docbar">
+      <svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg>
+      <div class="doc-name">Untitled</div>
+      <div class="doc-tab">Part 1</div>
+      <div class="spacer"></div>
+      <div class="meta">wrapped API · solids via safe.py</div>
+    </header>
+    <nav id="toolbar">
+      <div class="tg">
+        <div class="tg-name">Sketch</div>
+        <div class="tg-tools">
+          <button data-op="sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span>Sketch</span></button>
+          <button id="sk-line" type="button" title="Line"><svg><use href="#i-line"/></svg><span>Line</span></button>
+          <button id="sk-circle" type="button" title="Circle"><svg><use href="#i-circle"/></svg><span>Circle</span></button>
+          <button data-constrain="coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span>Coinc.</span></button>
+          <button data-constrain="horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span>Horiz</span></button>
+          <button data-constrain="vertical" title="Vertical"><svg><use href="#i-vert"/></svg><span>Vert</span></button>
+          <button data-constrain="parallel" title="Parallel"><svg><use href="#i-par"/></svg><span>Par</span></button>
+          <button data-constrain="tangent" title="Tangent"><svg><use href="#i-tan"/></svg><span>Tan</span></button>
+          <button data-constrain="distance" title="Linear dim"><svg><use href="#i-dim"/></svg><span>Dim</span></button>
+          <button data-constrain="radius" title="Radial dim"><svg><use href="#i-rad"/></svg><span>R dim</span></button>
+          <button data-op="sketch_extrude" title="Extrude sketch"><svg><use href="#i-extrude"/></svg><span>Sk ext</span></button>
+          <button data-op="sketch_revolve" title="Revolve sketch"><svg><use href="#i-revolve"/></svg><span>Sk rev</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Create</div>
+        <div class="tg-tools">
+          <button data-op="box" title="Box"><svg><use href="#i-box"/></svg><span>Box</span></button>
+          <button data-op="extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span>Extrude</span></button>
+          <button data-op="revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span>Revolve</span></button>
+          <button data-op="sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span>Sweep</span></button>
+          <button data-op="contour" title="Contour extrude"><svg><use href="#i-contour"/></svg><span>Contour</span></button>
+          <button data-op="boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span>Boolean</span></button>
+          <button data-op="mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span>Mirror</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Modify</div>
+        <div class="tg-tools">
+          <button data-op="fillet" title="Fillet"><svg><use href="#i-fillet"/></svg><span>Fillet</span></button>
+          <button data-op="shell" title="Shell"><svg><use href="#i-shell"/></svg><span>Shell</span></button>
+          <button data-op="planar_cut" title="Planar cut"><svg><use href="#i-cut"/></svg><span>Cut</span></button>
+          <button data-op="translate" title="Move"><svg><use href="#i-move"/></svg><span>Move</span></button>
+          <button data-op="press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span>P/P</span></button>
+          <button data-op="unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span>Unfillet</span></button>
+          <button data-op="unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span>Replay UF</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Planes</div>
+        <div class="tg-tools">
+          <button data-op="plane_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
+          <button data-op="plane_xz" title="World XZ"><svg><use href="#i-plane"/></svg><span>XZ</span></button>
+          <button data-op="plane_yz" title="World YZ"><svg><use href="#i-plane"/></svg><span>YZ</span></button>
+          <button data-op="plane_offset" title="Offset from face / plane"><svg><use href="#i-plane"/></svg><span>Offset</span></button>
+          <button data-op="plane_points" title="Plane from 3 points"><svg><use href="#i-plane"/></svg><span>3-pt</span></button>
+          <button data-op="plane_axis_point" title="Plane from axis + point"><svg><use href="#i-plane"/></svg><span>Axis-pt</span></button>
+          <button data-op="plane_mid" title="Midplane"><svg><use href="#i-plane"/></svg><span>Mid</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Axes</div>
+        <div class="tg-tools">
+          <button data-op="axis_x" title="World X"><svg><use href="#i-axis"/></svg><span>X</span></button>
+          <button data-op="axis_y" title="World Y"><svg><use href="#i-axis"/></svg><span>Y</span></button>
+          <button data-op="axis_z" title="World Z"><svg><use href="#i-axis"/></svg><span>Z</span></button>
+          <button data-op="axis_points" title="Axis from 2 points"><svg><use href="#i-axis"/></svg><span>2-pt</span></button>
+          <button data-op="axis_planes" title="Axis from 2 planes"><svg><use href="#i-axis"/></svg><span>2-pl</span></button>
+          <button data-op="axis_edge" title="Axis from edge"><svg><use href="#i-axis"/></svg><span>Edge</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Points</div>
+        <div class="tg-tools">
+          <button data-op="point_origin" title="Origin"><svg><use href="#i-point"/></svg><span>Origin</span></button>
+          <button data-op="point_xyz" title="Point XYZ"><svg><use href="#i-point"/></svg><span>XYZ</span></button>
+          <button data-op="point_mid" title="Midpoint"><svg><use href="#i-point"/></svg><span>Mid</span></button>
+          <button data-op="point_intersect" title="Axis ∩ plane"><svg><use href="#i-point"/></svg><span>∩</span></button>
+        </div>
+      </div>
+      <div class="tg">
+        <div class="tg-name">Joints</div>
+        <div class="tg-tools">
+          <button data-asm="revolute" title="Revolute"><svg><use href="#i-joint"/></svg><span>Revolute</span></button>
+          <button data-asm="slider" title="Slider"><svg><use href="#i-joint"/></svg><span>Slider</span></button>
+          <button data-asm="rigid" title="Rigid"><svg><use href="#i-joint"/></svg><span>Rigid</span></button>
+          <button data-asm="cylindrical" title="Cylindrical"><svg><use href="#i-joint"/></svg><span>Cyl</span></button>
+          <button data-asm="spherical" title="Ball"><svg><use href="#i-joint"/></svg><span>Ball</span></button>
+          <button id="asm-drive" type="button" title="Drive joint"><svg><use href="#i-drive"/></svg><span>Drive</span></button>
+        </div>
+      </div>
+    </nav>
     <section id="logpane">
-      <h1>時間軸</h1>
-      <p class="hint">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
-      <button id="replay">Replay from root</button>
-      <button id="reset">Reset</button>
-      <div id="sel" class="hint">Nothing picked</div>
-      <div id="plane" class="hint"></div>
+      <header class="tree-head">
+        <h1>時間軸</h1>
+        <button id="replay">Replay</button>
+        <button id="reset">Reset</button>
+      </header>
+      <div class="tree-meta">
+        <div id="sel" class="hint">Nothing picked</div>
+        <div id="plane" class="hint"></div>
+      </div>
+      <p class="hint tree-note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
       <ol id="history"></ol>
     </section>
+    <div id="view"></div>
+    <footer id="statusbar">
+      <div id="status">Loading…</div>
+    </footer>
   </div>
   <script type="module">
     import * as THREE from "three";
@@ -139,18 +357,21 @@
     const view = document.getElementById("view");
     const status = document.getElementById("status");
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x12151a);
+    scene.background = new THREE.Color(0x454950);
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     view.appendChild(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    scene.add(new THREE.AmbientLight(0xffffff, 0.45));
-    const key = new THREE.DirectionalLight(0xffffff, 0.85);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+    const key = new THREE.DirectionalLight(0xffffff, 0.8);
     key.position.set(40, 60, 30);
     scene.add(key);
-    scene.add(new THREE.HemisphereLight(0xb8c8d8, 0x2a3038, 0.35));
+    scene.add(new THREE.HemisphereLight(0xc5ced6, 0x3a3f46, 0.4));
+    const grid = new THREE.GridHelper(80, 16, 0x5c636c, 0x3f444c);
+    grid.position.y = 0;
+    scene.add(grid);
     const axes = new THREE.AxesHelper(8);
     scene.add(axes);
     const raycaster = new THREE.Raycaster();
@@ -188,6 +409,10 @@
       camera.updateProjectionMatrix();
       axes.position.copy(center);
       axes.scale.setScalar(size * 0.08);
+      const span = Math.max(size * 4, 40);
+      grid.scale.setScalar(span / 80);
+      grid.position.copy(center);
+      grid.position.y = min.y;
       controls.update();
     }
 
@@ -201,7 +426,7 @@
       );
       const geo = new THREE.PlaneGeometry(size * 1.2, size * 1.2);
       const mat = new THREE.MeshBasicMaterial({
-        color: 0x6ea8d6,
+        color: 0x2b8cee,
         transparent: true,
         opacity: 0.12,
         side: THREE.DoubleSide,
@@ -239,7 +464,7 @@
         }
         const edgeGeo = new THREE.BufferGeometry();
         edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePos, 3));
-        group.add(new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ color: 0x0b1016 })));
+        group.add(new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ color: 0x1a1e24 })));
       });
       return mesh;
     }
@@ -479,7 +704,7 @@
       colors.needsUpdate = true;
       edgeLines.forEach((line) => {
         line.material.color.setHex(
-          sel && sel.kind === "edge" && line.userData.edgeId === sel.id ? 0xf0c040 : 0x0b1016
+          sel && sel.kind === "edge" && line.userData.edgeId === sel.id ? 0xf0c040 : 0x1a1e24
         );
       });
     }

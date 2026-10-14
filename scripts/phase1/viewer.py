@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Single-part viewport plus Phase 5 open-chain joint drive.
+"""CAD-chrome viewport plus Phase 5 open-chain joint drive.
 
 Solids only via scripts/phase0/safe.py. Joints are UsdPhysics prims +
 Pinocchio FK (not PhysX, not contact, not FEA). No raw usd-brep, no
 lying unfillet API.
 
-Sketch is a replay node, so the history list is labeled 時間軸.
+Chrome: document strip, grouped toolbar, left 時間軸, center 3D view,
+thin status bar. Sketch is a replay node, so the history list is labeled
+時間軸.
 """
 
 from __future__ import annotations
@@ -591,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     SESSION.reset()
     url = f"http://{args.host}:{args.port}/"
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"Phase 1 viewport (safe.py only): {url}")
+    print(f"CAD viewport (safe.py only): {url}")
     if not args.no_open:
         webbrowser.open(url)
     try:

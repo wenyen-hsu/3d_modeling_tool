@@ -18,13 +18,15 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 
 ## Viewport + history + sketch + work features + joints
 
-`scripts/phase1/viewer.py` — single-part viewer plus an open-chain assembly. Solids via `safe.py`. History: `scripts/phase2/history.py`. Sketch: `scripts/phase3/sketch.py` + `scripts/phase3/solver.py`. Work features are named planes / axes / points on the same DAG. Joints: `scripts/phase5/joints.py`.
+`scripts/phase1/viewer.py` — CAD-chrome viewer plus an open-chain assembly. Solids via `safe.py`. History: `scripts/phase2/history.py`. Sketch: `scripts/phase3/sketch.py` + `scripts/phase3/solver.py`. Work features are named planes / axes / points on the same DAG. Joints: `scripts/phase5/joints.py`.
 
 ```text
 python3 scripts/phase1/viewer.py
 ```
 
 Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including sketch, Press/Pull, and joint drive, then exits.
+
+Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
 **Joints** (UsdPhysics prims + Pinocchio `forwardKinematics`; Drive sweeps `q`, not PhysX force):
 
@@ -39,7 +41,7 @@ Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs
 
 **Work features** (usable): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
-**Sketch** lives on the current work plane. New sketch is a replay node. Because the sketch is a history node, the right-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+**Sketch** lives on the current work plane. New sketch is a replay node. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
 
 **Press/Pull** offsets a picked planar face along its normal (query + distance).
 
