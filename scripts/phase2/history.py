@@ -48,6 +48,7 @@ CREATE_OPS = (
 SKETCH_OPS = ("sketch",)
 MODIFY_OPS = (
     "fillet",
+    "chamfer",
     "shell",
     "planar_cut",
     "translate",
@@ -79,6 +80,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "revolve": ("outer", "height"),
     "contour": ("distance",),
     "fillet": ("radius",),
+    "chamfer": ("distance",),
     "shell": ("distance",),
     "translate": ("offset",),
     "plane_offset": ("distance",),
@@ -100,11 +102,13 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "boolean": {},
     "mirror": {},
     "fillet": {"radius": 1.0},
+    "chamfer": {"distance": 1.0},
     "shell": {"distance": -1.0},
     "planar_cut": {"point": [5.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
     "translate": {"offset": [5.0, 0.0, 0.0]},
     "unfillet_recognized": {},
     "unfillet_replay": {},
+    "press_pull": {"distance": 2.0, "point": [10.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]},
     "plane_xy": {},
     "plane_xz": {},
     "plane_yz": {},
@@ -127,7 +131,6 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "point_xyz": {"origin": [5.0, 5.0, 5.0], "name": "pt"},
     "point_mid": {"a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0], "name": "midpoint"},
     "point_intersect": {"axis_ref": "z", "plane_ref": "world-xy", "name": "intersect"},
-    "press_pull": {"distance": 2.0, "point": [10.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]},
     "sketch": {},
     "sketch_extrude": {"distance": 4.0},
     "sketch_revolve": {},
@@ -429,6 +432,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if ids:
             return safe.fillet_by_ids(body, ids, radius=radius), kept
         return safe.fillet_own_edges(body, radius=radius), kept
+    if op == "chamfer":
+        if body is None:
+            raise HistoryReplayError("chamfer needs a part")
+        distance = float(p.get("distance", 1.0))
+        ids = resolved.get("edge_ids") or []
+        if ids:
+            return safe.chamfer_by_ids(body, ids, distance=distance), pre_fillet
+        return safe.chamfer_own_edges(body, distance=distance), pre_fillet
     if op == "shell":
         if body is None:
             raise HistoryReplayError("shell needs a part")

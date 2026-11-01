@@ -227,6 +227,7 @@
     <symbol id="i-bool" viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="7.5" height="7.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="6" y="5.5" width="7.5" height="7.5" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
     <symbol id="i-mirror" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.5 1.4" d="M8 2.5v11"/><path fill="currentColor" d="M6.4 4.2 2.8 8l3.6 3.8zm3.2 0V11.8L13.2 8z"/></symbol>
     <symbol id="i-fillet" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M3 13V8.2A5.2 5.2 0 0 1 8.2 3H13"/></symbol>
+    <symbol id="i-chamfer" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M3 13V7L7 3h6"/></symbol>
     <symbol id="i-shell" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.6" y="5.6" width="4.8" height="4.8" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
     <symbol id="i-cut" viewBox="0 0 16 16"><rect x="3" y="3.5" width="10" height="9" fill="none" stroke="currentColor" stroke-width="1.3"/><path stroke="currentColor" stroke-width="1.4" d="m4.2 12.2 7.6-8"/></symbol>
     <symbol id="i-move" viewBox="0 0 16 16"><path stroke="currentColor" stroke-width="1.3" d="M8 2.6v10.8M2.6 8h10.8"/><path fill="currentColor" d="m8 1.6 1.6 2H6.4zm0 12.8 1.6-2H6.4zM1.6 8l2-1.6v3.2zm12.8 0-2-1.6v3.2z"/></symbol>
@@ -280,6 +281,7 @@
         <div class="tg-name">Modify</div>
         <div class="tg-tools">
           <button data-op="fillet" title="Fillet"><svg><use href="#i-fillet"/></svg><span>Fillet</span></button>
+          <button data-op="chamfer" title="Chamfer"><svg><use href="#i-chamfer"/></svg><span>Chamfer</span></button>
           <button data-op="shell" title="Shell"><svg><use href="#i-shell"/></svg><span>Shell</span></button>
           <button data-op="planar_cut" title="Planar cut"><svg><use href="#i-cut"/></svg><span>Cut</span></button>
           <button data-op="translate" title="Move"><svg><use href="#i-move"/></svg><span>Move</span></button>
@@ -328,6 +330,8 @@
           <button data-asm="rigid" title="Rigid"><svg><use href="#i-joint"/></svg><span>Rigid</span></button>
           <button data-asm="cylindrical" title="Cylindrical"><svg><use href="#i-joint"/></svg><span>Cyl</span></button>
           <button data-asm="spherical" title="Ball"><svg><use href="#i-joint"/></svg><span>Ball</span></button>
+          <button data-asm="pin_slot" title="Pin-Slot"><svg><use href="#i-joint"/></svg><span>Pin-Slot</span></button>
+          <button data-asm="planar" title="Planar"><svg><use href="#i-joint"/></svg><span>Planar</span></button>
           <button id="asm-drive" type="button" title="Drive joint"><svg><use href="#i-drive"/></svg><span>Drive</span></button>
         </div>
       </div>

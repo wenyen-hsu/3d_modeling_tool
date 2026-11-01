@@ -331,6 +331,20 @@ def user_op_own_edge_fillet() -> str:
     )
 
 
+def user_op_own_edge_chamfer() -> str:
+    safe = _load_safe()
+    out = safe.chamfer_own_edges(safe.box((0, 0, 0), 10, 10, 10), distance=1)
+    vol = out.volume()
+    if out.face_count() < 8:
+        raise RegressionFail(f"own-edge chamfer faces {out.face_count()} (expected >6)")
+    if abs(vol - 980.0) > 0.5:
+        raise RegressionFail(f"own-edge chamfer volume {vol} expected ~980")
+    return (
+        f"user own-edge chamfer [{out.backend}]: faces={out.face_count()} "
+        f"volume={vol:.3f} manifold=True"
+    )
+
+
 def user_op_replay_unfillet() -> str:
     safe = _load_safe()
     original = safe.box((0, 0, 0), 10, 10, 10)
@@ -582,9 +596,19 @@ def user_op_viewport_gate() -> str:
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
-    for needed in ("revolute", "slider", "rigid", "cylindrical", "spherical"):
+    for needed in (
+        "revolute",
+        "slider",
+        "rigid",
+        "cylindrical",
+        "spherical",
+        "pin_slot",
+        "planar",
+    ):
         if f'data-asm="{needed}"' not in html:
             raise RegressionFail(f"viewport missing joint demo {needed}")
+    if 'data-op="chamfer"' not in html:
+        raise RegressionFail("viewport missing chamfer")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -804,6 +828,25 @@ def user_op_joints() -> str:
     ball.set_q("ball", 45.0)
     notes.append("Ball-authored")
 
+    pin = joints.demo_pin_slot()
+    usda = pin.usda()
+    if "PhysicsRevoluteJoint" not in usda or "PhysicsPrismaticJoint" not in usda:
+        raise RegressionFail("pin_slot USDA missing revolute+prismatic")
+    pin.set_q("pinslot", 90.0, slide=3.0)
+    arm = pin.world_mesh("arm")["bbox"]
+    if arm["max"][1] < 12.0:
+        raise RegressionFail(f"pin_slot bbox {arm}")
+    notes.append("Pin-Slot")
+
+    planar = joints.demo_planar()
+    if "PhysicsJoint" not in planar.usda():
+        raise RegressionFail("planar USDA missing PhysicsJoint")
+    planar.set_q("plane", 45.0, slide=2.0, slide_y=1.0)
+    plate = planar.world_mesh("plate")["bbox"]
+    if abs(plate["min"][0] - 12.0) > 0.5:
+        raise RegressionFail(f"planar bbox {plate}")
+    notes.append("Planar")
+
     try:
         loop = joints.Assembly("loop")
         loop.add_part("a", joints._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0))
@@ -947,6 +990,7 @@ def run_user_ops() -> int:
         user_op_symmetric_union,
         user_op_oblique_extrude,
         user_op_own_edge_fillet,
+        user_op_own_edge_chamfer,
         user_op_replay_unfillet,
         user_op_primitives,
         user_op_revolve,

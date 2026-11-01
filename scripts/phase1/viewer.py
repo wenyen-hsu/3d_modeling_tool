@@ -90,7 +90,14 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
-        if query is None and op in ("fillet", "planar_cut", "plane_offset", "press_pull", "axis_edge"):
+        if query is None and op in (
+            "fillet",
+            "chamfer",
+            "planar_cut",
+            "plane_offset",
+            "press_pull",
+            "axis_edge",
+        ):
             query = query_from_selection(self.dag.selection, self.dag.mesh)
         if op in ("contour", "sketch"):
             extra.setdefault("plane", dict(self.dag.plane))
@@ -149,10 +156,12 @@ class Session:
             return self.payload()
         if action == "set_q":
             slide = data.get("slide")
+            slide_y = data.get("slide_y")
             self.assembly.set_q(
                 str(data.get("joint") or "hinge"),
                 float(data.get("value") or 0.0),
                 slide=None if slide is None else float(slide),
+                slide_y=None if slide_y is None else float(slide_y),
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
@@ -300,7 +309,7 @@ def check_demos() -> int:
         return 1
     print("PASS  pick ids: 6 faces, 12 edges")
 
-    for op in CREATE_OPS + ("fillet", "shell", "planar_cut", "translate"):
+    for op in CREATE_OPS + ("fillet", "chamfer", "shell", "planar_cut", "translate"):
         session = Session()
         if op in MODIFY_OPS:
             session.apply("box")
@@ -308,6 +317,9 @@ def check_demos() -> int:
         ntri = len(mesh["indices"]) // 3
         if ntri < 1 or not mesh["manifold"]:
             print(f"FAIL  {op}: triangles={ntri} manifold={mesh['manifold']}")
+            return 1
+        if op == "chamfer" and abs(mesh["volume"] - 980.0) > 0.5:
+            print(f"FAIL  chamfer volume {mesh['volume']} expected ~980")
             return 1
         print(
             f"PASS  {op}: triangles={ntri} edges={len(mesh['edges'])} "
@@ -440,10 +452,21 @@ def check_demos() -> int:
         return 1
     print("PASS  sketch references named midplane; axes/points persist")
 
-    for needed in ("revolute", "slider", "rigid", "cylindrical", "spherical"):
+    for needed in (
+        "revolute",
+        "slider",
+        "rigid",
+        "cylindrical",
+        "spherical",
+        "pin_slot",
+        "planar",
+    ):
         if f'data-asm="{needed}"' not in html:
             print(f"FAIL  viewport missing joint demo {needed}")
             return 1
+    if 'data-op="chamfer"' not in html:
+        print("FAIL  viewport missing chamfer")
+        return 1
     session = Session()
     revolute = session.assembly_action("revolute")
     usda = (revolute.get("assembly") or {}).get("usda") or ""
@@ -488,6 +511,30 @@ def check_demos() -> int:
         print("FAIL  spherical demo missing PhysicsSphericalJoint")
         return 1
     print("PASS  ball / spherical authored; one-axis drive available")
+
+    pin = session.assembly_action("pin_slot")
+    usda = (pin.get("assembly") or {}).get("usda") or ""
+    if "PhysicsRevoluteJoint" not in usda or "PhysicsPrismaticJoint" not in usda:
+        print("FAIL  pin_slot demo missing revolute+prismatic authoring")
+        return 1
+    session.assembly.set_q("pinslot", 90.0, slide=3.0)
+    arm = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "arm")
+    if arm["bbox"]["max"][1] < 12.0:
+        print(f"FAIL  pin_slot rotate bbox {arm['bbox']}")
+        return 1
+    print("PASS  pin_slot (rotate Z + slide X) drives")
+
+    planar = session.assembly_action("planar")
+    usda = (planar.get("assembly") or {}).get("usda") or ""
+    if "PhysicsJoint" not in usda:
+        print("FAIL  planar demo missing PhysicsJoint D6 authoring")
+        return 1
+    session.assembly.set_q("plane", 45.0, slide=2.0, slide_y=1.0)
+    plate = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "plate")
+    if abs(plate["bbox"]["min"][0] - 12.0) > 0.5:
+        print(f"FAIL  planar slide bbox {plate['bbox']}")
+        return 1
+    print("PASS  planar (XY slide + Z rotate) drives")
     print("viewport session ops tessellated via safe.py only")
     return 0
 

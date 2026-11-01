@@ -185,6 +185,118 @@ def bbox_symmetric(
     return True
 
 
+def _usd_edge_polyline(
+    edge, forward: bool, samples_per_edge: int = 20
+) -> list[tuple[float, float, float]]:
+    """Endpoints for linear edges; dense samples only for curved edges."""
+    u0, u1 = edge.parameter_range()
+    a = tuple(edge.point_at(u0))
+    b = tuple(edge.point_at(u1))
+    mid = tuple(edge.point_at(0.5 * (u0 + u1)))
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    den = sum(c * c for c in ab) + 1e-18
+    t = max(0.0, min(1.0, sum((mid[i] - a[i]) * ab[i] for i in range(3)) / den))
+    proj = (a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2])
+    chord = math.sqrt(sum((mid[i] - proj[i]) ** 2 for i in range(3)))
+    if chord < 1e-4:
+        epts = [a, b]
+    else:
+        n = max(2, int(samples_per_edge))
+        params = [u0 + (u1 - u0) * i / (n - 1) for i in range(n)]
+        epts = [tuple(edge.point_at(u)) for u in params]
+    if not forward:
+        epts = list(reversed(epts))
+    return epts
+
+
+def _usd_face_wire_points(face, samples_per_edge: int = 20) -> list[tuple[float, float, float]]:
+    """Oriented outer loop as 3D points (arcs densified; lines stay 2-pt)."""
+    pts: list[tuple[float, float, float]] = []
+    for edge, forward in face.boundary_outer_loop():
+        epts = _usd_edge_polyline(edge, bool(forward), samples_per_edge)
+        if not pts:
+            pts.extend(epts)
+        else:
+            pts.extend(epts[1:])
+    if len(pts) >= 2 and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    return pts
+
+
+def _usd_face_to_occt(face, *, nu: int = 48, nv: int = 20):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.gp import gp_Pnt
+
+    surf = face.surface()
+    pts = _usd_face_wire_points(face)
+    if len(pts) < 3:
+        raise RuntimeError("usd face loop too short for OCCT rebuild")
+    poly = BRepBuilderAPI_MakePolygon()
+    for p in pts:
+        poly.Add(gp_Pnt(*p))
+    poly.Close()
+    if surf.is_planar():
+        return BRepBuilderAPI_MakeFace(poly.Wire()).Face()
+    (u0, u1) = surf.u_domain()
+    (v0, v1) = surf.v_domain()
+    periodic = bool(surf.is_periodic_u())
+    arr = TColgp_Array2OfPnt(1, nu, 1, nv)
+    for i in range(nu):
+        for j in range(nv):
+            if periodic:
+                u = u0 + (u1 - u0) * i / nu
+            else:
+                u = u0 + (u1 - u0) * i / (nu - 1)
+            v = v0 + (v1 - v0) * j / (nv - 1)
+            arr.SetValue(i + 1, j + 1, gp_Pnt(*surf.evaluate(u, v)))
+    bs = GeomAPI_PointsToBSplineSurface(arr).Surface()
+    mk = BRepBuilderAPI_MakeFace(bs, poly.Wire(), True)
+    if mk.IsDone():
+        return mk.Face()
+    return BRepBuilderAPI_MakeFace(bs, 1e-3).Face()
+
+
+def _rebuild_occt_from_usd(body: Solid) -> Solid:
+    """Rebuild an OCCT solid from usd-brep faces.
+
+    usd-brep ``write_to_file`` emits SMLib-native data, not OCCT ``.brep``,
+    so the file bridge cannot feed OCP. Face sewing is the public-API path.
+    """
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeFix import ShapeFix_Solid
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    sew = BRepBuilderAPI_Sewing(1e-3)
+    for face in body.raw.faces():
+        sew.Add(_usd_face_to_occt(face))
+    sew.Perform()
+    shell = sew.SewedShape()
+    exp = TopExp_Explorer(shell, TopAbs_SHELL)
+    if not exp.More():
+        raise RuntimeError("usd→OCCT rebuild produced no shell")
+    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(exp.Current())).Solid()
+    fix = ShapeFix_Solid(solid)
+    fix.Perform()
+    solid = fix.Solid()
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(solid, props)
+    src_vol = body.volume()
+    if props.Mass() <= 1e-9:
+        raise RuntimeError("usd→OCCT rebuild has no volume")
+    # Exact primitives (planar boxes) must match; curved approximates within 2%.
+    if abs(props.Mass() - src_vol) > max(0.5, 0.02 * src_vol):
+        raise RuntimeError(
+            f"usd→OCCT rebuild volume {props.Mass():.4f} != source {src_vol:.4f}"
+        )
+    return Solid("occt", solid)
+
+
 def _as_occt(body: Solid) -> Solid:
     if body.backend == "occt":
         return body.copy()
@@ -222,8 +334,8 @@ def _as_occt(body: Solid) -> Solid:
             shape = TopoDS_Shape()
             if BRepTools.Read_s(shape, str(path), BRep_Builder()):
                 return Solid("occt", shape)
-    raise RuntimeError("cannot convert body to OCCT for mirror/unfillet")
-
+    # SMLib-native dumps are not OCCT BRepTools files — rebuild from faces.
+    return _rebuild_occt_from_usd(body)
 
 def _occt_faces(shape):
     from OCP.TopAbs import TopAbs_FACE
@@ -289,7 +401,23 @@ def _require_occt():
 
 
 def official_symmetric_part() -> Solid:
-    """Issue #1 official box+cylinder (volume 2559.77, x=[-8, 30])."""
+    """Issue #1 official box+cylinder (volume 2559.77, x=[-8, 30]).
+
+    Prefer OCCT when available so SetMirror round-trips exactly. usd-brep
+    dumps are SMLib-native and only approximate under face rebuild.
+    """
+    if occt_available():
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        box = BRepPrimAPI_MakeBox(gp_Pnt(0, -5, 0), 30, 10, 6).Shape()
+        cyl = BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 8, 6
+        ).Shape()
+        out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape()).to_usd_brep()
+        assert_solid(out, label="official_symmetric_part")
+        return out
     if _prefer_usd():
         sm = require_kernel()
         part = sm.boolean_union(
@@ -299,16 +427,7 @@ def official_symmetric_part() -> Solid:
         out = Solid("usd-brep", part)
         assert_solid(out, label="official_symmetric_part")
         return out
-    _require_occt()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
-    box = BRepPrimAPI_MakeBox(gp_Pnt(0, -5, 0), 30, 10, 6).Shape()
-    cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 8, 6).Shape()
-    out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape())
-    assert_solid(out, label="official_symmetric_part")
-    return out
+    raise RuntimeError("no geometry kernel for official_symmetric_part")
 
 
 def box(origin=(0.0, 0.0, 0.0), length=10.0, width=10.0, height=10.0) -> Solid:
@@ -438,9 +557,39 @@ def _occt_vertical_edges(shape):
 
 
 def fillet_own_edges(body: Solid | None = None, *, radius: float = 1.0) -> Solid:
-    """Fillet vertical edges of the target body only. Never foreign edges."""
+    """Fillet vertical edges of the target body only. Never foreign edges.
+
+    Prefer OCCT when available so blend faces stay ``GeomAbs_Cylinder`` and
+    ``remove_recognized_fillets`` can defeaturing them. usd-brep fillet is
+    kept as fallback when OCP is missing.
+    """
     if body is None:
         body = box((0, 0, 0), 10, 10, 10)
+    if occt_available():
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.gp import gp_Pnt
+
+        # Axis-aligned 6-face boxes: native MakeBox (sewn rebuild splits badly for fillets).
+        if body.backend != "occt" and body.face_count() == 6:
+            lo, hi = body.bounding_box(True)
+            src = Solid(
+                "occt",
+                BRepPrimAPI_MakeBox(
+                    gp_Pnt(lo[0], lo[1], lo[2]),
+                    hi[0] - lo[0],
+                    hi[1] - lo[1],
+                    hi[2] - lo[2],
+                ).Shape(),
+            )
+        else:
+            src = body if body.backend == "occt" else _as_occt(body)
+        mk = BRepFilletAPI_MakeFillet(src.raw)
+        for edge in _occt_vertical_edges(src.raw):
+            mk.Add(radius, edge)
+        out = Solid("occt", mk.Shape()).to_usd_brep()
+        assert_solid(out, label="fillet_own_edges")
+        return out
     if body.backend == "usd-brep":
         sm = require_kernel()
 
@@ -458,15 +607,7 @@ def fillet_own_edges(body: Solid | None = None, *, radius: float = 1.0) -> Solid
         out = Solid("usd-brep", sm.fillet_edges(body.raw, edges, radius=radius))
         assert_solid(out, label="fillet_own_edges")
         return out
-    _require_occt()
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-
-    mk = BRepFilletAPI_MakeFillet(body.raw)
-    for edge in _occt_vertical_edges(body.raw):
-        mk.Add(radius, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
-    assert_solid(out, label="fillet_own_edges")
-    return out
+    raise RuntimeError("no geometry kernel for fillet_own_edges")
 
 
 def replay_unfillet(pre_fillet_copy: Solid | None) -> Solid:
@@ -520,10 +661,40 @@ def sphere(radius=5.0, center=(0.0, 0.0, 0.0)) -> Solid:
     return out
 
 
+def _occt_primitive_or_convert(body: Solid) -> Solid:
+    """Native OCCT box/cylinder when bbox+topology match; else face rebuild."""
+    if body.backend == "occt":
+        return body.copy()
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    lo, hi = body.bounding_box(True)
+    dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+    faces = body.face_count()
+    if faces == 6 and min(dx, dy, dz) > 1e-9:
+        return Solid(
+            "occt",
+            BRepPrimAPI_MakeBox(gp_Pnt(lo[0], lo[1], lo[2]), dx, dy, dz).Shape(),
+        )
+    if faces == 3 and abs(dx - dy) < 1e-6 and dz > 1e-9:
+        radius = 0.5 * dx
+        return Solid(
+            "occt",
+            BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(lo[0] + radius, lo[1] + radius, lo[2]), gp_Dir(0, 0, 1)),
+                radius,
+                dz,
+            ).Shape(),
+        )
+    return _as_occt(body)
+
+
 def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 
-    a, b = left.copy().raw, right.copy().raw
+    a = _occt_primitive_or_convert(left).raw
+    b = _occt_primitive_or_convert(right).raw
     if kind == "union":
         raw = BRepAlgoAPI_Fuse(a, b).Shape()
     elif kind == "difference":
@@ -538,6 +709,9 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
 
 
 def boolean_union(left: Solid, right: Solid) -> Solid:
+    # Prefer OCCT when available so fillet/unfillet see real B-Rep topology.
+    if occt_available():
+        return _occt_boolean(left, right, "union")
     if left.backend == "usd-brep" and right.backend == "usd-brep":
         sm = require_kernel()
         out = Solid("usd-brep", sm.boolean_union(left.copy().raw, right.copy().raw))
@@ -547,6 +721,8 @@ def boolean_union(left: Solid, right: Solid) -> Solid:
 
 
 def boolean_difference(left: Solid, right: Solid) -> Solid:
+    if occt_available():
+        return _occt_boolean(left, right, "difference")
     if left.backend == "usd-brep" and right.backend == "usd-brep":
         sm = require_kernel()
         out = Solid(
@@ -558,6 +734,8 @@ def boolean_difference(left: Solid, right: Solid) -> Solid:
 
 
 def boolean_intersection(left: Solid, right: Solid) -> Solid:
+    if occt_available():
+        return _occt_boolean(left, right, "intersection")
     if left.backend == "usd-brep" and right.backend == "usd-brep":
         sm = require_kernel()
         out = Solid(
@@ -617,50 +795,47 @@ def revolve(
 
 def shell(body: Solid, distance: float) -> Solid:
     """+distance = outward hollow; −distance = inward hollow."""
-    if body.backend == "usd-brep":
-        sm = require_kernel()
-        try:
-            out = Solid("usd-brep", sm.shell_brep(body.copy().raw, distance))
-            assert_solid(out, label="shell")
-            return out
-        except (KernelAssertError, Exception):
-            pass
-    _require_occt()
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from OCP.gp import gp_Pnt
+    if occt_available():
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.gp import gp_Pnt
 
-    src = body.copy()
-    if distance < 0:
+        src = _occt_primitive_or_convert(body)
+        if distance < 0:
+            mk = BRepOffsetAPI_MakeOffsetShape()
+            mk.PerformByJoin(src.raw, distance, 1e-4)
+            inner = mk.Shape()
+            raw = BRepAlgoAPI_Cut(src.raw, inner).Shape()
+            out = Solid("occt", raw).to_usd_brep()
+            assert_solid(out, label="shell.inward")
+            return out
+        (lo, hi) = src.bounding_box(True)
+        sx, sy, sz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+        if abs(src.volume() - sx * sy * sz) < 1.0:
+            t = distance
+            outer = BRepPrimAPI_MakeBox(
+                gp_Pnt(lo[0] - t, lo[1] - t, lo[2] - t),
+                sx + 2 * t,
+                sy + 2 * t,
+                sz + 2 * t,
+            ).Shape()
+            raw = BRepAlgoAPI_Cut(outer, src.raw).Shape()
+            out = Solid("occt", raw).to_usd_brep()
+            assert_solid(out, label="shell.outward")
+            return out
         mk = BRepOffsetAPI_MakeOffsetShape()
         mk.PerformByJoin(src.raw, distance, 1e-4)
-        inner = mk.Shape()
-        raw = BRepAlgoAPI_Cut(src.raw, inner).Shape()
-        out = Solid("occt", raw).to_usd_brep()
-        assert_solid(out, label="shell.inward")
-        return out
-    # Outward: grow AABB of a rectangular solid (Phase 1 box case).
-    (lo, hi) = src.bounding_box(True)
-    sx, sy, sz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
-    if abs(src.volume() - sx * sy * sz) < 1.0:
-        t = distance
-        outer = BRepPrimAPI_MakeBox(
-            gp_Pnt(lo[0] - t, lo[1] - t, lo[2] - t),
-            sx + 2 * t,
-            sy + 2 * t,
-            sz + 2 * t,
-        ).Shape()
-        raw = BRepAlgoAPI_Cut(outer, src.raw).Shape()
+        raw = BRepAlgoAPI_Cut(mk.Shape(), src.raw).Shape()
         out = Solid("occt", raw).to_usd_brep()
         assert_solid(out, label="shell.outward")
         return out
-    mk = BRepOffsetAPI_MakeOffsetShape()
-    mk.PerformByJoin(src.raw, distance, 1e-4)
-    raw = BRepAlgoAPI_Cut(mk.Shape(), src.raw).Shape()
-    out = Solid("occt", raw).to_usd_brep()
-    assert_solid(out, label="shell.outward")
-    return out
+    if body.backend == "usd-brep":
+        sm = require_kernel()
+        out = Solid("usd-brep", sm.shell_brep(body.copy().raw, distance))
+        assert_solid(out, label="shell")
+        return out
+    raise RuntimeError("no geometry kernel for shell")
 
 
 def planar_cut(
@@ -677,6 +852,7 @@ def planar_cut(
             assert_solid(out, label="planar_cut")
             return out
         except (KernelAssertError, Exception):
+            # usd-brep cut often returns volume 0 / non-manifold — fall through.
             pass
     _require_occt()
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
@@ -689,10 +865,11 @@ def planar_cut(
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
+    src = _as_occt(body)
     plane = gp_Pln(gp_Pnt(*point), gp_Dir(*normal))
     face = BRepBuilderAPI_MakeFace(plane).Face()
     args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-    args.Append(body.copy().raw)
+    args.Append(src.copy().raw)
     tools.Append(face)
     splitter = BRepAlgoAPI_Splitter()
     splitter.SetArguments(args)
@@ -915,7 +1092,7 @@ def remove_recognized_fillets(body: Solid) -> Solid:
     does not change the body, this raises instead of returning a lie.
     replay_unfillet remains the guaranteed path when a pre-fillet copy exists.
     """
-    src = _as_occt(body)
+    src = _occt_primitive_or_convert(body)
     faces = _recognized_blend_faces(src.raw)
     if not faces:
         raise KernelAssertError(
@@ -1199,6 +1376,76 @@ def fillet_by_ids(body: Solid, edge_ids: Sequence[int], *, radius: float = 1.0) 
     return out
 
 
+def chamfer_own_edges(body: Solid | None = None, *, distance: float = 1.0) -> Solid:
+    """Equal-distance chamfer on vertical own-body edges. Never foreign edges.
+
+    Fusion ``chamferFeatures`` equal-distance maps here. usd-brep path uses
+    ``fillet_edges(..., xsect_type=0)`` on own edges (setback), which matches
+    OCCT ``BRepFilletAPI_MakeChamfer`` distance on 90° box edges (vol 980).
+    """
+    if body is None:
+        body = box((0, 0, 0), 10, 10, 10)
+    distance = float(distance)
+    if distance <= 0:
+        raise KernelAssertError("chamfer distance must be positive")
+    if body.backend == "usd-brep":
+        sm = require_kernel()
+
+        def vertical(b):
+            return [
+                e
+                for e in b.edges()
+                if abs(e.start_vertex().point()[2] - e.end_vertex().point()[2]) > 1
+            ]
+
+        edges = vertical(body.raw)
+        for edge in edges:
+            if edge.brep() is not body.raw and edge.brep() != body.raw:
+                refuse_cross_brep_fillet()
+        # xsect_type=0 = linear; at 90° equals equal-distance setback.
+        out = Solid(
+            "usd-brep",
+            sm.fillet_edges(body.raw, edges, radius=distance, xsect_type=0),
+        )
+        assert_solid(out, label="chamfer_own_edges")
+        return out
+    _require_occt()
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+
+    mk = BRepFilletAPI_MakeChamfer(body.raw)
+    for edge in _occt_vertical_edges(body.raw):
+        mk.Add(distance, edge)
+    out = Solid("occt", mk.Shape()).to_usd_brep()
+    assert_solid(out, label="chamfer_own_edges")
+    return out
+
+
+def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.0) -> Solid:
+    """Chamfer selected own-body edges. Empty ids → vertical own-edge chamfer."""
+    ids = [int(i) for i in edge_ids]
+    distance = float(distance)
+    if distance <= 0:
+        raise KernelAssertError("chamfer distance must be positive")
+    if not ids:
+        return chamfer_own_edges(body, distance=distance)
+    src = _as_occt(body)
+    _polylines, raw_edges = _unique_edge_polylines(src.raw, 0.2)
+    chosen = []
+    for i in ids:
+        if i < 0 or i >= len(raw_edges):
+            raise KernelAssertError(f"chamfer_by_ids: edge {i} out of range")
+        chosen.append(raw_edges[i])
+    _require_occt()
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+
+    mk = BRepFilletAPI_MakeChamfer(src.raw)
+    for edge in chosen:
+        mk.Add(distance, edge)
+    out = Solid("occt", mk.Shape()).to_usd_brep()
+    assert_solid(out, label="chamfer_by_ids")
+    return out
+
+
 def extrude_contour(
     points_uv: Sequence[Sequence[float]] | None = None,
     distance: float = 4.0,
@@ -1335,9 +1582,17 @@ def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
 def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
     """Shaded-face triangles plus B-Rep edge polylines for the viewport.
 
-    Display only. Does not call usd-brep tessellation or any refused API.
+    Display only. Does not call refused product APIs.
     """
-    src = _as_occt(body)
+    if body.backend == "occt":
+        src = body
+    else:
+        try:
+            src = _occt_primitive_or_convert(body)
+        except Exception:
+            # Complex usd solids (shells): keep OCCT path for boxes/cyls only;
+            # fall through with face rebuild relaxed only for display via retry.
+            src = _as_occt(body)
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
