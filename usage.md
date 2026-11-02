@@ -6,7 +6,7 @@ Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through 
 
 `scripts/phase0/safe.py`
 
-Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, simple sweep, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
+Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, simple sweep, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
 
 usd-brep `write_to_file` is SMLib-native (not OCCT `.brep`). When OCP is present, booleans / fillet / shell / official mirror source prefer OCCT so downstream defeaturing and tessellation see real topology; otherwise face-rebuild bridges usd→OCCT for planar solids.
 
@@ -26,9 +26,11 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including sketch, Press/Pull, chamfer, and joint drive, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch spline/project, Press/Pull, chamfer, and joint drive (Ball 3-DOF, Pin-Slot, Planar), then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
+
+**Create / Modify (design-modeling v1):** Loft (ThruSections), Hole (oriented cylinder cut), rectangular + circular Pattern (fuse copies), Chamfer. Via `safe.py` and history ops `loft` / `hole` / `pattern_rect` / `pattern_circ` / `chamfer`.
 
 **Joints** (UsdPhysics prims + Pinocchio `forwardKinematics`; Drive sweeps `q`, not PhysX force):
 
@@ -40,21 +42,21 @@ Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar
 | Cylindrical | Coaxial revolute+prismatic (not a PhysX D6). Drive rotation and/or slide. |
 | Pin-Slot | Revolute about Z + prismatic about X (perpendicular). Drive angle and/or slide. |
 | Planar | Pinocchio `JointModelPlanar` (XY slide + Z rotate); authors generic `PhysicsJoint`. |
-| Ball | Authors `PhysicsSphericalJoint`. One-axis angle drive about the joint axis. Not a Fusion 3-DOF drag. |
+| Ball | Authors `PhysicsSphericalJoint` + `DriveAPI:rotX/rotY/rotZ`. Full 3-DOF RPY drive via Pinocchio `JointModelSpherical` FK. |
 
 Closed loops refused (open-chain only).
 
 **Work features** (usable): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
-**Sketch** lives on the current work plane. New sketch is a replay node. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+**Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **closed spline** / **projected body edges**. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
 
 **Press/Pull** offsets a picked planar face along its normal (query + distance).
 
 **Chamfer** equal-distance on own vertical edges (or picked edge ids); Fusion `chamferFeatures` stand-in via `safe.chamfer_*`.
 
-No Fusion-style feature tree, contact/collision, PhysX, FEA, or `remove_fillet` button.
+No Fusion-style feature tree, contact/collision, PhysX, FEA, SURFACE/MESH/sheet metal/CAM/drawings, or `remove_fillet` button.
 
-UI gate: wrapped API only + `harness.py` green.
+UI gate: wrapped API only + `harness.py` green + `viewer.py --check` green.
 
 After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
 

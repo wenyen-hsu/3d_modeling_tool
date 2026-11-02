@@ -1,7 +1,7 @@
 # Fusion Design 工作區組成對照（僅公開 Autodesk API／Help）
 
-**版本：** 1.0  
-**日期：** 2026-11-01  
+**版本：** 1.1  
+**日期：** 2026-11-02  
 **依據（公開文件，非 REA、非 Fusion binary）：**
 
 - [User-Interface Customization](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/UserInterface_UM.htm) — Workspace → Toolbar Tabs → Toolbar Panels → Controls／CommandDefinitions  
@@ -42,7 +42,7 @@ Application
 | 分頁 | Fusion 公開意義 | 本倉庫對標 |
 |---|---|---|
 | **SOLID** | 實體建立／修改（擠出、倒圓、倒角、布林、抽殼…） | 主路徑：`safe.py` + 歷史／草圖／關節 |
-| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | 未對標（後期） |
+| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | 未對標（排除） |
 | **MESH** | 網格修復／減面／轉換等 | 排除（鑲嵌僅顯示） |
 | **SHEET METAL** | 鈑金 | 排除 |
 | **TOOLS** | 外掛／公用工具 | 排除 |
@@ -55,9 +55,9 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 
 | 面板（概念） | 代表指令 | Fusion 物件（公開 API） | 本倉庫入口 |
 |---|---|---|---|
-| Sketch | Create Sketch、線／圓／矩形… | `Sketches.add` → `Sketch`＋約束 | `scripts/phase3/sketch.py`／`solver.py` |
-| Create | Extrude、Revolve、Sweep、Loft、Box… | `features.extrudeFeatures` 等 | `safe.extrude`／`revolve`／`sweep`／`box`… |
-| Modify | Fillet、Chamfer、Shell、Combine、Press Pull… | `filletFeatures`／`chamferFeatures`／`shellFeatures`／`combineFeatures`／`moveFeatures` | `safe.fillet_*`／`chamfer_*`／`shell`／`boolean_*`／`press_pull` |
+| Sketch | Create Sketch、線／圓／矩形／樣條／投影… | `Sketches.add` → `Sketch`＋約束 | `scripts/phase3/sketch.py`／`solver.py` |
+| Create | Extrude、Revolve、Sweep、Loft、Box… | `features.extrudeFeatures` 等 | `safe.extrude`／`revolve`／`sweep`／`loft`／`box`… |
+| Modify | Fillet、Chamfer、Hole、Pattern、Shell、Combine、Press Pull… | `filletFeatures`／`chamferFeatures`／`holeFeatures`／pattern／`shellFeatures`／`combineFeatures`／`moveFeatures` | `safe.fillet_*`／`chamfer_*`／`hole`／`pattern_*`／`shell`／`boolean_*`／`press_pull` |
 | Construct | Offset Plane、Axis、Point | construction 物件 | `safe.work_plane`／`work_axis`／`work_point`… |
 | Assemble | Joint、As-Built Joint、Drive | Joint（七種） | `scripts/phase5/joints.py` |
 
@@ -74,17 +74,17 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | Fillet | `filletFeatures` | `fillet_own_edges`／`fillet_by_ids` | 無重大落差 |
 | **Chamfer** | `chamferFeatures` | **`chamfer_own_edges`／`chamfer_by_ids`（已接）** | **已清** |
 | Shell／平面切割／Press Pull／Mirror | shell／split／move／mirror Features | 已有；usd→OCCT 以面重建／原語捷徑補橋 | 已清 silent cut／轉換缺口 |
-| Loft／Hole／Pattern | `loftFeatures`／`holeFeatures`／pattern Features | 無 | 後期 |
-| SURFACE／MESH 工具 | 對應分頁 panels | 無 | 排除或後期 |
-| 草圖＋約束 | `Sketches`＋幾何／尺寸約束 | phase3 子集（線／圓；重合／水平垂直／平行／相切／線性／徑向） | 樣條／投影邊／等式變數後期 |
+| **Loft／Hole／Pattern** | `loftFeatures`／`holeFeatures`／pattern Features | **`loft`／`hole`／`pattern_rectangular`／`pattern_circular`（已接）** | **已清** |
+| SURFACE／MESH 工具 | 對應分頁 panels | 無 | 排除 |
+| **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／**樣條**／**投影邊**；重合／水平垂直／平行／相切／線性／徑向 | **樣條／投影已清**；等式變數後期 |
 | 時間軸特徵樹 | Feature 可編輯／失敗停步 | 指令 DAG＋時間軸列表；非完整 Fusion 特徵樹 | 有意縮範圍 |
 | 工作特徵 | construction planes／axes／points | phase4 齊全 | 無重大落差 |
-| Rigid／Revolute／Slider／Cylindrical／Ball | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics | Ball 僅單軸掃角 |
+| Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**（`JointModelSpherical`＋`rotX/Y/Z`） | **Ball 3-DOF 已清** |
 | **Pin-Slot** | 旋轉＋沿**不同**軸平移 | **`pin_slot`：RZ＋PX（已接）** | **已清** |
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫在 SOLID 主路徑上已補上倒角與 Pin-Slot／Planar；曲面／網格／鈑金與完整特徵樹仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、草圖樣條／投影邊、Ball 三自由度與 Pin-Slot／Planar；曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍。
 
 ---
 

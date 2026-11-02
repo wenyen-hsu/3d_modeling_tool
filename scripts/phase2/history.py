@@ -39,6 +39,7 @@ CREATE_OPS = (
     "extrude",
     "revolve",
     "sweep",
+    "loft",
     "contour",
     "boolean",
     "mirror",
@@ -53,6 +54,9 @@ MODIFY_OPS = (
     "planar_cut",
     "translate",
     "press_pull",
+    "hole",
+    "pattern_rect",
+    "pattern_circ",
     "unfillet_recognized",
     "unfillet_replay",
 )
@@ -86,6 +90,9 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "plane_offset": ("distance",),
     "sketch_extrude": ("distance",),
     "press_pull": ("distance",),
+    "hole": ("diameter", "depth"),
+    "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
+    "pattern_circ": ("count", "angle_deg"),
     "point_xyz": ("origin",),
 }
 
@@ -98,6 +105,7 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     },
     "revolve": {"inner": 0.0, "outer": 2.0, "height": 10.0},
     "sweep": {},
+    "loft": {},
     "contour": {"distance": 4.0},
     "boolean": {},
     "mirror": {},
@@ -106,6 +114,24 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "shell": {"distance": -1.0},
     "planar_cut": {"point": [5.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
     "translate": {"offset": [5.0, 0.0, 0.0]},
+    "hole": {
+        "origin": [10.0, 10.0, 0.0],
+        "direction": [0.0, 0.0, 1.0],
+        "diameter": 4.0,
+        "depth": 10.0,
+    },
+    "pattern_rect": {
+        "count_u": 3,
+        "count_v": 2,
+        "spacing_u": 12.0,
+        "spacing_v": 12.0,
+    },
+    "pattern_circ": {
+        "count": 4,
+        "angle_deg": 360.0,
+        "axis_origin": [0.0, 0.0, 0.0],
+        "axis_dir": [0.0, 0.0, 1.0],
+    },
     "unfillet_recognized": {},
     "unfillet_replay": {},
     "press_pull": {"distance": 2.0, "point": [10.0, 5.0, 5.0], "normal": [1.0, 0.0, 0.0]},
@@ -396,6 +422,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         )
     if op == "sweep":
         return safe.sweep(), None
+    if op == "loft":
+        return safe.loft(p.get("sections")), None
     if op == "contour":
         used = p.get("plane") or (works.resolve_plane(p["plane_ref"]) if p.get("plane_ref") else plane)
         direction = None
@@ -465,6 +493,53 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         point = tuple(resolved.get("point") or p.get("point") or (10.0, 5.0, 5.0))
         normal = tuple(resolved.get("normal") or p.get("normal") or (1.0, 0.0, 0.0))
         return safe.press_pull(body, point, normal, float(p.get("distance", 2.0))), pre_fillet
+    if op == "hole":
+        if body is None:
+            raise HistoryReplayError("hole needs a part")
+        origin = _vec(p.get("origin") or (10.0, 10.0, 0.0))
+        direction = _vec(p.get("direction") or (0.0, 0.0, 1.0))
+        if resolved.get("point"):
+            origin = _vec(resolved["point"])
+        if resolved.get("normal"):
+            direction = _vec(resolved["normal"])
+        return (
+            safe.hole(
+                body,
+                origin,
+                direction,
+                diameter=float(p.get("diameter", 4.0)),
+                depth=float(p.get("depth", 10.0)),
+            ),
+            pre_fillet,
+        )
+    if op == "pattern_rect":
+        if body is None:
+            raise HistoryReplayError("pattern_rect needs a part")
+        return (
+            safe.pattern_rectangular(
+                body,
+                count_u=int(p.get("count_u", 3)),
+                count_v=int(p.get("count_v", 2)),
+                spacing_u=float(p.get("spacing_u", 12.0)),
+                spacing_v=float(p.get("spacing_v", 12.0)),
+                dir_u=_vec(p.get("dir_u") or (1.0, 0.0, 0.0)),
+                dir_v=_vec(p.get("dir_v") or (0.0, 1.0, 0.0)),
+            ),
+            pre_fillet,
+        )
+    if op == "pattern_circ":
+        if body is None:
+            raise HistoryReplayError("pattern_circ needs a part")
+        return (
+            safe.pattern_circular(
+                body,
+                count=int(p.get("count", 4)),
+                angle_deg=float(p.get("angle_deg", 360.0)),
+                axis_origin=_vec(p.get("axis_origin") or (0.0, 0.0, 0.0)),
+                axis_dir=_vec(p.get("axis_dir") or (0.0, 0.0, 1.0)),
+            ),
+            pre_fillet,
+        )
     if op == "unfillet_recognized":
         if body is None:
             raise HistoryReplayError("unfillet needs a part")
@@ -586,7 +661,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
         solved = _sketch.solve(sk)
-        node.params.update({k: copy.deepcopy(sk[k]) for k in ("points", "lines", "circles", "constraints") if k in sk})
+        keys = ("points", "lines", "circles", "splines", "projected", "constraints")
+        node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
         node.params["_solved"] = {k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")}
         used = sk.get("plane") or plane
         works.plane = used
@@ -595,6 +671,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if p.get("plane_ref"):
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p.get("sketch") or p, plane)
+        sk.setdefault("splines", {})
+        sk.setdefault("projected", {})
         if p.get("plane_ref"):
             sk["plane"] = plane
         solved = _sketch.solve(sk)
@@ -747,7 +825,13 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         snap = self._snapshot()
-        if op == "sketch" or (op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve")):
+        if op == "sketch":
+            # Keep the solid + work features so Project Edges can see the part.
+            # Drop prior sketches / sketch features only.
+            self._retain(
+                lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
+            )
+        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve"):
             self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None

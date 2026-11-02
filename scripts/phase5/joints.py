@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 import pinocchio as pin
@@ -22,8 +22,8 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
 
-FUSION_DRIVEN = ("rigid", "revolute", "slider", "cylindrical", "pin_slot", "planar")
-FUSION_AUTHORED = FUSION_DRIVEN + ("ball",)
+FUSION_DRIVEN = ("rigid", "revolute", "slider", "cylindrical", "pin_slot", "planar", "ball")
+FUSION_AUTHORED = FUSION_DRIVEN
 # Internal Pinocchio / UsdPhysics kinds (Fusion names map in snapshot).
 JOINT_KINDS = (
     "fixed",
@@ -142,11 +142,14 @@ class Joint:
         self.upper = upper
         if drive:
             self.drive = drive
-        elif kind in ("revolute", "spherical", "cylindrical", "pin_slot", "planar"):
+        elif kind == "spherical":
+            self.drive = "angular3"
+        elif kind in ("revolute", "cylindrical", "pin_slot", "planar"):
             self.drive = "angular"
         else:
             self.drive = "linear"
-        self.target = 0.0
+        # Ball stores three RPY drive angles (deg); others store one scalar.
+        self.target: float | list[float] = [0.0, 0.0, 0.0] if kind == "spherical" else 0.0
         self.slide_target = 0.0
         self.slide_y_target = 0.0
         self.q_index: int | None = None
@@ -315,10 +318,14 @@ class Assembly:
     def set_q(
         self,
         jid: str,
-        value: float,
+        value: float | None = None,
         *,
         slide: float | None = None,
         slide_y: float | None = None,
+        rx: float | None = None,
+        ry: float | None = None,
+        rz: float | None = None,
+        rpy: Sequence[float] | None = None,
     ) -> dict:
         if self.model is None:
             self.build()
@@ -326,6 +333,8 @@ class Assembly:
         if joint.kind == "fixed":
             raise JointError("rigid joint has no drive DOF")
         if joint.kind in ("revolute", "cylindrical", "pin_slot"):
+            if value is None:
+                raise JointError("revolute/cylindrical/pin_slot set_q needs value")
             lo = -math.pi if joint.lower is None else float(joint.lower) * DEG
             hi = math.pi if joint.upper is None else float(joint.upper) * DEG
             rad = max(lo, min(hi, float(value) * DEG))
@@ -339,6 +348,8 @@ class Assembly:
                 self.q[joint.slide_index] = float(slide)
                 joint.slide_target = float(slide)
         elif joint.kind == "planar":
+            if value is None:
+                raise JointError("planar set_q needs value")
             # value = rotation about plane normal (deg); slide/slide_y = plane translations.
             lo = -math.pi if joint.lower is None else float(joint.lower) * DEG
             hi = math.pi if joint.upper is None else float(joint.upper) * DEG
@@ -353,28 +364,75 @@ class Assembly:
             self.q[joint.q_index + 2] = rad
             joint.target = rad / DEG
         elif joint.kind == "prismatic":
+            if value is None:
+                raise JointError("prismatic set_q needs value")
             lo = -1e6 if joint.lower is None else float(joint.lower)
             hi = 1e6 if joint.upper is None else float(joint.upper)
             qv = max(lo, min(hi, float(value)))
             self.q[joint.q_index] = qv
             joint.target = qv
         elif joint.kind == "spherical":
-            # Drive one angle about the joint axis; remaining spherical DOF stay 0.
-            angle = float(value) * DEG
-            quat = pin.Quaternion(pin.AngleAxis(angle, np.array([0.0, 0.0, 1.0])))
+            # Full 3-DOF: RPY (deg) about the joint local frame → Pinocchio quaternion.
+            # Legacy: bare ``value`` alone is treated as rz (same axis as old one-axis drive).
+            if rpy is not None:
+                angles = [float(rpy[0]), float(rpy[1]), float(rpy[2])]
+            else:
+                cur = list(joint.target) if isinstance(joint.target, list) else [0.0, 0.0, 0.0]
+                if rx is not None:
+                    cur[0] = float(rx)
+                if ry is not None:
+                    cur[1] = float(ry)
+                if rz is not None:
+                    cur[2] = float(rz)
+                elif value is not None and rx is None and ry is None:
+                    cur[2] = float(value)
+                angles = cur
+            rad = np.array(angles, dtype=float) * DEG
+            rot = pin.rpy.rpyToMatrix(rad)
+            quat = pin.Quaternion(rot)
             self.q[joint.q_index : joint.q_index + 4] = quat.coeffs()
-            joint.target = float(value)
+            joint.target = [float(angles[0]), float(angles[1]), float(angles[2])]
         self._write_drive_target(joint)
         self.fk()
         return self.snapshot()
 
-    def drive(self, jid: str, start: float, end: float, steps: int = 12) -> list[dict]:
+    def drive(
+        self,
+        jid: str,
+        start: float | Sequence[float] = 0.0,
+        end: float | Sequence[float] = 90.0,
+        steps: int = 12,
+        *,
+        axis: str | None = None,
+    ) -> list[dict]:
+        """Sweep a generalized coordinate. Ball accepts RPY triples or one axis."""
         if steps < 1:
             raise JointError("drive needs at least one step")
+        joint = self.joints[jid]
         frames = []
+        if joint.kind == "spherical":
+            if isinstance(start, (list, tuple)) and isinstance(end, (list, tuple)):
+                s = [float(start[0]), float(start[1]), float(start[2])]
+                e = [float(end[0]), float(end[1]), float(end[2])]
+                for i in range(steps + 1):
+                    t = i / steps
+                    rpy = [s[k] + (e[k] - s[k]) * t for k in range(3)]
+                    frames.append(self.set_q(jid, rpy=rpy))
+                return frames
+            which = (axis or "rz").lower()
+            idx = {"rx": 0, "ry": 1, "rz": 2, "x": 0, "y": 1, "z": 2}.get(which)
+            if idx is None:
+                raise JointError(f"ball drive axis must be rx/ry/rz, got {axis!r}")
+            for i in range(steps + 1):
+                t = i / steps
+                angle = float(start) + (float(end) - float(start)) * t
+                cur = [0.0, 0.0, 0.0]
+                cur[idx] = angle
+                frames.append(self.set_q(jid, rpy=cur))
+            return frames
         for i in range(steps + 1):
             t = i / steps
-            frames.append(self.set_q(jid, start + (end - start) * t))
+            frames.append(self.set_q(jid, float(start) + (float(end) - float(start)) * t))
         return frames
 
     def author_usd(self) -> Usd.Stage:
@@ -460,7 +518,13 @@ class Assembly:
             else:
                 prim_j = UsdPhysics.SphericalJoint.Define(stage, path)
                 prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular").CreateTargetPositionAttr(float(joint.target))
+                targets = (
+                    joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
+                )
+                for name, val in zip(("rotX", "rotY", "rotZ"), targets):
+                    UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), name).CreateTargetPositionAttr(
+                        float(val)
+                    )
             prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
             prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
             prim_j.CreateCollisionEnabledAttr(False)
@@ -502,9 +566,18 @@ class Assembly:
         prim = self.stage.GetPrimAtPath(path)
         if not prim:
             return
+        if joint.kind == "spherical":
+            targets = (
+                joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
+            )
+            for name, val in zip(("rotX", "rotY", "rotZ"), targets):
+                if not prim.HasAPI(UsdPhysics.DriveAPI, name):
+                    UsdPhysics.DriveAPI.Apply(prim, name)
+                UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(val))
+            return
         name = (
             "angular"
-            if joint.kind in ("revolute", "spherical", "cylindrical", "pin_slot", "planar")
+            if joint.kind in ("revolute", "cylindrical", "pin_slot", "planar")
             else "linear"
         )
         if prim.HasAPI(UsdPhysics.DriveAPI, name):
@@ -557,9 +630,18 @@ class Assembly:
                     "fusion": FUSION_NAME[joint.kind],
                     "parent": joint.parent,
                     "child": joint.child,
-                    "target": joint.target,
+                    "target": (
+                        list(joint.target)
+                        if isinstance(joint.target, list)
+                        else float(joint.target)
+                    ),
                     "slide": joint.slide_target,
                     "slide_y": joint.slide_y_target,
+                    "dof": (
+                        3
+                        if joint.kind == "spherical"
+                        else (0 if joint.kind == "fixed" else joint.nq)
+                    ),
                     "drives": joint.kind
                     in (
                         "revolute",

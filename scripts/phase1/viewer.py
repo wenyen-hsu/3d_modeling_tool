@@ -157,11 +157,34 @@ class Session:
         if action == "set_q":
             slide = data.get("slide")
             slide_y = data.get("slide_y")
+            jid = str(data.get("joint") or "hinge")
+            kwargs: dict = {}
+            if slide is not None:
+                kwargs["slide"] = float(slide)
+            if slide_y is not None:
+                kwargs["slide_y"] = float(slide_y)
+            if data.get("rpy") is not None:
+                kwargs["rpy"] = data["rpy"]
+            if data.get("rx") is not None:
+                kwargs["rx"] = float(data["rx"])
+            if data.get("ry") is not None:
+                kwargs["ry"] = float(data["ry"])
+            if data.get("rz") is not None:
+                kwargs["rz"] = float(data["rz"])
+            value = data.get("value")
             self.assembly.set_q(
-                str(data.get("joint") or "hinge"),
-                float(data.get("value") or 0.0),
-                slide=None if slide is None else float(slide),
-                slide_y=None if slide_y is None else float(slide_y),
+                jid,
+                None if value is None and kwargs else float(value or 0.0),
+                **kwargs,
+            )
+            return self.payload()
+        if action == "drive_ball":
+            jid = data.get("joint") or "ball"
+            self.assembly.drive(
+                jid,
+                data.get("start") or [0.0, 0.0, 0.0],
+                data.get("end") or [30.0, 45.0, 60.0],
+                int(data.get("steps") or 4),
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
@@ -196,12 +219,23 @@ class Session:
             if not c:
                 continue
             circles3.append({"center": c, "r": float(circ["r"]), "id": circ.get("center")})
+        skmod = _hist._sketch
+        splines = {}
+        for sid, sp in (sk.get("splines") or {}).items():
+            samples_uv = skmod.sample_spline_uv(sk, sid)
+            samples3 = [
+                list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
+                for uv in samples_uv
+            ]
+            splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
         return {
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
             "circles": sk.get("circles") or {},
             "circles3": circles3,
+            "splines": splines,
+            "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
             "status": (sk.get("_solved") or {}).get("status"),
             "dof": (sk.get("_solved") or {}).get("dof"),
@@ -229,6 +263,20 @@ class Session:
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":
             skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
+        elif action == "spline":
+            pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
+            skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "project":
+            if self.dag.body is None:
+                raise ValueError("project edges needs a solid body")
+            edge_ids = data.get("edge_ids")
+            skmod.project_edges(
+                sk,
+                self.dag.body,
+                edge_ids=edge_ids,
+                plane=sk.get("plane") or self.dag.plane,
+                safe=self.dag.safe,
+            )
         elif action == "constrain":
             kind = data.get("kind")
             extra = {k: data[k] for k in ("a", "b", "value", "id") if k in data and data[k] is not None}
@@ -294,7 +342,10 @@ def check_demos() -> int:
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
         return 1
-    for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid"):
+    if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
+        print("FAIL  viewport missing sketch spline/project tools")
+        return 1
+    for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole", "pattern_rect", "pattern_circ"):
         if f'data-op="{needed}"' not in html:
             print(f"FAIL  viewport missing work feature {needed}")
             return 1
@@ -309,11 +360,28 @@ def check_demos() -> int:
         return 1
     print("PASS  pick ids: 6 faces, 12 edges")
 
-    for op in CREATE_OPS + ("fillet", "chamfer", "shell", "planar_cut", "translate"):
+    for op in CREATE_OPS + (
+        "fillet",
+        "chamfer",
+        "shell",
+        "planar_cut",
+        "translate",
+        "hole",
+        "pattern_rect",
+        "pattern_circ",
+    ):
         session = Session()
         if op in MODIFY_OPS:
             session.apply("box")
-        mesh = session.apply(op)
+        extra = {}
+        if op == "pattern_circ":
+            # Axis through the origin puts copies in non-overlapping quadrants.
+            extra = {"count": 4, "angle_deg": 360.0, "axis_origin": [0.0, 0.0, 0.0]}
+        if op == "pattern_rect":
+            extra = {"count_u": 2, "count_v": 2, "spacing_u": 12.0, "spacing_v": 12.0}
+        if op == "hole":
+            extra = {"origin": [5.0, 5.0, 0.0], "diameter": 4.0, "depth": 10.0}
+        mesh = session.apply(op, extra)
         ntri = len(mesh["indices"]) // 3
         if ntri < 1 or not mesh["manifold"]:
             print(f"FAIL  {op}: triangles={ntri} manifold={mesh['manifold']}")
@@ -507,10 +575,31 @@ def check_demos() -> int:
     print("PASS  cylindrical (coaxial revolute+prismatic) drives")
 
     ball = session.assembly_action("spherical")
-    if "PhysicsSphericalJoint" not in (ball["assembly"]["usda"] or ""):
+    usda = ball["assembly"]["usda"] or ""
+    if "PhysicsSphericalJoint" not in usda:
         print("FAIL  spherical demo missing PhysicsSphericalJoint")
         return 1
-    print("PASS  ball / spherical authored; one-axis drive available")
+    if "PhysicsDriveAPI:rotX" not in usda or "PhysicsDriveAPI:rotZ" not in usda:
+        print("FAIL  spherical demo missing 3-DOF DriveAPI targets")
+        return 1
+    session.assembly.set_q("ball", rpy=(40.0, 0.0, 0.0))
+    bx = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "arm")["bbox"]
+    session.assembly.set_q("ball", rpy=(0.0, 40.0, 0.0))
+    by = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "arm")["bbox"]
+    session.assembly.set_q("ball", rpy=(0.0, 0.0, 40.0))
+    bz = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "arm")["bbox"]
+    poses = {tuple(bx["min"] + bx["max"]), tuple(by["min"] + by["max"]), tuple(bz["min"] + bz["max"])}
+    if len(poses) != 3:
+        print(f"FAIL  ball 3-DOF poses not distinct {bx} {by} {bz}")
+        return 1
+    driven = session.assembly_action(
+        "drive_ball", {"joint": "ball", "start": [0, 0, 0], "end": [20, 30, 40], "steps": 2}
+    )
+    tgt = next(j for j in driven["assembly"]["joints"] if j["id"] == "ball")["target"]
+    if not isinstance(tgt, list) or abs(tgt[2] - 40.0) > 0.5:
+        print(f"FAIL  ball drive_ball target {tgt}")
+        return 1
+    print("PASS  ball / spherical 3-DOF Drive (rx/ry/rz) via Pinocchio FK")
 
     pin = session.assembly_action("pin_slot")
     usda = (pin.get("assembly") or {}).get("usda") or ""
@@ -535,6 +624,17 @@ def check_demos() -> int:
         print(f"FAIL  planar slide bbox {plate['bbox']}")
         return 1
     print("PASS  planar (XY slide + Z rotate) drives")
+
+    session = Session()
+    session.apply("box")
+    session.apply("sketch")
+    session.sketch_action("spline", {"points": [[0, 2], [3, 0], [6, 2], [3, 4]], "closed": True})
+    session.sketch_action("project", {"edge_ids": [0, 1]})
+    sk = session.payload().get("sketch") or {}
+    if not sk.get("splines") or not sk.get("projected"):
+        print(f"FAIL  sketch spline/project missing {sk.keys()}")
+        return 1
+    print("PASS  sketch spline + projected edges")
     print("viewport session ops tessellated via safe.py only")
     return 0
 

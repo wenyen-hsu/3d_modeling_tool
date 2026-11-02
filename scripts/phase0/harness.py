@@ -609,6 +609,11 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing joint demo {needed}")
     if 'data-op="chamfer"' not in html:
         raise RegressionFail("viewport missing chamfer")
+    for needed in ("loft", "hole", "pattern_rect", "pattern_circ"):
+        if f'data-op="{needed}"' not in html:
+            raise RegressionFail(f"viewport missing create/modify op {needed}")
+    if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
+        raise RegressionFail("viewport missing sketch spline/project tools")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -617,7 +622,8 @@ def user_op_viewport_gate() -> str:
         )
     return (
         f"user viewport gate: safe-only, "
-        f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])}"
+        f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
+        f"loft/hole/pattern/spline/project wired"
     )
 
 
@@ -627,6 +633,45 @@ def user_op_sweep() -> str:
     if not (70.0 < out.volume() < 90.0):
         raise RegressionFail(f"sweep volume {out.volume()} expected ~80")
     return f"user sweep [{out.backend}]: volume={out.volume():.3f} manifold=True"
+
+
+def user_op_loft() -> str:
+    safe = _load_safe()
+    out = safe.loft()
+    if not (300.0 < out.volume() < 450.0) or not out.is_manifold_solid():
+        raise RegressionFail(f"loft volume {out.volume()} manifold={out.is_manifold_solid()}")
+    via_planes = safe.loft_contours()
+    if abs(via_planes.volume() - out.volume()) > 1.0:
+        raise RegressionFail(
+            f"loft_contours volume {via_planes.volume()} != loft {out.volume()}"
+        )
+    return f"user loft [{out.backend}]: volume={out.volume():.3f} manifold=True"
+
+
+def user_op_hole_pattern() -> str:
+    safe = _load_safe()
+    slab = safe.box((0.0, 0.0, 0.0), 20.0, 20.0, 10.0)
+    drilled = safe.hole(slab, (10.0, 10.0, 0.0), (0.0, 0.0, 1.0), diameter=4.0, depth=10.0)
+    expect = 20.0 * 20.0 * 10.0 - math.pi * 2.0 * 2.0 * 10.0
+    if abs(drilled.volume() - expect) > 1.0 or not drilled.is_manifold_solid():
+        raise RegressionFail(f"hole volume {drilled.volume()} expect {expect}")
+    seed = safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0)
+    rect = safe.pattern_rectangular(
+        seed, count_u=3, count_v=2, spacing_u=4.0, spacing_v=4.0
+    )
+    if abs(rect.volume() - 48.0) > 0.5 or not rect.is_manifold_solid():
+        raise RegressionFail(f"pattern_rect volume {rect.volume()} expect 48")
+    # Seed away from axis so circular copies do not collide.
+    peg = safe.box((5.0, -1.0, 0.0), 2.0, 2.0, 2.0)
+    circ = safe.pattern_circular(
+        peg, count=4, angle_deg=360.0, axis_origin=(0.0, 0.0, 0.0), axis_dir=(0.0, 0.0, 1.0)
+    )
+    if abs(circ.volume() - 32.0) > 1.0 or not circ.is_manifold_solid():
+        raise RegressionFail(f"pattern_circ volume {circ.volume()} expect 32")
+    return (
+        f"user hole+pattern [{drilled.backend}]: "
+        f"hole={drilled.volume():.2f} rect=48 circ={circ.volume():.2f}"
+    )
 
 
 def user_op_contour() -> str:
@@ -764,10 +809,27 @@ def user_op_sketch_constraints() -> str:
     spun = safe.revolve_contour(sk.closed_loop_uv(rev), rev["plane"])
     if spun.volume() < 20:
         raise RegressionFail(f"sketch revolve volume {spun.volume()}")
+
+    spline_sk = sk.default_spline_sketch(safe.work_plane("xy"))
+    loop = sk.closed_loop_uv(spline_sk)
+    if len(loop) < 8:
+        raise RegressionFail(f"closed spline loop too short {len(loop)}")
+    spline_body = safe.extrude_contour(loop, 3.0, spline_sk["plane"])
+    if spline_body.volume() < 5 or not spline_body.is_manifold_solid():
+        raise RegressionFail(f"spline extrude volume {spline_body.volume()}")
+    notes.append("spline")
+
+    proj_sk = sk.empty_sketch(safe.work_plane("xy"))
+    box = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
+    projected = sk.project_edges(proj_sk, box, edge_ids=[0, 1, 2, 3], plane=proj_sk["plane"], safe=safe)
+    if len(projected) < 1 or len(proj_sk["lines"]) < 1:
+        raise RegressionFail(f"project_edges created {projected} lines={proj_sk['lines']}")
+    notes.append("projected-edges")
+
     return (
         f"user sketch constraints [{body.backend}]: "
         + ", ".join(notes)
-        + f" extrude=128 revolve={spun.volume():.2f}"
+        + f" extrude=128 revolve={spun.volume():.2f} spline={spline_body.volume():.2f}"
     )
 
 
@@ -823,10 +885,30 @@ def user_op_joints() -> str:
     notes.append("Cylindrical")
 
     ball = joints.demo_spherical()
-    if "PhysicsSphericalJoint" not in ball.usda():
+    usda = ball.usda()
+    if "PhysicsSphericalJoint" not in usda:
         raise RegressionFail("ball USDA missing PhysicsSphericalJoint")
-    ball.set_q("ball", 45.0)
-    notes.append("Ball-authored")
+    if "PhysicsDriveAPI:rotX" not in usda or "PhysicsDriveAPI:rotY" not in usda or "PhysicsDriveAPI:rotZ" not in usda:
+        raise RegressionFail("ball USDA missing 3-DOF DriveAPI rotX/rotY/rotZ")
+    ball.set_q("ball", rpy=(45.0, 0.0, 0.0))
+    arm_rx = ball.world_mesh("arm")["bbox"]
+    ball.set_q("ball", rpy=(0.0, 45.0, 0.0))
+    arm_ry = ball.world_mesh("arm")["bbox"]
+    ball.set_q("ball", rpy=(0.0, 0.0, 45.0))
+    arm_rz = ball.world_mesh("arm")["bbox"]
+    # Three independent axes must produce three distinct child poses.
+    keys = (
+        (arm_rx["min"][0], arm_rx["min"][1], arm_rx["min"][2], arm_rx["max"][0], arm_rx["max"][1], arm_rx["max"][2]),
+        (arm_ry["min"][0], arm_ry["min"][1], arm_ry["min"][2], arm_ry["max"][0], arm_ry["max"][1], arm_ry["max"][2]),
+        (arm_rz["min"][0], arm_rz["min"][1], arm_rz["min"][2], arm_rz["max"][0], arm_rz["max"][1], arm_rz["max"][2]),
+    )
+    if len(set(keys)) != 3:
+        raise RegressionFail(f"ball 3-DOF poses not distinct rx={arm_rx} ry={arm_ry} rz={arm_rz}")
+    snap = ball.snapshot()
+    ball_joint = next(j for j in snap["joints"] if j["id"] == "ball")
+    if ball_joint.get("dof") != 3 or not isinstance(ball_joint.get("target"), list) or len(ball_joint["target"]) != 3:
+        raise RegressionFail(f"ball snapshot dof/target {ball_joint}")
+    notes.append("Ball-3DOF")
 
     pin = joints.demo_pin_slot()
     usda = pin.usda()
@@ -1001,6 +1083,8 @@ def run_user_ops() -> int:
         user_op_mirror,
         user_op_remove_recognized_fillets,
         user_op_sweep,
+        user_op_loft,
+        user_op_hole_pattern,
         user_op_contour,
         user_op_macro_replay,
         user_op_history_edit,

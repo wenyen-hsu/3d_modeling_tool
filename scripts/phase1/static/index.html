@@ -254,6 +254,8 @@
           <button data-op="sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span>Sketch</span></button>
           <button id="sk-line" type="button" title="Line"><svg><use href="#i-line"/></svg><span>Line</span></button>
           <button id="sk-circle" type="button" title="Circle"><svg><use href="#i-circle"/></svg><span>Circle</span></button>
+          <button id="sk-spline" type="button" title="Closed spline"><svg><use href="#i-contour"/></svg><span>Spline</span></button>
+          <button id="sk-project" type="button" title="Project body edges"><svg><use href="#i-axis"/></svg><span>Project</span></button>
           <button data-constrain="coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span>Coinc.</span></button>
           <button data-constrain="horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span>Horiz</span></button>
           <button data-constrain="vertical" title="Vertical"><svg><use href="#i-vert"/></svg><span>Vert</span></button>
@@ -272,6 +274,7 @@
           <button data-op="extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span>Extrude</span></button>
           <button data-op="revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span>Revolve</span></button>
           <button data-op="sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span>Sweep</span></button>
+          <button data-op="loft" title="Loft"><svg><use href="#i-sweep"/></svg><span>Loft</span></button>
           <button data-op="contour" title="Contour extrude"><svg><use href="#i-contour"/></svg><span>Contour</span></button>
           <button data-op="boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span>Boolean</span></button>
           <button data-op="mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span>Mirror</span></button>
@@ -286,6 +289,9 @@
           <button data-op="planar_cut" title="Planar cut"><svg><use href="#i-cut"/></svg><span>Cut</span></button>
           <button data-op="translate" title="Move"><svg><use href="#i-move"/></svg><span>Move</span></button>
           <button data-op="press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span>P/P</span></button>
+          <button data-op="hole" title="Hole"><svg><use href="#i-cut"/></svg><span>Hole</span></button>
+          <button data-op="pattern_rect" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span>Pat rect</span></button>
+          <button data-op="pattern_circ" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span>Pat circ</span></button>
           <button data-op="unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span>Unfillet</span></button>
           <button data-op="unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span>Replay UF</span></button>
         </div>
@@ -799,6 +805,18 @@
     document.getElementById("sk-circle").addEventListener("click", () => {
       sketchTool = "circle"; sketchPending = [];
       status.textContent = "Sketch circle: click center, then a rim point";
+    });
+    document.getElementById("sk-spline").addEventListener("click", async () => {
+      await sketchPost({
+        action: "spline",
+        closed: true,
+        points: [[0, 2], [3, 0], [6, 2], [3, 4]],
+      });
+      status.textContent = "Closed spline added on the work plane";
+    });
+    document.getElementById("sk-project").addEventListener("click", async () => {
+      await sketchPost({ action: "project", edge_ids: [0, 1, 2, 3] });
+      status.textContent = "Projected body edges onto the sketch plane";
     });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));

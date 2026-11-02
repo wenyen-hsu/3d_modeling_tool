@@ -1564,6 +1564,194 @@ def sweep(
     return out
 
 
+def _closed_wire_from_points(pts3: Sequence[Sequence[float]]):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
+    from OCP.gp import gp_Pnt
+
+    if len(pts3) < 3:
+        raise KernelAssertError("closed wire needs ≥3 points")
+    poly = BRepBuilderAPI_MakePolygon()
+    for pt in pts3:
+        poly.Add(gp_Pnt(float(pt[0]), float(pt[1]), float(pt[2])))
+    poly.Close()
+    if not poly.IsDone():
+        raise KernelAssertError("closed wire failed")
+    return poly.Wire()
+
+
+def loft(
+    sections: Sequence[Sequence[Sequence[float]]] | None = None,
+    *,
+    solid: bool = True,
+    ruled: bool = False,
+) -> Solid:
+    """Loft closed section polylines into a solid (OCCT ThruSections).
+
+    Each section is a ring of 3D points. Defaults: square at z=0 lofted to a
+    smaller square at z=10.
+    """
+    if sections is None:
+        sections = (
+            ((0.0, 0.0, 0.0), (8.0, 0.0, 0.0), (8.0, 8.0, 0.0), (0.0, 8.0, 0.0)),
+            ((2.0, 2.0, 10.0), (6.0, 2.0, 10.0), (6.0, 6.0, 10.0), (2.0, 6.0, 10.0)),
+        )
+    if len(sections) < 2:
+        raise KernelAssertError("loft: need at least two sections")
+    _require_occt()
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+
+    thru = BRepOffsetAPI_ThruSections(bool(solid), bool(ruled), 1.0e-6)
+    for sec in sections:
+        thru.AddWire(_closed_wire_from_points(sec))
+    thru.Build()
+    if not thru.IsDone():
+        raise KernelAssertError("loft: ThruSections failed")
+    out = Solid("occt", thru.Shape()).to_usd_brep()
+    assert_solid(out, label="loft")
+    return out
+
+
+def loft_contours(
+    contours_uv: Sequence[Sequence[Sequence[float]]] | None = None,
+    planes: Sequence[dict] | None = None,
+    *,
+    solid: bool = True,
+    ruled: bool = False,
+) -> Solid:
+    """Loft closed UV contours, each living on its own work plane."""
+    if contours_uv is None:
+        planes = planes or (work_plane("xy"), offset_work_plane(work_plane("xy"), 10.0))
+        contours_uv = (
+            ((0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)),
+            ((2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)),
+        )
+    if planes is None or len(planes) != len(contours_uv):
+        raise KernelAssertError("loft_contours: planes must match contours")
+    sections = []
+    for contour, plane in zip(contours_uv, planes):
+        sections.append([plane_point_uv(plane, float(p[0]), float(p[1])) for p in contour])
+    return loft(sections, solid=solid, ruled=ruled)
+
+
+def _oriented_cylinder(
+    origin: Sequence[float],
+    direction: Sequence[float],
+    radius: float,
+    height: float,
+) -> Solid:
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    ax = gp_Ax2(gp_Pnt(*_vec3(origin)), gp_Dir(*_unit(direction)))
+    return Solid("occt", BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape())
+
+
+def hole(
+    body: Solid,
+    origin: Sequence[float] = (10.0, 10.0, 0.0),
+    direction: Sequence[float] = (0.0, 0.0, 1.0),
+    *,
+    diameter: float = 4.0,
+    depth: float = 10.0,
+) -> Solid:
+    """Cut a cylindrical hole. Depth along ``direction`` from ``origin``."""
+    if float(diameter) <= 0 or float(depth) <= 0:
+        raise KernelAssertError("hole: diameter and depth must be > 0")
+    # Start slightly before the face and overshoot depth so the cut clears both ends.
+    direction_u = _unit(direction)
+    start = (
+        float(origin[0]) - 0.01 * direction_u[0],
+        float(origin[1]) - 0.01 * direction_u[1],
+        float(origin[2]) - 0.01 * direction_u[2],
+    )
+    cutter = _oriented_cylinder(
+        start, direction_u, float(diameter) / 2.0, float(depth) + 0.02
+    )
+    out = boolean_difference(body, cutter)
+    assert_solid(out, label="hole")
+    return out
+
+
+def _transform_solid(body: Solid, trsf) -> Solid:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+
+    src = _as_occt(body)
+    return Solid("occt", BRepBuilderAPI_Transform(src.raw, trsf, True).Shape())
+
+
+def pattern_rectangular(
+    body: Solid,
+    *,
+    count_u: int = 3,
+    count_v: int = 2,
+    spacing_u: float = 12.0,
+    spacing_v: float = 12.0,
+    dir_u: Sequence[float] = (1.0, 0.0, 0.0),
+    dir_v: Sequence[float] = (0.0, 1.0, 0.0),
+) -> Solid:
+    """Rectangular feature pattern: fuse translated copies of ``body``."""
+    if int(count_u) < 1 or int(count_v) < 1:
+        raise KernelAssertError("pattern_rectangular: counts must be ≥1")
+    if int(count_u) * int(count_v) == 1:
+        return body.copy()
+    _require_occt()
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    uu, vv = _unit(dir_u), _unit(dir_v)
+    acc = _as_occt(body).copy()
+    for i in range(int(count_u)):
+        for j in range(int(count_v)):
+            if i == 0 and j == 0:
+                continue
+            dx = i * float(spacing_u)
+            dy = j * float(spacing_v)
+            offset = (
+                uu[0] * dx + vv[0] * dy,
+                uu[1] * dx + vv[1] * dy,
+                uu[2] * dx + vv[2] * dy,
+            )
+            tr = gp_Trsf()
+            tr.SetTranslation(gp_Vec(*offset))
+            moved = _transform_solid(body, tr)
+            acc = boolean_union(acc, moved)
+    assert_solid(acc, label="pattern_rectangular")
+    return acc
+
+
+def pattern_circular(
+    body: Solid,
+    *,
+    count: int = 4,
+    angle_deg: float = 360.0,
+    axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
+) -> Solid:
+    """Circular feature pattern about an axis. ``count`` includes the seed."""
+    if int(count) < 1:
+        raise KernelAssertError("pattern_circular: count must be ≥1")
+    if int(count) == 1:
+        return body.copy()
+    _require_occt()
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
+
+    span = float(angle_deg)
+    # Full circle: step = 360/count; partial: divide (count-1) spans.
+    if abs(span - 360.0) < 1e-9:
+        step = span / float(count)
+    else:
+        step = span / float(max(count - 1, 1))
+    ax = gp_Ax1(gp_Pnt(*_vec3(axis_origin)), gp_Dir(*_unit(axis_dir)))
+    acc = _as_occt(body).copy()
+    for i in range(1, int(count)):
+        tr = gp_Trsf()
+        tr.SetRotation(ax, math.radians(step * i))
+        moved = _transform_solid(body, tr)
+        acc = boolean_union(acc, moved)
+    assert_solid(acc, label="pattern_circular")
+    return acc
+
+
 def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
     frames = tessellate(body)["face_frames"]
     if face_id < 0 or face_id >= len(frames):
