@@ -54,9 +54,24 @@ For example, ask the client: “Summarize the open model”; “Show history ent
 - The MCP tools are read-only. They expose the current active feature history through bounded pages, but not raw tessellation, component source histories, or full saved-document blobs. They also provide no file access, shell commands, arbitrary URLs, or modeling operations.
 - Your AI client may send queried model data to its service provider as part of normal use. Review that client's data-handling and retention policies before connecting a sensitive model. No credentials are included in this configuration.
 
-### Native macOS wrapper (pending packaging integration)
+### Native macOS wrapper (verified packaging integration)
 
-**Pending and not verified by this source change:** the packaged wrapper is expected to launch `/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend` with `args: ["--mcp"]`. Packaging is expected to discover its per-user connection file for the OS-assigned port and dispatch `scripts/mcp/server.py`'s public `main(argv=None)` before CAD imports. Use the fixed-port Python configuration above until that packaging integration is available and verified.
+Use this MCP client configuration for the packaged application:
+
+```json
+{
+  "mcpServers": {
+    "3d-modeling-tool": {
+      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Start the 3D Modeling Tool app before connecting the AI client. The wrapper discovers the per-user connection file and uses its OS-assigned viewer port; it does not launch the app. If discovery is missing or stale, startup fails with diagnostics on stderr only and does not auto-launch the app. To override the discovered port, add `--port` and a numeric port to `args`, for example `"args": ["--mcp", "--port", "8765"]`. An explicitly selected but unreachable port returns a safe error.
+
+The packaging integration was verified in [PR #2](https://github.com/wenyen-hsu/3d_modeling_tool/pull/2): all four tools matched the live GUI slider-driven assembly, and read-only queries left application state unchanged. This per-user port discovery belongs to the packaged wrapper. Direct execution of `scripts/mcp/server.py` still uses fixed port 8765 by default and does not discover the connection file.
 
 ## 繁體中文
 
@@ -112,6 +127,21 @@ python3 /ABSOLUTE/PATH/TO/3d_modeling_tool/scripts/phase1/viewer.py --host 127.0
 - MCP 工具僅供讀取；目前啟用的特徵歷史會以分頁方式提供，但不會公開原始網格、元件來源歷史或完整儲存文件資料區塊。工具也不提供檔案存取、shell 命令、任意 URL 或建模操作。
 - AI 用戶端可能會在一般使用過程中將查詢到的模型資料傳送給其服務供應商。連線敏感模型前，請先檢視該用戶端的資料處理與保留政策。本設定不包含任何憑證。
 
-### macOS 原生包裝程式（套件整合待完成）
+### macOS 原生包裝程式（打包整合已驗證）
 
-**此來源變更尚未驗證，套件整合仍待完成：** 預期套件包裝程式會以 `args: ["--mcp"]` 啟動 `/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend`。預期套件會依每位使用者的連線檔案取得作業系統指定的連接埠，並在載入 CAD 模組前呼叫 `scripts/mcp/server.py` 的公開 `main(argv=None)`。套件整合完成並驗證前，請使用上方固定連接埠的 Python 設定。
+已驗證的套件應用程式 MCP 用戶端設定如下：
+
+```json
+{
+  "mcpServers": {
+    "3d-modeling-tool": {
+      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+連線 AI 用戶端前，請先啟動 3D Modeling Tool 應用程式。包裝程式會讀取每位使用者的連線檔案，並使用作業系統指定的檢視器連接埠；它不會自動啟動應用程式。若連線資訊缺失或過期，啟動會只在 stderr 輸出診斷並失敗，不會自動啟動應用程式。若要覆寫自動偵測的連接埠，請在 `args` 加入 `--port` 和數字連接埠，例如 `"args": ["--mcp", "--port", "8765"]`。明確指定但無法連線的連接埠會回傳安全錯誤。
+
+[PR #2](https://github.com/wenyen-hsu/3d_modeling_tool/pull/2) 的打包驗證確認四個工具均符合即時 GUI 滑桿控制的組立狀態，唯讀查詢前後應用程式狀態不變。每位使用者的連接埠探索僅由套件包裝程式提供；直接執行 `scripts/mcp/server.py` 時預設仍使用固定連接埠 8765，且不會探索連線檔案。
