@@ -1,0 +1,2 @@
+vendor/three/build/three.module.js whitespace=-space-before-tab
+licenses/** whitespace=-blank-at-eol,-blank-at-eof
