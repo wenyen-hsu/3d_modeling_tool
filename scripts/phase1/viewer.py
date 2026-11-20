@@ -67,6 +67,63 @@ HistoryReplayError = _hist.HistoryReplayError
 query_from_selection = _hist.query_from_selection
 
 
+def _press_pull_face_query(mesh, selection, explicit_query):
+    if explicit_query is None:
+        if not isinstance(selection, dict) or selection.get("kind") != "face":
+            raise HistoryReplayError("press_pull requires a selected face or explicit face query")
+        ident = selection.get("id")
+        frames = (mesh or {}).get("face_frames") or []
+        if (
+            isinstance(ident, bool)
+            or not isinstance(ident, int)
+            or ident < 0
+            or ident >= len(frames)
+            or not isinstance(frames[ident], dict)
+            or frames[ident].get("id") != ident
+        ):
+            raise HistoryReplayError("press_pull selected face is invalid")
+        explicit_query = query_from_selection(selection, mesh)
+
+    if not isinstance(explicit_query, dict) or explicit_query.get("kind") != "face":
+        raise HistoryReplayError("press_pull requires a face query")
+
+    def finite_vec3(value, label):
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+        vector = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+            try:
+                number = float(item)
+            except (OverflowError, ValueError):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector") from None
+            if not math.isfinite(number):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+            vector.append(number)
+        return vector
+
+    near = finite_vec3(explicit_query.get("near"), "near")
+    normal = finite_vec3(explicit_query.get("normal"), "normal")
+    if math.hypot(*normal) == 0.0:
+        raise HistoryReplayError("press_pull face query normal must be non-zero")
+    query = {"kind": "face", "near": near, "normal": normal}
+    try:
+        resolved = _hist.resolve_query(mesh, query)
+    except Exception as exc:
+        raise HistoryReplayError(f"press_pull face query is invalid: {exc}") from exc
+    face_id = resolved.get("face_id") if isinstance(resolved, dict) else None
+    frames = (mesh or {}).get("face_frames") or []
+    if (
+        isinstance(face_id, bool)
+        or not isinstance(face_id, int)
+        or face_id < 0
+        or face_id >= len(frames)
+    ):
+        raise HistoryReplayError("press_pull face query does not resolve to a face")
+    return query
+
+
 def _forbid_raw_kernel(*paths: Path) -> None:
     if not paths:
         paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH, JOINTS_PATH)
@@ -347,12 +404,27 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
-        if query is None and op in (
+        if op == "press_pull":
+            if self.assembly is not None:
+                raise HistoryReplayError("press_pull is unavailable while an assembly is displayed")
+            distance = extra.get("distance")
+            if isinstance(distance, bool) or not isinstance(distance, (int, float)):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm")
+            try:
+                distance = float(distance)
+            except (OverflowError, ValueError):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm") from None
+            if not math.isfinite(distance):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm")
+            if abs(distance) < 1e-6:
+                raise HistoryReplayError("press_pull distance must have magnitude at least 1e-6 mm")
+            extra["distance"] = distance
+            query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
+        elif query is None and op in (
             "fillet",
             "chamfer",
             "planar_cut",
             "plane_offset",
-            "press_pull",
             "axis_edge",
         ):
             query = query_from_selection(self.dag.selection, self.dag.mesh)
@@ -1367,8 +1439,9 @@ def check_static_routes() -> int:
     marker = html.find(WORKBENCH_MODULE_MARKER)
     locale_marker = html.find(INITIAL_LOCALE_MARKER)
     locale_script = html.find('<script src="/static/ui-i18n.js"></script>')
+    press_pull_script = html.find('<script src="/static/press-pull.js"></script>')
     entrypoint = html.find('<script type="module">')
-    if not (0 <= locale_marker < locale_script < marker < entrypoint):
+    if not (0 <= locale_marker < locale_script < press_pull_script < marker < entrypoint):
         print("FAIL  localization script/module marker order")
         return 1
 
@@ -1396,6 +1469,18 @@ def check_static_routes() -> int:
     ):
         print("FAIL  /static/ JavaScript response")
         return 1
+    press_pull_asset = _resolved_static_file("press-pull.js")
+    press_pull_response = request("/static/press-pull.js")
+    if (
+        press_pull_asset is None
+        or _static_content_type(press_pull_asset) != STATIC_MIME_TYPES[".js"]
+        or press_pull_response.get("status") != 200
+        or press_pull_response.get("headers", {}).get("Content-Type") != STATIC_MIME_TYPES[".js"]
+        or press_pull_response.get("body") != press_pull_asset.read_bytes()
+    ):
+        print("FAIL  /static/press-pull.js response")
+        return 1
+    print("PASS  /static/press-pull.js standalone HTTP route and MIME type")
     traversal_response = request("/static/%2e%2e/viewer.py")
     if traversal_response.get("status") != 404:
         print("FAIL  /static/ traversal response")
@@ -2525,6 +2610,178 @@ def check_demos() -> int:
         print(f"FAIL  sketch_revolve vol={revolved['volume']}")
         return 1
     print(f"PASS  sketch revolve via safe.py vol={revolved['volume']:.3f}")
+
+    session = Session()
+    def press_pull_state(target):
+        return (
+            target.save_document(),
+            copy.deepcopy(target.dag.selection),
+            tuple(target.dag.order),
+            target.dag.body.volume() if target.dag.body is not None else None,
+            target.dag.last_error,
+        )
+
+    def press_pull_rejected(target, params, label):
+        before = press_pull_state(target)
+        try:
+            target.apply("press_pull", params)
+        except HistoryReplayError:
+            pass
+        else:
+            print(f"FAIL  press_pull accepted {label}")
+            return False
+        if press_pull_state(target) != before:
+            print(f"FAIL  press_pull {label} mutated session state")
+            return False
+        return True
+
+    guard = Session()
+    guard_mesh = guard.mesh
+    plus_x = next(frame for frame in guard_mesh["face_frames"] if frame["normal"][0] > 0.99)
+    valid_query = {
+        "kind": "face",
+        "near": list(plus_x["centroid"]),
+        "normal": list(plus_x["normal"]),
+    }
+    invalid_inputs = [
+        ({}, "missing distance and face"),
+        ({"distance": 3.0}, "missing face"),
+        ({"distance": 3.0, "query": {"kind": "edge", "near": [10, 5, 5], "normal": [1, 0, 0]}}, "edge query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [10, 5], "normal": [1, 0, 0]}}, "short face query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [math.nan, 5, 5], "normal": [1, 0, 0]}}, "non-finite face query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [10, 5, 5], "normal": [0, 0, 0]}}, "zero face normal"),
+        ({"distance": math.nan, "query": valid_query}, "NaN distance"),
+        ({"distance": math.inf, "query": valid_query}, "infinite distance"),
+        ({"distance": True, "query": valid_query}, "boolean distance"),
+        ({"distance": 0.0, "query": valid_query}, "zero distance"),
+        ({"distance": 5e-7, "query": valid_query}, "sub-kernel distance"),
+    ]
+    for params, label in invalid_inputs:
+        if not press_pull_rejected(guard, params, label):
+            return 1
+    guard.select("face", plus_x["id"])
+    if not press_pull_rejected(guard, {}, "missing distance with selected face"):
+        return 1
+    guard.select("edge", 0)
+    if not press_pull_rejected(guard, {"distance": 3.0}, "edge selection"):
+        return 1
+    guard.select("face", len(guard_mesh["face_frames"]))
+    if not press_pull_rejected(guard, {"distance": 3.0}, "out-of-range face selection"):
+        return 1
+
+    assembly_guard = Session()
+    assembly_guard.assembly_action("slider")
+    if not press_pull_rejected(assembly_guard, {"distance": 3.0, "query": valid_query}, "assembly display"):
+        return 1
+
+    selected_positive = Session()
+    selected_positive.select("face", next(
+        frame["id"] for frame in selected_positive.mesh["face_frames"] if frame["normal"][0] > 0.99
+    ))
+    positive = selected_positive.apply("press_pull", {"distance": 3.0})
+    if abs(positive["volume"] - 1300.0) > 1.0:
+        print(f"FAIL  selected-face press_pull +3 volume={positive['volume']}")
+        return 1
+    selected_negative = Session()
+    selected_negative.select("face", next(
+        frame["id"] for frame in selected_negative.mesh["face_frames"] if frame["normal"][0] > 0.99
+    ))
+    negative = selected_negative.apply("press_pull", {"distance": -2.0})
+    if abs(negative["volume"] - 800.0) > 1.0:
+        print(f"FAIL  selected-face press_pull -2 volume={negative['volume']}")
+        return 1
+
+    acceptance = Session()
+    acceptance.apply("box", {"length": 4.0, "width": 3.0, "height": 2.0})
+    if abs(acceptance.payload()["volume"] - 24.0) > 1e-8:
+        print(f"FAIL  acceptance box 4x3x2 volume={acceptance.payload()['volume']}")
+        return 1
+    box_id = acceptance.log[-1]["id"]
+    resized = acceptance.edit(box_id, {"length": 5.0})
+    if abs(resized["volume"] - 30.0) > 1e-8:
+        print(f"FAIL  acceptance box edit volume={resized['volume']}")
+        return 1
+    positive_x = next(frame for frame in acceptance.mesh["face_frames"] if frame["normal"][0] > 0.99)
+    positions = acceptance.mesh["positions"]
+    indices = acceptance.mesh["indices"]
+    triangle_faces = acceptance.mesh["tri_face_ids"]
+    face_area = 0.0
+    for triangle, face_id in enumerate(triangle_faces):
+        if face_id != positive_x["id"]:
+            continue
+        vertex_ids = indices[triangle * 3 : triangle * 3 + 3]
+        points = [positions[index * 3 : index * 3 + 3] for index in vertex_ids]
+        left = [points[1][axis] - points[0][axis] for axis in range(3)]
+        right = [points[2][axis] - points[0][axis] for axis in range(3)]
+        cross = (
+            left[1] * right[2] - left[2] * right[1],
+            left[2] * right[0] - left[0] * right[2],
+            left[0] * right[1] - left[1] * right[0],
+        )
+        face_area += math.sqrt(sum(component * component for component in cross)) / 2.0
+    if abs(face_area - 6.0) > 1e-8:
+        print(f"FAIL  acceptance +X face area={face_area}")
+        return 1
+    history_before_press = len(acceptance.log)
+    acceptance.select("face", positive_x["id"])
+    accepted = acceptance.apply("press_pull", {"distance": 5.0 / 3.0})
+    if (
+        abs(accepted["volume"] - 40.0) > 1e-8
+        or abs(accepted["volume"] - 42.0) < 1e-8
+        or len(acceptance.log) != history_before_press + 1
+    ):
+        print(
+            f"FAIL  acceptance press_pull volume={accepted['volume']} "
+            f"history={len(acceptance.log) - history_before_press}"
+        )
+        return 1
+    edited_acceptance = acceptance.edit(acceptance.log[-1]["id"], {"distance": 2.5})
+    if abs(edited_acceptance["volume"] - 45.0) > 1e-8:
+        print(f"FAIL  acceptance press_pull edit volume={edited_acceptance['volume']}")
+        return 1
+    saved_acceptance = acceptance.save_document()
+    reopened_acceptance = Session()
+    reopened = reopened_acceptance.load_document(saved_acceptance)
+    if abs(reopened["volume"] - 45.0) > 1e-8 or reopened_acceptance.log != acceptance.log:
+        print(f"FAIL  press_pull save/reopen volume={reopened['volume']}")
+        return 1
+
+    rollback = Session()
+    rollback_doc = rollback.save_document()
+    rollback_before = press_pull_state(rollback)
+    original_press_pull = rollback.dag.safe.press_pull
+
+    def fail_press_pull(*args, **kwargs):
+        raise RuntimeError("injected press_pull failure")
+
+    rollback.dag.safe.press_pull = fail_press_pull
+    try:
+        rollback.select("face", next(
+            frame["id"] for frame in rollback.mesh["face_frames"] if frame["normal"][0] > 0.99
+        ))
+        rollback_before = press_pull_state(rollback)
+        try:
+            rollback.apply("press_pull", {"distance": 3.0})
+            print("FAIL  injected press_pull failure looked successful")
+            return 1
+        except HistoryReplayError:
+            pass
+    finally:
+        rollback.dag.safe.press_pull = original_press_pull
+    if (
+        rollback.save_document() != rollback_doc
+        or rollback.dag.selection != rollback_before[1]
+        or tuple(rollback.dag.order) != rollback_before[2]
+        or abs(rollback.dag.body.volume() - rollback_before[3]) > 1e-8
+    ):
+        print("FAIL  failed press_pull did not roll back last-good body")
+        return 1
+    reopened_rollback = Session()
+    reopened_rollback.load_document(rollback_doc)
+    if abs(reopened_rollback.payload()["volume"] - 1000.0) > 1e-8:
+        print("FAIL  failed press_pull rollback document did not reopen")
+        return 1
+    print("PASS  press_pull explicit input, signed selection, 4x3x2 acceptance, rollback, and reopen")
 
     session = Session()
     session.apply("box")

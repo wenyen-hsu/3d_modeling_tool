@@ -75,20 +75,32 @@ def main() -> int:
 
         project_root = Path(__file__).resolve().parents[3]
         localized_assets = (
-            ("/static/ui-i18n.js", "scripts/phase1/static/ui-i18n.js"),
-            ("/guide.js", "scripts/phase1/static/guide.js"),
-            ("/assistant.js", "scripts/phase1/static/assistant.js"),
+            (
+                "/static/ui-i18n.js",
+                "scripts/phase1/static/ui-i18n.js",
+                b"WorkbenchUI",
+            ),
+            (
+                "/static/press-pull.js",
+                "scripts/phase1/static/press-pull.js",
+                b"PressPull",
+            ),
+            ("/guide.js", "scripts/phase1/static/guide.js", b"WorkbenchUI"),
+            ("/assistant.js", "scripts/phase1/static/assistant.js", b"WorkbenchUI"),
         )
-        if any((project_root / source).is_file() for _, source in localized_assets):
-            for route, source in localized_assets:
+        if any((project_root / source).is_file() for _, source, _ in localized_assets):
+            for route, source, marker in localized_assets:
                 if not (project_root / source).is_file():
                     raise RuntimeError(f"localized viewer asset is missing from the checkout: {source}")
                 status, body = request(f"{base}{route}")
-                if status != 200 or b"WorkbenchUI" not in body:
-                    raise RuntimeError(f"GET {route} did not serve its WorkbenchUI module")
-            print("PASS GET /static/ui-i18n.js, /guide.js, and /assistant.js")
+                if status != 200 or marker not in body:
+                    raise RuntimeError(f"GET {route} did not serve its expected module")
+            print(
+                "PASS GET /static/ui-i18n.js, /static/press-pull.js, /guide.js, and /assistant.js"
+            )
             required_root_markup = (
                 '<script src="/static/ui-i18n.js"></script>',
+                '<script src="/static/press-pull.js"></script>',
                 '<script defer src="/guide.js"></script>',
                 '<script defer src="/assistant.js"></script>',
                 '<div id="help-panel-host"></div>',
