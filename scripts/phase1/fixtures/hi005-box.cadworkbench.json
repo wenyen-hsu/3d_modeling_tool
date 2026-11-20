@@ -1,0 +1,26 @@
+{
+  "format": "3d-modeling-tool-workbench",
+  "version": 1,
+  "name": "HI-005 benign box",
+  "units": "mm",
+  "material": {
+    "name": "Steel",
+    "density_kg_m3": 7850.0
+  },
+  "history": [
+    {
+      "id": "n1",
+      "op": "box",
+      "params": {
+        "origin": [0.0, 0.0, 0.0],
+        "length": 4.0,
+        "width": 3.0,
+        "height": 2.0
+      },
+      "query": null,
+      "parents": []
+    }
+  ],
+  "components": [],
+  "assembly": null
+}

@@ -823,6 +823,14 @@ class HistoryDAG:
             "mesh": copy.deepcopy(self.mesh),
             "selection": copy.deepcopy(self.selection),
             "pre_fillet": self._pre_fillet,
+            "works": copy.deepcopy({
+                "planes": self.works.planes,
+                "axes": self.works.axes,
+                "points": self.works.points,
+                "plane": self.works.plane,
+                "axis": self.works.axis,
+                "point": self.works.point,
+            }),
             "last_error": self.last_error,
         }
 
@@ -837,6 +845,17 @@ class HistoryDAG:
         self.mesh = snap["mesh"]
         self.selection = snap["selection"]
         self._pre_fillet = snap["pre_fillet"]
+        work_snap = snap["works"]
+        self.works.planes = work_snap["planes"]
+        self.works.axes = work_snap["axes"]
+        self.works.points = work_snap["points"]
+        self.works.plane = work_snap["plane"]
+        self.works.axis = work_snap["axis"]
+        self.works.point = work_snap["point"]
+        self.plane = self.works.plane
+        self.axis = self.works.axis
+        self.point = self.works.point
+        self.last_error = snap["last_error"]
 
     def rebuild(self) -> dict:
         body = None
