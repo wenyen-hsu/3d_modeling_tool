@@ -88,6 +88,8 @@ JointError = _joints.JointError
 DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
 DOCUMENT_VERSION = 1
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+MAX_UNDO_REDO_DEPTH = 50
+MAX_UNDO_REDO_BYTES = 8 * 1024 * 1024
 MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
 DEFAULT_INTERFERENCE_SAMPLES = 21
@@ -311,6 +313,43 @@ def _fresh_dag(definitions: list[dict]) -> HistoryDAG:
     return dag
 
 
+def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[dict]]]:
+    if "undo_redo" not in document:
+        return [], []
+    block = document["undo_redo"]
+    if not isinstance(block, dict) or set(block) != {"version", "undo", "redo"}:
+        raise ValueError("undo_redo must contain only version, undo, and redo")
+    if type(block["version"]) is not int or block["version"] != 1:
+        raise ValueError("unsupported undo_redo version")
+    try:
+        encoded = json.dumps(block, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"undo_redo is not valid JSON data: {exc}") from exc
+    if len(encoded) > MAX_UNDO_REDO_BYTES:
+        raise ValueError("undo_redo exceeds the 8 MiB size limit")
+
+    allowed_node_keys = {"id", "op", "params", "query", "parents"}
+    stacks = []
+    for name in ("undo", "redo"):
+        raw_stack = block[name]
+        if not isinstance(raw_stack, list) or len(raw_stack) > MAX_UNDO_REDO_DEPTH:
+            raise ValueError(f"undo_redo {name} must contain at most {MAX_UNDO_REDO_DEPTH} snapshots")
+        validated = []
+        for index, definitions in enumerate(raw_stack):
+            label = f"undo_redo {name} snapshot {index}"
+            if not isinstance(definitions, list) or len(definitions) > 1000:
+                raise ValueError(f"{label} must contain at most 1000 history nodes")
+            if any(not isinstance(node, dict) or set(node) != allowed_node_keys for node in definitions):
+                raise ValueError(f"{label} has an invalid history node shape")
+            try:
+                candidate = _fresh_dag(definitions)
+            except Exception as exc:
+                raise ValueError(f"{label} is invalid: {exc}") from exc
+            validated.append(_history_definitions(candidate))
+        stacks.append(validated)
+    return stacks[0], stacks[1]
+
+
 DEMO_BOXES = {
     "revolute": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
     "slider": {"base": (10.0, 10.0, 2.0), "slide": (3.0, 3.0, 3.0)},
@@ -326,6 +365,9 @@ class Session:
     def __init__(self):
         self.lock = threading.RLock()
         self.dag = HistoryDAG()
+        self.undo_stack: list[list[dict]] = []
+        self.redo_stack: list[list[dict]] = []
+        self._modeling_command_depth = 0
         self.dag.reset()
         self.assembly = None
         self.document_name = "Untitled"
@@ -343,8 +385,85 @@ class Session:
     def mesh(self):
         return self.dag.mesh
 
+    def _run_modeling_command(self, operation):
+        if self._modeling_command_depth:
+            return operation()
+        snapshot = {
+            "dag": self.dag._snapshot(),
+            "definitions": _history_definitions(self.dag),
+            "undo": copy.deepcopy(self.undo_stack),
+            "redo": copy.deepcopy(self.redo_stack),
+            "surface_measurement": self._surface_measurement,
+            "measurement_cache": dict(self._measurement_cache),
+        }
+        self._modeling_command_depth = 1
+        try:
+            result = operation()
+            if isinstance(result, dict) and result.get("ok") is False:
+                error = str(result.get("error") or "Modeling operation failed")
+                self._restore_modeling_command(snapshot, error)
+                failed = self.payload()
+                failed["ok"] = False
+                failed["error"] = error
+                return failed
+            definitions = _history_definitions(self.dag)
+            if definitions != snapshot["definitions"]:
+                self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
+                self.redo_stack.clear()
+                self._trim_undo_redo_stacks()
+                self._surface_measurement = None
+                self._measurement_cache = {}
+                return self.payload()
+            return result
+        except Exception as exc:
+            self._restore_modeling_command(snapshot, str(exc))
+            raise
+        finally:
+            self._modeling_command_depth = 0
+
+    def _restore_modeling_command(self, snapshot: dict, error: str | None = None) -> None:
+        self.dag._restore(snapshot["dag"])
+        self.undo_stack = snapshot["undo"]
+        self.redo_stack = snapshot["redo"]
+        self._surface_measurement = snapshot["surface_measurement"]
+        self._measurement_cache = snapshot["measurement_cache"]
+        if error is not None:
+            self.dag.last_error = error
+
+    def _trim_undo_redo_stacks(self) -> None:
+        del self.undo_stack[:-MAX_UNDO_REDO_DEPTH]
+        del self.redo_stack[:-MAX_UNDO_REDO_DEPTH]
+
+        def serialized_size(snapshot: list[dict]) -> int:
+            return len(json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+
+        undo_sizes = [serialized_size(snapshot) for snapshot in self.undo_stack]
+        redo_sizes = [serialized_size(snapshot) for snapshot in self.redo_stack]
+        empty_block = {"version": 1, "undo": [], "redo": []}
+        total_size = len(
+            json.dumps(empty_block, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        )
+        total_size += sum(undo_sizes) + max(0, len(undo_sizes) - 1)
+        total_size += sum(redo_sizes) + max(0, len(redo_sizes) - 1)
+
+        while total_size > MAX_UNDO_REDO_BYTES and (undo_sizes or redo_sizes):
+            candidates = [
+                (len(sizes), sizes[0], name, sizes)
+                for name, sizes in (("undo", undo_sizes), ("redo", redo_sizes))
+                if sizes
+            ]
+            farthest = [candidate for candidate in candidates if candidate[0] > 1]
+            _, removed_size, name, sizes = max(farthest or candidates, key=lambda item: (item[0], item[1]))
+            stack = self.undo_stack if name == "undo" else self.redo_stack
+            stack.pop(0)
+            sizes.pop(0)
+            total_size -= removed_size + (1 if sizes else 0)
+
     @_session_locked
     def apply(self, op: str, extra: dict | None = None) -> dict:
+        return self._run_modeling_command(lambda: self._apply(op, extra))
+
+    def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
         if query is None and op in (
@@ -374,6 +493,9 @@ class Session:
 
     @_session_locked
     def edit(self, node_id: str, params: dict) -> dict:
+        return self._run_modeling_command(lambda: self._edit(node_id, params))
+
+    def _edit(self, node_id: str, params: dict) -> dict:
         self.dag.edit(node_id, params)
         self._surface_measurement = None
         self._measurement_cache = {}
@@ -397,6 +519,8 @@ class Session:
     @_session_locked
     def reset(self) -> dict:
         self.dag.reset()
+        self.undo_stack = []
+        self.redo_stack = []
         self.assembly = None
         self.components = {}
         self.component_bodies = {}
@@ -404,6 +528,28 @@ class Session:
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
+
+    def _travel_history(self, source: list[list[dict]], destination: list[list[dict]]) -> dict:
+        if not source:
+            return self.payload()
+        current = _history_definitions(self.dag)
+        candidate = _fresh_dag(copy.deepcopy(source[-1]))
+        candidate.selection = None
+        source.pop()
+        destination.append(current)
+        self._trim_undo_redo_stacks()
+        self.dag = candidate
+        self._surface_measurement = None
+        self._measurement_cache = {}
+        return self.payload()
+
+    @_session_locked
+    def undo(self) -> dict:
+        return self._travel_history(self.undo_stack, self.redo_stack)
+
+    @_session_locked
+    def redo(self) -> dict:
+        return self._travel_history(self.redo_stack, self.undo_stack)
 
     @_session_locked
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
@@ -849,6 +995,16 @@ class Session:
 
     @_session_locked
     def save_document(self) -> dict:
+        undo_redo = {
+            "version": 1,
+            "undo": copy.deepcopy(self.undo_stack),
+            "redo": copy.deepcopy(self.redo_stack),
+        }
+        undo_redo_size = len(
+            json.dumps(undo_redo, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        )
+        if undo_redo_size > MAX_UNDO_REDO_BYTES:
+            raise ValueError("undo_redo exceeds the 8 MiB size limit")
         document = {
             "format": DOCUMENT_FORMAT,
             "version": DOCUMENT_VERSION,
@@ -858,6 +1014,7 @@ class Session:
             "history": _history_definitions(self.dag),
             "components": [copy.deepcopy(component) for component in self.components.values()],
             "assembly": self.assembly.definition() if self.assembly else None,
+            "undo_redo": undo_redo,
         }
         encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DOCUMENT_BYTES:
@@ -885,6 +1042,7 @@ class Session:
         material = _material(document.get("material"))
         history = document.get("history")
         candidate_dag = _fresh_dag(history)
+        undo_stack, redo_stack = _validated_undo_redo(document)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -922,6 +1080,8 @@ class Session:
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
+        self.undo_stack = undo_stack
+        self.redo_stack = redo_stack
         self.components = candidate_components
         self.component_bodies = candidate_bodies
         self.assembly = candidate_assembly
@@ -1127,6 +1287,10 @@ class Session:
         mesh["point"] = dict(self.dag.point)
         mesh["works"] = self.dag.works.as_dict()
         mesh["selection"] = self.dag.selection
+        mesh["undo_redo"] = {
+            "can_undo": bool(self.undo_stack),
+            "can_redo": bool(self.redo_stack),
+        }
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
@@ -1184,6 +1348,9 @@ class Session:
 
     @_session_locked
     def sketch_action(self, action: str, data: dict) -> dict:
+        return self._run_modeling_command(lambda: self._sketch_action(action, data))
+
+    def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
@@ -2839,6 +3006,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/session/replay":
                 self._json(200, SESSION.replay())
+                return
+            if parsed.path == "/api/session/undo":
+                self._json(200, SESSION.undo())
+                return
+            if parsed.path == "/api/session/redo":
+                self._json(200, SESSION.redo())
                 return
             if parsed.path == "/api/session/reset":
                 self._json(200, SESSION.reset())
