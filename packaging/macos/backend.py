@@ -10,7 +10,9 @@ import mimetypes
 import os
 import signal
 import sys
+import tempfile
 import traceback
+import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -33,6 +35,16 @@ def _configure_frozen_environment(prefix: Path | None) -> None:
         part for part in (str(library_dir), existing) if part
     )
     os.environ["CMEEL_PREFIX"] = str(prefix)
+
+
+def _connection_file() -> Path:
+    return (
+        Path.home()
+        / "Library"
+        / "Application Support"
+        / "3D Modeling Tool"
+        / "connection.json"
+    )
 
 
 def _load_viewer(project_root: Path):
@@ -106,18 +118,166 @@ def _write_ready_file(path: Path, port: int) -> None:
     temporary.replace(path)
 
 
+def _write_connection_file(path: Path, port: int) -> str:
+    run_id = uuid.uuid4().hex
+    payload = {
+        "host": "127.0.0.1",
+        "port": port,
+        "pid": os.getpid(),
+        "run_id": run_id,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as temporary:
+            fd = -1
+            json.dump(payload, temporary)
+            temporary.write("\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, path)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        Path(temporary_name).unlink(missing_ok=True)
+    return run_id
+
+
+def _remove_connection_file(path: Path, run_id: str) -> bool:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict) or payload.get("run_id") != run_id:
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def _pid_is_live(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _read_connection_port(path: Path) -> int:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "the app is not running; start 3D Modeling Tool before connecting"
+        ) from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("the app connection state is unreadable or invalid") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("the app connection state must be a JSON object")
+    if payload.get("host") != "127.0.0.1":
+        raise RuntimeError("the app connection state host must be 127.0.0.1")
+    port = payload.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise RuntimeError("the app connection state has an invalid port")
+    pid = payload.get("pid")
+    if type(pid) is not int or pid <= 0:
+        raise RuntimeError("the app connection state has an invalid backend PID")
+    if not isinstance(payload.get("run_id"), str) or not payload["run_id"]:
+        raise RuntimeError("the app connection state has no run identity")
+    if not _pid_is_live(pid):
+        raise RuntimeError("the app backend is not running; restart the app and reconnect")
+    return port
+
+
+def _parse_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("port must be an integer") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
+
+
+def _load_mcp_server(project_root: Path):
+    server_path = project_root / "scripts" / "mcp" / "server.py"
+    if not server_path.is_file():
+        raise RuntimeError(f"MCP bridge is not included in this build: {server_path}")
+    spec = importlib.util.spec_from_file_location("packaged_mcp_server", server_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load MCP bridge from {server_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(spec.name, None)
+        raise RuntimeError(f"cannot load MCP bridge from {server_path}: {exc}") from exc
+    if not callable(getattr(module, "main", None)):
+        sys.modules.pop(spec.name, None)
+        raise RuntimeError(f"MCP bridge has no main(argv=None) entry point: {server_path}")
+    return module
+
+
+def _run_mcp(project_root: Path, port: int) -> int:
+    project_path = str(project_root)
+    added_project_path = project_path not in sys.path
+    if added_project_path:
+        sys.path.insert(0, project_path)
+    module = None
+    try:
+        module = _load_mcp_server(project_root)
+        result = module.main(["--port", str(port)])
+    finally:
+        if module is not None:
+            sys.modules.pop(module.__name__, None)
+        if added_project_path:
+            sys.path.remove(project_path)
+    return 0 if result is None else int(result)
+
+
+def _mcp_main(project_root: Path, argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Run the packaged MCP stdio bridge")
+    parser.add_argument("--port", type=_parse_port)
+    args = parser.parse_args(argv)
+    try:
+        port = args.port if args.port is not None else _read_connection_port(_connection_file())
+        return _run_mcp(project_root, port)
+    except RuntimeError as exc:
+        print(f"ModelingBackend --mcp: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"ModelingBackend --mcp failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def _serve(viewer, vendor_root: Path, ready_file: Path) -> int:
     viewer._forbid_raw_kernel()
     viewer.SESSION.reset()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(viewer, vendor_root))
     server.daemon_threads = True
     port = int(server.server_address[1])
+    connection_file = _connection_file()
+    run_id = None
 
     def stop_on_signal(_signum, _frame):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop_on_signal)
     try:
+        try:
+            run_id = _write_connection_file(connection_file, port)
+        except OSError as exc:
+            print(f"WARNING: unable to write MCP connection state: {exc}", file=sys.stderr)
         _write_ready_file(ready_file, port)
         print(f"READY http://127.0.0.1:{port}/", flush=True)
         server.serve_forever()
@@ -129,10 +289,18 @@ def _serve(viewer, vendor_root: Path, ready_file: Path) -> int:
     finally:
         server.server_close()
         ready_file.unlink(missing_ok=True)
+        if run_id is not None:
+            _remove_connection_file(connection_file, run_id)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "--mcp":
+        project_root, _, cmeel_prefix = _roots()
+        _configure_frozen_environment(cmeel_prefix)
+        return _mcp_main(project_root, argv[1:])
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Run the viewer session checks and exit")
     parser.add_argument("--ready-file", type=Path)

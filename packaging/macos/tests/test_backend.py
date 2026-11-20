@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import io
+import json
+import os
+import stat
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import backend
 from backend import _write_ready_file, offline_import_map, resolve_vendor_file
 
 
@@ -39,8 +46,6 @@ class BackendPackagingTests(unittest.TestCase):
             self.assertIsNone(resolve_vendor_file(vendor, "/vendor/missing.js"))
 
     def test_readiness_file_is_atomic_loopback_handshake(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as temporary:
             ready_file = Path(temporary) / "ready.json"
             _write_ready_file(ready_file, 49152)
@@ -49,6 +54,184 @@ class BackendPackagingTests(unittest.TestCase):
                 "port": 49152,
             })
             self.assertEqual(list(Path(temporary).iterdir()), [ready_file])
+
+    def test_connection_file_is_private_and_has_a_unique_run_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            run_id = backend._write_connection_file(connection_file, 49152)
+            payload = json.loads(connection_file.read_text(encoding="utf-8"))
+
+            self.assertEqual(payload["host"], "127.0.0.1")
+            self.assertEqual(payload["port"], 49152)
+            self.assertEqual(payload["pid"], os.getpid())
+            self.assertEqual(payload["run_id"], run_id)
+            self.assertEqual(stat.S_IMODE(connection_file.stat().st_mode), 0o600)
+            self.assertEqual(list(Path(temporary).iterdir()), [connection_file])
+
+    def test_connection_cleanup_only_removes_its_own_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            old_run = backend._write_connection_file(connection_file, 49152)
+            current_run = backend._write_connection_file(connection_file, 49153)
+
+            self.assertNotEqual(old_run, current_run)
+            self.assertFalse(backend._remove_connection_file(connection_file, old_run))
+            self.assertTrue(connection_file.exists())
+            self.assertTrue(backend._remove_connection_file(connection_file, current_run))
+            self.assertFalse(connection_file.exists())
+
+    def test_missing_connection_state_requires_the_app_to_be_started(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            with self.assertRaisesRegex(RuntimeError, "app is not running"):
+                backend._read_connection_port(connection_file)
+
+    def test_malformed_connection_state_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            connection_file.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unreadable or invalid"):
+                backend._read_connection_port(connection_file)
+
+    def test_connection_state_rejects_invalid_fields(self) -> None:
+        invalid_states = (
+            ({"host": "localhost"}, "host must be 127.0.0.1"),
+            ({"port": True}, "invalid port"),
+            ({"port": 65536}, "invalid port"),
+            ({"pid": 0}, "invalid backend PID"),
+            ({"run_id": ""}, "no run identity"),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            for changes, message in invalid_states:
+                with self.subTest(changes=changes):
+                    payload = {
+                        "host": "127.0.0.1",
+                        "port": 49152,
+                        "pid": os.getpid(),
+                        "run_id": "test-run",
+                    }
+                    payload.update(changes)
+                    connection_file.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        backend._read_connection_port(connection_file)
+
+    def test_stale_connection_state_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            connection_file = Path(temporary) / "connection.json"
+            connection_file.write_text(
+                json.dumps({
+                    "host": "127.0.0.1",
+                    "port": 49152,
+                    "pid": 12345,
+                    "run_id": "stale-run",
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.object(backend, "_pid_is_live", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "backend is not running"):
+                    backend._read_connection_port(connection_file)
+
+    def test_mcp_without_app_reports_error_without_starting_viewer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project_root = Path(temporary)
+            connection_file = project_root / "connection.json"
+            stderr = io.StringIO()
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    backend,
+                    "_roots",
+                    return_value=(project_root, project_root / "vendor", None),
+                ),
+                mock.patch.object(backend, "_connection_file", return_value=connection_file),
+                mock.patch.object(
+                    backend,
+                    "_load_viewer",
+                    side_effect=AssertionError("MCP mode must not import the viewer"),
+                ),
+                redirect_stderr(stderr),
+                redirect_stdout(stdout),
+            ):
+                result = backend.main(["--mcp"])
+
+            self.assertNotEqual(result, 0)
+            self.assertIn("start 3D Modeling Tool before connecting", stderr.getvalue())
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_mcp_explicit_port_bypasses_discovery_and_viewer_import(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project_root = Path(temporary)
+            bridge_dir = project_root / "scripts" / "mcp"
+            bridge_dir.mkdir(parents=True)
+            result_file = bridge_dir / "args.txt"
+            (bridge_dir / "server.py").write_text(
+                "from pathlib import Path\n"
+                "def main(argv=None):\n"
+                "    Path(__file__).with_name('args.txt').write_text(repr(argv))\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    backend,
+                    "_roots",
+                    return_value=(project_root, project_root / "vendor", None),
+                ),
+                mock.patch.object(
+                    backend,
+                    "_connection_file",
+                    side_effect=AssertionError("explicit --port must bypass discovery"),
+                ),
+                mock.patch.object(
+                    backend,
+                    "_load_viewer",
+                    side_effect=AssertionError("MCP mode must not import the viewer"),
+                ),
+                redirect_stdout(stdout),
+            ):
+                result = backend.main(["--mcp", "--port", "54321"])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(result_file.read_text(encoding="utf-8"), "['--port', '54321']")
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_mcp_uses_live_connection_port_without_importing_viewer(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project_root = Path(temporary)
+            bridge_dir = project_root / "scripts" / "mcp"
+            bridge_dir.mkdir(parents=True)
+            result_file = bridge_dir / "args.txt"
+            (bridge_dir / "server.py").write_text(
+                "from pathlib import Path\n"
+                "def main(argv=None):\n"
+                "    Path(__file__).with_name('args.txt').write_text(repr(argv))\n"
+                "    return 0\n",
+                encoding="utf-8",
+            )
+            connection_file = project_root / "connection.json"
+            backend._write_connection_file(connection_file, 54322)
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    backend,
+                    "_roots",
+                    return_value=(project_root, project_root / "vendor", None),
+                ),
+                mock.patch.object(backend, "_connection_file", return_value=connection_file),
+                mock.patch.object(
+                    backend,
+                    "_load_viewer",
+                    side_effect=AssertionError("MCP mode must not import the viewer"),
+                ),
+                redirect_stdout(stdout),
+            ):
+                result = backend.main(["--mcp"])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(result_file.read_text(encoding="utf-8"), "['--port', '54322']")
+            self.assertEqual(stdout.getvalue(), "")
 
 
 if __name__ == "__main__":

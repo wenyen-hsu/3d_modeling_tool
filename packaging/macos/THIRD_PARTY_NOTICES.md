@@ -27,6 +27,46 @@ The source copies are maintained in `packaging/macos/licenses/`.
 | PyInstaller bootloader | 6.22.3 | `PyInstaller/COPYING.txt` (GPL with the PyInstaller bootloader exception) |
 | Three.js and OrbitControls | 0.170.0 | `Three.js/LICENSE` (MIT License) |
 
+## MCP SDK runtime dependencies
+
+The macOS requirements pin `mcp==1.30.0`. The dependency versions below are the
+arm64 CPython 3.12 resolution observed in the managed build environment; the
+SDK's transitive requirements are not individually version-pinned. Their
+distribution license files are retained under `licenses/MCP/` and copied to
+`Contents/Resources/ThirdPartyLicenses/MCP/`.
+
+| Component | Resolved version | License text |
+| --- | --- | --- |
+| MCP Python SDK | 1.30.0 | `MCP/mcp-1.30.0_LICENSE` (MIT) |
+| annotated-types | 0.8.0 | `MCP/annotated-types-0.8.0_LICENSE` (MIT) |
+| AnyIO | 4.16.0 | `MCP/anyio-4.16.0_LICENSE` (MIT) |
+| attrs | 26.1.0 | `MCP/attrs-26.1.0_LICENSE` (MIT) |
+| certifi | 2026.10.23 | `MCP/certifi-2026.10.23_LICENSE` (MPL 2.0) |
+| cffi | 2.1.1 | `MCP/cffi-2.1.1_LICENSE` (MIT-0) |
+| click | 8.5.1 | `MCP/click-8.5.1_LICENSE.txt` (BSD 3-Clause) |
+| cryptography | 50.0.2 | `MCP/cryptography-50.0.2_LICENSE`, `MCP/cryptography-50.0.2_LICENSE.APACHE`, and `MCP/cryptography-50.0.2_LICENSE.BSD` (Apache 2.0 or BSD 3-Clause) |
+| h11 | 0.16.0 | `MCP/h11-0.16.0_LICENSE.txt` (MIT) |
+| httpcore | 1.0.9 | `MCP/httpcore-1.0.9_LICENSE.md` (BSD 3-Clause) |
+| httpx | 0.28.1 | `MCP/httpx-0.28.1_LICENSE.md` (BSD 3-Clause) |
+| httpx-sse | 0.4.3 | `MCP/httpx-sse-0.4.3_LICENSE` (MIT) |
+| idna | 3.20 | `MCP/idna-3.20_LICENSE.md` (BSD 3-Clause) |
+| jsonschema | 4.26.0 | `MCP/jsonschema-4.26.0_COPYING` (MIT) |
+| jsonschema-specifications | 2025.9.1 | `MCP/jsonschema-specifications-2025.9.1_COPYING` (MIT) |
+| pycparser | 3.12 | `MCP/pycparser-3.12_LICENSE` (BSD 3-Clause) |
+| pydantic | 2.14.4 | `MCP/pydantic-2.14.4_LICENSE` (MIT) |
+| pydantic-core | 2.50.5 | `MCP/pydantic-core-2.50.5_LICENSE` (MIT) |
+| pydantic-settings | 2.16.3 | `MCP/pydantic-settings-2.16.3_LICENSE` (MIT) |
+| PyJWT | 2.15.1 | `MCP/pyjwt-2.15.1_LICENSE` (MIT) |
+| python-dotenv | 1.2.4 | `MCP/python-dotenv-1.2.4_LICENSE` (BSD 3-Clause) |
+| python-multipart | 0.0.34 | `MCP/python-multipart-0.0.34_LICENSE.txt` (Apache 2.0) |
+| referencing | 0.37.0 | `MCP/referencing-0.37.0_COPYING` (MIT) |
+| rpds-py | 2026.9.1 | `MCP/rpds-py-2026.9.1_LICENSE` (MIT) |
+| sse-starlette | 3.7.0 | `MCP/sse-starlette-3.7.0_LICENSE` (BSD 3-Clause) |
+| Starlette | 1.10.0 | `MCP/starlette-1.10.0_LICENSE.md` (BSD 3-Clause) |
+| typing-extensions | 4.16.0 | `MCP/typing-extensions-4.16.0_LICENSE` (PSF 2.0) |
+| typing-inspection | 0.4.5 | `MCP/typing-inspection-0.4.5_LICENSE` (MIT) |
+| Uvicorn | 0.54.0 | `MCP/uvicorn-0.54.0_LICENSE.md` (BSD 3-Clause) |
+
 `vtk` and `matplotlib` are build-environment dependencies and are explicitly
 excluded from the frozen app.
 
