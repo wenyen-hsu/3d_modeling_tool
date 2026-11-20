@@ -412,6 +412,9 @@
         <div id="component-list"></div>
         <div class="field-row"><select id="drive-joint" data-i18n-aria-label="workbench.joint_to_drive" aria-label="Joint to drive"><option value="" data-i18n-option="workbench.select_joint">Select joint</option></select><input id="drive-start" type="number" value="0" data-i18n-aria-label="workbench.drive_start" aria-label="Drive start" /><input id="drive-end" type="number" value="90" data-i18n-aria-label="workbench.drive_end" aria-label="Drive end" /></div>
         <div class="field-row"><select id="drive-axis" data-i18n-aria-label="workbench.ball_drive_axis" aria-label="Ball drive axis"><option value="rx" data-i18n-option="workbench.ball_x">Ball X</option><option value="ry" data-i18n-option="workbench.ball_y">Ball Y</option><option value="rz" selected data-i18n-option="workbench.ball_z">Ball Z</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" data-i18n-aria-label="workbench.drive_steps" aria-label="Drive steps" /><button id="drive-selected-joint" type="button"><span data-i18n="workbench.drive_selected_short">Drive selected</span></button></div>
+        <div class="field-row"><label><span data-i18n="workbench.interference_samples">Sample poses</span><input id="interference-samples" type="number" min="2" max="101" step="1" value="21" data-i18n-aria-label="workbench.interference_samples" aria-label="Sample poses" /></label><button id="check-interference" type="button"><span data-i18n="workbench.check_interference">Check sampled travel</span></button></div>
+        <div class="hint"><span data-i18n="workbench.interference_controls_hint">Samples authored travel limits for Slider/Revolute only. Sampled poses only; continuous travel is not guaranteed and face/edge contact is excluded.</span></div>
+        <div id="interference-readout" class="readout" aria-live="polite"><span id="interference-result-summary" data-i18n="workbench.interference_result_empty">No sampled travel result.</span></div>
         <button id="clear-assembly" type="button"><span data-i18n="workbench.clear_assembly">Clear assembly (keep part)</span></button>
         <div id="assembly-physical" class="readout"><span id="assembly-physical-text" data-i18n="workbench.no_assembly">No assembly</span></div>
         <div class="hint"><span data-i18n="workbench.kinematic_hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</span></div>
@@ -446,6 +449,8 @@
     const selectionText = document.getElementById("sel-text");
     const planeText = document.getElementById("plane-text");
     const workbenchUI = window.WorkbenchUI;
+    let interferenceResult = null;
+    let interferenceError = null;
 
     function setText(element, key, params = {}) {
       if (!element) return;
@@ -468,6 +473,78 @@
 
     function localized(key, params = {}) {
       return { $message: key, params };
+    }
+
+    function renderInterferenceResult() {
+      const readout = document.getElementById("interference-readout");
+      if (!readout) return;
+      readout.replaceChildren();
+      readout.classList.toggle("error", !!interferenceError);
+      const summary = document.createElement("span");
+      if (interferenceError) {
+        setText(summary, interferenceError.key, interferenceError.params);
+        readout.appendChild(summary);
+        return;
+      }
+      if (!interferenceResult) {
+        setText(summary, "workbench.interference_result_empty");
+        readout.appendChild(summary);
+        return;
+      }
+
+      const result = interferenceResult;
+      const format = (value) => Number(value).toPrecision(5);
+      const range = `${format(result.range[0])}–${format(result.range[1])}`;
+      if (result.status === "no_pairs") {
+        setText(summary, "workbench.interference_no_pairs");
+      } else if (result.status === "no_interference_at_sampled_poses") {
+        setText(summary, "workbench.interference_clear_summary", {
+          sample_count: result.sample_count,
+          joint: result.joint,
+          range,
+          unit: result.unit,
+          spacing: format(result.spacing),
+          threshold: format(result.threshold_mm3),
+        });
+      } else {
+        const kindKey = jointTypeMessages[result.kind];
+        setText(summary, "workbench.interference_overlap_summary", {
+          total: result.overlapping_sample_pairs,
+          sample_count: result.sample_count,
+          joint: result.joint,
+          kind: kindKey ? localized(kindKey) : result.kind,
+          range,
+          unit: result.unit,
+          spacing: format(result.spacing),
+          threshold: format(result.threshold_mm3),
+        });
+      }
+      readout.appendChild(summary);
+      (result.pairs || []).forEach((pair) => {
+        const row = document.createElement("div");
+        row.className = "component-physical";
+        const detail = document.createElement("span");
+        setText(detail, "workbench.interference_pair_detail", {
+          left_name: pair.part_names[0],
+          left_id: pair.part_ids[0],
+          right_name: pair.part_names[1],
+          right_id: pair.part_ids[1],
+          first_coordinate: format(pair.first_coordinate),
+          first_volume: format(pair.first_volume_mm3),
+          max_coordinate: format(pair.max_coordinate),
+          max_volume: format(pair.max_volume_mm3),
+          unit: result.unit,
+          count: pair.overlapping_sample_count,
+        });
+        row.appendChild(detail);
+        readout.appendChild(row);
+      });
+    }
+
+    function clearInterferenceResult() {
+      interferenceResult = null;
+      interferenceError = null;
+      renderInterferenceResult();
     }
 
     const busyButtonStates = new WeakMap();
@@ -567,6 +644,7 @@
       workbenchUI.setLocale(event.target.value);
     });
     window.addEventListener("workbench:languagechange", updateDocumentTitle);
+    window.addEventListener("workbench:languagechange", renderInterferenceResult);
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
     updateDocumentTitle();
 
@@ -689,6 +767,7 @@
     }
 
     function show(mesh) {
+      clearInterferenceResult();
       current = mesh;
       scene.remove(partGroup);
       partGroup = new THREE.Group();
@@ -1280,6 +1359,58 @@
       assemblyPost(body);
     }
     document.getElementById("drive-selected-joint").addEventListener("click", driveSelectedJoint);
+
+    const driveJointSelect = document.getElementById("drive-joint");
+    const interferenceSamples = document.getElementById("interference-samples");
+    driveJointSelect.addEventListener("change", clearInterferenceResult);
+    interferenceSamples.addEventListener("input", clearInterferenceResult);
+    document.getElementById("check-interference").addEventListener("click", async () => {
+      clearInterferenceResult();
+      const joint = driveJointSelect.value;
+      if (!joint) {
+        interferenceError = { key: "workbench.status_select_joint", params: {} };
+        renderInterferenceResult();
+        setStatus("workbench.status_select_joint");
+        return;
+      }
+
+      const wasJointDisabled = driveJointSelect.disabled;
+      const wereSamplesDisabled = interferenceSamples.disabled;
+      setWorkbenchBusy(true);
+      driveJointSelect.disabled = true;
+      interferenceSamples.disabled = true;
+      setStatus("workbench.status_checking_interference");
+      try {
+        const result = await post("/api/assembly", {
+          action: "check_interference",
+          joint,
+          samples: Number(interferenceSamples.value),
+        });
+        if (!result || result.ok !== true) throw new Error("interference result was unavailable");
+        interferenceResult = result;
+        renderInterferenceResult();
+        setStatus("workbench.status_interference_complete");
+      } catch (err) {
+        const payload = err.payload || {};
+        if (payload.status === "too_complex") {
+          interferenceError = {
+            key: "workbench.interference_too_complex",
+            params: { reason: payload.error || err.message },
+          };
+        } else {
+          interferenceError = {
+            key: "workbench.interference_unavailable",
+            params: { reason: payload.error || err.message },
+          };
+        }
+        renderInterferenceResult();
+        setStatus("workbench.status_interference_failed");
+      } finally {
+        setWorkbenchBusy(false);
+        driveJointSelect.disabled = wasJointDisabled;
+        interferenceSamples.disabled = wereSamplesDisabled;
+      }
+    });
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
       b.addEventListener("click", () => apply(b.dataset.op));
