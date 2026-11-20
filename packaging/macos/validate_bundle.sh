@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APP_PATH="${1:-$SCRIPT_DIR/dist/3D Modeling Tool.app}"
 VENV="${VENV:-$REPO_ROOT/.venv}"
+DMG_PATH="${DMG_PATH:-$SCRIPT_DIR/dist/3D Modeling Tool-arm64.dmg}"
 if [[ ! -d "$APP_PATH" ]]; then
   echo "App bundle not found: $APP_PATH" >&2
   exit 1
@@ -13,6 +14,7 @@ fi
 COPY_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/modeling-tool-install-check.XXXXXX")"
 trap 'rm -rf "$COPY_ROOT"' EXIT
 COPY_APP="$COPY_ROOT/3D Modeling Tool.app"
+SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 ditto "$APP_PATH" "$COPY_APP"
 
 codesign --verify --deep --strict "$COPY_APP"
@@ -40,6 +42,7 @@ for asset in \
   "$INTERNAL_DIR/vendor/three/LICENSE" \
   "$INTERNAL_DIR/cmeel.prefix/lib/libpinocchio_default.dylib" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_NOTICES.md" \
+  "$COPY_APP/Contents/Resources/BUILD_INFO.json" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OCP/LICENSE" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OCCT/LICENSE_LGPL_21.txt" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OpenUSD/LICENSE.txt" \
@@ -53,7 +56,13 @@ for asset in \
   fi
 done
 
-"$VENV/bin/python" "$SCRIPT_DIR/tests/check_macos_minimum.py" "$COPY_APP"
+"$VENV/bin/python" "$SCRIPT_DIR/tests/check_macos_minimum.py" "$COPY_APP" "$SOURCE_COMMIT"
+
+if [[ ! -f "$DMG_PATH" || ! -f "$DMG_PATH.sha256" ]]; then
+  echo "DMG or checksum sidecar is missing: $DMG_PATH" >&2
+  exit 1
+fi
+(cd "$(dirname "$DMG_PATH")" && shasum -a 256 -c "$(basename "$DMG_PATH").sha256")
 
 echo 'Running bundled --check with a clean environment (no host Python, no UI server).'
 env -i HOME="$HOME" PATH=/usr/bin:/bin "$BACKEND" --check

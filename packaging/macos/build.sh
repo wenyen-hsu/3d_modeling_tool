@@ -7,9 +7,20 @@ BUILD_DIR="$SCRIPT_DIR/build"
 DIST_DIR="$SCRIPT_DIR/dist"
 APP_PATH="$DIST_DIR/3D Modeling Tool.app"
 DMG_PATH="$DIST_DIR/3D Modeling Tool-arm64.dmg"
-PYTHON="${PYTHON:-python3.12}"
+PYTHON="${PYTHON:-}"
 VENV="${VENV:-$REPO_ROOT/.venv}"
-MINIMUM_MACOS_VERSION="26.0"
+MINIMUM_MACOS_VERSION="14.0"
+
+if [[ -z "$PYTHON" ]]; then
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "Install uv and a managed Python 3.12, or set PYTHON to an existing arm64 CPython 3.12." >&2
+    exit 1
+  fi
+  if ! PYTHON="$(UV_PYTHON_DOWNLOADS=never uv python find 3.12 --managed-python --no-project --resolve-links)"; then
+    echo "No uv-managed Python 3.12 found; run 'uv python install 3.12' first." >&2
+    exit 1
+  fi
+fi
 
 if [[ "$(uname -m)" != "arm64" ]]; then
   echo "Build must run natively on Apple Silicon (arm64)." >&2
@@ -39,6 +50,12 @@ if [[ "$VENV_PYTHON_INFO" != "3.12 arm64" ]]; then
   echo "The build virtual environment must use Python 3.12 arm64; found $VENV_PYTHON_INFO." >&2
   exit 1
 fi
+BUILD_PYTHON_PREFIX="$("$PYTHON" -c 'import sys; print(sys.prefix)')"
+VENV_BASE_PREFIX="$("$VENV/bin/python" -c 'import sys; print(sys.base_prefix)')"
+if [[ "$VENV_BASE_PREFIX" != "$BUILD_PYTHON_PREFIX" ]]; then
+  echo "The build virtual environment must be created from PYTHON; set VENV to a fresh path." >&2
+  exit 1
+fi
 "$VENV/bin/python" -m pip install -r "$SCRIPT_DIR/requirements-macos.txt"
 PYTHONPATH="$SCRIPT_DIR" "$VENV/bin/python" -m unittest discover -s "$SCRIPT_DIR/tests" -p 'test_*.py'
 
@@ -60,6 +77,15 @@ cp "$SCRIPT_DIR/Info.plist" "$APP_STAGE/Contents/Info.plist"
 ditto "$BUILD_DIR/pyinstaller-dist/ModelingBackend" "$APP_STAGE/Contents/Resources/Backend"
 cp "$SCRIPT_DIR/THIRD_PARTY_NOTICES.md" "$APP_STAGE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 ditto "$SCRIPT_DIR/licenses" "$APP_STAGE/Contents/Resources/ThirdPartyLicenses"
+SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+SOURCE_TREE_CLEAN="true"
+if ! git -C "$REPO_ROOT" diff --quiet HEAD -- || [[ -n "$(git -C "$REPO_ROOT" ls-files --others --exclude-standard)" ]]; then
+  SOURCE_TREE_CLEAN="false"
+fi
+PYTHON_RUNTIME_VERSION="$("$VENV/bin/python" -c 'import platform; print(platform.python_version())')"
+printf '{"source_commit":"%s","source_tree_clean":%s,"python_runtime":"%s","platform":"macOS-arm64","minimum_macos":"%s"}\n' \
+  "$SOURCE_COMMIT" "$SOURCE_TREE_CLEAN" "$PYTHON_RUNTIME_VERSION" "$MINIMUM_MACOS_VERSION" \
+  > "$APP_STAGE/Contents/Resources/BUILD_INFO.json"
 swiftc \
   -parse-as-library \
   -O \
@@ -81,7 +107,9 @@ mkdir -p "$DMG_STAGE"
 ditto "$APP_PATH" "$DMG_STAGE/3D Modeling Tool.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "3D Modeling Tool" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+shasum -a 256 "$DMG_PATH" > "$DMG_PATH.sha256"
 
 printf 'Built app: %s\n' "$APP_PATH"
 printf 'Built drag-to-Applications DMG: %s\n' "$DMG_PATH"
+printf 'DMG checksum: %s\n' "$DMG_PATH.sha256"
 du -sh "$APP_PATH" "$DMG_PATH"

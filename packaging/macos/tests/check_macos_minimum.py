@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import json
+import platform
 import plistlib
 import re
 import subprocess
@@ -64,9 +66,24 @@ def macho_minimum(binary: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
-    app = parser.parse_args().app
+    parser.add_argument("expected_commit")
+    args = parser.parse_args()
+    app = args.app
     with (app / "Contents/Info.plist").open("rb") as stream:
         declared = str(plistlib.load(stream)["LSMinimumSystemVersion"])
+    build_info = json.loads(
+        (app / "Contents/Resources/BUILD_INFO.json").read_text(encoding="utf-8")
+    )
+    if build_info.get("source_commit") != args.expected_commit:
+        raise RuntimeError("BUILD_INFO.json source_commit does not match the checkout")
+    if build_info.get("minimum_macos") != declared:
+        raise RuntimeError("BUILD_INFO.json minimum_macos does not match Info.plist")
+    if build_info.get("platform") != "macOS-arm64":
+        raise RuntimeError("BUILD_INFO.json platform must be macOS-arm64")
+    if build_info.get("python_runtime") != platform.python_version():
+        raise RuntimeError("BUILD_INFO.json Python version does not match the build runtime")
+    if platform.machine() != "arm64":
+        raise RuntimeError("minimum-version audit must run with arm64 Python")
 
     wheel_version, wheel_sources = wheel_minimum()
     native_versions: list[tuple[tuple[int, ...], str, Path]] = []
@@ -94,6 +111,14 @@ def main() -> int:
         "macOS minimum audit: "
         f"wheel tags {wheel_version_str} ({', '.join(wheel_sources)}); "
         f"max Mach-O minos {native_version_str}; Info.plist {declared}"
+    )
+    print(
+        "Build metadata audit: "
+        f"source_commit={build_info['source_commit']}; "
+        f"Python={build_info['python_runtime']}; "
+        f"platform={build_info['platform']}; "
+        f"minimum_macos={build_info['minimum_macos']}; "
+        f"source_tree_clean={build_info['source_tree_clean']}"
     )
     if declared_version != expected:
         raise RuntimeError(
