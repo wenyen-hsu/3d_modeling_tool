@@ -6,6 +6,25 @@ The native AppKit launcher starts the frozen Python backend on `127.0.0.1` using
 
 `THIRD_PARTY_NOTICES.md` and the complete retained license texts are included in the app at `Contents/Resources/THIRD_PARTY_NOTICES.md` and `Contents/Resources/ThirdPartyLicenses/`. This includes the OCP/OCCT, OpenUSD, Pinocchio, Python/OpenSSL, NumPy, cmeel native dependencies and PyInstaller notices.
 
+## Local MCP stdio (companion bridge)
+
+Once the companion `scripts/mcp/server.py` bridge and its pinned SDK are included in the build, configure an MCP client with this command:
+
+```json
+{
+  "mcpServers": {
+    "3d-modeling-tool": {
+      "command": "/Applications/3D Modeling Tool.app/Contents/Resources/Backend/ModelingBackend",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Start the app before connecting. The backend writes `~/Library/Application Support/3D Modeling Tool/connection.json` after binding its loopback server; the MCP wrapper reads the live port and PID from that private state and does not launch the app. If the app is stopped or the state is missing or stale, the wrapper exits nonzero with an error on stderr. An explicit `--port N` bypasses connection-file discovery. After restarting the app, reconnect the MCP client so it uses the new session port. The wrapper reserves stdout for the MCP stdio protocol.
+
+The packaged request handler rewrites only the page import map and serves `/vendor/`; other requests continue through the viewer's normal handler. Companion `/guide.js` and `/assistant.js` assets should be exposed by those normal viewer routes rather than duplicated in packaging code. This packaging change adds no MCP SDK dependency; full frozen MCP validation waits for the companion bridge and SDK revision.
+
 ## Build
 
 Requirements: Apple Silicon Mac, Xcode command-line tools, and arm64 CPython 3.12. The validated runtime is CPython 3.12.16 from uv's managed Python distribution, sourced from Astral's [`python-build-standalone`](https://github.com/astral-sh/python-build-standalone) project. uv's [Python installation documentation](https://docs.astral.sh/uv/guides/install-python/) explains that it uses these relocatable distributions because Python.org does not publish distributable macOS binaries. Install uv with Astral's [documented installer](https://docs.astral.sh/uv/getting-started/installation/) and install the latest 3.12 patch separately; the build script never downloads a runtime. See [`ENVIRONMENT_PLAN.md`](ENVIRONMENT_PLAN.md) for exact setup commands and the tested version. Use `PYTHON` to select the managed interpreter and `VENV` for a fresh, seeded virtual environment based on it:
