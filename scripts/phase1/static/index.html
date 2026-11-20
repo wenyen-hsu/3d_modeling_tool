@@ -432,6 +432,8 @@
       <div id="assistant-panel-host"></div>
       <header class="tree-head">
         <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
+        <button id="undo" type="button" data-i18n-title="workbench.undo" title="Undo" disabled><span data-i18n="workbench.undo">Undo</span></button>
+        <button id="redo" type="button" data-i18n-title="workbench.redo" title="Redo" disabled><span data-i18n="workbench.redo">Redo</span></button>
         <button id="replay"><span data-i18n="workbench.replay">Replay</span></button>
         <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
@@ -447,6 +449,7 @@
       <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
     </footer>
   </div>
+  <script src="/static/history-shortcuts.js"></script>
   <script src="/static/ui-i18n.js"></script>
   <!-- workbench-modules -->
   <script type="module">
@@ -557,7 +560,19 @@
     }
 
     const busyButtonStates = new WeakMap();
+    let workbenchBusy = false;
+    function updateHistoryButtons(mesh = current) {
+      const availability = (mesh && mesh.undo_redo) || {};
+      WorkbenchHistory.updateButtons(
+        document.getElementById("undo"),
+        document.getElementById("redo"),
+        availability,
+        workbenchBusy
+      );
+    }
+
     function setWorkbenchBusy(busy) {
+      workbenchBusy = !!busy;
       document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
         if (button.closest("#help-panel-host, #assistant-panel-host")) return;
         if (busy) {
@@ -568,6 +583,7 @@
           busyButtonStates.delete(button);
         }
       });
+      updateHistoryButtons();
     }
 
     const operationMessages = {
@@ -832,6 +848,7 @@
         point: pt.name || "—",
       });
       renderHistory(mesh.history || mesh.log || []);
+      updateHistoryButtons(mesh);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
@@ -1268,6 +1285,30 @@
       }
     }
 
+    async function runHistoryAction(action) {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_replaying");
+      try {
+        show(await post(`/api/session/${action}`, {}));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    document.getElementById("undo").addEventListener("click", () => runHistoryAction("undo"));
+    document.getElementById("redo").addEventListener("click", () => runHistoryAction("redo"));
+    WorkbenchHistory.bindShortcuts({
+      document,
+      isBusy: () => workbenchBusy,
+      canUndo: () => !!(current && current.undo_redo && current.undo_redo.can_undo),
+      canRedo: () => !!(current && current.undo_redo && current.undo_redo.can_redo),
+      undo: () => runHistoryAction("undo"),
+      redo: () => runHistoryAction("redo"),
+    });
+
     document.getElementById("save-document").addEventListener("click", async () => {
       try {
         const response = await fetch("/api/document");
@@ -1465,8 +1506,11 @@
     });
 
     async function sketchPost(body) {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
       try { show(await post("/api/sketch", body)); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     }
 
     async function constrain(kind) {
@@ -1515,12 +1559,18 @@
       return [d.dot(x), d.dot(y)];
     }
     document.getElementById("replay").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
       try { show(await post("/api/session/replay", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     });
     document.getElementById("reset").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
       try { show(await post("/api/session/reset", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     });
 
     let pointerDown = null;
