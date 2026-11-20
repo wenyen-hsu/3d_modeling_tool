@@ -27,7 +27,7 @@
     #app {
       display: grid;
       grid-template-rows: 30px auto 1fr 22px;
-      grid-template-columns: 248px 1fr;
+      grid-template-columns: minmax(190px, 248px) minmax(0, 1fr);
       height: 100%;
     }
     #docbar {
@@ -39,6 +39,9 @@
       background: var(--docbar);
       border-bottom: 1px solid var(--line);
       color: var(--text);
+      min-width: 0;
+      overflow-x: auto;
+      white-space: nowrap;
     }
     #docbar .mark {
       width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto;
@@ -50,6 +53,8 @@
       border: 1px solid var(--hair); background: var(--btn); color: var(--text);
       border-radius: 3px; padding: 4px 8px; font: 10px inherit; cursor: pointer;
     }
+    #docbar select { border: 1px solid var(--hair); background: var(--btn); color: var(--text); border-radius: 3px; padding: 3px 5px; font: 10px inherit; }
+    #docbar .locale-label { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
     #docbar .file-button input { display: none; }
     #docbar .doc-tab {
       background: var(--chrome);
@@ -150,7 +155,7 @@
     .tree-head button:disabled { opacity: 0.45; cursor: wait; }
     .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
-    .workbench-panel label { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 5px; color: var(--muted); }
+    .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -169,6 +174,7 @@
     .component-row .component-physical { color: var(--muted); font-size: 10px; line-height: 1.4; }
     .component-row .component-physical.error { color: var(--warn); }
     .workbench-panel .hint { line-height: 1.4; }
+    #help-panel-host:empty, #assistant-panel-host:empty { display: none; }
     .tree-meta { padding: 6px 10px 4px; border-bottom: 1px solid var(--line); }
     p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
     #sel, #plane { color: var(--text); }
@@ -188,6 +194,10 @@
       overflow: hidden;
     }
     #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    @media (max-width: 700px) {
+      #app { grid-template-columns: minmax(170px, 42vw) minmax(0, 1fr); }
+      #docbar { gap: 6px; }
+    }
     #status strong { color: var(--text); font-weight: 650; }
     #err { color: var(--warn); }
     #history { list-style: none; margin: 0; padding: 0; }
@@ -270,164 +280,296 @@
   <div id="app">
     <header id="docbar">
       <svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg>
-      <input id="document-name" class="doc-name" aria-label="Document name" value="Untitled" />
-      <div class="doc-tab">Part 1</div>
+      <input id="document-name" class="doc-name" data-i18n-aria-label="workbench.document_name" aria-label="Document name" value="Untitled" />
+      <div class="doc-tab"><span data-i18n="workbench.part_tab">Part 1</span></div>
       <div class="spacer"></div>
-      <div class="meta">mm · solids via safe.py</div>
-      <button id="save-document" type="button">Save .cadworkbench.json</button>
-      <label class="file-button">Open<input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
+      <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
+      <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save .cadworkbench.json</span></button>
+      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
+      <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
     </header>
     <nav id="toolbar">
       <div class="tg">
-        <div class="tg-name">Sketch</div>
+        <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
-          <button data-op="sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span>Sketch</span></button>
-          <button id="sk-line" type="button" title="Line"><svg><use href="#i-line"/></svg><span>Line</span></button>
-          <button id="sk-circle" type="button" title="Circle"><svg><use href="#i-circle"/></svg><span>Circle</span></button>
-          <button id="sk-spline" type="button" title="Closed spline"><svg><use href="#i-contour"/></svg><span>Spline</span></button>
-          <button id="sk-project" type="button" title="Project body edges"><svg><use href="#i-axis"/></svg><span>Project</span></button>
-          <button data-constrain="coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span>Coinc.</span></button>
-          <button data-constrain="horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span>Horiz</span></button>
-          <button data-constrain="vertical" title="Vertical"><svg><use href="#i-vert"/></svg><span>Vert</span></button>
-          <button data-constrain="parallel" title="Parallel"><svg><use href="#i-par"/></svg><span>Par</span></button>
-          <button data-constrain="tangent" title="Tangent"><svg><use href="#i-tan"/></svg><span>Tan</span></button>
-          <button data-constrain="distance" title="Linear dim"><svg><use href="#i-dim"/></svg><span>Dim</span></button>
-          <button data-constrain="radius" title="Radial dim"><svg><use href="#i-rad"/></svg><span>R dim</span></button>
-          <button data-op="sketch_extrude" title="Extrude sketch"><svg><use href="#i-extrude"/></svg><span>Sk ext</span></button>
-          <button data-op="sketch_revolve" title="Revolve sketch"><svg><use href="#i-revolve"/></svg><span>Sk rev</span></button>
+          <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
+          <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
+          <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
+          <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
+          <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
+          <button data-constrain="coincident" data-i18n-title="workbench.coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span data-i18n="workbench.coinc_short">Coinc.</span></button>
+          <button data-constrain="horizontal" data-i18n-title="workbench.horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span data-i18n="workbench.horizontal_short">Horiz</span></button>
+          <button data-constrain="vertical" data-i18n-title="workbench.vertical" title="Vertical"><svg><use href="#i-vert"/></svg><span data-i18n="workbench.vertical_short">Vert</span></button>
+          <button data-constrain="parallel" data-i18n-title="workbench.parallel" title="Parallel"><svg><use href="#i-par"/></svg><span data-i18n="workbench.parallel_short">Par</span></button>
+          <button data-constrain="tangent" data-i18n-title="workbench.tangent" title="Tangent"><svg><use href="#i-tan"/></svg><span data-i18n="workbench.tangent_short">Tan</span></button>
+          <button data-constrain="distance" data-i18n-title="workbench.linear_dimension" title="Linear dimension"><svg><use href="#i-dim"/></svg><span data-i18n="workbench.dimension_short">Dim</span></button>
+          <button data-constrain="radius" data-i18n-title="workbench.radial_dimension" title="Radial dimension"><svg><use href="#i-rad"/></svg><span data-i18n="workbench.radius_short">R dim</span></button>
+          <button data-op="sketch_extrude" data-i18n-title="workbench.extrude_sketch" title="Extrude sketch"><svg><use href="#i-extrude"/></svg><span data-i18n="workbench.sketch_extrude_short">Sk ext</span></button>
+          <button data-op="sketch_revolve" data-i18n-title="workbench.revolve_sketch" title="Revolve sketch"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.sketch_revolve_short">Sk rev</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Create</div>
+        <div class="tg-name"><span data-i18n="workbench.create_group">Create</span></div>
         <div class="tg-tools">
-          <button data-op="box" title="Box"><svg><use href="#i-box"/></svg><span>Box</span></button>
-          <button data-op="extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span>Extrude</span></button>
-          <button data-op="revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span>Revolve</span></button>
-          <button data-op="sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span>Sweep</span></button>
-          <button data-op="loft" title="Loft"><svg><use href="#i-sweep"/></svg><span>Loft</span></button>
-          <button data-op="contour" title="Contour extrude"><svg><use href="#i-contour"/></svg><span>Contour</span></button>
-          <button data-op="boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span>Boolean</span></button>
-          <button data-op="mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span>Mirror</span></button>
+          <button data-op="box" data-i18n-title="workbench.box" title="Box"><svg><use href="#i-box"/></svg><span data-i18n="workbench.box">Box</span></button>
+          <button data-op="extrude" data-i18n-title="workbench.extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span data-i18n="workbench.extrude">Extrude</span></button>
+          <button data-op="revolve" data-i18n-title="workbench.revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.revolve">Revolve</span></button>
+          <button data-op="sweep" data-i18n-title="workbench.sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.sweep">Sweep</span></button>
+          <button data-op="loft" data-i18n-title="workbench.loft" title="Loft"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.loft">Loft</span></button>
+          <button data-op="contour" data-i18n-title="workbench.contour_extrude" title="Contour extrude"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.contour">Contour</span></button>
+          <button data-op="boolean" data-i18n-title="workbench.boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.boolean">Boolean</span></button>
+          <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Modify</div>
+        <div class="tg-name"><span data-i18n="workbench.modify_group">Modify</span></div>
         <div class="tg-tools">
-          <button data-op="fillet" title="Fillet"><svg><use href="#i-fillet"/></svg><span>Fillet</span></button>
-          <button data-op="chamfer" title="Chamfer"><svg><use href="#i-chamfer"/></svg><span>Chamfer</span></button>
-          <button data-op="shell" title="Shell"><svg><use href="#i-shell"/></svg><span>Shell</span></button>
-          <button data-op="planar_cut" title="Planar cut"><svg><use href="#i-cut"/></svg><span>Cut</span></button>
-          <button data-op="translate" title="Move"><svg><use href="#i-move"/></svg><span>Move</span></button>
-          <button data-op="press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span>P/P</span></button>
-          <button data-op="hole" title="Hole"><svg><use href="#i-cut"/></svg><span>Hole</span></button>
-          <button data-op="pattern_rect" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span>Pat rect</span></button>
-          <button data-op="pattern_circ" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span>Pat circ</span></button>
-          <button data-op="unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span>Unfillet</span></button>
-          <button data-op="unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span>Replay UF</span></button>
+          <button data-op="fillet" data-i18n-title="workbench.fillet" title="Fillet"><svg><use href="#i-fillet"/></svg><span data-i18n="workbench.fillet">Fillet</span></button>
+          <button data-op="chamfer" data-i18n-title="workbench.chamfer" title="Chamfer"><svg><use href="#i-chamfer"/></svg><span data-i18n="workbench.chamfer">Chamfer</span></button>
+          <button data-op="shell" data-i18n-title="workbench.shell" title="Shell"><svg><use href="#i-shell"/></svg><span data-i18n="workbench.shell">Shell</span></button>
+          <button data-op="planar_cut" data-i18n-title="workbench.planar_cut" title="Planar cut"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.cut">Cut</span></button>
+          <button data-op="translate" data-i18n-title="workbench.move" title="Move"><svg><use href="#i-move"/></svg><span data-i18n="workbench.move">Move</span></button>
+          <button data-op="press_pull" data-i18n-title="workbench.press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span data-i18n="workbench.press_pull">P/P</span></button>
+          <button data-op="hole" data-i18n-title="workbench.hole" title="Hole"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.hole">Hole</span></button>
+          <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
+          <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
+          <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
+          <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Planes</div>
+        <div class="tg-name"><span data-i18n="workbench.planes_group">Planes</span></div>
         <div class="tg-tools">
-          <button data-op="plane_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
-          <button data-op="plane_xz" title="World XZ"><svg><use href="#i-plane"/></svg><span>XZ</span></button>
-          <button data-op="plane_yz" title="World YZ"><svg><use href="#i-plane"/></svg><span>YZ</span></button>
-          <button data-op="plane_offset" title="Offset from face / plane"><svg><use href="#i-plane"/></svg><span>Offset</span></button>
-          <button data-op="plane_points" title="Plane from 3 points"><svg><use href="#i-plane"/></svg><span>3-pt</span></button>
-          <button data-op="plane_axis_point" title="Plane from axis + point"><svg><use href="#i-plane"/></svg><span>Axis-pt</span></button>
-          <button data-op="plane_mid" title="Midplane"><svg><use href="#i-plane"/></svg><span>Mid</span></button>
+          <button data-op="plane_xy" data-i18n-title="workbench.world_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
+          <button data-op="plane_xz" data-i18n-title="workbench.world_xz" title="World XZ"><svg><use href="#i-plane"/></svg><span>XZ</span></button>
+          <button data-op="plane_yz" data-i18n-title="workbench.world_yz" title="World YZ"><svg><use href="#i-plane"/></svg><span>YZ</span></button>
+          <button data-op="plane_offset" data-i18n-title="workbench.offset_plane" title="Offset from face / plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.offset">Offset</span></button>
+          <button data-op="plane_points" data-i18n-title="workbench.plane_three_points" title="Plane from 3 points"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.plane_3pt">3-pt</span></button>
+          <button data-op="plane_axis_point" data-i18n-title="workbench.plane_axis_point" title="Plane from axis + point"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.plane_axispt">Axis-pt</span></button>
+          <button data-op="plane_mid" data-i18n-title="workbench.midplane" title="Midplane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.mid">Mid</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Axes</div>
+        <div class="tg-name"><span data-i18n="workbench.axes_group">Axes</span></div>
         <div class="tg-tools">
-          <button data-op="axis_x" title="World X"><svg><use href="#i-axis"/></svg><span>X</span></button>
-          <button data-op="axis_y" title="World Y"><svg><use href="#i-axis"/></svg><span>Y</span></button>
-          <button data-op="axis_z" title="World Z"><svg><use href="#i-axis"/></svg><span>Z</span></button>
-          <button data-op="axis_points" title="Axis from 2 points"><svg><use href="#i-axis"/></svg><span>2-pt</span></button>
-          <button data-op="axis_planes" title="Axis from 2 planes"><svg><use href="#i-axis"/></svg><span>2-pl</span></button>
-          <button data-op="axis_edge" title="Axis from edge"><svg><use href="#i-axis"/></svg><span>Edge</span></button>
+          <button data-op="axis_x" data-i18n-title="workbench.world_x" title="World X"><svg><use href="#i-axis"/></svg><span>X</span></button>
+          <button data-op="axis_y" data-i18n-title="workbench.world_y" title="World Y"><svg><use href="#i-axis"/></svg><span>Y</span></button>
+          <button data-op="axis_z" data-i18n-title="workbench.world_z" title="World Z"><svg><use href="#i-axis"/></svg><span>Z</span></button>
+          <button data-op="axis_points" data-i18n-title="workbench.axis_two_points" title="Axis from 2 points"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.axis_2pt">2-pt</span></button>
+          <button data-op="axis_planes" data-i18n-title="workbench.axis_two_planes" title="Axis from 2 planes"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.axis_2pl">2-pl</span></button>
+          <button data-op="axis_edge" data-i18n-title="workbench.axis_from_edge" title="Axis from edge"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.edge">Edge</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Points</div>
+        <div class="tg-name"><span data-i18n="workbench.points_group">Points</span></div>
         <div class="tg-tools">
-          <button data-op="point_origin" title="Origin"><svg><use href="#i-point"/></svg><span>Origin</span></button>
-          <button data-op="point_xyz" title="Point XYZ"><svg><use href="#i-point"/></svg><span>XYZ</span></button>
-          <button data-op="point_mid" title="Midpoint"><svg><use href="#i-point"/></svg><span>Mid</span></button>
-          <button data-op="point_intersect" title="Axis ∩ plane"><svg><use href="#i-point"/></svg><span>∩</span></button>
+          <button data-op="point_origin" data-i18n-title="workbench.origin" title="Origin"><svg><use href="#i-point"/></svg><span data-i18n="workbench.origin">Origin</span></button>
+          <button data-op="point_xyz" data-i18n-title="workbench.point_xyz" title="Point XYZ"><svg><use href="#i-point"/></svg><span data-i18n="workbench.point_xyz">XYZ</span></button>
+          <button data-op="point_mid" data-i18n-title="workbench.midpoint" title="Midpoint"><svg><use href="#i-point"/></svg><span data-i18n="workbench.midpoint">Mid</span></button>
+          <button data-op="point_intersect" data-i18n-title="workbench.axis_plane" title="Axis ∩ plane"><svg><use href="#i-point"/></svg><span>∩</span></button>
         </div>
       </div>
       <div class="tg">
-        <div class="tg-name">Joints</div>
+        <div class="tg-name"><span data-i18n="workbench.joints_group">Joints</span></div>
         <div class="tg-tools">
-          <button data-asm="revolute" title="Load revolute demo"><svg><use href="#i-joint"/></svg><span>Revolute demo</span></button>
-          <button data-asm="slider" title="Load slider demo"><svg><use href="#i-joint"/></svg><span>Slider demo</span></button>
-          <button data-asm="rigid" title="Load rigid demo"><svg><use href="#i-joint"/></svg><span>Rigid demo</span></button>
-          <button data-asm="cylindrical" title="Load cylindrical demo"><svg><use href="#i-joint"/></svg><span>Cyl demo</span></button>
-          <button data-asm="spherical" title="Load ball demo"><svg><use href="#i-joint"/></svg><span>Ball demo</span></button>
-          <button data-asm="pin_slot" title="Load pin-slot demo"><svg><use href="#i-joint"/></svg><span>Pin-Slot demo</span></button>
-          <button data-asm="planar" title="Load planar demo"><svg><use href="#i-joint"/></svg><span>Planar demo</span></button>
-          <button id="asm-drive" type="button" title="Drive the selected joint"><svg><use href="#i-drive"/></svg><span>Drive selected</span></button>
+          <button data-asm="revolute" data-i18n-title="workbench.revolute_demo" title="Load revolute demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.revolute_demo_short">Revolute demo</span></button>
+          <button data-asm="slider" data-i18n-title="workbench.slider_demo" title="Load slider demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.slider_demo_short">Slider demo</span></button>
+          <button data-asm="rigid" data-i18n-title="workbench.rigid_demo" title="Load rigid demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.rigid_demo_short">Rigid demo</span></button>
+          <button data-asm="cylindrical" data-i18n-title="workbench.cylindrical_demo" title="Load cylindrical demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.cylindrical_short">Cyl demo</span></button>
+          <button data-asm="spherical" data-i18n-title="workbench.ball_demo" title="Load ball demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.ball_demo_short">Ball demo</span></button>
+          <button data-asm="pin_slot" data-i18n-title="workbench.pin_slot_demo" title="Load pin-slot demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.pin_slot_short">Pin-Slot demo</span></button>
+          <button data-asm="planar" data-i18n-title="workbench.planar_demo" title="Load planar demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.planar_demo">Planar demo</span></button>
+          <button id="asm-drive" type="button" data-i18n-title="workbench.drive_selected" title="Drive the selected joint"><svg><use href="#i-drive"/></svg><span data-i18n="workbench.drive_selected_short">Drive selected</span></button>
         </div>
       </div>
     </nav>
     <section id="logpane">
-      <section class="workbench-panel" aria-label="Part properties">
-        <h2>Part properties · mm / kg/m³</h2>
-        <label>Material <input id="material-name" value="Steel" maxlength="100" /></label>
-        <label>Density <input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
-        <button id="apply-material" type="button">Apply material</button>
-        <div id="part-physical" class="readout">Mass properties loading…</div>
+      <section class="workbench-panel" data-i18n-aria-label="workbench.part_properties" aria-label="Part properties">
+        <h2><span data-i18n="workbench.part_properties">Part properties · mm / kg/m³</span></h2>
+        <label><span data-i18n="workbench.material">Material</span><input id="material-name" value="Steel" maxlength="100" /></label>
+        <label><span data-i18n="workbench.density">Density</span><input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
+        <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
+        <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
       </section>
-      <section class="workbench-panel" aria-label="Assembly editor">
-        <h2>Assembly · kinematic only</h2>
-        <label>Component ID <input id="component-id" value="part_1" maxlength="64" /></label>
-        <label>Part name <input id="component-name" value="Part 1" maxlength="100" /></label>
-        <label>Material <input id="component-material" value="Steel" maxlength="100" /></label>
-        <label>Density kg/m³ <input id="component-density" type="number" min="0.001" step="any" value="7850" /></label>
-        <label>Parent <select id="joint-parent"><option value="">First part (grounded)</option></select></label>
-        <label>Joint ID <input id="joint-id" value="joint_1" maxlength="64" /></label>
-        <label>Joint type <select id="joint-kind">
-          <option value="fixed">Rigid</option><option value="revolute">Revolute</option>
-          <option value="prismatic">Slider</option><option value="cylindrical">Cylindrical</option>
-          <option value="pin_slot">Pin-Slot</option><option value="planar">Planar</option>
-          <option value="spherical">Ball</option>
+      <section class="workbench-panel" data-i18n-aria-label="workbench.assembly_editor" aria-label="Assembly editor">
+        <h2><span data-i18n="workbench.assembly_editor">Assembly · kinematic only</span></h2>
+        <label><span data-i18n="workbench.component_id">Component ID</span><input id="component-id" value="part_1" maxlength="64" /></label>
+        <label><span data-i18n="workbench.part_name">Part name</span><input id="component-name" value="Part 1" maxlength="100" /></label>
+        <label><span data-i18n="workbench.material">Material</span><input id="component-material" value="Steel" maxlength="100" /></label>
+        <label><span data-i18n="workbench.component_density">Density kg/m³</span><input id="component-density" type="number" min="0.001" step="any" value="7850" /></label>
+        <label><span data-i18n="workbench.parent">Parent</span><select id="joint-parent"><option value="" data-i18n-option="workbench.first_grounded">First part (grounded)</option></select></label>
+        <label><span data-i18n="workbench.joint_id">Joint ID</span><input id="joint-id" value="joint_1" maxlength="64" /></label>
+        <label><span data-i18n="workbench.joint_type">Joint type</span><select id="joint-kind">
+          <option value="fixed" data-i18n-option="workbench.rigid">Rigid</option><option value="revolute" data-i18n-option="workbench.revolute">Revolute</option>
+          <option value="prismatic" data-i18n-option="workbench.slider">Slider</option><option value="cylindrical" data-i18n-option="workbench.cylindrical">Cylindrical</option>
+          <option value="pin_slot" data-i18n-option="workbench.pin_slot">Pin-Slot</option><option value="planar" data-i18n-option="workbench.planar">Planar</option>
+          <option value="spherical" data-i18n-option="workbench.ball">Ball</option>
         </select></label>
-        <div class="hint">Global joint origin (mm), axis and optional limits (degrees except Slider: mm)</div>
-        <div class="field-row" aria-label="Joint origin"><input id="joint-ox" type="number" value="0" aria-label="Origin X" /><input id="joint-oy" type="number" value="0" aria-label="Origin Y" /><input id="joint-oz" type="number" value="0" aria-label="Origin Z" /></div>
-        <div class="field-row" aria-label="Joint axis"><input id="joint-ax" type="number" value="0" aria-label="Axis X" /><input id="joint-ay" type="number" value="0" aria-label="Axis Y" /><input id="joint-az" type="number" value="1" aria-label="Axis Z" /></div>
-        <div class="field-row"><input id="joint-lower" type="number" placeholder="Lower" aria-label="Joint lower limit" /><input id="joint-upper" type="number" placeholder="Upper" aria-label="Joint upper limit" /><button id="capture-component" type="button">Capture current part</button></div>
+        <div class="hint"><span data-i18n="workbench.joint_frame_hint">Global joint origin (mm), axis and optional limits (degrees except Slider: mm)</span></div>
+        <div class="field-row" data-i18n-aria-label="workbench.joint_origin" aria-label="Joint origin"><input id="joint-ox" type="number" value="0" data-i18n-aria-label="workbench.origin_x" aria-label="Origin X" /><input id="joint-oy" type="number" value="0" data-i18n-aria-label="workbench.origin_y" aria-label="Origin Y" /><input id="joint-oz" type="number" value="0" data-i18n-aria-label="workbench.origin_z" aria-label="Origin Z" /></div>
+        <div class="field-row" data-i18n-aria-label="workbench.joint_axis" aria-label="Joint axis"><input id="joint-ax" type="number" value="0" data-i18n-aria-label="workbench.axis_x" aria-label="Axis X" /><input id="joint-ay" type="number" value="0" data-i18n-aria-label="workbench.axis_y" aria-label="Axis Y" /><input id="joint-az" type="number" value="1" data-i18n-aria-label="workbench.axis_z" aria-label="Axis Z" /></div>
+        <div class="field-row"><input id="joint-lower" type="number" data-i18n-placeholder="workbench.lower_limit" placeholder="Lower" data-i18n-aria-label="workbench.joint_lower_limit" aria-label="Joint lower limit" /><input id="joint-upper" type="number" data-i18n-placeholder="workbench.upper_limit" placeholder="Upper" data-i18n-aria-label="workbench.joint_upper_limit" aria-label="Joint upper limit" /><button id="capture-component" type="button"><span data-i18n="workbench.capture_part">Capture current part</span></button></div>
         <div id="component-list"></div>
-        <div class="field-row"><select id="drive-joint" aria-label="Joint to drive"><option value="">Select joint</option></select><input id="drive-start" type="number" value="0" aria-label="Drive start" /><input id="drive-end" type="number" value="90" aria-label="Drive end" /></div>
-        <div class="field-row"><select id="drive-axis" aria-label="Ball drive axis"><option value="rx">Ball X</option><option value="ry">Ball Y</option><option value="rz" selected>Ball Z</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" aria-label="Drive steps" /><button id="drive-selected-joint" type="button">Drive selected</button></div>
-        <button id="clear-assembly" type="button">Clear assembly (keep part)</button>
-        <div id="assembly-physical" class="readout">No assembly</div>
-        <div class="hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</div>
+        <div class="field-row"><select id="drive-joint" data-i18n-aria-label="workbench.joint_to_drive" aria-label="Joint to drive"><option value="" data-i18n-option="workbench.select_joint">Select joint</option></select><input id="drive-start" type="number" value="0" data-i18n-aria-label="workbench.drive_start" aria-label="Drive start" /><input id="drive-end" type="number" value="90" data-i18n-aria-label="workbench.drive_end" aria-label="Drive end" /></div>
+        <div class="field-row"><select id="drive-axis" data-i18n-aria-label="workbench.ball_drive_axis" aria-label="Ball drive axis"><option value="rx" data-i18n-option="workbench.ball_x">Ball X</option><option value="ry" data-i18n-option="workbench.ball_y">Ball Y</option><option value="rz" selected data-i18n-option="workbench.ball_z">Ball Z</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" data-i18n-aria-label="workbench.drive_steps" aria-label="Drive steps" /><button id="drive-selected-joint" type="button"><span data-i18n="workbench.drive_selected_short">Drive selected</span></button></div>
+        <button id="clear-assembly" type="button"><span data-i18n="workbench.clear_assembly">Clear assembly (keep part)</span></button>
+        <div id="assembly-physical" class="readout"><span id="assembly-physical-text" data-i18n="workbench.no_assembly">No assembly</span></div>
+        <div class="hint"><span data-i18n="workbench.kinematic_hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</span></div>
       </section>
+      <div id="help-panel-host"></div>
+      <div id="assistant-panel-host"></div>
       <header class="tree-head">
-        <h1>時間軸</h1>
-        <button id="replay">Replay</button>
-        <button id="reset">Reset</button>
+        <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
+        <button id="replay"><span data-i18n="workbench.replay">Replay</span></button>
+        <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
       <div class="tree-meta">
-        <div id="sel" class="hint">Nothing picked</div>
-        <div id="plane" class="hint"></div>
+        <div id="sel" class="hint"><span id="sel-text" data-i18n="workbench.nothing_picked">Nothing picked</span></div>
+        <div id="plane" class="hint"><span id="plane-text"></span></div>
       </div>
-      <p class="hint tree-note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
+      <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
       <ol id="history"></ol>
     </section>
     <div id="view"></div>
     <footer id="statusbar">
-      <div id="status">Loading…</div>
+      <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
     </footer>
   </div>
+  <script src="/static/ui-i18n.js"></script>
+  <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
     const view = document.getElementById("view");
-    const status = document.getElementById("status");
+    const statusText = document.getElementById("status-text");
+    const selectionText = document.getElementById("sel-text");
+    const planeText = document.getElementById("plane-text");
+    const workbenchUI = window.WorkbenchUI;
+
+    function setText(element, key, params = {}) {
+      if (!element) return;
+      element.setAttribute("data-i18n", key);
+      element.setAttribute("data-i18n-params", JSON.stringify(params));
+      element.textContent = workbenchUI.t(key, params);
+    }
+
+    function setOptionText(element, key, params = {}) {
+      element.setAttribute("data-i18n-option", key);
+      element.setAttribute("data-i18n-params", JSON.stringify(params));
+      element.textContent = workbenchUI.t(key, params);
+    }
+
+    function setTranslatedAttribute(element, attribute, key, params = {}) {
+      element.setAttribute(`data-i18n-${attribute}`, key);
+      element.setAttribute("data-i18n-params", JSON.stringify(params));
+      element.setAttribute(attribute, workbenchUI.t(key, params));
+    }
+
+    function localized(key, params = {}) {
+      return { $message: key, params };
+    }
+
+    const busyButtonStates = new WeakMap();
+    function setWorkbenchBusy(busy) {
+      document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
+        if (button.closest("#help-panel-host, #assistant-panel-host")) return;
+        if (busy) {
+          if (!busyButtonStates.has(button)) busyButtonStates.set(button, button.disabled);
+          button.disabled = true;
+        } else if (busyButtonStates.has(button)) {
+          button.disabled = busyButtonStates.get(button);
+          busyButtonStates.delete(button);
+        }
+      });
+    }
+
+    const operationMessages = {
+      sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
+      sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
+      extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
+      loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.boolean",
+      mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
+      shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
+      press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
+      pattern_circ: "workbench.circular_pattern", unfillet_recognized: "workbench.unfillet_recognized",
+      unfillet_replay: "workbench.unfillet_replay", plane_xy: "workbench.world_xy",
+      plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.offset_plane",
+      plane_points: "workbench.plane_three_points", plane_axis_point: "workbench.plane_axis_point",
+      plane_mid: "workbench.midplane", axis_x: "workbench.world_x", axis_y: "workbench.world_y",
+      axis_z: "workbench.world_z", axis_points: "workbench.axis_two_points", axis_planes: "workbench.axis_two_planes",
+      axis_edge: "workbench.axis_from_edge", point_origin: "workbench.origin", point_xyz: "workbench.point_xyz",
+      point_mid: "workbench.midpoint", point_intersect: "workbench.axis_plane",
+    };
+    const actionMessages = {
+      capture_component: "workbench.capture_part", drive: "workbench.drive_selected_short",
+      clear: "workbench.clear_assembly", revolute: "workbench.revolute_demo_short",
+      slider: "workbench.slider_demo_short", rigid: "workbench.rigid_demo_short",
+      cylindrical: "workbench.cylindrical_short", spherical: "workbench.ball_demo_short",
+      pin_slot: "workbench.pin_slot_short", planar: "workbench.planar_demo",
+    };
+    const selectionKindMessages = { face: "workbench.face", edge: "workbench.edge_kind" };
+    const jointTypeMessages = {
+      fixed: "workbench.rigid", revolute: "workbench.revolute", prismatic: "workbench.slider",
+      cylindrical: "workbench.cylindrical", pin_slot: "workbench.pin_slot", planar: "workbench.planar",
+      spherical: "workbench.ball",
+    };
+    const parameterMessages = {
+      dx: "workbench.parameter_dx", dy: "workbench.parameter_dy", dz: "workbench.parameter_dz",
+      height: "workbench.parameter_height", width: "workbench.parameter_width", depth: "workbench.parameter_depth",
+      radius: "workbench.parameter_radius", angle: "workbench.parameter_angle", angle_deg: "workbench.parameter_angle",
+      distance: "workbench.parameter_distance", thickness: "workbench.parameter_thickness",
+      count: "workbench.parameter_count", pitch: "workbench.parameter_pitch", offset: "workbench.parameter_offset",
+      origin: "workbench.parameter_origin", axis: "workbench.parameter_axis", rotation_deg: "workbench.parameter_rotation",
+      segments: "workbench.parameter_segments", scale: "workbench.parameter_scale", length: "workbench.parameter_length",
+      outer: "workbench.parameter_outer", diameter: "workbench.parameter_diameter",
+      count_u: "workbench.parameter_count_u", count_v: "workbench.parameter_count_v",
+      spacing_u: "workbench.parameter_spacing_u", spacing_v: "workbench.parameter_spacing_v",
+    };
+    const constraintMessages = {
+      coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
+      parallel: "workbench.parallel", tangent: "workbench.tangent", distance: "workbench.linear_dimension",
+      radius: "workbench.radial_dimension",
+    };
+
+    function operationLabel(operation) {
+      const key = operationMessages[operation];
+      return key ? localized(key) : operation;
+    }
+
+    function actionLabel(action) {
+      const key = actionMessages[action];
+      return key ? localized(key) : operationLabel(action);
+    }
+
+    function enumLabel(value, messages) {
+      const key = Object.prototype.hasOwnProperty.call(messages, value) ? messages[value] : null;
+      return key ? localized(key) : value;
+    }
+
+    function jointTypeLabel(joint) {
+      return enumLabel(joint.kind, jointTypeMessages) || joint.fusion;
+    }
+
+    function setStatus(key, params = {}) {
+      setText(statusText, key, params);
+    }
+
+    function updateDocumentTitle() {
+      const name = document.getElementById("document-name").value || "Untitled";
+      document.title = workbenchUI.t("workbench.title_document", {
+        name,
+        part: localized("workbench.part_tab"),
+      });
+    }
+
+    document.getElementById("workbench-locale").addEventListener("change", (event) => {
+      workbenchUI.setLocale(event.target.value);
+    });
+    window.addEventListener("workbench:languagechange", updateDocumentTitle);
+    document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
+    updateDocumentTitle();
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x454950);
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
@@ -583,32 +725,64 @@
         };
       }
       fit(box);
-      document.getElementById("sel").textContent = assemblyDisplayed
-        ? "Face/edge picking is disabled for assemblies to avoid mismapped topology IDs"
-        : mesh.selection
-          ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
-          : "Nothing picked";
+      if (assemblyDisplayed) {
+        setText(selectionText, "workbench.face_edge_disabled");
+      } else if (mesh.selection) {
+        setText(selectionText, "workbench.picked", {
+          kind: enumLabel(mesh.selection.kind, selectionKindMessages),
+          id: mesh.selection.id,
+        });
+      } else {
+        setText(selectionText, "workbench.nothing_picked");
+      }
       const pl = mesh.plane;
       const ax = mesh.axis || {};
       const pt = mesh.point || {};
-      document.getElementById("plane").textContent =
-        `plane ${pl.name} · axis ${ax.name || "—"} · pt ${pt.name || "—"}`;
+      setText(planeText, "workbench.plane_summary", {
+        plane: pl.name || "—",
+        axis: ax.name || "—",
+        point: pt.name || "—",
+      });
       renderHistory(mesh.history || mesh.log || []);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
       const sk = mesh.sketch;
-      let extra = "";
+      const details = [];
       if (sk) {
-        extra = ` · sketch ${sk.status || ""} dof=${sk.dof ?? "?"} `;
-        if (sk.diagnosis) extra += `<span id="err">${sk.diagnosis}</span>`;
+        const sketchStates = {
+          solved: "workbench.sketch_solved",
+          underconstrained: "workbench.sketch_underconstrained",
+          overconstrained: "workbench.sketch_overconstrained",
+          failed: "workbench.sketch_failed",
+        };
+        const stateKey = sketchStates[sk.status];
+        const sketchStatus = stateKey ? localized(stateKey) : (sk.status || "");
+        details.push(localized("workbench.sketch_summary", {
+          status: sketchStatus,
+          dof: sk.dof ?? "?",
+        }));
+        if (sk.diagnosis) {
+          details.push(localized("workbench.status_sketch_diagnosis", { diagnosis: sk.diagnosis }));
+        }
       }
       if (mesh.assembly && mesh.assembly.joints) {
-        extra += ` · ${mesh.assembly.joints.map((j) => `${j.fusion} ${j.id}=${Number(j.target).toFixed(1)}`).join(" · ")}`;
+        mesh.assembly.joints.forEach((joint) => {
+          details.push(" · ", localized("workbench.joint_target", {
+            joint: jointTypeLabel(joint),
+            id: joint.id,
+            target: Number(joint.target).toFixed(1),
+          }));
+        });
       }
-      status.textContent =
-        `${mesh.op} · volume ${Number(mesh.volume).toFixed(3)} · ` +
-        `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}${extra}`;
+      setText(statusText, "workbench.status_summary", {
+        operation: operationLabel(mesh.op),
+        volume: Number(mesh.volume).toFixed(3),
+        faces: mesh.faces,
+        topology: localized(mesh.manifold ? "workbench.manifold" : "workbench.not_manifold"),
+        backend: mesh.backend,
+        details,
+      });
       renderWorkbenchState(mesh);
     }
 
@@ -616,7 +790,7 @@
       const doc = mesh.document || {};
       const name = document.getElementById("document-name");
       if (document.activeElement !== name) name.value = doc.name || "Untitled";
-      document.title = `${doc.name || "Untitled"} — Part 1`;
+      updateDocumentTitle();
       const material = doc.material || {};
       const materialName = document.getElementById("material-name");
       const materialDensity = document.getElementById("material-density");
@@ -627,21 +801,39 @@
       const part = properties.part || {};
       const partReadout = document.getElementById("part-physical");
       partReadout.classList.toggle("error", !part.available);
-      partReadout.textContent = part.available
-        ? `Mass: ${part.mass_kg.toPrecision(5)} kg\nVolume: ${part.volume_mm3.toFixed(3)} mm³\nGeometric centroid: (${part.centroid_mm.map((v) => Number(v).toFixed(3)).join(", ")}) mm\n${part.material.name} · ${part.material.density_kg_m3} kg/m³`
-        : `Unavailable: ${part.reason || "accurate B-Rep measurement is unsupported"}`;
+      const partReadoutText = document.getElementById("part-physical-text");
+      if (part.available) {
+        setText(partReadoutText, "workbench.part_mass_readout", {
+          mass: part.mass_kg.toPrecision(5),
+          volume: part.volume_mm3.toFixed(3),
+          centroid: part.centroid_mm.map((v) => Number(v).toFixed(3)).join(", "),
+          material: part.material.name,
+          density: part.material.density_kg_m3,
+        });
+      } else {
+        setText(partReadoutText, "workbench.unavailable", {
+          reason: part.reason || localized("workbench.unsupported_measurement"),
+        });
+      }
 
       const assembly = properties.assembly || {};
       const componentProperties = new Map((assembly.components || []).map((record) => [record.id, record]));
       const assemblyReadout = document.getElementById("assembly-physical");
       assemblyReadout.classList.toggle("error", !!mesh.assembly && !assembly.available);
+      const assemblyReadoutText = document.getElementById("assembly-physical-text");
       if (!mesh.assembly) {
-        assemblyReadout.textContent = "No assembly. Capture a modeled part to ground it as the assembly root.";
+        setText(assemblyReadoutText, "workbench.no_assembly");
       } else if (assembly.available) {
         const center = assembly.centroid_mm.map((v) => Number(v).toFixed(3)).join(", ");
-        assemblyReadout.textContent = `Total mass: ${assembly.mass_kg.toPrecision(5)} kg\nAdditive volume: ${assembly.volume_mm3.toFixed(3)} mm³\nMass-weighted COM: (${center}) mm\nComponent volumes are additive; overlaps are not subtracted.`;
+        setText(assemblyReadoutText, "workbench.assembly_mass_readout", {
+          mass: assembly.mass_kg.toPrecision(5),
+          volume: assembly.volume_mm3.toFixed(3),
+          centroid: center,
+        });
       } else {
-        assemblyReadout.textContent = `Unavailable: ${assembly.reason || "accurate B-Rep measurement is unsupported"}`;
+        setText(assemblyReadoutText, "workbench.unavailable", {
+          reason: assembly.reason || localized("workbench.unsupported_measurement"),
+        });
       }
 
       const componentList = document.getElementById("component-list");
@@ -650,36 +842,54 @@
         const row = document.createElement("div");
         row.className = "component-row";
         const title = document.createElement("strong");
-        title.textContent = `${component.id} · ${component.name}${mesh.assembly && mesh.assembly.root === component.id ? " · grounded" : ""}`;
+        const titleText = document.createElement("span");
+        if (mesh.assembly && mesh.assembly.root === component.id) {
+          setText(titleText, "workbench.component_title_grounded", {
+            id: component.id,
+            name: component.name,
+          });
+        } else {
+          setText(titleText, "workbench.component_title", {
+            id: component.id,
+            name: component.name,
+          });
+        }
+        title.appendChild(titleText);
         row.appendChild(title);
         const physicalRecord = componentProperties.get(component.id) || {};
         const physicalReadout = document.createElement("div");
         physicalReadout.className = "component-physical";
+        const physicalText = document.createElement("span");
         const worldCenter = physicalRecord.centroid_world_mm;
         if (physicalRecord.available && Array.isArray(worldCenter) && worldCenter.length === 3) {
-          physicalReadout.textContent =
-            `Mass: ${Number(physicalRecord.mass_kg).toPrecision(5)} kg · World COM: ` +
-            `(${worldCenter.map((value) => Number(value).toFixed(3)).join(", ")}) mm`;
+          setText(physicalText, "workbench.component_mass_com", {
+            mass: Number(physicalRecord.mass_kg).toPrecision(5),
+            center: worldCenter.map((value) => Number(value).toFixed(3)).join(", "),
+          });
         } else {
           physicalReadout.classList.add("error");
-          physicalReadout.textContent =
-            `Mass/COM unavailable: ${physicalRecord.reason || assembly.reason || "exact component measurement is unsupported"}`;
+          setText(physicalText, "workbench.component_unavailable", {
+            reason: physicalRecord.reason || assembly.reason || localized("workbench.unsupported_measurement"),
+          });
         }
+        physicalReadout.appendChild(physicalText);
         row.appendChild(physicalReadout);
         const mat = component.material || {};
         const nameInput = document.createElement("input");
         nameInput.value = mat.name || "";
         nameInput.maxLength = 100;
-        nameInput.setAttribute("aria-label", `${component.id} material name`);
+        setTranslatedAttribute(nameInput, "aria-label", "workbench.component_material_name", { id: component.id });
         const densityInput = document.createElement("input");
         densityInput.type = "number";
         densityInput.min = "0.001";
         densityInput.step = "any";
         densityInput.value = mat.density_kg_m3 || "";
-        densityInput.setAttribute("aria-label", `${component.id} density kg/m³`);
+        setTranslatedAttribute(densityInput, "aria-label", "workbench.component_density_label", { id: component.id });
         const apply = document.createElement("button");
         apply.type = "button";
-        apply.textContent = "Apply part material";
+        const applyText = document.createElement("span");
+        setText(applyText, "workbench.apply_part_material");
+        apply.appendChild(applyText);
         apply.addEventListener("click", () => assemblyPost({
           action: "set_component_material",
           id: component.id,
@@ -695,7 +905,7 @@
       if (!(doc.components || []).length) {
         const option = document.createElement("option");
         option.value = "";
-        option.textContent = "First part (grounded)";
+        setOptionText(option, "workbench.first_grounded");
         parent.appendChild(option);
       } else {
         (doc.components || []).forEach((component) => {
@@ -712,12 +922,15 @@
       driveSelect.replaceChildren();
       const blank = document.createElement("option");
       blank.value = "";
-      blank.textContent = "Select joint";
+      setOptionText(blank, "workbench.select_joint");
       driveSelect.appendChild(blank);
       ((mesh.assembly && mesh.assembly.joints) || []).forEach((joint) => {
         const option = document.createElement("option");
         option.value = joint.id;
-        option.textContent = `${joint.fusion} · ${joint.id}`;
+        setOptionText(option, "workbench.joint_option", {
+          kind: jointTypeLabel(joint),
+          id: joint.id,
+        });
         driveSelect.appendChild(option);
       });
       if ([...driveSelect.options].some((option) => option.value === driveValue)) driveSelect.value = driveValue;
@@ -825,13 +1038,22 @@
         li.dataset.id = node.id;
         const title = document.createElement("div");
         title.className = "op";
-        title.textContent = node.op;
+        const titleText = document.createElement("span");
+        const operationKey = operationMessages[node.op];
+        if (operationKey) setText(titleText, operationKey);
+        else titleText.textContent = node.op;
+        title.appendChild(titleText);
         li.appendChild(title);
         if (node.query && node.query.near) {
           const q = document.createElement("div");
           q.className = "query";
+          const queryText = document.createElement("span");
           const near = node.query.near.map((n) => Number(n).toFixed(1)).join(", ");
-          q.textContent = `${node.query.kind} near (${near})`;
+          setText(queryText, "workbench.timeline_query", {
+            kind: enumLabel(node.query.kind, selectionKindMessages),
+            near,
+          });
+          q.appendChild(queryText);
           li.appendChild(q);
         }
         if ((node.editable || []).length) {
@@ -842,24 +1064,34 @@
             const off = fieldValue(node, keys.includes("offset") ? "offset" : "origin") || [0, 0, 0];
             [["dx", off[0]], ["dy", off[1]], ["dz", off[2]]].forEach(([name, val]) => {
               const label = document.createElement("label");
-              label.textContent = name;
+              const labelText = document.createElement("span");
+              const labelKey = parameterMessages[name];
+              if (labelKey) setText(labelText, labelKey);
+              else labelText.textContent = name;
+              label.appendChild(labelText);
               const input = document.createElement("input");
               input.type = "number";
               input.step = "0.1";
               input.dataset.field = name;
               input.value = val;
+              if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
               label.appendChild(input);
               fields.appendChild(label);
             });
           } else {
             keys.forEach((key) => {
               const label = document.createElement("label");
-              label.textContent = key;
+              const labelText = document.createElement("span");
+              const labelKey = parameterMessages[key];
+              if (labelKey) setText(labelText, labelKey);
+              else labelText.textContent = key;
+              label.appendChild(labelText);
               const input = document.createElement("input");
               input.type = "number";
               input.step = "0.1";
               input.dataset.field = key;
               input.value = fieldValue(node, key);
+              if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
               label.appendChild(input);
               fields.appendChild(label);
             });
@@ -867,7 +1099,9 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "replay-one";
-          btn.textContent = "Replay";
+          const btnText = document.createElement("span");
+          setText(btnText, "workbench.replay");
+          btn.appendChild(btnText);
           btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
           fields.appendChild(btn);
           li.appendChild(fields);
@@ -904,7 +1138,7 @@
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
       const message = (data && data.error) || fallback || "Replay failed";
-      status.textContent = message;
+      setStatus("workbench.status_error", { message });
     }
 
     async function post(path, body) {
@@ -923,26 +1157,26 @@
     }
 
     async function apply(op, args) {
-      document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-      status.textContent = `Running ${op} via safe.py…`;
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_running_op", { operation: operationLabel(op) });
       try {
         show(await post("/api/session/apply", { op, args: args || {} }));
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
-        document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        setWorkbenchBusy(false);
       }
     }
 
     async function editNode(id, params) {
-      document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-      status.textContent = `Replaying from root via safe.py…`;
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_replaying");
       try {
         show(await post("/api/session/edit", { id, params }));
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
-        document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        setWorkbenchBusy(false);
       }
     }
 
@@ -959,9 +1193,9 @@
         link.download = `${base}.cadworkbench.json`;
         link.click();
         URL.revokeObjectURL(url);
-        status.textContent = "Document downloaded as .cadworkbench.json";
+        setStatus("workbench.status_saved");
       } catch (err) {
-        status.textContent = err.message;
+        setStatus("workbench.status_error", { message: err.message });
       }
     });
 
@@ -973,7 +1207,7 @@
         if (file.size > 16 * 1024 * 1024) throw new Error("Document exceeds the 16 MiB size limit");
         const imported = JSON.parse(await file.text());
         show(await post("/api/document/open", { document: imported }));
-        status.textContent = `Opened ${file.name}`;
+        setStatus("workbench.status_opened", { name: file.name });
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       }
@@ -1029,7 +1263,7 @@
     function driveSelectedJoint() {
       const jointId = document.getElementById("drive-joint").value;
       if (!jointId) {
-        status.textContent = "Select a joint before driving";
+        setStatus("workbench.status_select_joint");
         return;
       }
       const joint = ((current && current.assembly && current.assembly.joints) || []).find((item) => item.id === jointId);
@@ -1056,23 +1290,23 @@
     document.getElementById("asm-drive").addEventListener("click", driveSelectedJoint);
 
     async function assemblyPost(body) {
-      document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-      status.textContent = `Running ${body.action} via Pinocchio FK…`;
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_running_assembly", { action: actionLabel(body.action) });
       try {
         show(await post("/api/assembly", body));
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
-        document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        setWorkbenchBusy(false);
       }
     }
     document.getElementById("sk-line").addEventListener("click", () => {
       sketchTool = "line"; sketchPending = [];
-      status.textContent = "Sketch line: click two points on the work plane";
+      setStatus("workbench.status_sketch_line");
     });
     document.getElementById("sk-circle").addEventListener("click", () => {
       sketchTool = "circle"; sketchPending = [];
-      status.textContent = "Sketch circle: click center, then a rim point";
+      setStatus("workbench.status_sketch_circle");
     });
     document.getElementById("sk-spline").addEventListener("click", async () => {
       await sketchPost({
@@ -1080,11 +1314,11 @@
         closed: true,
         points: [[0, 2], [3, 0], [6, 2], [3, 4]],
       });
-      status.textContent = "Closed spline added on the work plane";
+      setStatus("workbench.status_spline_added");
     });
     document.getElementById("sk-project").addEventListener("click", async () => {
       await sketchPost({ action: "project", edge_ids: [0, 1, 2, 3] });
-      status.textContent = "Projected body edges onto the sketch plane";
+      setStatus("workbench.status_projected");
     });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));
@@ -1098,11 +1332,15 @@
     async function constrain(kind) {
       const needTwo = ["coincident", "parallel", "tangent", "distance"].includes(kind);
       if (needTwo && sketchPick.length < 2) {
-        status.textContent = `Pick two sketch entities, then ${kind}`;
+        setStatus("workbench.status_pick_two", {
+          constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
+        });
         return;
       }
       if (!needTwo && sketchPick.length < 1) {
-        status.textContent = `Pick a sketch line or circle, then ${kind}`;
+        setStatus("workbench.status_pick_one", {
+          constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
+        });
         return;
       }
       const payload = { action: "constrain", kind, a: sketchPick[0] };
@@ -1198,7 +1436,7 @@
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {
           sketchPick.push(skHit.object.userData.sketchId);
-          status.textContent = `Sketch pick ${sketchPick.join(", ")}`;
+          setStatus("workbench.status_sketch_pick", { entities: sketchPick.join(", ") });
           return;
         }
       }
@@ -1217,7 +1455,7 @@
       try {
         show(await post("/api/session/select", { kind, id }));
       } catch (err) {
-        status.textContent = err.message;
+        setStatus("workbench.status_error", { message: err.message });
       }
     });
 
@@ -1229,7 +1467,7 @@
     tick();
 
     fetch("/api/session").then((r) => r.json()).then(show).catch((err) => {
-      status.textContent = err.message;
+      setStatus("workbench.status_error", { message: err.message });
     });
   </script>
 </body>

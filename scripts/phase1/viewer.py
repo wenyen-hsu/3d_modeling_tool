@@ -16,16 +16,18 @@ import argparse
 import ast
 import copy
 import importlib.util
+import io
 import json
 import math
 import re
 import sys
+import tempfile
 import threading
 import webbrowser
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
@@ -84,6 +86,46 @@ MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
 DEFAULT_MATERIAL = {"name": "Steel", "density_kg_m3": 7850.0}
+WORKBENCH_MODULE_MARKER = "<!-- workbench-modules -->"
+OPTIONAL_WORKBENCH_MODULES = ("guide.js", "assistant.js")
+STATIC_MIME_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+}
+
+
+def _resolved_static_file(relative_path: str, static_root: Path = STATIC) -> Path | None:
+    relative_path = unquote(str(relative_path))
+    if not relative_path or "\x00" in relative_path or "\\" in relative_path:
+        return None
+    requested = Path(relative_path)
+    if requested.is_absolute():
+        return None
+    root = Path(static_root).resolve()
+    try:
+        resolved = (root / requested).resolve(strict=True)
+        resolved.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return resolved if resolved.is_file() else None
+
+
+def _optional_module_tags(static_root: Path = STATIC) -> str:
+    tags = []
+    for filename in OPTIONAL_WORKBENCH_MODULES:
+        asset = _resolved_static_file(filename, static_root)
+        if asset is not None and asset.suffix.lower() == ".js":
+            tags.append(f'<script defer src="/{filename}"></script>')
+    return "\n".join(tags)
+
+
+def _inject_optional_modules(html: str, static_root: Path = STATIC) -> str:
+    return html.replace(WORKBENCH_MODULE_MARKER, _optional_module_tags(static_root), 1)
+
+
+def _static_content_type(path: Path) -> str | None:
+    return STATIC_MIME_TYPES.get(path.suffix.lower())
 
 
 def _session_locked(method):
@@ -904,8 +946,119 @@ class Session:
 SESSION = Session()
 
 
+def check_static_routes() -> int:
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    marker = html.find(WORKBENCH_MODULE_MARKER)
+    locale_script = html.find('<script src="/static/ui-i18n.js"></script>')
+    entrypoint = html.find('<script type="module">')
+    if marker < 0 or not (0 <= locale_script < marker < entrypoint):
+        print("FAIL  localization script/module marker order")
+        return 1
+
+    asset = _resolved_static_file("ui-i18n.js")
+    if asset is None or _static_content_type(asset) != STATIC_MIME_TYPES[".js"]:
+        print("FAIL  static JavaScript asset or MIME type")
+        return 1
+    def request(path: str) -> dict:
+        response = {}
+        handler = Handler.__new__(Handler)
+        handler.path = path
+        handler.wfile = io.BytesIO()
+        handler.send_response = lambda code: response.update(status=code)
+        handler.send_header = lambda key, value: response.setdefault("headers", {}).update({key: value})
+        handler.end_headers = lambda: None
+        handler.do_GET()
+        response["body"] = handler.wfile.getvalue()
+        return response
+
+    static_response = request("/static/ui-i18n.js")
+    if (
+        static_response.get("status") != 200
+        or static_response.get("headers", {}).get("Content-Type") != STATIC_MIME_TYPES[".js"]
+        or static_response.get("body") != asset.read_bytes()
+    ):
+        print("FAIL  /static/ JavaScript response")
+        return 1
+    traversal_response = request("/static/%2e%2e/viewer.py")
+    if traversal_response.get("status") != 404:
+        print("FAIL  /static/ traversal response")
+        return 1
+    root_response = request("/")
+    root_html = root_response.get("body", b"").decode("utf-8")
+    if (
+        root_response.get("status") != 200
+        or WORKBENCH_MODULE_MARKER in root_html
+        or _optional_module_tags() not in root_html
+    ):
+        print("FAIL  index optional module substitution")
+        return 1
+    for filename in OPTIONAL_WORKBENCH_MODULES:
+        response = request(f"/{filename}")
+        module_asset = _resolved_static_file(filename)
+        expected_status = 200 if module_asset is not None else 404
+        if (
+            response.get("status") != expected_status
+            or (
+                module_asset is not None
+                and (
+                    response.get("headers", {}).get("Content-Type") != STATIC_MIME_TYPES[".js"]
+                    or response.get("body") != module_asset.read_bytes()
+                )
+            )
+        ):
+            print(f"FAIL  /{filename} alias response")
+            return 1
+
+    for traversal in (
+        "../viewer.py",
+        "%2e%2e/viewer.py",
+        "%2e%2e/%2e%2e/etc/passwd",
+        "/etc/passwd",
+        "..%5cviewer.py",
+    ):
+        if _resolved_static_file(traversal) is not None:
+            print(f"FAIL  static traversal accepted: {traversal}")
+            return 1
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        template = f"<html>{WORKBENCH_MODULE_MARKER}</html>"
+        if _inject_optional_modules(template, root) != "<html></html>":
+            print("FAIL  missing optional modules emitted script tags")
+            return 1
+        (root / "guide.js").write_text("void 0;", encoding="utf-8")
+        guide_only = _inject_optional_modules(template, root)
+        if guide_only != '<html><script defer src="/guide.js"></script></html>':
+            print("FAIL  guide alias was not conditionally injected")
+            return 1
+        (root / "assistant.js").write_text("void 0;", encoding="utf-8")
+        integrated = _inject_optional_modules(template, root)
+        expected = (
+            '<html><script defer src="/guide.js"></script>\n'
+            '<script defer src="/assistant.js"></script></html>'
+        )
+        if integrated != expected:
+            print("FAIL  optional module aliases were not injected after WorkbenchUI")
+            return 1
+        if any(_static_content_type(root / f"asset{suffix}") != mime for suffix, mime in (
+            (".js", STATIC_MIME_TYPES[".js"]),
+            (".css", STATIC_MIME_TYPES[".css"]),
+            (".json", STATIC_MIME_TYPES[".json"]),
+        )):
+            print("FAIL  static JS/CSS/JSON MIME mapping")
+            return 1
+        if any(_resolved_static_file(name, root) is None for name in OPTIONAL_WORKBENCH_MODULES):
+            print("FAIL  optional root module aliases do not resolve to static files")
+            return 1
+
+    print("PASS  confined static assets, traversal rejection, MIME types, optional module aliases")
+    return 0
+
+
 def check_demos() -> int:
     _forbid_raw_kernel()
+    if check_static_routes():
+        return 1
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     if "remove_fillet" in html:
         print("FAIL  viewport exposes remove_fillet")
@@ -1707,7 +1860,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
-            self._send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+            template = (STATIC / "index.html").read_text(encoding="utf-8")
+            body = _inject_optional_modules(template).encode("utf-8")
+            self._send(200, body, "text/html; charset=utf-8")
+            return
+        aliases = {"/guide.js": "guide.js", "/assistant.js": "assistant.js"}
+        if parsed.path in aliases:
+            asset = _resolved_static_file(aliases[parsed.path])
+            if asset is None:
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+                return
+            self._send(200, asset.read_bytes(), STATIC_MIME_TYPES[".js"])
+            return
+        if parsed.path.startswith("/static/"):
+            asset = _resolved_static_file(parsed.path[len("/static/"):])
+            content_type = _static_content_type(asset) if asset is not None else None
+            if asset is None or content_type is None:
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+                return
+            self._send(200, asset.read_bytes(), content_type)
             return
         if parsed.path == "/api/ops":
             self._json(
