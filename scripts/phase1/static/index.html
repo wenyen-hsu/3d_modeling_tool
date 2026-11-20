@@ -376,7 +376,7 @@
       <section class="workbench-panel" aria-label="Part properties">
         <h2>Part properties · mm / kg/m³</h2>
         <label>Material <input id="material-name" value="Steel" maxlength="100" /></label>
-        <label>Density <input id="material-density" type="number" min="0.001" step="1" value="7850" /></label>
+        <label>Density <input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
         <button id="apply-material" type="button">Apply material</button>
         <div id="part-physical" class="readout">Mass properties loading…</div>
       </section>
@@ -385,7 +385,7 @@
         <label>Component ID <input id="component-id" value="part_1" maxlength="64" /></label>
         <label>Part name <input id="component-name" value="Part 1" maxlength="100" /></label>
         <label>Material <input id="component-material" value="Steel" maxlength="100" /></label>
-        <label>Density kg/m³ <input id="component-density" type="number" min="0.001" step="1" value="7850" /></label>
+        <label>Density kg/m³ <input id="component-density" type="number" min="0.001" step="any" value="7850" /></label>
         <label>Parent <select id="joint-parent"><option value="">First part (grounded)</option></select></label>
         <label>Joint ID <input id="joint-id" value="joint_1" maxlength="64" /></label>
         <label>Joint type <select id="joint-kind">
@@ -674,7 +674,7 @@
         const densityInput = document.createElement("input");
         densityInput.type = "number";
         densityInput.min = "0.001";
-        densityInput.step = "1";
+        densityInput.step = "any";
         densityInput.value = mat.density_kg_m3 || "";
         densityInput.setAttribute("aria-label", `${component.id} density kg/m³`);
         const apply = document.createElement("button");
