@@ -1,0 +1,410 @@
+(function (window) {
+  "use strict";
+
+  const LOCALES = ["en", "zh-TW"];
+  const STORAGE_KEY = "cadworkbench.locale";
+  const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const messages = Object.create(null);
+  let currentLocale;
+
+  function isPlainObject(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    const plainPrototype = prototype === null || (
+      Object.getPrototypeOf(prototype) === null
+      && own(prototype, "constructor")
+      && typeof prototype.constructor === "function"
+      && prototype.constructor.name === "Object"
+    );
+    return plainPrototype
+      && Object.prototype.toString.call(value) === "[object Object]";
+  }
+
+  function validIdentifier(value) {
+    return typeof value === "string"
+      && /^[A-Za-z][A-Za-z0-9_-]*$/.test(value)
+      && !["constructor", "prototype", "__proto__"].includes(value.toLowerCase());
+  }
+
+  function validNamespace(value) {
+    return validIdentifier(value);
+  }
+
+  function validMessageKey(value) {
+    return typeof value === "string" && value.split(".").every(validIdentifier);
+  }
+
+  function registerMessages(namespace, tables) {
+    if (!validNamespace(namespace)) throw new TypeError("Invalid message namespace");
+    if (!isPlainObject(tables) || Object.keys(tables).some((locale) => !LOCALES.includes(locale))) {
+      throw new TypeError("Message tables must use supported locales");
+    }
+    if (own(messages, namespace)) throw new TypeError(`Message namespace already registered: ${namespace}`);
+    const normalized = Object.create(null);
+    for (const locale of LOCALES) {
+      const table = tables[locale];
+      if (!own(tables, locale) || !isPlainObject(table)) throw new TypeError(`Missing or invalid ${locale} message table`);
+      const safeTable = Object.create(null);
+      for (const key of Object.keys(table)) {
+        if (!validMessageKey(key) || typeof table[key] !== "string") {
+          throw new TypeError(`Invalid message entry: ${namespace}.${key}`);
+        }
+        safeTable[key] = table[key];
+      }
+      normalized[locale] = Object.freeze(safeTable);
+    }
+    messages[namespace] = Object.freeze(normalized);
+  }
+
+  function getMessageKeys(namespace, locale) {
+    const tables = messages[namespace];
+    const table = tables && tables[LOCALES.includes(locale) ? locale : "en"];
+    return Object.freeze(table ? Object.keys(table).sort() : []);
+  }
+
+  function resolveParameter(value, depth) {
+    if (depth > 8) return String(value);
+    if (Array.isArray(value)) return value.map((item) => resolveParameter(item, depth + 1)).join("");
+    if (isPlainObject(value) && typeof value.$message === "string" && own(value, "$message")) {
+      return translate(value.$message, value.params, depth + 1);
+    }
+    return String(value);
+  }
+
+  function translate(key, params, depth) {
+    if (typeof key !== "string") return String(key);
+    const separator = key.indexOf(".");
+    if (separator < 1) return key;
+    const namespace = key.slice(0, separator);
+    const messageKey = key.slice(separator + 1);
+    const tables = messages[namespace];
+    let message = tables && tables[currentLocale] && own(tables[currentLocale], messageKey)
+      ? tables[currentLocale][messageKey]
+      : tables && tables.en && own(tables.en, messageKey)
+        ? tables.en[messageKey]
+        : key;
+    const values = isPlainObject(params) ? params : {};
+    return message.replace(/\{([a-zA-Z0-9_]+)\}/g, (placeholder, name) =>
+      own(values, name) && values[name] !== undefined && values[name] !== null
+        ? resolveParameter(values[name], depth || 0)
+        : placeholder
+    );
+  }
+
+  function t(key, params) {
+    return translate(key, params, 0);
+  }
+
+  function currentDocument() {
+    return window.document || null;
+  }
+
+  function matchingElements(root, selector) {
+    const elements = [];
+    if (!root) return elements;
+    if (typeof root.matches === "function" && root.matches(selector)) elements.push(root);
+    if (typeof root.querySelectorAll === "function") elements.push(...root.querySelectorAll(selector));
+    return elements;
+  }
+
+  function translationParams(element) {
+    const serialized = element.getAttribute("data-i18n-params");
+    if (!serialized) return {};
+    try {
+      const parsed = JSON.parse(serialized);
+      return isPlainObject(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function applyTranslations(root) {
+    const document = currentDocument();
+    const scope = root || document;
+    if (!scope) return;
+
+    matchingElements(scope, "[data-i18n]").forEach((element) => {
+      if (String(element.tagName || "").toUpperCase() !== "SPAN") return;
+      element.textContent = t(element.getAttribute("data-i18n"), translationParams(element));
+    });
+    matchingElements(scope, "[data-i18n-option]").forEach((element) => {
+      element.textContent = t(element.getAttribute("data-i18n-option"), translationParams(element));
+    });
+    [
+      ["title", "data-i18n-title"],
+      ["placeholder", "data-i18n-placeholder"],
+      ["aria-label", "data-i18n-aria-label"],
+    ].forEach(([attribute, marker]) => {
+      matchingElements(scope, `[${marker}]`).forEach((element) => {
+        element.setAttribute(attribute, t(element.getAttribute(marker), translationParams(element)));
+      });
+    });
+
+    if (document && document.documentElement) {
+      document.documentElement.lang = currentLocale;
+      if (typeof document.documentElement.setAttribute === "function") {
+        document.documentElement.setAttribute("data-workbench-locale", currentLocale);
+      }
+    }
+    if (document && typeof document.getElementById === "function") {
+      const selector = document.getElementById("workbench-locale");
+      if (selector) selector.value = currentLocale;
+    }
+  }
+
+  function availableStorage() {
+    try {
+      return window.localStorage;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function initialLocale() {
+    const document = currentDocument();
+    const serverLocale = document && document.documentElement
+      && typeof document.documentElement.getAttribute === "function"
+      ? document.documentElement.getAttribute("data-workbench-locale")
+      : null;
+    if (LOCALES.includes(serverLocale)) return serverLocale;
+
+    const storage = availableStorage();
+    try {
+      const stored = storage && storage.getItem(STORAGE_KEY);
+      if (LOCALES.includes(stored)) return stored;
+    } catch (_) {
+      // Storage may be disabled by the browser.
+    }
+    const language = (window.navigator && window.navigator.language) || "";
+    return language.toLowerCase().startsWith("zh") ? "zh-TW" : "en";
+  }
+
+  function persistLocale(locale) {
+    try {
+      if (typeof window.fetch !== "function") return;
+      const request = window.fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locale }),
+        keepalive: true,
+      });
+      if (request && typeof request.catch === "function") request.catch(() => {});
+    } catch (_) {
+      // The page-local locale remains usable if persistence is unavailable.
+    }
+  }
+
+  function setLocale(locale) {
+    if (!LOCALES.includes(locale)) throw new TypeError("Unsupported workbench locale");
+    currentLocale = locale;
+    const storage = availableStorage();
+    try {
+      if (storage) storage.setItem(STORAGE_KEY, locale);
+    } catch (_) {
+      // The selected language remains active for this page even without storage.
+    }
+    applyTranslations();
+    persistLocale(locale);
+    if (typeof window.dispatchEvent === "function" && typeof window.CustomEvent === "function") {
+      window.dispatchEvent(new window.CustomEvent("workbench:languagechange", { detail: { locale } }));
+    }
+    return currentLocale;
+  }
+
+  const api = Object.freeze({
+    getLocale: () => currentLocale,
+    setLocale,
+    t,
+    registerMessages,
+    applyTranslations,
+    getMessageKeys,
+  });
+  window.WorkbenchUI = api;
+
+  registerMessages("workbench", {
+    en: {
+      language_label: "Language / 語言", part_tab: "Part 1", meta: "mm · solids via safe.py",
+      save_document: "Save .cadworkbench.json", open_document: "Open",
+      sketch_group: "Sketch", create_group: "Create", modify_group: "Modify", planes_group: "Planes",
+      axes_group: "Axes", points_group: "Points", joints_group: "Joints",
+      new_sketch: "New sketch", sketch: "Sketch", line: "Line", circle: "Circle",
+      closed_spline: "Closed spline", spline: "Spline", project_body: "Project body edges",
+      project: "Project", coincident: "Coincident", coinc_short: "Coinc.", horizontal: "Horizontal",
+      horizontal_short: "Horiz", vertical: "Vertical", vertical_short: "Vert", parallel: "Parallel",
+      parallel_short: "Par", tangent: "Tangent", tangent_short: "Tan", linear_dimension: "Linear dimension",
+      dimension_short: "Dim", radial_dimension: "Radial dimension", radius_short: "R dim",
+      extrude_sketch: "Extrude sketch", sketch_extrude_short: "Sk ext", revolve_sketch: "Revolve sketch",
+      sketch_revolve_short: "Sk rev", box: "Box", extrude: "Extrude", revolve: "Revolve", sweep: "Sweep",
+      loft: "Loft", contour_extrude: "Contour extrude", contour: "Contour", boolean: "Boolean", mirror: "Mirror",
+      fillet: "Fillet", chamfer: "Chamfer", shell: "Shell", planar_cut: "Planar cut", cut: "Cut",
+      move: "Move", press_pull: "Press/Pull", hole: "Hole", rectangular_pattern: "Rectangular pattern",
+      pattern_rect: "Pat rect", circular_pattern: "Circular pattern", pattern_circ: "Pat circ",
+      unfillet_recognized: "Unfillet (recognized)", unfillet: "Unfillet",
+      unfillet_replay: "Unfillet (replay copy)", replay_unfillet: "Replay UF", world_xy: "World XY",
+      world_xz: "World XZ", world_yz: "World YZ", offset_plane: "Offset from face / plane",
+      offset: "Offset", plane_three_points: "Plane from 3 points", plane_3pt: "3-pt",
+      plane_axis_point: "Plane from axis + point", plane_axispt: "Axis-pt", midplane: "Midplane", mid: "Mid",
+      world_x: "World X", world_y: "World Y", world_z: "World Z", axis_two_points: "Axis from 2 points",
+      axis_2pt: "2-pt", axis_two_planes: "Axis from 2 planes", axis_2pl: "2-pl", axis_from_edge: "Axis from edge",
+      edge: "Edge", origin: "Origin", point_xyz: "Point XYZ", midpoint: "Midpoint", axis_plane: "Axis ∩ plane",
+      revolute_demo: "Load revolute demo", revolute_demo_short: "Revolute demo",
+      slider_demo: "Load slider demo", slider_demo_short: "Slider demo", rigid_demo: "Load rigid demo",
+      rigid_demo_short: "Rigid demo", cylindrical_demo: "Load cylindrical demo", cylindrical_short: "Cyl demo",
+      ball_demo: "Load ball demo", ball_demo_short: "Ball demo", pin_slot_demo: "Load pin-slot demo",
+      pin_slot_short: "Pin-Slot demo", planar_demo: "Load planar demo", drive_selected: "Drive selected joint",
+      drive_selected_short: "Drive selected", part_properties: "Part properties · mm / kg/m³", material: "Material",
+      density: "Density", apply_material: "Apply material", physical_loading: "Mass properties loading…",
+      assembly_editor: "Assembly · kinematic only", component_id: "Component ID", part_name: "Part name",
+      parent: "Parent", first_grounded: "First part (grounded)", joint_id: "Joint ID", joint_type: "Joint type",
+      rigid: "Rigid", slider: "Slider", pin_slot: "Pin-Slot", ball: "Ball",
+      joint_frame_hint: "Global joint origin (mm), axis and optional limits (degrees except Slider: mm)",
+      joint_origin: "Joint origin", joint_axis: "Joint axis", origin_x: "Origin X", origin_y: "Origin Y",
+      origin_z: "Origin Z", axis_x: "Axis X", axis_y: "Axis Y", axis_z: "Axis Z", lower_limit: "Lower",
+      upper_limit: "Upper", joint_lower_limit: "Joint lower limit", joint_upper_limit: "Joint upper limit",
+      capture_part: "Capture current part", apply_part_material: "Apply part material", select_joint: "Select joint",
+      joint_to_drive: "Joint to drive", drive_start: "Drive start", drive_end: "Drive end", ball_x: "Ball X",
+      ball_y: "Ball Y", ball_z: "Ball Z", drive_steps: "Drive steps", clear_assembly: "Clear assembly (keep part)",
+      no_assembly: "No assembly. Capture a modeled part to ground it as the assembly root.",
+      kinematic_hint: "Joint-drive kinematics only; no contact, collision response, gravity or FEA.",
+      timeline: "Timeline", replay: "Replay", reset: "Reset", nothing_picked: "Nothing picked",
+      face_edge_disabled: "Face/edge picking is disabled for assemblies to avoid mismapped topology IDs",
+      picked: "Picked {kind} {id}", plane_summary: "Plane {plane} · axis {axis} · point {point}",
+      sketch_summary: " · sketch {status} · DOF={dof}", joint_target: "{joint} {id}={target}",
+      joint_option: "{kind} · {id}",
+      volume: "volume", faces: "faces", manifold: "manifold", not_manifold: "not manifold",
+      status_summary: "{operation} · Volume {volume} mm³ · {faces} faces · {topology} · {backend}{details}",
+      status_sketch_diagnosis: " · {diagnosis}", status_running_op: "Running {operation} via safe.py…",
+      status_replaying: "Replaying from root via safe.py…", status_saved: "Document downloaded as .cadworkbench.json",
+      status_opened: "Opened {name}", status_select_joint: "Select a joint before driving",
+      status_running_assembly: "Running {action} via Pinocchio FK…",
+      status_sketch_line: "Sketch line: click two points on the work plane",
+      status_sketch_circle: "Sketch circle: click center, then a rim point",
+      status_spline_added: "Closed spline added on the work plane",
+      status_projected: "Projected body edges onto the sketch plane",
+      status_pick_two: "Pick two sketch entities, then {constraint}",
+      status_pick_one: "Pick a sketch line or circle, then {constraint}", status_sketch_pick: "Sketch pick {entities}",
+      status_error: "Error: {message}", status_replay_failed: "Replay failed",
+      title_document: "{name} — {part}", operation_raw: "{value}", face: "face", edge_kind: "edge",
+      part_mass: "Mass: {mass} kg", volume_mm3: "Volume: {volume} mm³",
+      geometric_centroid: "Geometric centroid: ({center}) mm", unavailable: "Unavailable: {reason}",
+      unsupported_measurement: "accurate B-Rep measurement is unsupported", exact_component_unsupported: "exact component measurement is unsupported",
+      total_mass: "Total mass: {mass} kg", additive_volume: "Additive volume: {volume} mm³",
+      weighted_com: "Mass-weighted COM: ({center}) mm",
+      additive_overlap_note: "Component volumes are additive; overlaps are not subtracted.",
+      component_mass_com: "Mass: {mass} kg · World COM: ({center}) mm",
+      component_unavailable: "Mass/COM unavailable: {reason}", grounded: "grounded",
+      material_density_label: "{id} material name", component_density_label: "{id} density kg/m³",
+      timeline_query: "{kind} near ({near})", timeline_replay: "Replay", timeline_edit: "Edit {parameter}",
+      help_heading: "Help", assistant_heading: "Assistant",
+      timeline_note: "Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.",
+      document_name: "Document name", component_density: "Density kg/m³", revolute: "Revolute",
+      cylindrical: "Cylindrical", planar: "Planar", status_loading: "Loading…", ball_drive_axis: "Ball drive axis",
+      part_mass_readout: "Mass: {mass} kg\nVolume: {volume} mm³\nGeometric centroid: ({centroid}) mm\n{material} · {density} kg/m³",
+      assembly_mass_readout: "Total mass: {mass} kg\nAdditive volume: {volume} mm³\nMass-weighted COM: ({centroid}) mm\nComponent volumes are additive; overlaps are not subtracted.",
+      component_material_name: "{id} material name", component_title: "{id} · {name}",
+      component_title_grounded: "{id} · {name} · grounded",
+      parameter_dx: "ΔX (mm)", parameter_dy: "ΔY (mm)", parameter_dz: "ΔZ (mm)",
+      parameter_height: "Height (mm)", parameter_width: "Width (mm)", parameter_depth: "Depth (mm)",
+      parameter_radius: "Radius (mm)", parameter_angle: "Angle (deg)", parameter_distance: "Distance (mm)",
+      parameter_thickness: "Thickness (mm)", parameter_count: "Count", parameter_pitch: "Pitch (mm)",
+      parameter_offset: "Offset (mm)", parameter_origin: "Origin (mm)", parameter_axis: "Axis",
+      parameter_rotation: "Rotation (deg)", parameter_segments: "Segments", parameter_scale: "Scale",
+      parameter_length: "Length (mm)", sketch_solved: "Solved", sketch_underconstrained: "Under-constrained",
+      parameter_outer: "Outer radius (mm)", parameter_diameter: "Diameter (mm)",
+      parameter_count_u: "Count U", parameter_count_v: "Count V", parameter_spacing_u: "Spacing U (mm)",
+      parameter_spacing_v: "Spacing V (mm)",
+      sketch_overconstrained: "Over-constrained", sketch_failed: "Failed",
+    },
+    "zh-TW": {
+      language_label: "Language / 語言", part_tab: "零件 1", meta: "mm · 透過 safe.py 建立實體",
+      save_document: "儲存 .cadworkbench.json", open_document: "開啟",
+      sketch_group: "草圖", create_group: "建立", modify_group: "修改", planes_group: "基準面",
+      axes_group: "軸線", points_group: "點", joints_group: "接頭",
+      new_sketch: "新增草圖", sketch: "草圖", line: "直線", circle: "圓", closed_spline: "閉合樣條曲線",
+      spline: "樣條曲線", project_body: "投影實體邊線", project: "投影", coincident: "重合", coinc_short: "重合",
+      horizontal: "水平", horizontal_short: "水平", vertical: "垂直", vertical_short: "垂直", parallel: "平行",
+      parallel_short: "平行", tangent: "相切", tangent_short: "相切", linear_dimension: "線性尺寸",
+      dimension_short: "尺寸", radial_dimension: "半徑尺寸", radius_short: "半徑", extrude_sketch: "草圖拉伸",
+      sketch_extrude_short: "草圖拉伸", revolve_sketch: "草圖旋轉", sketch_revolve_short: "草圖旋轉",
+      box: "方塊", extrude: "拉伸", revolve: "旋轉", sweep: "掃掠", loft: "放樣", contour_extrude: "輪廓拉伸",
+      contour: "輪廓", boolean: "布林運算", mirror: "鏡射", fillet: "圓角", chamfer: "倒角", shell: "抽殼",
+      planar_cut: "平面切割", cut: "切割", move: "移動", press_pull: "按壓／拉動", hole: "孔洞",
+      rectangular_pattern: "矩形陣列", pattern_rect: "矩形陣列", circular_pattern: "圓形陣列", pattern_circ: "圓形陣列",
+      unfillet_recognized: "移除圓角（辨識）", unfillet: "移除圓角", unfillet_replay: "移除圓角（重播副本）",
+      replay_unfillet: "重播移除圓角", world_xy: "世界 XY", world_xz: "世界 XZ", world_yz: "世界 YZ",
+      offset_plane: "面／基準面偏移", offset: "偏移", plane_three_points: "三點建立基準面", plane_3pt: "三點",
+      plane_axis_point: "軸線與點建立基準面", plane_axispt: "軸點", midplane: "中間基準面", mid: "中間",
+      world_x: "世界 X", world_y: "世界 Y", world_z: "世界 Z", axis_two_points: "兩點建立軸線", axis_2pt: "兩點",
+      axis_two_planes: "兩平面建立軸線", axis_2pl: "兩平面", axis_from_edge: "依邊線建立軸線", edge: "邊線",
+      origin: "原點", point_xyz: "XYZ 點", midpoint: "中點", axis_plane: "軸線 ∩ 基準面",
+      revolute_demo: "載入旋轉接頭示範", revolute_demo_short: "旋轉示範",
+      slider_demo: "載入滑動接頭示範", slider_demo_short: "滑動示範", rigid_demo: "載入固定接頭示範",
+      rigid_demo_short: "固定示範", cylindrical_demo: "載入圓柱接頭示範", cylindrical_short: "圓柱示範",
+      ball_demo: "載入球面接頭示範", ball_demo_short: "球面示範", pin_slot_demo: "載入銷槽接頭示範",
+      pin_slot_short: "銷槽示範", planar_demo: "載入平面接頭示範", drive_selected: "驅動選取的接頭",
+      drive_selected_short: "驅動選取項目", part_properties: "零件屬性 · mm / kg/m³", material: "材質",
+      density: "密度", apply_material: "套用材質", physical_loading: "正在載入質量屬性…",
+      assembly_editor: "組立 · 僅運動學", component_id: "元件 ID", part_name: "零件名稱", parent: "父元件",
+      first_grounded: "第一個零件（固定）", joint_id: "接頭 ID", joint_type: "接頭類型", rigid: "固定",
+      slider: "滑動", pin_slot: "銷槽", ball: "球面", joint_frame_hint: "全域接頭原點（mm）、軸線與選用限位（角度；滑動為 mm）",
+      joint_origin: "接頭原點", joint_axis: "接頭軸線", origin_x: "原點 X", origin_y: "原點 Y", origin_z: "原點 Z",
+      axis_x: "軸線 X", axis_y: "軸線 Y", axis_z: "軸線 Z", lower_limit: "下限", upper_limit: "上限",
+      joint_lower_limit: "接頭下限", joint_upper_limit: "接頭上限", capture_part: "擷取目前零件",
+      apply_part_material: "套用零件材質", select_joint: "選取接頭", joint_to_drive: "要驅動的接頭",
+      drive_start: "驅動起點", drive_end: "驅動終點", ball_x: "球面 X", ball_y: "球面 Y", ball_z: "球面 Z",
+      drive_steps: "驅動步數", clear_assembly: "清除組立（保留零件）",
+      no_assembly: "尚無組立。擷取建模零件以將其設為固定的組立根元件。",
+      kinematic_hint: "僅提供接頭驅動運動學；不含接觸、碰撞回應、重力或有限元素分析。",
+      timeline: "時間軸", replay: "重播", reset: "重設", nothing_picked: "尚未選取",
+      face_edge_disabled: "組立中已停用面／邊線選取，避免將錯誤的拓樸 ID 對應至建模零件",
+      picked: "已選取{kind} {id}", plane_summary: "基準面 {plane} · 軸線 {axis} · 點 {point}",
+      sketch_summary: " · 草圖 {status} · 自由度={dof}", joint_target: "{joint} {id}={target}",
+      joint_option: "{kind} · {id}",
+      volume: "體積", faces: "面", manifold: "流形", not_manifold: "非流形",
+      status_summary: "{operation} · 體積 {volume} mm³ · {faces} 個面 · {topology} · {backend}{details}",
+      status_sketch_diagnosis: " · {diagnosis}", status_running_op: "透過 safe.py 執行 {operation}…",
+      status_replaying: "透過 safe.py 從根節點重播…", status_saved: "文件已下載為 .cadworkbench.json",
+      status_opened: "已開啟 {name}", status_select_joint: "請先選取要驅動的接頭",
+      status_running_assembly: "透過 Pinocchio FK 執行 {action}…",
+      status_sketch_line: "草圖直線：在工作平面點選兩個點",
+      status_sketch_circle: "草圖圓：先點選圓心，再點選圓周上的點",
+      status_spline_added: "已在工作平面新增閉合樣條曲線",
+      status_projected: "已將實體邊線投影至草圖平面",
+      status_pick_two: "請先選取兩個草圖圖元，再套用{constraint}",
+      status_pick_one: "請先選取直線或圓，再套用{constraint}", status_sketch_pick: "草圖選取 {entities}",
+      status_error: "錯誤：{message}", status_replay_failed: "重播失敗",
+      title_document: "{name} — {part}", operation_raw: "{value}", face: "面", edge_kind: "邊線",
+      part_mass: "質量：{mass} kg", volume_mm3: "體積：{volume} mm³",
+      geometric_centroid: "幾何質心：({center}) mm", unavailable: "無法使用：{reason}",
+      unsupported_measurement: "不支援精確 B-Rep 測量", exact_component_unsupported: "不支援精確元件測量",
+      total_mass: "總質量：{mass} kg", additive_volume: "加總體積：{volume} mm³",
+      weighted_com: "質量加權質心：({center}) mm", additive_overlap_note: "元件體積直接相加；不扣除重疊部分。",
+      component_mass_com: "質量：{mass} kg · 全域質心：({center}) mm",
+      component_unavailable: "無法取得質量／質心：{reason}", grounded: "固定",
+      material_density_label: "{id} 材質名稱", component_density_label: "{id} 密度 kg/m³",
+      timeline_query: "{kind} 鄰近 ({near})", timeline_replay: "重播", timeline_edit: "編輯{parameter}",
+      help_heading: "說明", assistant_heading: "助理",
+      timeline_note: "草圖是可重播的時間軸節點。修改參數後請從根節點重播。選取是幾何查詢，不是指標。點選面或邊線即可選取。圓角／依邊線建立軸線會使用所選邊線；切割／偏移／按壓拉動會使用所選面。草圖與拉伸／旋轉可參照目前工作平面或軸線。欠約束草圖點可拖曳；過度約束草圖會顯示診斷資訊。",
+      document_name: "文件名稱", component_density: "密度 kg/m³", revolute: "旋轉",
+      cylindrical: "圓柱", planar: "平面", status_loading: "載入中…", ball_drive_axis: "球面驅動軸線",
+      part_mass_readout: "質量：{mass} kg\n體積：{volume} mm³\n幾何質心：({centroid}) mm\n{material} · {density} kg/m³",
+      assembly_mass_readout: "總質量：{mass} kg\n加總體積：{volume} mm³\n質量加權質心：({centroid}) mm\n元件體積直接相加；不扣除重疊部分。",
+      component_material_name: "{id} 材質名稱", component_title: "{id} · {name}",
+      component_title_grounded: "{id} · {name} · 固定",
+      parameter_dx: "ΔX (mm)", parameter_dy: "ΔY (mm)", parameter_dz: "ΔZ (mm)",
+      parameter_height: "高度 (mm)", parameter_width: "寬度 (mm)", parameter_depth: "深度 (mm)",
+      parameter_radius: "半徑 (mm)", parameter_angle: "角度 (deg)", parameter_distance: "距離 (mm)",
+      parameter_thickness: "厚度 (mm)", parameter_count: "數量", parameter_pitch: "間距 (mm)",
+      parameter_offset: "偏移 (mm)", parameter_origin: "原點 (mm)", parameter_axis: "軸線",
+      parameter_rotation: "旋轉 (deg)", parameter_segments: "分段數", parameter_scale: "比例",
+      parameter_length: "長度 (mm)", sketch_solved: "已求解", sketch_underconstrained: "欠約束",
+      parameter_outer: "外半徑 (mm)", parameter_diameter: "直徑 (mm)",
+      parameter_count_u: "U 數量", parameter_count_v: "V 數量", parameter_spacing_u: "U 間距 (mm)",
+      parameter_spacing_v: "V 間距 (mm)",
+      sketch_overconstrained: "過度約束", sketch_failed: "失敗",
+    },
+  });
+
+  currentLocale = initialLocale();
+  applyTranslations();
+})(window);

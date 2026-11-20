@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import re
 from pathlib import Path
 from typing import Any
 
@@ -760,10 +761,55 @@ class HistoryDAG:
         kept = [nid for nid in self.order if pred(self.nodes[nid])]
         self.nodes = {nid: self.nodes[nid] for nid in kept}
         self.order = kept
+        for index, nid in enumerate(kept):
+            self.nodes[nid].parents = [] if index == 0 else [kept[index - 1]]
         self.selection = None
 
     def to_list(self) -> list[dict]:
         return [self.nodes[nid].as_dict() for nid in self.order]
+
+    def load_definitions(self, definitions: list[dict]) -> dict:
+        if not isinstance(definitions, list):
+            raise HistoryReplayError("history must be a list")
+        if len(definitions) > 1000:
+            raise HistoryReplayError("history exceeds 1000 nodes")
+        nodes: dict[str, HistoryNode] = {}
+        order: list[str] = []
+        for index, row in enumerate(definitions):
+            if not isinstance(row, dict):
+                raise HistoryReplayError(f"history node {index} must be an object")
+            nid, op = row.get("id"), row.get("op")
+            if not isinstance(nid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", nid):
+                raise HistoryReplayError(f"history node {index} has an invalid id")
+            if nid in nodes:
+                raise HistoryReplayError(f"duplicate history node id {nid!r}")
+            if op not in ALL_OPS:
+                raise HistoryReplayError(f"history node {nid!r} has unknown op {op!r}")
+            params, query, parents = row.get("params"), row.get("query"), row.get("parents")
+            if not isinstance(params, dict):
+                raise HistoryReplayError(f"history node {nid!r} params must be an object")
+            if query is not None and not isinstance(query, dict):
+                raise HistoryReplayError(f"history node {nid!r} query must be an object or null")
+            expected = [] if index == 0 else [order[-1]]
+            if parents != expected:
+                raise HistoryReplayError(
+                    f"history node {nid!r} parents must be {expected!r}"
+                )
+            nodes[nid] = HistoryNode(
+                nid,
+                op,
+                copy.deepcopy(params),
+                copy.deepcopy(query),
+                list(parents),
+            )
+            order.append(nid)
+        self.nodes = nodes
+        self.order = order
+        numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
+        self._next_id = max(numeric_ids, default=0) + 1
+        self.selection = None
+        self.last_error = None
+        return self.rebuild()
 
     def _snapshot(self) -> dict:
         return {
