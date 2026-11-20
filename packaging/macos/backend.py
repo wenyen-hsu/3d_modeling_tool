@@ -75,6 +75,14 @@ def offline_import_map(html: str) -> str:
     return html
 
 
+def _render_root_html(viewer) -> str:
+    html = (viewer.STATIC / "index.html").read_text(encoding="utf-8")
+    inject_optional_modules = getattr(viewer, "_inject_optional_modules", None)
+    if callable(inject_optional_modules):
+        html = inject_optional_modules(html, viewer.STATIC)
+    return offline_import_map(html)
+
+
 def resolve_vendor_file(vendor_root: Path, request_path: str) -> Path | None:
     prefix = "/vendor/"
     if not request_path.startswith(prefix):
@@ -94,8 +102,7 @@ def _handler(viewer, vendor_root: Path):
         def do_GET(self) -> None:
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
-                html = (viewer.STATIC / "index.html").read_text(encoding="utf-8")
-                body = offline_import_map(html).encode("utf-8")
+                body = _render_root_html(viewer).encode("utf-8")
                 self._send(200, body, "text/html; charset=utf-8")
                 return
             if path.startswith("/vendor/"):

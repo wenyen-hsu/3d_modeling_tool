@@ -87,6 +87,16 @@ def main() -> int:
                 if status != 200 or b"WorkbenchUI" not in body:
                     raise RuntimeError(f"GET {route} did not serve its WorkbenchUI module")
             print("PASS GET /static/ui-i18n.js, /guide.js, and /assistant.js")
+            required_root_markup = (
+                '<script src="/static/ui-i18n.js"></script>',
+                '<script defer src="/guide.js"></script>',
+                '<script defer src="/assistant.js"></script>',
+                '<div id="help-panel-host"></div>',
+                '<div id="assistant-panel-host"></div>',
+            )
+            if "<!-- workbench-modules -->" in page or any(markup not in page for markup in required_root_markup):
+                raise RuntimeError("GET / omitted localized module tags or their panel hosts")
+            print("PASS GET / includes localized module tags and guide/assistant panel hosts")
 
         status, operations = request(f"{base}/api/ops")
         if status != 200 or not json.loads(operations).get("joints"):
