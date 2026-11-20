@@ -28,6 +28,7 @@ import threading
 import webbrowser
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import combinations
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlparse
@@ -89,6 +90,10 @@ DOCUMENT_VERSION = 1
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
+DEFAULT_INTERFERENCE_SAMPLES = 21
+MAX_INTERFERENCE_SAMPLES = 101
+MAX_INTERFERENCE_OPERATIONS = 1000
+INTERFERENCE_VOLUME_THRESHOLD_MM3 = 1e-6
 MAX_MCP_SNAPSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_MATERIAL = {"name": "Steel", "density_kg_m3": 7850.0}
 WORKBENCH_MODULE_MARKER = "<!-- workbench-modules -->"
@@ -422,6 +427,8 @@ class Session:
             return self.payload()
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
+        if action == "check_interference":
+            return self._check_interference(data)
         if action == "drive":
             jid = data.get("joint")
             if jid is None:
@@ -476,6 +483,143 @@ class Session:
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
+
+    def _check_interference(self, data: dict) -> dict:
+        joint_id = data.get("joint")
+        if not isinstance(joint_id, str) or not joint_id:
+            raise JointError("select a joint to check")
+        joint = self.assembly.joints.get(joint_id)
+        if joint is None:
+            raise JointError(f"unknown joint {joint_id!r}")
+        if joint.kind not in ("prismatic", "revolute"):
+            raise JointError("sampled interference supports only prismatic and revolute joints")
+
+        requested_samples = data.get("samples", DEFAULT_INTERFERENCE_SAMPLES)
+        if type(requested_samples) is not int or not 2 <= requested_samples <= MAX_INTERFERENCE_SAMPLES:
+            raise JointError(f"samples must be an integer from 2 to {MAX_INTERFERENCE_SAMPLES}")
+        lower, upper = joint.lower, joint.upper
+        if lower is None or upper is None:
+            raise JointError("sampled interference requires authored lower and upper joint limits")
+        if (
+            isinstance(lower, bool)
+            or isinstance(upper, bool)
+            or not isinstance(lower, (int, float))
+            or not isinstance(upper, (int, float))
+            or not math.isfinite(float(lower))
+            or not math.isfinite(float(upper))
+        ):
+            raise JointError("sampled interference requires finite lower and upper joint limits")
+        lower, upper = float(lower), float(upper)
+        if lower > upper:
+            raise JointError("joint lower limit must not exceed its upper limit")
+        if lower == upper:
+            coordinates = [lower]
+        else:
+            coordinates = []
+            for index in range(requested_samples):
+                if index == 0:
+                    coordinates.append(lower)
+                elif index == requested_samples - 1:
+                    coordinates.append(upper)
+                else:
+                    fraction = index / (requested_samples - 1)
+                    coordinate = lower * (1.0 - fraction) + upper * fraction
+                    coordinates.append(min(upper, max(lower, coordinate)))
+
+        part_ids = list(self.assembly.parts)
+        pair_count = len(part_ids) * (len(part_ids) - 1) // 2
+        sample_count = len(coordinates)
+        spacing = 0.0 if lower == upper else upper / (sample_count - 1) - lower / (sample_count - 1)
+        if not math.isfinite(spacing):
+            raise JointError("joint limit span is too large to sample")
+        operation_count = sample_count * pair_count
+        if operation_count > MAX_INTERFERENCE_OPERATIONS:
+            return {
+                "ok": False,
+                "status": "too_complex",
+                "error": (
+                    f"sampled interference requires {operation_count} common-volume checks; "
+                    f"the limit is {MAX_INTERFERENCE_OPERATIONS}"
+                ),
+            }
+
+        unit = "mm" if joint.kind == "prismatic" else "deg"
+        results: dict[tuple[str, str], dict] = {}
+        overlapping_sample_pairs = 0
+        safe = self.dag.safe
+        try:
+            if not set(part_ids).issubset(self.component_bodies):
+                raise safe.MeasurementUnavailable("native component geometry is missing")
+            bodies = {part_id: self.component_bodies[part_id] for part_id in part_ids}
+            for body in bodies.values():
+                safe.validate_native_solid(body)
+
+            for coordinate in coordinates:
+                poses = self.assembly.poses_at(joint_id, coordinate)
+                world_bodies = {
+                    part_id: safe.transform_native_solid(
+                        bodies[part_id], _joints.se3_to_list(poses[part_id])
+                    )
+                    for part_id in part_ids
+                }
+                for left_id, right_id in combinations(part_ids, 2):
+                    volume = safe.native_intersection_volume(
+                        world_bodies[left_id], world_bodies[right_id]
+                    )
+                    if volume <= INTERFERENCE_VOLUME_THRESHOLD_MM3:
+                        continue
+                    overlapping_sample_pairs += 1
+                    key = (left_id, right_id)
+                    record = results.get(key)
+                    if record is None:
+                        left_name = self.components.get(left_id, {}).get("name") or left_id
+                        right_name = self.components.get(right_id, {}).get("name") or right_id
+                        results[key] = {
+                            "part_ids": [left_id, right_id],
+                            "part_names": [left_name, right_name],
+                            "first_coordinate": coordinate,
+                            "first_volume_mm3": volume,
+                            "max_coordinate": coordinate,
+                            "max_volume_mm3": volume,
+                            "overlapping_sample_count": 1,
+                        }
+                    else:
+                        record["overlapping_sample_count"] += 1
+                        if volume > record["max_volume_mm3"]:
+                            record["max_coordinate"] = coordinate
+                            record["max_volume_mm3"] = volume
+        except Exception as exc:
+            error = str(exc) or "native geometry could not be evaluated"
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"sampled interference unavailable: {error}",
+            }
+
+        pairs = sorted(results.values(), key=lambda item: tuple(item["part_ids"]))
+        if not pair_count:
+            status = "no_pairs"
+        elif pairs:
+            status = "interference_at_sampled_poses"
+        else:
+            status = "no_interference_at_sampled_poses"
+        return {
+            "ok": True,
+            "method": "sampled_joint_travel",
+            "status": status,
+            "sampled_only": True,
+            "continuous_guarantee": False,
+            "joint": joint_id,
+            "kind": joint.kind,
+            "unit": unit,
+            "range": [lower, upper],
+            "sample_count": sample_count,
+            "spacing": spacing,
+            "threshold_mm3": INTERFERENCE_VOLUME_THRESHOLD_MM3,
+            "pair_count": pair_count,
+            "overlapping_sample_pairs": overlapping_sample_pairs,
+            "pairs": pairs,
+        }
 
     @_session_locked
     def set_document_name(self, name: str) -> dict:
@@ -1401,6 +1545,375 @@ def check_locale_preferences() -> int:
         PREFERENCES_PATH = previous_path
 
 
+def check_interference() -> int:
+    safe = Session().dag.safe
+    if not safe.occt_available():
+        print("SKIP  sampled interference kernel checks require native OCP")
+        return 0
+
+    def native_box_for(kernel_safe, *args, **kwargs):
+        prefer_usd = kernel_safe._prefer_usd
+        kernel_safe._prefer_usd = lambda: False
+        try:
+            return kernel_safe.box(*args, **kwargs)
+        finally:
+            kernel_safe._prefer_usd = prefer_usd
+
+    def native_box(*args, **kwargs):
+        return native_box_for(safe, *args, **kwargs)
+
+    def close(actual, expected, label, tolerance=1e-7):
+        if not math.isclose(float(actual), float(expected), rel_tol=0.0, abs_tol=tolerance):
+            raise AssertionError(f"{label}: expected {expected}, got {actual}")
+
+    def make_session(obstacle_x=1.4, kind="prismatic"):
+        session = Session()
+        session_safe = session.dag.safe
+        bodies = {
+            "base": native_box_for(session_safe, (20, 20, 20), 1, 1, 1),
+            "slider": native_box_for(session_safe, (0, 0, 0), 1, 1, 1),
+            "obstacle": native_box_for(session_safe, (0, 0, 0), 0.2, 1, 1),
+        }
+        session.component_bodies = bodies
+        session.components = {
+            part_id: {
+                "id": part_id,
+                "name": name,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id, name in (
+                ("base", "Ground"),
+                ("slider", "Slider body"),
+                ("obstacle", "Travel stop"),
+            )
+        }
+        assembly = _joints.Assembly("interference-check")
+        for part_id, body in bodies.items():
+            assembly.add_part(part_id, body=body)
+        assembly.add_joint(
+            "travel",
+            kind,
+            "base",
+            "slider",
+            origin=(0, 0, 0),
+            axis=(1, 0, 0) if kind == "prismatic" else (0, 0, 1),
+            lower=0.0,
+            upper=2.0 if kind == "prismatic" else 90.0,
+        )
+        assembly.add_joint(
+            "stop_mount",
+            "fixed",
+            "base",
+            "obstacle",
+            origin=(obstacle_x, 0, 0),
+        )
+        assembly.build()
+        session.assembly = assembly
+        return session
+
+    def live_state(session):
+        assembly = session.assembly
+        return {
+            "document": copy.deepcopy(session.save_document()),
+            "snapshot": copy.deepcopy(session.payload()),
+            "mcp_snapshot": copy.deepcopy(session.mcp_snapshot()),
+            "q": assembly.q.copy(),
+            "targets": {
+                jid: (copy.deepcopy(joint.target), joint.slide_target, joint.slide_y_target)
+                for jid, joint in assembly.joints.items()
+            },
+            "poses": {pid: _joints.se3_to_list(part.xform) for pid, part in assembly.parts.items()},
+            "data_id": id(assembly.data),
+            "data_poses": [_joints.se3_to_list(pose) for pose in assembly.data.oMi],
+            "usd": assembly.stage.GetRootLayer().ExportToString(),
+        }
+
+    def assert_unchanged(session, before, label):
+        after = live_state(session)
+        if (
+            before["document"] != after["document"]
+            or before["snapshot"] != after["snapshot"]
+            or before["mcp_snapshot"] != after["mcp_snapshot"]
+            or not _joints.np.array_equal(before["q"], after["q"])
+            or before["targets"] != after["targets"]
+            or before["poses"] != after["poses"]
+            or before["data_id"] != after["data_id"]
+            or before["data_poses"] != after["data_poses"]
+            or before["usd"] != after["usd"]
+        ):
+            raise AssertionError(f"{label} mutated document, snapshot, q, targets, poses, data, or USD")
+
+    try:
+        left = native_box((0, 0, 0), 2, 2, 2)
+        overlap = native_box((1, 0, 0), 2, 2, 2)
+        disjoint = native_box((3, 0, 0), 1, 2, 2)
+        face_touch = native_box((2, 0, 0), 1, 2, 2)
+        edge_touch = native_box((2, 2, 0), 1, 1, 2)
+        close(safe.native_intersection_volume(left, overlap), 4.0, "axis-aligned overlap volume")
+        close(safe.native_intersection_volume(left, disjoint), 0.0, "disjoint volume")
+        close(safe.native_intersection_volume(left, face_touch), 0.0, "face-contact volume")
+        close(safe.native_intersection_volume(left, edge_touch), 0.0, "edge-contact volume")
+        try:
+            safe.validate_native_solid(safe.Solid("occt", None))
+        except safe.MeasurementUnavailable:
+            pass
+        else:
+            raise AssertionError("invalid native B-Rep was accepted")
+
+        large = native_box((0, 0, 0), 4, 4, 2)
+        rotated_local = native_box((0, 0, 0), 2, 1, 1)
+        rotated = safe.transform_native_solid(
+            rotated_local,
+            [[0, -1, 0, 2], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+        )
+        close(safe.native_intersection_volume(large, rotated), 2.0, "rotated world-pose volume")
+        try:
+            safe.transform_native_solid(
+                rotated_local,
+                [[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            )
+        except safe.MeasurementUnavailable:
+            pass
+        else:
+            raise AssertionError("reflected world pose was accepted")
+
+        pose_assembly = _joints.Assembly("pose-sampling-check")
+        pose_assembly.add_part("root", body=left)
+        pose_assembly.add_part(
+            "child",
+            body=rotated_local,
+            local_from_joint=_joints.pin.SE3(_joints.np.eye(3), _joints.np.array([2.0, 0.0, 0.0])),
+        )
+        pose_assembly.add_part("compound", body=overlap)
+        pose_assembly.add_joint(
+            "hinge", "revolute", "root", "child", origin=(1, 0, 0), axis=(0, 0, 1), lower=0, upper=90
+        )
+        pose_assembly.add_joint(
+            "compound_slot", "pin_slot", "root", "compound", origin=(5, 0, 0), axis=(0, 0, 1)
+        )
+        pose_assembly.build()
+        pose_assembly.set_q("compound_slot", 35.0, slide=2.0)
+        live_data = pose_assembly.data
+        q_before = pose_assembly.q.copy()
+        targets_before = {
+            jid: (copy.deepcopy(joint.target), joint.slide_target, joint.slide_y_target)
+            for jid, joint in pose_assembly.joints.items()
+        }
+        xforms_before = {
+            pid: _joints.se3_to_list(part.xform) for pid, part in pose_assembly.parts.items()
+        }
+        data_before = [_joints.se3_to_list(pose) for pose in live_data.oMi]
+        pose_zero = pose_assembly.poses_at("hinge", 0.0)
+        pose_ninety = pose_assembly.poses_at("hinge", 90.0)
+        close(pose_zero["child"].translation[0], 3.0, "child-frame zero-angle X")
+        close(pose_zero["child"].translation[1], 0.0, "child-frame zero-angle Y")
+        close(pose_ninety["child"].translation[0], 1.0, "child-frame 90-degree X")
+        close(pose_ninety["child"].translation[1], 2.0, "child-frame 90-degree Y")
+        if (
+            pose_assembly.data is not live_data
+            or not _joints.np.array_equal(pose_assembly.q, q_before)
+            or targets_before != {
+                jid: (copy.deepcopy(joint.target), joint.slide_target, joint.slide_y_target)
+                for jid, joint in pose_assembly.joints.items()
+            }
+            or xforms_before != {pid: _joints.se3_to_list(part.xform) for pid, part in pose_assembly.parts.items()}
+            or data_before != [_joints.se3_to_list(pose) for pose in pose_assembly.data.oMi]
+            or not _joints.np.allclose(pose_zero["compound"].homogeneous, pose_assembly.parts["compound"].xform.homogeneous)
+        ):
+            raise AssertionError("read-only pose evaluation mutated live FK state or missed compound frames")
+        print("PASS  native OCCT overlap, disjoint, contact, rigid rotation, and read-only child/compound poses")
+
+        demo = Session()
+        demo.assembly_action("slider")
+        demo_result = demo.assembly_action("check_interference", {"joint": "rail", "samples": 3})
+        if (
+            demo_result.get("ok") is not True
+            or demo_result.get("method") != "sampled_joint_travel"
+            or demo_result.get("sample_count") != 3
+        ):
+            raise AssertionError(f"demo assembly native B-Reps were not accepted: {demo_result!r}")
+
+        slider = make_session()
+        before = live_state(slider)
+        endpoints_only = slider.assembly_action(
+            "check_interference", {"joint": "travel", "samples": 2}
+        )
+        if (
+            endpoints_only.get("status") != "no_interference_at_sampled_poses"
+            or endpoints_only.get("sample_count") != 2
+            or endpoints_only.get("spacing") != 2.0
+            or endpoints_only.get("pairs") != []
+        ):
+            raise AssertionError(f"two endpoint samples should miss the intermediate stop: {endpoints_only!r}")
+        result = slider.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        if (
+            result.get("status") != "interference_at_sampled_poses"
+            or result.get("joint") != "travel"
+            or result.get("kind") != "prismatic"
+            or result.get("unit") != "mm"
+            or result.get("range") != [0.0, 2.0]
+            or result.get("sample_count") != 3
+            or result.get("spacing") != 1.0
+            or result.get("threshold_mm3") != INTERFERENCE_VOLUME_THRESHOLD_MM3
+            or result.get("pair_count") != 3
+            or result.get("overlapping_sample_pairs") != 1
+            or len(result.get("pairs", [])) != 1
+            or result.get("method") != "sampled_joint_travel"
+            or result.get("sampled_only") is not True
+        ):
+            raise AssertionError(f"unexpected intermediate slider result: {result!r}")
+        pair = result["pairs"][0]
+        if pair["part_ids"] != ["slider", "obstacle"] or pair["part_names"] != ["Slider body", "Travel stop"]:
+            raise AssertionError(f"unexpected overlapping pair: {pair!r}")
+        close(pair["first_coordinate"], 1.0, "first slider overlap coordinate")
+        close(pair["first_volume_mm3"], 0.2, "first slider overlap volume")
+        close(pair["max_coordinate"], 1.0, "maximum slider overlap coordinate")
+        close(pair["max_volume_mm3"], 0.2, "maximum slider overlap volume")
+        if pair["overlapping_sample_count"] != 1 or result.get("continuous_guarantee") is not False:
+            raise AssertionError("sampled result omitted overlap count or continuous limitation")
+        assert_unchanged(slider, before, "2/3-pose analysis")
+
+        default = make_session(obstacle_x=4.0).assembly_action(
+            "check_interference", {"joint": "travel"}
+        )
+        if default.get("sample_count") != DEFAULT_INTERFERENCE_SAMPLES or default.get("spacing") != 0.1:
+            raise AssertionError(f"default sample count or spacing was wrong: {default!r}")
+        fractional = make_session(obstacle_x=4.0)
+        fractional.assembly.joints["travel"].lower = 0.1
+        fractional.assembly.joints["travel"].upper = 0.3
+        fractional_result = fractional.assembly_action(
+            "check_interference", {"joint": "travel", "samples": 3}
+        )
+        if fractional_result.get("range") != [0.1, 0.3] or fractional_result.get("sample_count") != 3:
+            raise AssertionError(f"authored sample endpoints were not preserved exactly: {fractional_result!r}")
+
+        equal = make_session()
+        equal.assembly.joints["travel"].lower = equal.assembly.joints["travel"].upper = 1.0
+        equal_result = equal.assembly_action("check_interference", {"joint": "travel", "samples": 2})
+        if equal_result.get("sample_count") != 1 or equal_result.get("spacing") != 0.0:
+            raise AssertionError(f"equal limits did not produce one unique pose: {equal_result!r}")
+        close(equal_result["pairs"][0]["first_coordinate"], 1.0, "equal-limit sample coordinate")
+
+        revolute = make_session(kind="revolute")
+        revolute_result = revolute.assembly_action(
+            "check_interference", {"joint": "travel", "samples": 3}
+        )
+        if (
+            revolute_result.get("kind") != "revolute"
+            or revolute_result.get("unit") != "deg"
+            or revolute_result.get("range") != [0.0, 90.0]
+            or revolute_result.get("spacing") != 45.0
+            or revolute_result.get("sample_count") != 3
+        ):
+            raise AssertionError(f"revolute sampling units/range were wrong: {revolute_result!r}")
+
+        invalid = make_session()
+        for value in (True, 2.0, "2", float("nan"), float("inf"), 1, 102):
+            try:
+                invalid.assembly_action("check_interference", {"joint": "travel", "samples": value})
+            except JointError:
+                pass
+            else:
+                raise AssertionError(f"invalid sample count {value!r} was accepted")
+        for joint, expected in (("missing", "unknown"), ("stop_mount", "supports only")):
+            try:
+                invalid.assembly_action("check_interference", {"joint": joint, "samples": 3})
+            except JointError as exc:
+                if expected not in str(exc):
+                    raise AssertionError(f"unexpected joint error for {joint}: {exc}") from exc
+            else:
+                raise AssertionError(f"invalid joint {joint!r} was accepted")
+        original_limits = (invalid.assembly.joints["travel"].lower, invalid.assembly.joints["travel"].upper)
+        invalid.assembly.joints["travel"].lower = None
+        try:
+            invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        except JointError:
+            pass
+        else:
+            raise AssertionError("missing joint limits were accepted")
+        invalid.assembly.joints["travel"].lower = 2.0
+        invalid.assembly.joints["travel"].upper = 0.0
+        try:
+            invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        except JointError:
+            pass
+        else:
+            raise AssertionError("reversed joint limits were accepted")
+        invalid.assembly.joints["travel"].lower = float("nan")
+        invalid.assembly.joints["travel"].upper = 2.0
+        try:
+            invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        except JointError:
+            pass
+        else:
+            raise AssertionError("non-finite joint limits were accepted")
+        invalid.assembly.joints["travel"].lower = -1.7e308
+        invalid.assembly.joints["travel"].upper = 1.7e308
+        try:
+            invalid.assembly_action("check_interference", {"joint": "travel", "samples": 2})
+        except JointError:
+            pass
+        else:
+            raise AssertionError("unrepresentable sample spacing was accepted")
+        invalid.assembly.joints["travel"].lower, invalid.assembly.joints["travel"].upper = original_limits
+
+        budget = make_session()
+        for index in range(47):
+            budget.assembly.parts[f"unused_{index}"] = None
+        budget_safe = budget.dag.safe
+        original_validate = budget_safe.validate_native_solid
+        kernel_called = False
+
+        def forbidden_validation(_body):
+            nonlocal kernel_called
+            kernel_called = True
+            raise AssertionError("kernel work occurred before budget rejection")
+
+        budget_safe.validate_native_solid = forbidden_validation
+        try:
+            budget_result = budget.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        finally:
+            budget_safe.validate_native_solid = original_validate
+        if budget_result.get("status") != "too_complex" or kernel_called:
+            raise AssertionError(f"operation budget was not enforced before kernel work: {budget_result!r}")
+
+        non_native = make_session()
+        non_native.component_bodies["slider"] = non_native.dag.safe.Solid("usd-brep", None)
+        unavailable = non_native.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        if unavailable.get("ok") is not False or unavailable.get("status") != "unavailable":
+            raise AssertionError(f"non-native geometry was reported as clear: {unavailable!r}")
+
+        failure = make_session()
+        before_failure = live_state(failure)
+        failure_safe = failure.dag.safe
+        original_common = failure_safe.native_intersection_volume
+        common_calls = 0
+
+        def fail_common(left, right):
+            nonlocal common_calls
+            common_calls += 1
+            if common_calls == 7:
+                raise RuntimeError("injected common failure after a sampled overlap")
+            return original_common(left, right)
+
+        failure_safe.native_intersection_volume = fail_common
+        try:
+            failed = failure.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        finally:
+            failure_safe.native_intersection_volume = original_common
+        if failed.get("ok") is not False or failed.get("status") != "unavailable" or "pairs" in failed:
+            raise AssertionError(f"failed boolean was reported as clear: {failed!r}")
+        if common_calls != 7:
+            raise AssertionError(f"injected failure did not follow partial overlap work: {common_calls} calls")
+        assert_unchanged(failure, before_failure, "failed analysis")
+        print("PASS  sampled slider/revolute results, strict limits/counts, budget, native-only errors, and state restoration")
+        return 0
+    except Exception as exc:
+        print(f"FAIL  sampled interference regression: {exc}")
+        return 1
+
+
 def check_demos() -> int:
     _forbid_raw_kernel()
     if check_static_routes():
@@ -1726,6 +2239,8 @@ def check_demos() -> int:
         return 1
     print("PASS  sketch spline + projected edges")
     if check_workbench():
+        return 1
+    if check_interference():
         return 1
     print("viewport session ops tessellated via safe.py only")
     return 0

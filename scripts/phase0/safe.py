@@ -141,6 +141,116 @@ class Solid:
         return self
 
 
+def _validated_rigid_matrix(matrix) -> list[list[float]]:
+    if hasattr(matrix, "homogeneous"):
+        matrix = matrix.homogeneous
+    try:
+        rows = [list(row) for row in matrix]
+    except (TypeError, ValueError) as exc:
+        raise MeasurementUnavailable("world pose must be a finite rigid 4x4 matrix") from exc
+    if len(rows) != 4 or any(len(row) != 4 for row in rows):
+        raise MeasurementUnavailable("world pose must be a finite rigid 4x4 matrix")
+    try:
+        values = [[float(value) for value in row] for row in rows]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise MeasurementUnavailable("world pose must be a finite rigid 4x4 matrix") from exc
+    if not all(math.isfinite(value) for row in values for value in row):
+        raise MeasurementUnavailable("world pose must be a finite rigid 4x4 matrix")
+    tolerance = 1e-8
+    if any(abs(values[3][index] - expected) > tolerance for index, expected in enumerate((0, 0, 0, 1))):
+        raise MeasurementUnavailable("world pose must be a finite rigid 4x4 matrix")
+    rotation = [row[:3] for row in values[:3]]
+    for left in range(3):
+        for right in range(3):
+            dot = sum(rotation[row][left] * rotation[row][right] for row in range(3))
+            if abs(dot - (1.0 if left == right else 0.0)) > tolerance:
+                raise MeasurementUnavailable("world pose rotation must be orthonormal")
+    r = rotation
+    determinant = (
+        r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+    )
+    if abs(determinant - 1.0) > tolerance:
+        raise MeasurementUnavailable("world pose rotation must be right-handed")
+    return values
+
+
+def validate_native_solid(body: Solid) -> float:
+    """Validate and measure a retained native OCCT solid without conversion."""
+    if getattr(body, "backend", None) != "occt":
+        raise MeasurementUnavailable("sampled interference requires native OCCT B-Reps")
+    if not occt_available():
+        raise MeasurementUnavailable("OCCT is required for sampled interference")
+    try:
+        native_body = Solid("occt", body.raw)
+        if not native_body.is_manifold_solid():
+            raise MeasurementUnavailable("native OCCT B-Rep is not a valid solid")
+        volume = float(native_body.volume())
+    except MeasurementUnavailable:
+        raise
+    except Exception as exc:
+        raise MeasurementUnavailable("native OCCT B-Rep validation failed") from exc
+    if not math.isfinite(volume) or volume <= 0.0:
+        raise MeasurementUnavailable("native OCCT B-Rep has no positive finite volume")
+    return volume
+
+
+def transform_native_solid(body: Solid, world_pose) -> Solid:
+    """Transform a copy of a native OCCT solid by a validated rigid pose."""
+    validate_native_solid(body)
+    matrix = _validated_rigid_matrix(world_pose)
+    try:
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+        from OCP.gp import gp_Trsf
+
+        transform = gp_Trsf()
+        transform.SetValues(
+            matrix[0][0], matrix[0][1], matrix[0][2], matrix[0][3],
+            matrix[1][0], matrix[1][1], matrix[1][2], matrix[1][3],
+            matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3],
+        )
+        raw = BRepBuilderAPI_Transform(body.raw, transform, True).Shape()
+        result = Solid("occt", raw)
+        validate_native_solid(result)
+        return result
+    except MeasurementUnavailable:
+        raise
+    except Exception as exc:
+        raise MeasurementUnavailable("native OCCT pose transform failed") from exc
+
+
+def native_intersection_volume(left: Solid, right: Solid) -> float:
+    """Return the native OCCT common volume; empty and lower-dimensional results are zero."""
+    validate_native_solid(left)
+    validate_native_solid(right)
+    try:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        common = BRepAlgoAPI_Common(left.raw, right.raw)
+        common.Build()
+        if not common.IsDone():
+            raise MeasurementUnavailable("OCCT common operation did not complete")
+        shape = common.Shape()
+        if shape.IsNull():
+            return 0.0
+        if not BRepCheck_Analyzer(shape).IsValid():
+            raise MeasurementUnavailable("OCCT common operation returned an invalid shape")
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, properties)
+        volume = float(properties.Mass())
+    except MeasurementUnavailable:
+        raise
+    except Exception as exc:
+        raise MeasurementUnavailable("native OCCT common operation failed") from exc
+    if not math.isfinite(volume):
+        raise MeasurementUnavailable("OCCT common volume is not finite")
+    return abs(volume)
+
+
 def _unit(v: Sequence[float]) -> tuple[float, float, float]:
     x, y, z = (float(v[0]), float(v[1]), float(v[2]))
     n = math.sqrt(x * x + y * y + z * z)

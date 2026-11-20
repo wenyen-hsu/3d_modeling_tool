@@ -395,6 +395,37 @@ class Assembly:
             self.parts[joint.child].xform = world_joint * self.parts[joint.child].local_from_joint
         self._write_xforms()
 
+    def poses_at(self, jid: str, value: float) -> dict[str, pin.SE3]:
+        """Evaluate part poses for one bounded scalar joint value without mutation."""
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind not in ("prismatic", "revolute"):
+            raise JointError("pose sampling supports only prismatic and revolute joints")
+        coordinate = _finite_number(value, "sampled joint value")
+        if joint.lower is None or joint.upper is None:
+            raise JointError("sampled joint requires finite lower and upper limits")
+        if coordinate < joint.lower or coordinate > joint.upper:
+            raise JointError("sampled joint value is outside its authored limits")
+        if self.model is None or self.q.size != self.model.nq or joint.q_index is None:
+            raise JointError("assembly must be built before pose sampling")
+
+        q = self.q.copy()
+        q[joint.q_index] = coordinate * DEG if joint.kind == "revolute" else coordinate
+        data = self.model.createData()
+        pin.forwardKinematics(self.model, data, q)
+        poses = {self.root: pin.SE3.Identity()} if self.root is not None else {}
+        for part_joint in self.joints.values():
+            model_joint_id = (
+                self.model.getJointId(part_joint.id + "_slide")
+                if part_joint.kind in ("cylindrical", "pin_slot")
+                else self.model.getJointId(part_joint.id)
+            )
+            poses[part_joint.child] = data.oMi[model_joint_id] * self.parts[part_joint.child].local_from_joint
+        if set(poses) != set(self.parts):
+            raise JointError("sampled forward kinematics did not resolve every part pose")
+        return poses
+
     def set_q(
         self,
         jid: str,
