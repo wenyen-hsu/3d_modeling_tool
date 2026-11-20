@@ -19,6 +19,7 @@ import importlib.util
 import io
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -27,7 +28,9 @@ import webbrowser
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlparse
+from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
@@ -87,12 +90,91 @@ MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
 DEFAULT_MATERIAL = {"name": "Steel", "density_kg_m3": 7850.0}
 WORKBENCH_MODULE_MARKER = "<!-- workbench-modules -->"
+INITIAL_LOCALE_MARKER = "__WORKBENCH_INITIAL_LOCALE__"
 OPTIONAL_WORKBENCH_MODULES = ("guide.js", "assistant.js")
+SUPPORTED_LOCALES = frozenset(("en", "zh-TW"))
+MAX_PREFERENCE_BYTES = 256
 STATIC_MIME_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
 }
+
+
+def _preferences_path(
+    home: Path | None = None,
+    platform: str | None = None,
+    environment: dict | None = None,
+) -> Path:
+    home = home or Path.home()
+    platform = platform or sys.platform
+    environment = os.environ if environment is None else environment
+    if platform == "darwin":
+        root = home / "Library" / "Application Support"
+    elif platform.startswith("win"):
+        root = Path(environment.get("APPDATA") or (home / "AppData" / "Roaming"))
+    else:
+        xdg_config_home = environment.get("XDG_CONFIG_HOME")
+        root = (
+            Path(xdg_config_home)
+            if xdg_config_home and Path(xdg_config_home).is_absolute()
+            else home / ".config"
+        )
+    return root / "3D Modeling Tool" / "preferences.json"
+
+
+PREFERENCES_PATH = _preferences_path()
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _read_locale_preference(path: Path | None = None) -> str | None:
+    try:
+        with (path or PREFERENCES_PATH).open("rb") as source:
+            raw = source.read(MAX_PREFERENCE_BYTES + 1)
+        if len(raw) > MAX_PREFERENCE_BYTES:
+            return None
+        preferences = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_json_object)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if type(preferences) is not dict or set(preferences) != {"locale"}:
+        return None
+    locale = preferences["locale"]
+    return locale if type(locale) is str and locale in SUPPORTED_LOCALES else None
+
+
+def _write_locale_preference(locale: object, path: Path | None = None) -> None:
+    if type(locale) is not str or locale not in SUPPORTED_LOCALES:
+        raise ValueError("locale must be en or zh-TW")
+    target = path or PREFERENCES_PATH
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as temporary:
+            fd = -1
+            json.dump({"locale": locale}, temporary, separators=(",", ":"))
+            temporary.write("\n")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_name, target)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        Path(temporary_name).unlink(missing_ok=True)
+
+
+def _inject_initial_locale(html: str, locale: str | None) -> str:
+    value = locale if locale in SUPPORTED_LOCALES else ""
+    return html.replace(INITIAL_LOCALE_MARKER, value, 1)
 
 
 def _resolved_static_file(relative_path: str, static_root: Path = STATIC) -> Path | None:
@@ -121,6 +203,7 @@ def _optional_module_tags(static_root: Path = STATIC) -> str:
 
 
 def _inject_optional_modules(html: str, static_root: Path = STATIC) -> str:
+    html = _inject_initial_locale(html, _read_locale_preference())
     return html.replace(WORKBENCH_MODULE_MARKER, _optional_module_tags(static_root), 1)
 
 
@@ -949,9 +1032,10 @@ SESSION = Session()
 def check_static_routes() -> int:
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     marker = html.find(WORKBENCH_MODULE_MARKER)
+    locale_marker = html.find(INITIAL_LOCALE_MARKER)
     locale_script = html.find('<script src="/static/ui-i18n.js"></script>')
     entrypoint = html.find('<script type="module">')
-    if marker < 0 or not (0 <= locale_script < marker < entrypoint):
+    if not (0 <= locale_marker < locale_script < marker < entrypoint):
         print("FAIL  localization script/module marker order")
         return 1
 
@@ -985,9 +1069,13 @@ def check_static_routes() -> int:
         return 1
     root_response = request("/")
     root_html = root_response.get("body", b"").decode("utf-8")
+    initial_locale = re.search(r'data-workbench-locale="([^"]*)"', root_html)
     if (
         root_response.get("status") != 200
         or WORKBENCH_MODULE_MARKER in root_html
+        or INITIAL_LOCALE_MARKER in root_html
+        or initial_locale is None
+        or initial_locale.group(1) not in ("", *SUPPORTED_LOCALES)
         or _optional_module_tags() not in root_html
     ):
         print("FAIL  index optional module substitution")
@@ -1055,9 +1143,175 @@ def check_static_routes() -> int:
     return 0
 
 
+def check_locale_preferences() -> int:
+    global PREFERENCES_PATH
+    previous_path = PREFERENCES_PATH
+    first_server = None
+    first_thread = None
+    second_server = None
+    second_thread = None
+
+    class QuietHandler(Handler):
+        def log_message(self, fmt: str, *args) -> None:
+            pass
+
+    def start(server):
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return thread
+
+    def stop(server, thread) -> None:
+        if server is not None:
+            if thread is not None:
+                server.shutdown()
+            server.server_close()
+        if thread is not None:
+            thread.join(timeout=5)
+
+    def request(port: int, path: str, payload: dict | bytes | None = None) -> tuple[int, bytes]:
+        body = (
+            payload
+            if isinstance(payload, bytes)
+            else json.dumps(payload).encode("utf-8") if payload is not None else None
+        )
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        message = Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=body,
+            headers=headers,
+            method="POST" if body is not None else "GET",
+        )
+        try:
+            with urlopen(message, timeout=5) as response:
+                return response.status, response.read()
+        except HTTPError as exc:
+            return exc.code, exc.read()
+
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            PREFERENCES_PATH = root / "preferences.json"
+            mac_preferences = _preferences_path(Path("/Users/workbench"), "darwin", {})
+            if mac_preferences != Path(
+                "/Users/workbench/Library/Application Support/3D Modeling Tool/preferences.json"
+            ):
+                print("FAIL  macOS preferences path does not match the app support convention")
+                return 1
+            before_document = SESSION.save_document()
+
+            first_server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+            first_port = first_server.server_address[1]
+            first_thread = start(first_server)
+            status, body = request(first_port, "/api/preferences", {"locale": "zh-TW"})
+            if status != 200 or json.loads(body) != {"locale": "zh-TW"}:
+                print("FAIL  locale preference endpoint did not persist a supported locale")
+                return 1
+            if json.loads(PREFERENCES_PATH.read_text(encoding="utf-8")) != {"locale": "zh-TW"}:
+                print("FAIL  locale preference file contains unexpected fields")
+                return 1
+
+            second_server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+            second_port = second_server.server_address[1]
+            if first_port == second_port:
+                print("FAIL  locale restart test did not use distinct ports")
+                return 1
+            stop(first_server, first_thread)
+            first_server = first_thread = None
+            second_thread = start(second_server)
+
+            status, html_bytes = request(second_port, "/")
+            html = html_bytes.decode("utf-8")
+            locale = re.search(r'data-workbench-locale="([^"]*)"', html)
+            script_position = html.find('<script src="/static/ui-i18n.js"></script>')
+            if (
+                status != 200
+                or locale is None
+                or locale.group(1) != "zh-TW"
+                or html.index('<html') > script_position
+                or INITIAL_LOCALE_MARKER in html
+            ):
+                print("FAIL  locale preference did not survive restart on a distinct port")
+                return 1
+
+            status, body = request(second_port, "/api/preferences", {"locale": "en"})
+            if (
+                status != 200
+                or json.loads(body) != {"locale": "en"}
+                or _read_locale_preference() != "en"
+            ):
+                print("FAIL  English locale preference was not accepted")
+                return 1
+
+            for payload in (
+                {"locale": "fr"},
+                {"locale": "en", "api_key": "fixture-only"},
+                b"{malformed",
+                b'{"locale":"en","locale":"zh-TW"}',
+                b"x" * (MAX_PREFERENCE_BYTES + 1),
+            ):
+                status, body = request(second_port, "/api/preferences", payload)
+                error = json.loads(body)
+                if status != 400 or _read_locale_preference() != "en" or set(error) != {"ok", "error"}:
+                    print("FAIL  invalid locale preference changed persisted settings")
+                    return 1
+
+            for raw in (
+                b"{malformed",
+                b'{"locale":"fr"}',
+                b'{"locale":"en","api_key":"fixture-only"}',
+                b'{"locale":"en","locale":"zh-TW"}',
+                b"[]",
+                b"x" * (MAX_PREFERENCE_BYTES + 1),
+            ):
+                PREFERENCES_PATH.write_bytes(raw)
+                if _read_locale_preference() is not None:
+                    print("FAIL  malformed locale preference was accepted")
+                    return 1
+            status, html_bytes = request(second_port, "/")
+            html = html_bytes.decode("utf-8")
+            locale = re.search(r'data-workbench-locale="([^"]*)"', html)
+            if status != 200 or locale is None or locale.group(1) != "":
+                print("FAIL  malformed preference did not fall back to browser defaults")
+                return 1
+
+            blocked_parent = root / "not-a-directory"
+            blocked_parent.write_text("blocked", encoding="utf-8")
+            PREFERENCES_PATH = blocked_parent / "preferences.json"
+            status, body = request(second_port, "/api/preferences", {"locale": "en"})
+            error = json.loads(body)
+            if (
+                status != 500
+                or error.get("error") != "locale preference could not be saved"
+                or set(error) != {"ok", "error"}
+            ):
+                print("FAIL  locale preference filesystem failure was not handled")
+                return 1
+            status, html_bytes = request(second_port, "/")
+            html = html_bytes.decode("utf-8")
+            locale = re.search(r'data-workbench-locale="([^"]*)"', html)
+            if status != 200 or locale is None or locale.group(1) != "":
+                print("FAIL  inaccessible preference did not fall back to browser defaults")
+                return 1
+            if SESSION.save_document() != before_document:
+                print("FAIL  locale preference changed the model document")
+                return 1
+
+        print("PASS  locale preference survives distinct-port restart; malformed and filesystem failures fall back safely")
+        return 0
+    except Exception as exc:
+        print(f"FAIL  locale preference regression: {exc}")
+        return 1
+    finally:
+        stop(first_server, first_thread)
+        stop(second_server, second_thread)
+        PREFERENCES_PATH = previous_path
+
+
 def check_demos() -> int:
     _forbid_raw_kernel()
     if check_static_routes():
+        return 1
+    if check_locale_preferences():
         return 1
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     if "remove_fillet" in html:
@@ -1848,14 +2102,24 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, payload: dict) -> None:
         self._send(code, json.dumps(payload).encode("utf-8"), "application/json")
 
-    def _read_json(self) -> dict:
+    def _read_json(
+        self,
+        max_bytes: int = MAX_DOCUMENT_BYTES,
+        reject_duplicate_keys: bool = False,
+    ) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        if length > MAX_DOCUMENT_BYTES:
-            raise ValueError("request exceeds the 16 MiB size limit")
+        if length > max_bytes:
+            message = (
+                "request exceeds the 16 MiB size limit"
+                if max_bytes == MAX_DOCUMENT_BYTES
+                else "locale preference request exceeds the size limit"
+            )
+            raise ValueError(message)
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8") or "{}")
+        options = {"object_pairs_hook": _unique_json_object} if reject_duplicate_keys else {}
+        return json.loads(raw.decode("utf-8") or "{}", **options)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -1906,6 +2170,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path == "/api/preferences":
+                try:
+                    data = self._read_json(MAX_PREFERENCE_BYTES, reject_duplicate_keys=True)
+                    if type(data) is not dict or set(data) != {"locale"}:
+                        raise ValueError("preference payload must contain only locale")
+                    locale = data["locale"]
+                    if type(locale) is not str or locale not in SUPPORTED_LOCALES:
+                        raise ValueError("locale must be en or zh-TW")
+                except ValueError as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                    return
+                try:
+                    _write_locale_preference(locale)
+                except OSError:
+                    self._json(500, {"ok": False, "error": "locale preference could not be saved"})
+                    return
+                self._json(200, {"locale": locale})
+                return
             data = self._read_json()
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))

@@ -140,7 +140,12 @@
       });
     });
 
-    if (document && document.documentElement) document.documentElement.lang = currentLocale;
+    if (document && document.documentElement) {
+      document.documentElement.lang = currentLocale;
+      if (typeof document.documentElement.setAttribute === "function") {
+        document.documentElement.setAttribute("data-workbench-locale", currentLocale);
+      }
+    }
     if (document && typeof document.getElementById === "function") {
       const selector = document.getElementById("workbench-locale");
       if (selector) selector.value = currentLocale;
@@ -156,6 +161,13 @@
   }
 
   function initialLocale() {
+    const document = currentDocument();
+    const serverLocale = document && document.documentElement
+      && typeof document.documentElement.getAttribute === "function"
+      ? document.documentElement.getAttribute("data-workbench-locale")
+      : null;
+    if (LOCALES.includes(serverLocale)) return serverLocale;
+
     const storage = availableStorage();
     try {
       const stored = storage && storage.getItem(STORAGE_KEY);
@@ -165,6 +177,21 @@
     }
     const language = (window.navigator && window.navigator.language) || "";
     return language.toLowerCase().startsWith("zh") ? "zh-TW" : "en";
+  }
+
+  function persistLocale(locale) {
+    try {
+      if (typeof window.fetch !== "function") return;
+      const request = window.fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locale }),
+        keepalive: true,
+      });
+      if (request && typeof request.catch === "function") request.catch(() => {});
+    } catch (_) {
+      // The page-local locale remains usable if persistence is unavailable.
+    }
   }
 
   function setLocale(locale) {
@@ -177,6 +204,7 @@
       // The selected language remains active for this page even without storage.
     }
     applyTranslations();
+    persistLocale(locale);
     if (typeof window.dispatchEvent === "function" && typeof window.CustomEvent === "function") {
       window.dispatchEvent(new window.CustomEvent("workbench:languagechange", { detail: { locale } }));
     }
