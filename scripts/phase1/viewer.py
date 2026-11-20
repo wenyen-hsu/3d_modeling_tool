@@ -573,6 +573,8 @@ class Session:
             return self.payload()
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
+        if action == "check_static_interference":
+            return self._check_static_interference()
         if action == "check_interference":
             return self._check_interference(data)
         if action == "drive":
@@ -629,6 +631,99 @@ class Session:
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
+
+    def _check_static_interference(self) -> dict:
+        try:
+            self.assembly.validate()
+        except Exception as exc:
+            error = str(exc) or "assembly graph could not be validated"
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"current-pose interference unavailable: {error}",
+                "pairs": [],
+            }
+
+        part_ids = list(self.assembly.parts)
+        pair_count = len(part_ids) * (len(part_ids) - 1) // 2
+        if pair_count > MAX_INTERFERENCE_OPERATIONS:
+            return {
+                "ok": False,
+                "status": "too_complex",
+                "method": "current_pose",
+                "current_pose_only": True,
+                "continuous_guarantee": False,
+                "pair_count": pair_count,
+                "error": (
+                    f"current-pose interference requires {pair_count} pair checks; "
+                    f"the limit is {MAX_INTERFERENCE_OPERATIONS}"
+                ),
+                "pairs": [],
+            }
+        if pair_count == 0:
+            return {
+                "ok": True,
+                "method": "current_pose",
+                "current_pose_only": True,
+                "continuous_guarantee": False,
+                "status": "no_pairs",
+                "pair_count": 0,
+                "overlapping_pair_count": 0,
+                "threshold_mm3": INTERFERENCE_VOLUME_THRESHOLD_MM3,
+                "pairs": [],
+            }
+
+        safe = self.dag.safe
+        try:
+            if not set(part_ids).issubset(self.component_bodies):
+                raise safe.MeasurementUnavailable("native component geometry is missing")
+            bodies = {part_id: self.component_bodies[part_id] for part_id in part_ids}
+            for body in bodies.values():
+                safe.validate_native_solid(body)
+
+            world_bodies = {
+                part_id: safe.transform_native_solid(
+                    bodies[part_id], _joints.se3_to_list(self.assembly.parts[part_id].xform)
+                )
+                for part_id in part_ids
+            }
+            pairs = []
+            for left_id, right_id in combinations(part_ids, 2):
+                volume = safe.native_intersection_volume(
+                    world_bodies[left_id], world_bodies[right_id]
+                )
+                if volume <= INTERFERENCE_VOLUME_THRESHOLD_MM3:
+                    continue
+                left_name = self.components.get(left_id, {}).get("name") or left_id
+                right_name = self.components.get(right_id, {}).get("name") or right_id
+                pairs.append(
+                    {
+                        "part_ids": [left_id, right_id],
+                        "part_names": [left_name, right_name],
+                        "volume_mm3": volume,
+                    }
+                )
+        except Exception as exc:
+            error = str(exc) or "native geometry could not be evaluated"
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"current-pose interference unavailable: {error}",
+                "pairs": [],
+            }
+
+        pairs.sort(key=lambda item: tuple(item["part_ids"]))
+        return {
+            "ok": True,
+            "method": "current_pose",
+            "current_pose_only": True,
+            "continuous_guarantee": False,
+            "status": "interference_at_current_pose" if pairs else "no_interference_at_current_pose",
+            "pair_count": pair_count,
+            "overlapping_pair_count": len(pairs),
+            "threshold_mm3": INTERFERENCE_VOLUME_THRESHOLD_MM3,
+            "pairs": pairs,
+        }
 
     def _check_interference(self, data: dict) -> dict:
         joint_id = data.get("joint")
@@ -1715,7 +1810,7 @@ def check_locale_preferences() -> int:
 def check_interference() -> int:
     safe = Session().dag.safe
     if not safe.occt_available():
-        print("SKIP  sampled interference kernel checks require native OCP")
+        print("SKIP  interference kernel checks require native OCP")
         return 0
 
     def native_box_for(kernel_safe, *args, **kwargs):
@@ -1810,6 +1905,59 @@ def check_interference() -> int:
             or before["usd"] != after["usd"]
         ):
             raise AssertionError(f"{label} mutated document, snapshot, q, targets, poses, data, or USD")
+
+    def make_static_pair_session(second_origin=10.0):
+        session = Session()
+        session_safe = session.dag.safe
+        bodies = {
+            "ground": native_box_for(session_safe, (0, 0, 0), 20, 10, 10),
+        }
+        if second_origin is not None:
+            bodies["part"] = native_box_for(session_safe, (0, 0, 0), 20, 10, 10)
+        session.component_bodies = bodies
+        names = {"ground": "Ground box", "part": "Second box"}
+        session.components = {
+            part_id: {
+                "id": part_id,
+                "name": names[part_id],
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id in bodies
+        }
+        assembly = _joints.Assembly("static-interference-check")
+        for part_id, body in bodies.items():
+            assembly.add_part(part_id, body=body)
+        if second_origin is not None:
+            assembly.add_joint(
+                "mount", "fixed", "ground", "part", origin=(second_origin, 0, 0)
+            )
+        assembly.build()
+        session.assembly = assembly
+        return session
+
+    def make_public_static_session(second_origin):
+        session = Session()
+        box_params = {
+            "origin": [0.0, 0.0, 0.0],
+            "length": 20.0,
+            "width": 10.0,
+            "height": 10.0,
+        }
+        session.apply("box", box_params)
+        session.capture_component({"id": "ground", "name": "Ground box"})
+        session.apply("box", box_params)
+        session.capture_component(
+            {
+                "id": "part",
+                "name": "Second box",
+                "parent": "ground",
+                "joint_id": "mount",
+                "kind": "fixed",
+                "origin": [second_origin, 0.0, 0.0],
+            }
+        )
+        return session
 
     try:
         left = native_box((0, 0, 0), 2, 2, 2)
@@ -2074,10 +2222,316 @@ def check_interference() -> int:
         if common_calls != 7:
             raise AssertionError(f"injected failure did not follow partial overlap work: {common_calls} calls")
         assert_unchanged(failure, before_failure, "failed analysis")
+
+        static_overlap = make_static_pair_session(10.0)
+        static_before = live_state(static_overlap)
+        static_result = static_overlap.assembly_action(
+            "check_static_interference", {"joint": "ignored", "samples": "ignored"}
+        )
+        if (
+            static_result.get("ok") is not True
+            or static_result.get("method") != "current_pose"
+            or static_result.get("current_pose_only") is not True
+            or static_result.get("continuous_guarantee") is not False
+            or static_result.get("status") != "interference_at_current_pose"
+            or static_result.get("pair_count") != 1
+            or static_result.get("overlapping_pair_count") != 1
+            or static_result.get("threshold_mm3") != INTERFERENCE_VOLUME_THRESHOLD_MM3
+            or len(static_result.get("pairs", [])) != 1
+        ):
+            raise AssertionError(f"unexpected static overlap result: {static_result!r}")
+        static_pair = static_result["pairs"][0]
+        if static_pair["part_ids"] != ["ground", "part"] or static_pair["part_names"] != ["Ground box", "Second box"]:
+            raise AssertionError(f"unexpected static overlap pair: {static_pair!r}")
+        close(static_pair["volume_mm3"], 1000.0, "static overlap volume", tolerance=1.0)
+        assert_unchanged(static_overlap, static_before, "static overlap analysis")
+
+        static_gap = make_static_pair_session(20.1)
+        gap_before = live_state(static_gap)
+        gap_result = static_gap.assembly_action("check_static_interference")
+        if (
+            gap_result.get("status") != "no_interference_at_current_pose"
+            or gap_result.get("pair_count") != 1
+            or gap_result.get("overlapping_pair_count") != 0
+            or gap_result.get("pairs") != []
+        ):
+            raise AssertionError(f"0.1 mm static gap was reported as overlap: {gap_result!r}")
+        assert_unchanged(static_gap, gap_before, "static gap analysis")
+
+        static_contact = make_static_pair_session(20.0).assembly_action(
+            "check_static_interference"
+        )
+        if (
+            static_contact.get("status") != "no_interference_at_current_pose"
+            or static_contact.get("pair_count") != 1
+            or static_contact.get("overlapping_pair_count") != 0
+            or static_contact.get("pairs") != []
+        ):
+            raise AssertionError(f"static face contact was reported as overlap: {static_contact!r}")
+
+        singleton = make_static_pair_session(None)
+        singleton_result = singleton.assembly_action("check_static_interference")
+        if (
+            singleton_result.get("status") != "no_pairs"
+            or singleton_result.get("pair_count") != 0
+            or singleton_result.get("overlapping_pair_count") != 0
+            or singleton_result.get("pairs") != []
+        ):
+            raise AssertionError(f"singleton static result was not no_pairs: {singleton_result!r}")
+
+        missing_limits = Session()
+        missing_safe = missing_limits.dag.safe
+        missing_bodies = {
+            "ground": native_box_for(missing_safe, (50, 50, 50), 1, 1, 1),
+            "slider": native_box_for(missing_safe, (0, 0, 0), 1, 1, 1),
+            "stop": native_box_for(missing_safe, (0, 0, 0), 0.2, 1, 1),
+        }
+        missing_limits.component_bodies = missing_bodies
+        missing_limits.components = {
+            part_id: {
+                "id": part_id,
+                "name": name,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id, name in (
+                ("ground", "Ground"), ("slider", "Slider"), ("stop", "Stop")
+            )
+        }
+        missing_assembly = _joints.Assembly("static-missing-limits")
+        for part_id, body in missing_bodies.items():
+            missing_assembly.add_part(part_id, body=body)
+        missing_assembly.add_joint(
+            "travel", "prismatic", "ground", "slider", origin=(0, 0, 0), axis=(1, 0, 0)
+        )
+        missing_assembly.add_joint(
+            "stop_mount", "fixed", "ground", "stop", origin=(1.4, 0, 0)
+        )
+        missing_assembly.build()
+        missing_assembly.set_q("travel", 1.0)
+        missing_limits.assembly = missing_assembly
+        missing_before = live_state(missing_limits)
+        missing_result = missing_limits.assembly_action("check_static_interference")
+        if (
+            missing_result.get("status") != "interference_at_current_pose"
+            or missing_result.get("pair_count") != 3
+            or missing_result.get("overlapping_pair_count") != 1
+            or missing_result.get("pairs", [{}])[0].get("part_ids") != ["slider", "stop"]
+        ):
+            raise AssertionError(f"static current pose required authored limits or missed q: {missing_result!r}")
+        close(missing_result["pairs"][0]["volume_mm3"], 0.2, "nonzero prismatic current-pose volume")
+        assert_unchanged(missing_limits, missing_before, "static nonzero prismatic analysis")
+
+        compound = Session()
+        compound_safe = compound.dag.safe
+        compound_bodies = {
+            "ground": native_box_for(compound_safe, (50, 50, 50), 1, 1, 1),
+            "slider": native_box_for(compound_safe, (0, 0, 0), 2, 1, 1),
+            "stop": native_box_for(compound_safe, (0, 0, 0), 1, 1, 1),
+        }
+        compound.component_bodies = compound_bodies
+        compound.components = {
+            part_id: {
+                "id": part_id,
+                "name": name,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id, name in (
+                ("ground", "Ground"), ("slider", "Pin-slot slider"), ("stop", "Stop")
+            )
+        }
+        compound_assembly = _joints.Assembly("static-compound-current-pose")
+        for part_id, body in compound_bodies.items():
+            compound_assembly.add_part(part_id, body=body)
+        compound_assembly.add_joint(
+            "compound",
+            "pin_slot",
+            "ground",
+            "slider",
+            origin=(0, 0, 0),
+            axis=(0, 0, 1),
+            lower=0,
+            upper=90,
+        )
+        compound_assembly.add_joint(
+            "stop_mount", "fixed", "ground", "stop", origin=(-0.5, 2.5, 0)
+        )
+        compound_assembly.build()
+        compound_assembly.set_q("compound", 90, slide=2)
+        compound.assembly = compound_assembly
+        compound_before = live_state(compound)
+        compound_result = compound.assembly_action("check_static_interference")
+        if (
+            compound_result.get("status") != "interference_at_current_pose"
+            or compound_result.get("pair_count") != 3
+            or compound_result.get("overlapping_pair_count") != 1
+            or compound_result.get("pairs", [{}])[0].get("part_ids") != ["slider", "stop"]
+        ):
+            raise AssertionError(f"static compound current pose failed: {compound_result!r}")
+        close(compound_result["pairs"][0]["volume_mm3"], 0.5, "compound current-pose volume")
+        assert_unchanged(compound, compound_before, "static compound analysis")
+
+        missing_geometry = make_static_pair_session(10.0)
+        missing_geometry.component_bodies.pop("part")
+        missing_geometry_result = missing_geometry.assembly_action("check_static_interference")
+        if (
+            missing_geometry_result.get("ok") is not False
+            or missing_geometry_result.get("status") != "unavailable"
+            or missing_geometry_result.get("pairs") != []
+        ):
+            raise AssertionError(f"missing static geometry was not unavailable: {missing_geometry_result!r}")
+
+        non_native_static = make_static_pair_session(10.0)
+        non_native_static.component_bodies["part"] = non_native_static.dag.safe.Solid("usd-brep", None)
+        non_native_result = non_native_static.assembly_action("check_static_interference")
+        if (
+            non_native_result.get("ok") is not False
+            or non_native_result.get("status") != "unavailable"
+            or non_native_result.get("pairs") != []
+        ):
+            raise AssertionError(f"non-native static geometry was not unavailable: {non_native_result!r}")
+
+        invalid_graph = make_static_pair_session(10.0)
+        invalid_graph.assembly.add_part(
+            "orphan", body=native_box_for(invalid_graph.dag.safe, (0, 0, 0), 1, 1, 1)
+        )
+        graph_result = invalid_graph.assembly_action("check_static_interference")
+        if (
+            graph_result.get("ok") is not False
+            or graph_result.get("status") != "unavailable"
+            or graph_result.get("pairs") != []
+        ):
+            raise AssertionError(f"disconnected static component was not unavailable: {graph_result!r}")
+
+        static_failure = Session()
+        static_failure_safe = static_failure.dag.safe
+        failure_bodies = {
+            "ground": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+            "overlap": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+            "far": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+        }
+        static_failure.component_bodies = failure_bodies
+        static_failure.components = {
+            part_id: {
+                "id": part_id,
+                "name": part_id,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id in failure_bodies
+        }
+        failure_assembly = _joints.Assembly("static-injected-failure")
+        for part_id, body in failure_bodies.items():
+            failure_assembly.add_part(part_id, body=body)
+        failure_assembly.add_joint("overlap_mount", "fixed", "ground", "overlap", origin=(10, 0, 0))
+        failure_assembly.add_joint("far_mount", "fixed", "ground", "far", origin=(100, 0, 0))
+        failure_assembly.build()
+        static_failure.assembly = failure_assembly
+        static_failure_before = live_state(static_failure)
+        original_static_common = static_failure_safe.native_intersection_volume
+        static_common_calls = 0
+
+        def fail_static_common(left, right):
+            nonlocal static_common_calls
+            static_common_calls += 1
+            if static_common_calls == 2:
+                raise RuntimeError("injected static common failure after an overlap")
+            return original_static_common(left, right)
+
+        static_failure_safe.native_intersection_volume = fail_static_common
+        try:
+            static_failed = static_failure.assembly_action("check_static_interference")
+        finally:
+            static_failure_safe.native_intersection_volume = original_static_common
+        if (
+            static_failed.get("ok") is not False
+            or static_failed.get("status") != "unavailable"
+            or static_failed.get("pairs") != []
+            or static_common_calls != 2
+        ):
+            raise AssertionError(f"static boolean failure returned partial results: {static_failed!r}")
+        assert_unchanged(static_failure, static_failure_before, "failed static analysis")
+
+        public_overlap = make_public_static_session(10.0)
+        overlap_document = public_overlap.save_document()
+        if not all(component.get("history") for component in overlap_document["components"]):
+            raise AssertionError("public overlap fixture has an empty component history")
+        reopened_overlap = Session()
+        reopened_overlap.load_document(overlap_document)
+        reopened_overlap_before = live_state(reopened_overlap)
+        reopened_overlap_result = reopened_overlap.assembly_action("check_static_interference")
+        if (
+            reopened_overlap_result.get("status") != "interference_at_current_pose"
+            or reopened_overlap_result.get("pair_count") != 1
+            or reopened_overlap_result.get("overlapping_pair_count") != 1
+        ):
+            raise AssertionError(f"reopened public overlap fixture changed result: {reopened_overlap_result!r}")
+        close(reopened_overlap_result["pairs"][0]["volume_mm3"], 1000.0, "reopened overlap volume", tolerance=1.0)
+        assert_unchanged(reopened_overlap, reopened_overlap_before, "reopened overlap analysis")
+
+        public_gap = make_public_static_session(20.1)
+        gap_document = public_gap.save_document()
+        reopened_gap = Session()
+        reopened_gap.load_document(gap_document)
+        reopened_gap_before = live_state(reopened_gap)
+        reopened_gap_result = reopened_gap.assembly_action("check_static_interference")
+        if (
+            reopened_gap_result.get("status") != "no_interference_at_current_pose"
+            or reopened_gap_result.get("pair_count") != 1
+            or reopened_gap_result.get("overlapping_pair_count") != 0
+            or reopened_gap_result.get("pairs") != []
+        ):
+            raise AssertionError(f"reopened public gap fixture changed result: {reopened_gap_result!r}")
+        assert_unchanged(reopened_gap, reopened_gap_before, "reopened gap analysis")
+
+        budget_static = Session()
+        budget_safe = budget_static.dag.safe
+        budget_body = native_box_for(budget_safe, (0, 0, 0), 1, 1, 1)
+        budget_assembly = _joints.Assembly("static-pair-budget")
+        budget_ids = [f"part_{index}" for index in range(46)]
+        budget_static.components = {}
+        budget_static.component_bodies = {}
+        for part_id in budget_ids:
+            budget_assembly.add_part(part_id, body=budget_body)
+            budget_static.components[part_id] = {
+                "id": part_id,
+                "name": part_id,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            budget_static.component_bodies[part_id] = budget_body
+        for index in range(1, len(budget_ids)):
+            budget_assembly.add_joint(
+                f"fixed_{index}", "fixed", budget_ids[index - 1], budget_ids[index]
+            )
+        budget_assembly.build()
+        budget_static.assembly = budget_assembly
+        static_native_called = False
+        original_static_validate = budget_safe.validate_native_solid
+
+        def forbid_static_native(body):
+            nonlocal static_native_called
+            static_native_called = True
+            raise AssertionError("native work occurred before static budget rejection")
+
+        budget_safe.validate_native_solid = forbid_static_native
+        try:
+            static_budget_result = budget_static.assembly_action("check_static_interference")
+        finally:
+            budget_safe.validate_native_solid = original_static_validate
+        if (
+            static_budget_result.get("status") != "too_complex"
+            or static_budget_result.get("pair_count") != 1035
+            or static_budget_result.get("pairs") != []
+            or static_native_called
+        ):
+            raise AssertionError(f"static pair budget was not enforced before native work: {static_budget_result!r}")
+        print("PASS  static current-pose overlap, gap/contact, all joint poses, budget, native errors, and read-only/reopen state")
         print("PASS  sampled slider/revolute results, strict limits/counts, budget, native-only errors, and state restoration")
         return 0
     except Exception as exc:
-        print(f"FAIL  sampled interference regression: {exc}")
+        print(f"FAIL  interference regression: {exc}")
         return 1
 
 
