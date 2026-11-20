@@ -30,6 +30,10 @@ class KernelAssertError(RuntimeError):
     """Destructive call returned a body that failed geometry asserts."""
 
 
+class MeasurementUnavailable(RuntimeError):
+    """Exact mass properties could not be established for a solid."""
+
+
 def usd_brep_available() -> bool:
     try:
         import usd_brep as sm
@@ -359,6 +363,51 @@ def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
             "(API success is not a pass)"
         )
     return volume
+
+
+def measure_solid(body: Solid) -> dict:
+    """Return OCCT-backed volume and geometric centroid in mm units.
+
+    A tessellated bounding box or reconstructed USD surface is never used as a
+    mass-property substitute. Measurements are available only for geometry
+    produced and retained as native OCCT B-Reps.
+    """
+    if body.backend != "occt":
+        return {
+            "available": False,
+            "reason": "exact mass properties are unavailable for non-OCCT geometry",
+        }
+    if not occt_available():
+        return {
+            "available": False,
+            "reason": "OCCT is required for trustworthy B-Rep mass properties",
+        }
+    try:
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        occt_body = _as_occt(body)
+        if not occt_body.is_manifold_solid():
+            raise MeasurementUnavailable("B-Rep is not a valid manifold solid")
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(occt_body.raw, props)
+        volume = float(props.Mass())
+        center = props.CentreOfMass()
+        centroid = [float(center.X()), float(center.Y()), float(center.Z())]
+        if not math.isfinite(volume) or volume <= 0.0:
+            raise MeasurementUnavailable("B-Rep has no positive finite volume")
+        if not all(math.isfinite(value) for value in centroid):
+            raise MeasurementUnavailable("B-Rep centroid is not finite")
+        return {
+            "available": True,
+            "volume_mm3": volume,
+            "centroid_mm": centroid,
+            "backend": "occt",
+        }
+    except MeasurementUnavailable as exc:
+        return {"available": False, "reason": str(exc)}
+    except Exception as exc:
+        return {"available": False, "reason": f"B-Rep measurement unavailable: {exc}"}
 
 
 def is_oblique_direction(

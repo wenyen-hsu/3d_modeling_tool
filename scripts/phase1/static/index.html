@@ -43,7 +43,14 @@
     #docbar .mark {
       width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto;
     }
-    #docbar .doc-name { font-weight: 600; font-size: 12px; }
+    #docbar .doc-name { width: 180px; min-width: 90px; font-weight: 600; font-size: 12px;
+      color: var(--text); background: transparent; border: 1px solid transparent; padding: 3px 5px; }
+    #docbar .doc-name:focus { border-color: var(--accent); outline: none; background: #1f2328; }
+    #docbar button, #docbar .file-button {
+      border: 1px solid var(--hair); background: var(--btn); color: var(--text);
+      border-radius: 3px; padding: 4px 8px; font: 10px inherit; cursor: pointer;
+    }
+    #docbar .file-button input { display: none; }
     #docbar .doc-tab {
       background: var(--chrome);
       border: 1px solid var(--hair);
@@ -141,6 +148,25 @@
     }
     .tree-head button:hover { border-color: var(--accent); }
     .tree-head button:disabled { opacity: 0.45; cursor: wait; }
+    .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+    .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
+    .workbench-panel label { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 5px; color: var(--muted); }
+    .workbench-panel input, .workbench-panel select {
+      min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
+      color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
+    }
+    .workbench-panel button, .component-row button {
+      border: 1px solid var(--hair); background: var(--btn); color: var(--text);
+      border-radius: 3px; padding: 4px 7px; font: 10px inherit; cursor: pointer;
+    }
+    .workbench-panel button:hover, .component-row button:hover { border-color: var(--accent); }
+    .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .workbench-panel .field-row input { width: 100%; }
+    .workbench-panel .readout { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
+    .workbench-panel .readout.error { color: var(--warn); }
+    .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
+    .component-row strong { color: var(--text); font-size: 10px; }
+    .workbench-panel .hint { line-height: 1.4; }
     .tree-meta { padding: 6px 10px 4px; border-bottom: 1px solid var(--line); }
     p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
     #sel, #plane { color: var(--text); }
@@ -242,10 +268,12 @@
   <div id="app">
     <header id="docbar">
       <svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg>
-      <div class="doc-name">Untitled</div>
+      <input id="document-name" class="doc-name" aria-label="Document name" value="Untitled" />
       <div class="doc-tab">Part 1</div>
       <div class="spacer"></div>
-      <div class="meta">wrapped API · solids via safe.py</div>
+      <div class="meta">mm · solids via safe.py</div>
+      <button id="save-document" type="button">Save .cadworkbench.json</button>
+      <label class="file-button">Open<input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
     </header>
     <nav id="toolbar">
       <div class="tg">
@@ -331,18 +359,50 @@
       <div class="tg">
         <div class="tg-name">Joints</div>
         <div class="tg-tools">
-          <button data-asm="revolute" title="Revolute"><svg><use href="#i-joint"/></svg><span>Revolute</span></button>
-          <button data-asm="slider" title="Slider"><svg><use href="#i-joint"/></svg><span>Slider</span></button>
-          <button data-asm="rigid" title="Rigid"><svg><use href="#i-joint"/></svg><span>Rigid</span></button>
-          <button data-asm="cylindrical" title="Cylindrical"><svg><use href="#i-joint"/></svg><span>Cyl</span></button>
-          <button data-asm="spherical" title="Ball"><svg><use href="#i-joint"/></svg><span>Ball</span></button>
-          <button data-asm="pin_slot" title="Pin-Slot"><svg><use href="#i-joint"/></svg><span>Pin-Slot</span></button>
-          <button data-asm="planar" title="Planar"><svg><use href="#i-joint"/></svg><span>Planar</span></button>
-          <button id="asm-drive" type="button" title="Drive joint"><svg><use href="#i-drive"/></svg><span>Drive</span></button>
+          <button data-asm="revolute" title="Load revolute demo"><svg><use href="#i-joint"/></svg><span>Revolute demo</span></button>
+          <button data-asm="slider" title="Load slider demo"><svg><use href="#i-joint"/></svg><span>Slider demo</span></button>
+          <button data-asm="rigid" title="Load rigid demo"><svg><use href="#i-joint"/></svg><span>Rigid demo</span></button>
+          <button data-asm="cylindrical" title="Load cylindrical demo"><svg><use href="#i-joint"/></svg><span>Cyl demo</span></button>
+          <button data-asm="spherical" title="Load ball demo"><svg><use href="#i-joint"/></svg><span>Ball demo</span></button>
+          <button data-asm="pin_slot" title="Load pin-slot demo"><svg><use href="#i-joint"/></svg><span>Pin-Slot demo</span></button>
+          <button data-asm="planar" title="Load planar demo"><svg><use href="#i-joint"/></svg><span>Planar demo</span></button>
+          <button id="asm-drive" type="button" title="Drive the selected joint"><svg><use href="#i-drive"/></svg><span>Drive selected</span></button>
         </div>
       </div>
     </nav>
     <section id="logpane">
+      <section class="workbench-panel" aria-label="Part properties">
+        <h2>Part properties · mm / kg/m³</h2>
+        <label>Material <input id="material-name" value="Steel" maxlength="100" /></label>
+        <label>Density <input id="material-density" type="number" min="0.001" step="1" value="7850" /></label>
+        <button id="apply-material" type="button">Apply material</button>
+        <div id="part-physical" class="readout">Mass properties loading…</div>
+      </section>
+      <section class="workbench-panel" aria-label="Assembly editor">
+        <h2>Assembly · kinematic only</h2>
+        <label>Component ID <input id="component-id" value="part_1" maxlength="64" /></label>
+        <label>Part name <input id="component-name" value="Part 1" maxlength="100" /></label>
+        <label>Material <input id="component-material" value="Steel" maxlength="100" /></label>
+        <label>Density kg/m³ <input id="component-density" type="number" min="0.001" step="1" value="7850" /></label>
+        <label>Parent <select id="joint-parent"><option value="">First part (grounded)</option></select></label>
+        <label>Joint ID <input id="joint-id" value="joint_1" maxlength="64" /></label>
+        <label>Joint type <select id="joint-kind">
+          <option value="fixed">Rigid</option><option value="revolute">Revolute</option>
+          <option value="prismatic">Slider</option><option value="cylindrical">Cylindrical</option>
+          <option value="pin_slot">Pin-Slot</option><option value="planar">Planar</option>
+          <option value="spherical">Ball</option>
+        </select></label>
+        <div class="hint">Global joint origin (mm), axis and optional limits (degrees except Slider: mm)</div>
+        <div class="field-row" aria-label="Joint origin"><input id="joint-ox" type="number" value="0" aria-label="Origin X" /><input id="joint-oy" type="number" value="0" aria-label="Origin Y" /><input id="joint-oz" type="number" value="0" aria-label="Origin Z" /></div>
+        <div class="field-row" aria-label="Joint axis"><input id="joint-ax" type="number" value="0" aria-label="Axis X" /><input id="joint-ay" type="number" value="0" aria-label="Axis Y" /><input id="joint-az" type="number" value="1" aria-label="Axis Z" /></div>
+        <div class="field-row"><input id="joint-lower" type="number" placeholder="Lower" aria-label="Joint lower limit" /><input id="joint-upper" type="number" placeholder="Upper" aria-label="Joint upper limit" /><button id="capture-component" type="button">Capture current part</button></div>
+        <div id="component-list"></div>
+        <div class="field-row"><select id="drive-joint" aria-label="Joint to drive"><option value="">Select joint</option></select><input id="drive-start" type="number" value="0" aria-label="Drive start" /><input id="drive-end" type="number" value="90" aria-label="Drive end" /></div>
+        <div class="field-row"><select id="drive-axis" aria-label="Ball drive axis"><option value="rx">Ball X</option><option value="ry">Ball Y</option><option value="rz" selected>Ball Z</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" aria-label="Drive steps" /><button id="drive-selected-joint" type="button">Drive selected</button></div>
+        <button id="clear-assembly" type="button">Clear assembly (keep part)</button>
+        <div id="assembly-physical" class="readout">No assembly</div>
+        <div class="hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</div>
+      </section>
       <header class="tree-head">
         <h1>時間軸</h1>
         <button id="replay">Replay</button>
@@ -537,9 +597,106 @@
       if (mesh.assembly && mesh.assembly.joints) {
         extra += ` · ${mesh.assembly.joints.map((j) => `${j.fusion} ${j.id}=${Number(j.target).toFixed(1)}`).join(" · ")}`;
       }
-      status.innerHTML =
-        `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
+      status.textContent =
+        `${mesh.op} · volume ${Number(mesh.volume).toFixed(3)} · ` +
         `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}${extra}`;
+      renderWorkbenchState(mesh);
+    }
+
+    function renderWorkbenchState(mesh) {
+      const doc = mesh.document || {};
+      const name = document.getElementById("document-name");
+      if (document.activeElement !== name) name.value = doc.name || "Untitled";
+      document.title = `${doc.name || "Untitled"} — Part 1`;
+      const material = doc.material || {};
+      const materialName = document.getElementById("material-name");
+      const materialDensity = document.getElementById("material-density");
+      if (document.activeElement !== materialName) materialName.value = material.name || "Steel";
+      if (document.activeElement !== materialDensity) materialDensity.value = material.density_kg_m3 || 7850;
+
+      const properties = mesh.physical || {};
+      const part = properties.part || {};
+      const partReadout = document.getElementById("part-physical");
+      partReadout.classList.toggle("error", !part.available);
+      partReadout.textContent = part.available
+        ? `Mass: ${part.mass_kg.toPrecision(5)} kg\nVolume: ${part.volume_mm3.toFixed(3)} mm³\nGeometric centroid: (${part.centroid_mm.map((v) => Number(v).toFixed(3)).join(", ")}) mm\n${part.material.name} · ${part.material.density_kg_m3} kg/m³`
+        : `Unavailable: ${part.reason || "accurate B-Rep measurement is unsupported"}`;
+
+      const assembly = properties.assembly || {};
+      const assemblyReadout = document.getElementById("assembly-physical");
+      assemblyReadout.classList.toggle("error", !!mesh.assembly && !assembly.available);
+      if (!mesh.assembly) {
+        assemblyReadout.textContent = "No assembly. Capture a modeled part to ground it as the assembly root.";
+      } else if (assembly.available) {
+        const center = assembly.centroid_mm.map((v) => Number(v).toFixed(3)).join(", ");
+        assemblyReadout.textContent = `Total mass: ${assembly.mass_kg.toPrecision(5)} kg\nAdditive volume: ${assembly.volume_mm3.toFixed(3)} mm³\nMass-weighted COM: (${center}) mm\nComponent volumes are additive; overlaps are not subtracted.`;
+      } else {
+        assemblyReadout.textContent = `Unavailable: ${assembly.reason || "accurate B-Rep measurement is unsupported"}`;
+      }
+
+      const componentList = document.getElementById("component-list");
+      componentList.replaceChildren();
+      (doc.components || []).forEach((component) => {
+        const row = document.createElement("div");
+        row.className = "component-row";
+        const title = document.createElement("strong");
+        title.textContent = `${component.id} · ${component.name}${mesh.assembly && mesh.assembly.root === component.id ? " · grounded" : ""}`;
+        row.appendChild(title);
+        const mat = component.material || {};
+        const nameInput = document.createElement("input");
+        nameInput.value = mat.name || "";
+        nameInput.maxLength = 100;
+        nameInput.setAttribute("aria-label", `${component.id} material name`);
+        const densityInput = document.createElement("input");
+        densityInput.type = "number";
+        densityInput.min = "0.001";
+        densityInput.step = "1";
+        densityInput.value = mat.density_kg_m3 || "";
+        densityInput.setAttribute("aria-label", `${component.id} density kg/m³`);
+        const apply = document.createElement("button");
+        apply.type = "button";
+        apply.textContent = "Apply part material";
+        apply.addEventListener("click", () => assemblyPost({
+          action: "set_component_material",
+          id: component.id,
+          material: { name: nameInput.value, density_kg_m3: Number(densityInput.value) },
+        }));
+        row.append(nameInput, densityInput, apply);
+        componentList.appendChild(row);
+      });
+
+      const parent = document.getElementById("joint-parent");
+      const parentValue = parent.value;
+      parent.replaceChildren();
+      if (!(doc.components || []).length) {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "First part (grounded)";
+        parent.appendChild(option);
+      } else {
+        (doc.components || []).forEach((component) => {
+          const option = document.createElement("option");
+          option.value = component.id;
+          option.textContent = component.id;
+          parent.appendChild(option);
+        });
+        parent.value = (doc.components || []).some((component) => component.id === parentValue)
+          ? parentValue : doc.components[0].id;
+      }
+      const driveSelect = document.getElementById("drive-joint");
+      const driveValue = driveSelect.value;
+      driveSelect.replaceChildren();
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = "Select joint";
+      driveSelect.appendChild(blank);
+      ((mesh.assembly && mesh.assembly.joints) || []).forEach((joint) => {
+        const option = document.createElement("option");
+        option.value = joint.id;
+        option.textContent = `${joint.fusion} · ${joint.id}`;
+        driveSelect.appendChild(option);
+      });
+      if ([...driveSelect.options].some((option) => option.value === driveValue)) driveSelect.value = driveValue;
     }
 
     function showWorks(works) {
@@ -722,7 +879,7 @@
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
       const message = (data && data.error) || fallback || "Replay failed";
-      status.innerHTML = `<span id="err">${message}</span>`;
+      status.textContent = message;
     }
 
     async function post(path, body) {
@@ -764,28 +921,114 @@
       }
     }
 
+    document.getElementById("save-document").addEventListener("click", async () => {
+      try {
+        const response = await fetch("/api/document");
+        const documentData = await response.json();
+        if (!response.ok || documentData.ok === false) throw new Error(documentData.error || response.statusText);
+        const blob = new Blob([JSON.stringify(documentData, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        const base = (documentData.name || "Untitled").replace(/[\\/:*?\"<>|]+/g, "_").trim() || "Untitled";
+        link.href = url;
+        link.download = `${base}.cadworkbench.json`;
+        link.click();
+        URL.revokeObjectURL(url);
+        status.textContent = "Document downloaded as .cadworkbench.json";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    });
+
+    document.getElementById("open-document").addEventListener("change", async (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      event.target.value = "";
+      try {
+        if (file.size > 16 * 1024 * 1024) throw new Error("Document exceeds the 16 MiB size limit");
+        const imported = JSON.parse(await file.text());
+        show(await post("/api/document/open", { document: imported }));
+        status.textContent = `Opened ${file.name}`;
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      }
+    });
+
+    document.getElementById("document-name").addEventListener("change", async (event) => {
+      try {
+        show(await post("/api/document/name", { name: event.target.value }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      }
+    });
+
+    document.getElementById("apply-material").addEventListener("click", async () => {
+      try {
+        show(await post("/api/document/material", { material: {
+          name: document.getElementById("material-name").value,
+          density_kg_m3: Number(document.getElementById("material-density").value),
+        } }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      }
+    });
+
+    document.getElementById("capture-component").addEventListener("click", () => {
+      const number = (id) => Number(document.getElementById(id).value);
+      const blankNumber = (id) => {
+        const value = document.getElementById(id).value.trim();
+        return value === "" ? null : Number(value);
+      };
+      assemblyPost({
+        action: "capture_component",
+        id: document.getElementById("component-id").value,
+        name: document.getElementById("component-name").value,
+        material: {
+          name: document.getElementById("component-material").value,
+          density_kg_m3: number("component-density"),
+        },
+        parent: document.getElementById("joint-parent").value,
+        joint_id: document.getElementById("joint-id").value,
+        kind: document.getElementById("joint-kind").value,
+        origin: ["joint-ox", "joint-oy", "joint-oz"].map(number),
+        axis: ["joint-ax", "joint-ay", "joint-az"].map(number),
+        lower: blankNumber("joint-lower"),
+        upper: blankNumber("joint-upper"),
+      });
+    });
+
+    document.getElementById("clear-assembly").addEventListener("click", () => {
+      assemblyPost({ action: "clear" });
+    });
+
+    function driveSelectedJoint() {
+      const jointId = document.getElementById("drive-joint").value;
+      if (!jointId) {
+        status.textContent = "Select a joint before driving";
+        return;
+      }
+      const joint = ((current && current.assembly && current.assembly.joints) || []).find((item) => item.id === jointId);
+      const prismatic = joint && joint.kind === "prismatic";
+      const body = {
+        action: "drive",
+        joint: jointId,
+        start: Number(document.getElementById("drive-start").value),
+        end: Number(document.getElementById("drive-end").value),
+        steps: Number(document.getElementById("drive-steps").value),
+      };
+      if (prismatic && !document.getElementById("drive-end").value) body.end = 5;
+      if (joint && joint.kind === "spherical") body.axis = document.getElementById("drive-axis").value;
+      assemblyPost(body);
+    }
+    document.getElementById("drive-selected-joint").addEventListener("click", driveSelectedJoint);
+
     document.querySelectorAll("button[data-op]").forEach((b) => {
       b.addEventListener("click", () => apply(b.dataset.op));
     });
     document.querySelectorAll("button[data-asm]").forEach((b) => {
       b.addEventListener("click", () => assemblyPost({ action: b.dataset.asm }));
     });
-    document.getElementById("asm-drive").addEventListener("click", () => {
-      const joints = (current && current.assembly && current.assembly.joints) || [];
-      const joint = joints.find((j) => j.drives) || joints[0];
-      if (!joint) {
-        status.textContent = "Load a joint demo first";
-        return;
-      }
-      const prismatic = joint.kind === "prismatic";
-      assemblyPost({
-        action: "drive",
-        joint: joint.id,
-        start: 0,
-        end: prismatic ? 5 : 90,
-        steps: 8,
-      });
-    });
+    document.getElementById("asm-drive").addEventListener("click", driveSelectedJoint);
 
     async function assemblyPost(body) {
       document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
@@ -949,7 +1192,7 @@
       try {
         show(await post("/api/session/select", { kind, id }));
       } catch (err) {
-        status.innerHTML = `<span id="err">${err.message}</span>`;
+        status.textContent = err.message;
       }
     });
 
@@ -961,7 +1204,7 @@
     tick();
 
     fetch("/api/session").then((r) => r.json()).then(show).catch((err) => {
-      status.innerHTML = `<span id="err">${err.message}</span>`;
+      status.textContent = err.message;
     });
   </script>
 </body>

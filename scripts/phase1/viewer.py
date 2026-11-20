@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import importlib.util
 import json
+import math
+import re
 import sys
+import threading
 import webbrowser
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -73,11 +78,118 @@ def _forbid_raw_kernel(*paths: Path) -> None:
 _joints = _load_module("phase5_joints", JOINTS_PATH)
 JointError = _joints.JointError
 
+DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
+DOCUMENT_VERSION = 1
+MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+MAX_COMPONENTS = 100
+MAX_ASSEMBLY_JOINTS = 200
+DEFAULT_MATERIAL = {"name": "Steel", "density_kg_m3": 7850.0}
+
+
+def _session_locked(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
+
+
+def _identifier(value, label: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value):
+        raise ValueError(f"{label} must be a 1–64 character identifier")
+    return value
+
+
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number")
+    try:
+        result = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{label} must be finite") from exc
+    if not math.isfinite(result):
+        raise ValueError(f"{label} must be finite")
+    return result
+
+
+def _finite_tree(value, depth: int = 0) -> None:
+    if depth > 64:
+        raise ValueError("document nesting exceeds 64 levels")
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return
+    if isinstance(value, (int, float)):
+        try:
+            finite = math.isfinite(float(value))
+        except (OverflowError, ValueError):
+            finite = False
+        if not finite:
+            raise ValueError("document contains a non-finite number")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _finite_tree(item, depth + 1)
+        return
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("document object keys must be strings")
+        for item in value.values():
+            _finite_tree(item, depth + 1)
+        return
+    raise ValueError(f"document contains unsupported value {type(value).__name__}")
+
+
+def _material(value: dict) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("material must be an object")
+    name = value.get("name")
+    density = value.get("density_kg_m3")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ValueError("material name must contain 1–100 characters")
+    if isinstance(density, bool) or not isinstance(density, (int, float)):
+        raise ValueError("material density must be a number in kg/m³")
+    density = _finite_number(density, "material density")
+    if not math.isfinite(density) or density <= 0 or density > 1_000_000:
+        raise ValueError("material density must be finite and between 0 and 1,000,000 kg/m³")
+    return {"name": name.strip(), "density_kg_m3": density}
+
+
+def _history_definitions(dag: HistoryDAG) -> list[dict]:
+    return [
+        {key: copy.deepcopy(node[key]) for key in ("id", "op", "params", "query", "parents")}
+        for node in dag.to_list()
+    ]
+
+
+def _fresh_dag(definitions: list[dict]) -> HistoryDAG:
+    dag = HistoryDAG()
+    dag.load_definitions(definitions)
+    return dag
+
+
+DEMO_BOXES = {
+    "revolute": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
+    "slider": {"base": (10.0, 10.0, 2.0), "slide": (3.0, 3.0, 3.0)},
+    "rigid": {"base": (10.0, 10.0, 2.0), "cap": (4.0, 4.0, 2.0)},
+    "cylindrical": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
+    "spherical": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
+    "pin_slot": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
+    "planar": {"base": (10.0, 10.0, 2.0), "plate": (4.0, 3.0, 1.0)},
+}
+
 
 class Session:
     def __init__(self):
+        self.lock = threading.RLock()
         self.dag = HistoryDAG()
+        self.dag.reset()
         self.assembly = None
+        self.document_name = "Untitled"
+        self.material = dict(DEFAULT_MATERIAL)
+        self.components: dict[str, dict] = {}
+        self.component_bodies: dict[str, object] = {}
+        self._surface_measurement = None
+        self._measurement_cache: dict[int, dict] = {}
 
     @property
     def log(self) -> list[dict]:
@@ -87,6 +199,7 @@ class Session:
     def mesh(self):
         return self.dag.mesh
 
+    @_session_locked
     def apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
@@ -111,12 +224,18 @@ class Session:
         ):
             extra.setdefault("axis_ref", axis_name)
         self.dag.add(op, extra, query)
+        self._surface_measurement = None
+        self._measurement_cache = {}
         return self.payload()
 
+    @_session_locked
     def edit(self, node_id: str, params: dict) -> dict:
         self.dag.edit(node_id, params)
+        self._surface_measurement = None
+        self._measurement_cache = {}
         return self.payload()
 
+    @_session_locked
     def select(self, kind: str | None, ident: int | None) -> dict:
         if kind in ("face", "edge") and ident is not None:
             self.dag.selection = {"kind": kind, "id": int(ident)}
@@ -124,71 +243,517 @@ class Session:
             self.dag.selection = None
         return self.payload()
 
+    @_session_locked
     def replay(self) -> dict:
         self.dag.rebuild()
+        self._surface_measurement = None
+        self._measurement_cache = {}
         return self.payload()
 
+    @_session_locked
     def reset(self) -> dict:
         self.dag.reset()
         self.assembly = None
+        self.components = {}
+        self.component_bodies = {}
+        self.material = dict(DEFAULT_MATERIAL)
+        self._surface_measurement = None
+        self._measurement_cache = {}
         return self.payload()
 
+    @_session_locked
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
+            self._set_demo_components(action)
+            return self.payload()
+        if action == "capture_component":
+            return self.capture_component(data)
+        if action == "clear":
+            self.clear_assembly()
+            return self.payload()
+        if action == "set_component_material":
+            pid = _identifier(data.get("id"), "component id")
+            if pid not in self.components:
+                raise ValueError(f"unknown component {pid!r}")
+            components = copy.deepcopy(self.components)
+            components[pid]["material"] = _material(data.get("material") or {})
+            self.components = components
             return self.payload()
         if self.assembly is None:
-            self.assembly = _joints.demo_revolute()
+            raise JointError("capture at least one part before creating or driving joints")
         if action == "drive":
-            jid = data.get("joint") or next(
-                (j.id for j in self.assembly.joints.values() if j.kind != "fixed"),
-                None,
-            )
+            jid = data.get("joint")
             if jid is None:
-                raise JointError("no driveable joint")
+                raise JointError("select a joint to drive")
             joint = self.assembly.joints[jid]
             if joint.kind == "prismatic":
-                start, end = float(data.get("start", 0.0)), float(data.get("end", 5.0))
+                start, end = data.get("start", 0.0), data.get("end", 5.0)
+            elif joint.kind == "spherical":
+                if data.get("axis"):
+                    start = data.get("start", 0.0)
+                    end = data.get("end", 90.0)
+                else:
+                    start = data.get("start") or [0.0, 0.0, 0.0]
+                    end = data.get("end") or [30.0, 45.0, 60.0]
             else:
-                start, end = float(data.get("start", 0.0)), float(data.get("end", 90.0))
-            self.assembly.drive(jid, start, end, int(data.get("steps") or 8))
+                start, end = data.get("start", 0.0), data.get("end", 90.0)
+            drive_options = {"axis": data["axis"]} if data.get("axis") else {}
+            steps = data.get("steps", 8)
+            self.assembly.drive(jid, start, end, steps, **drive_options)
             return self.payload()
         if action == "set_q":
             slide = data.get("slide")
             slide_y = data.get("slide_y")
-            jid = str(data.get("joint") or "hinge")
+            jid = str(data.get("joint") or "")
             kwargs: dict = {}
             if slide is not None:
-                kwargs["slide"] = float(slide)
+                kwargs["slide"] = slide
             if slide_y is not None:
-                kwargs["slide_y"] = float(slide_y)
+                kwargs["slide_y"] = slide_y
             if data.get("rpy") is not None:
                 kwargs["rpy"] = data["rpy"]
             if data.get("rx") is not None:
-                kwargs["rx"] = float(data["rx"])
+                kwargs["rx"] = data["rx"]
             if data.get("ry") is not None:
-                kwargs["ry"] = float(data["ry"])
+                kwargs["ry"] = data["ry"]
             if data.get("rz") is not None:
-                kwargs["rz"] = float(data["rz"])
+                kwargs["rz"] = data["rz"]
             value = data.get("value")
-            self.assembly.set_q(
-                jid,
-                None if value is None and kwargs else float(value or 0.0),
-                **kwargs,
-            )
+            if value is None and not kwargs:
+                value = 0.0
+            self.assembly.set_q(jid, value, **kwargs)
             return self.payload()
         if action == "drive_ball":
-            jid = data.get("joint") or "ball"
+            jid = data.get("joint")
+            if not jid:
+                raise JointError("select a joint to drive")
             self.assembly.drive(
-                jid,
+                str(jid),
                 data.get("start") or [0.0, 0.0, 0.0],
                 data.get("end") or [30.0, 45.0, 60.0],
-                int(data.get("steps") or 4),
+                data.get("steps", 4),
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
 
+    @_session_locked
+    def set_document_name(self, name: str) -> dict:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+            raise ValueError("document name must contain 1–120 characters")
+        self.document_name = name.strip()
+        return self.payload()
+
+    @_session_locked
+    def set_material(self, value: dict) -> dict:
+        self.material = _material(value)
+        self._surface_measurement = None
+        return self.payload()
+
+    def _set_demo_components(self, kind: str) -> None:
+        components: dict[str, dict] = {}
+        bodies = {}
+        for pid, dims in DEMO_BOXES[kind].items():
+            history = [
+                {
+                    "id": "n1",
+                    "op": "box",
+                    "params": {
+                        "origin": [0.0, 0.0, 0.0],
+                        "length": dims[0],
+                        "width": dims[1],
+                        "height": dims[2],
+                    },
+                    "query": None,
+                    "parents": [],
+                }
+            ]
+            dag = _fresh_dag(history)
+            components[pid] = {
+                "id": pid,
+                "name": pid.replace("_", " ").title(),
+                "material": dict(DEFAULT_MATERIAL),
+                "history": history,
+            }
+            bodies[pid] = dag.body
+        self.components = components
+        self.component_bodies = bodies
+        self._measurement_cache = {}
+
+    def _pose_from_definition(self, value):
+        if not isinstance(value, list) or len(value) != 4 or any(
+            not isinstance(row, list) or len(row) != 4 for row in value
+        ):
+            raise ValueError("local_from_joint must be a 4x4 transform")
+        matrix_values = [[_finite_number(item, "local_from_joint") for item in row] for row in value]
+        matrix = _joints.np.asarray(matrix_values, dtype=float)
+        rotation = matrix[:3, :3]
+        if not _joints.np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8):
+            raise ValueError("local_from_joint must be a rigid transform")
+        if not _joints.np.allclose(rotation.T @ rotation, _joints.np.eye(3), atol=1e-6):
+            raise ValueError("local_from_joint rotation must be orthonormal")
+        if not math.isclose(float(_joints.np.linalg.det(rotation)), 1.0, abs_tol=1e-6):
+            raise ValueError("local_from_joint rotation must be right-handed")
+        return _joints.pin.SE3(rotation, matrix[:3, 3])
+
+    def _build_assembly(self, definition: dict, components: dict, bodies: dict):
+        if not isinstance(definition, dict):
+            raise ValueError("assembly must be an object")
+        name = definition.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise ValueError("assembly name must contain 1–100 characters")
+        parts = definition.get("parts")
+        joints = definition.get("joints")
+        if not isinstance(parts, list) or not parts or len(parts) > MAX_COMPONENTS:
+            raise ValueError("assembly must contain 1–100 parts")
+        if not isinstance(joints, list) or len(joints) > MAX_ASSEMBLY_JOINTS:
+            raise ValueError("assembly joints must be a list of at most 200 joints")
+        part_ids = []
+        assembly = _joints.Assembly(name.strip())
+        for part in parts:
+            if not isinstance(part, dict):
+                raise ValueError("assembly part must be an object")
+            pid = _identifier(part.get("id"), "component id")
+            if pid in part_ids:
+                raise ValueError(f"duplicate assembly component {pid!r}")
+            if pid not in components or pid not in bodies:
+                raise ValueError(f"assembly references missing component {pid!r}")
+            local_from_joint = self._pose_from_definition(part.get("local_from_joint"))
+            assembly.add_part(pid, body=bodies[pid], local_from_joint=local_from_joint)
+            part_ids.append(pid)
+        root = _identifier(definition.get("root"), "grounded root id")
+        if root not in part_ids:
+            raise ValueError("grounded root must be an assembly component")
+        if not _joints.np.allclose(
+            _joints.se3_to_list(assembly.parts[root].local_from_joint),
+            _joints.np.eye(4),
+            atol=1e-8,
+        ):
+            raise ValueError("grounded root transform must be identity")
+        assembly.root = root
+        joint_ids = set()
+        for row in joints:
+            if not isinstance(row, dict):
+                raise ValueError("assembly joint must be an object")
+            jid = _identifier(row.get("id"), "joint id")
+            if jid in joint_ids:
+                raise ValueError(f"duplicate joint id {jid!r}")
+            joint_ids.add(jid)
+            kind = row.get("kind")
+            if kind not in _joints.JOINT_KINDS:
+                raise ValueError(f"unsupported joint kind {kind!r}")
+            assembly.add_joint(
+                jid,
+                kind,
+                _identifier(row.get("parent"), "joint parent id"),
+                _identifier(row.get("child"), "joint child id"),
+                origin=row.get("origin", [0.0, 0.0, 0.0]),
+                axis=row.get("axis", [0.0, 0.0, 1.0]),
+                lower=row.get("lower"),
+                upper=row.get("upper"),
+            )
+        if set(part_ids) != set(components):
+            raise ValueError("all component snapshots must belong to the assembly")
+        assembly.build()
+        for row in joints:
+            jid = row["id"]
+            joint = assembly.joints[jid]
+            target = row.get("target", [0.0, 0.0, 0.0] if joint.kind == "spherical" else 0.0)
+            slide = _finite_number(row.get("slide", 0.0), f"joint {jid!r} slide target")
+            slide_y = _finite_number(row.get("slide_y", 0.0), f"joint {jid!r} slide-y target")
+            if joint.kind == "fixed":
+                _finite_number(target, f"joint {jid!r} target")
+                continue
+            if joint.kind == "spherical":
+                if not isinstance(target, list) or len(target) != 3:
+                    raise ValueError(f"joint {jid!r} target must be an RPY triple")
+                target = [_finite_number(value, f"joint {jid!r} target") for value in target]
+                assembly.set_q(jid, rpy=target)
+            else:
+                target = _finite_number(target, f"joint {jid!r} target")
+                if joint.lower is not None and target < joint.lower:
+                    raise ValueError(f"joint {jid!r} target is below its lower limit")
+                if joint.upper is not None and target > joint.upper:
+                    raise ValueError(f"joint {jid!r} target is above its upper limit")
+                assembly.set_q(
+                    jid,
+                    target,
+                    slide=slide,
+                    slide_y=slide_y,
+                )
+        return assembly
+
+    @_session_locked
+    def capture_component(self, data: dict) -> dict:
+        if len(self.components) >= MAX_COMPONENTS:
+            raise ValueError(f"an assembly may contain at most {MAX_COMPONENTS} parts")
+        pid = _identifier(data.get("id"), "component id")
+        if pid in self.components:
+            raise ValueError(f"component id {pid!r} already exists")
+        name = data.get("name") or pid.replace("_", " ").title()
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise ValueError("component name must contain 1–100 characters")
+        material = _material(data.get("material") or self.material)
+        source = _fresh_dag(_history_definitions(self.dag))
+        if source.body is None:
+            raise ValueError("the current part has no solid to capture")
+        proposed_components = copy.deepcopy(self.components)
+        proposed_components[pid] = {
+            "id": pid,
+            "name": name.strip(),
+            "material": material,
+            "history": _history_definitions(source),
+        }
+        proposed_bodies = dict(self.component_bodies)
+        proposed_bodies[pid] = source.body
+        identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
+        if self.assembly is None:
+            definition = {
+                "name": str(data.get("assembly_name") or "Assembly")[:100],
+                "root": pid,
+                "parts": [{"id": pid, "local_from_joint": identity}],
+                "joints": [],
+            }
+        else:
+            definition = self.assembly.definition()
+            parent = _identifier(data.get("parent"), "joint parent id")
+            if parent not in self.assembly.parts:
+                raise ValueError("joint parent must be an existing assembly component")
+            kind = data.get("kind")
+            if kind not in _joints.JOINT_KINDS:
+                raise ValueError("select a supported joint kind")
+            jid = _identifier(data.get("joint_id") or f"joint_{pid}", "joint id")
+            if any(joint["id"] == jid for joint in definition["joints"]):
+                raise ValueError(f"joint id {jid!r} already exists")
+            lower = data.get("lower")
+            upper = data.get("upper")
+            if lower in (None, ""):
+                lower = None
+            if upper in (None, ""):
+                upper = None
+            definition["parts"].append({"id": pid, "local_from_joint": identity})
+            definition["joints"].append(
+                {
+                    "id": jid,
+                    "kind": kind,
+                    "parent": parent,
+                    "child": pid,
+                    "origin": data.get("origin", [0.0, 0.0, 0.0]),
+                    "axis": data.get("axis", [0.0, 0.0, 1.0]),
+                    "lower": lower,
+                    "upper": upper,
+                    "target": [0.0, 0.0, 0.0] if kind == "spherical" else 0.0,
+                    "slide": 0.0,
+                    "slide_y": 0.0,
+                }
+            )
+        proposed_assembly = self._build_assembly(definition, proposed_components, proposed_bodies)
+        self.components = proposed_components
+        self.component_bodies = proposed_bodies
+        self.assembly = proposed_assembly
+        self.material = material
+        self._measurement_cache = {}
+        return self.payload()
+
+    @_session_locked
+    def clear_assembly(self) -> dict:
+        self.assembly = None
+        self.components = {}
+        self.component_bodies = {}
+        self._measurement_cache = {}
+        return self.payload()
+
+    @_session_locked
+    def save_document(self) -> dict:
+        document = {
+            "format": DOCUMENT_FORMAT,
+            "version": DOCUMENT_VERSION,
+            "name": self.document_name,
+            "units": "mm",
+            "material": copy.deepcopy(self.material),
+            "history": _history_definitions(self.dag),
+            "components": [copy.deepcopy(component) for component in self.components.values()],
+            "assembly": self.assembly.definition() if self.assembly else None,
+        }
+        encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_DOCUMENT_BYTES:
+            raise ValueError("document exceeds the 16 MiB size limit")
+        return document
+
+    @_session_locked
+    def load_document(self, document: dict) -> dict:
+        _finite_tree(document)
+        try:
+            encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"document is not valid JSON data: {exc}") from exc
+        if len(encoded) > MAX_DOCUMENT_BYTES:
+            raise ValueError("document exceeds the 16 MiB size limit")
+        if not isinstance(document, dict) or document.get("format") != DOCUMENT_FORMAT:
+            raise ValueError("not a supported CAD workbench document")
+        if document.get("version") != DOCUMENT_VERSION:
+            raise ValueError(f"unsupported document version {document.get('version')!r}")
+        if document.get("units") != "mm":
+            raise ValueError("document units must be mm")
+        name = document.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 120:
+            raise ValueError("document name must contain 1–120 characters")
+        material = _material(document.get("material"))
+        history = document.get("history")
+        candidate_dag = _fresh_dag(history)
+        raw_components = document.get("components")
+        if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
+            raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
+        candidate_components = {}
+        candidate_bodies = {}
+        for raw in raw_components:
+            if not isinstance(raw, dict):
+                raise ValueError("component snapshot must be an object")
+            pid = _identifier(raw.get("id"), "component id")
+            if pid in candidate_components:
+                raise ValueError(f"duplicate component id {pid!r}")
+            part_name = raw.get("name")
+            if not isinstance(part_name, str) or not part_name.strip() or len(part_name) > 100:
+                raise ValueError(f"component {pid!r} name must contain 1–100 characters")
+            component_material = _material(raw.get("material"))
+            part_dag = _fresh_dag(raw.get("history"))
+            if part_dag.body is None:
+                raise ValueError(f"component {pid!r} history does not produce a solid")
+            candidate_components[pid] = {
+                "id": pid,
+                "name": part_name.strip(),
+                "material": component_material,
+                "history": _history_definitions(part_dag),
+            }
+            candidate_bodies[pid] = part_dag.body
+        raw_assembly = document.get("assembly")
+        if raw_assembly is None:
+            if candidate_components:
+                raise ValueError("components require an assembly definition")
+            candidate_assembly = None
+        else:
+            candidate_assembly = self._build_assembly(
+                raw_assembly, candidate_components, candidate_bodies
+            )
+        self.document_name = name.strip()
+        self.material = material
+        self.dag = candidate_dag
+        self.components = candidate_components
+        self.component_bodies = candidate_bodies
+        self.assembly = candidate_assembly
+        self._surface_measurement = None
+        self._measurement_cache = {}
+        return self.payload()
+
+    def _measure_part(self, body, material: dict) -> dict:
+        measurement = self._measure_body(body)
+        if not measurement.get("available"):
+            return {"available": False, "reason": measurement.get("reason", "measurement unavailable")}
+        volume = float(measurement["volume_mm3"])
+        mass = volume * float(material["density_kg_m3"]) / 1_000_000_000.0
+        if not math.isfinite(mass) or mass <= 0:
+            return {"available": False, "reason": "computed mass is not finite and positive"}
+        return {
+            "available": True,
+            "volume_mm3": volume,
+            "centroid_mm": list(measurement["centroid_mm"]),
+            "mass_kg": mass,
+            "material": copy.deepcopy(material),
+            "backend": measurement.get("backend"),
+        }
+
+    def _measure_body(self, body) -> dict:
+        key = id(body)
+        if key not in self._measurement_cache:
+            self._measurement_cache[key] = self.dag.safe.measure_solid(body)
+        return self._measurement_cache[key]
+
+    def _physical_payload(self) -> dict:
+        if self.dag.body is None:
+            surface = {"available": False, "reason": "no modeled solid"}
+        else:
+            if self._surface_measurement is None:
+                self._surface_measurement = self._measure_body(self.dag.body)
+            raw = self._surface_measurement
+            if raw.get("available"):
+                volume = float(raw["volume_mm3"])
+                mass = volume * self.material["density_kg_m3"] / 1_000_000_000.0
+                surface = {
+                    "available": math.isfinite(mass) and mass > 0,
+                    "volume_mm3": volume,
+                    "centroid_mm": list(raw["centroid_mm"]),
+                    "mass_kg": mass,
+                    "material": copy.deepcopy(self.material),
+                    "backend": raw.get("backend"),
+                }
+                if not surface["available"]:
+                    surface["reason"] = "computed mass is not finite and positive"
+            else:
+                surface = {"available": False, "reason": raw.get("reason", "measurement unavailable")}
+        if self.assembly is None:
+            assembly_result = {"available": False, "reason": "no assembly"}
+        else:
+            records = []
+            weighted = [0.0, 0.0, 0.0]
+            total_mass = 0.0
+            total_volume = 0.0
+            reason = None
+            for pid, part in self.assembly.parts.items():
+                component = self.components.get(pid)
+                body = self.component_bodies.get(pid)
+                if component is None or body is None:
+                    record = {"id": pid, "available": False, "reason": "component source is unavailable"}
+                else:
+                    record = self._measure_part(body, component["material"])
+                    record.update({"id": pid, "name": component["name"]})
+                    if record["available"]:
+                        matrix = _joints.se3_to_list(part.xform)
+                        local = record["centroid_mm"]
+                        world = [
+                            sum(matrix[row][column] * local[column] for column in range(3))
+                            + matrix[row][3]
+                            for row in range(3)
+                        ]
+                        if not all(math.isfinite(value) for value in world):
+                            record["available"] = False
+                            record["reason"] = "transformed component centroid is not finite"
+                            reason = record["reason"]
+                        else:
+                            record["centroid_world_mm"] = world
+                            mass = record["mass_kg"]
+                            total_mass += mass
+                            total_volume += record["volume_mm3"]
+                            for axis in range(3):
+                                weighted[axis] += world[axis] * mass
+                    else:
+                        reason = record.get("reason")
+                if not record.get("available") and reason is None:
+                    reason = record.get("reason")
+                records.append(record)
+            finite_totals = (
+                math.isfinite(total_mass)
+                and math.isfinite(total_volume)
+                and all(math.isfinite(value) for value in weighted)
+            )
+            if not finite_totals and reason is None:
+                reason = "assembly mass properties are not finite"
+            available = reason is None and total_mass > 0 and finite_totals
+            assembly_result = {
+                "available": available,
+                "components": records,
+                "units": {"mass": "kg", "length": "mm", "volume": "mm³"},
+                "volume_mm3": total_volume if available else None,
+                "mass_kg": total_mass if available else None,
+                "centroid_mm": [value / total_mass for value in weighted] if available else None,
+                "reason": reason if not available else None,
+                "method": "additive component volumes; no overlap subtraction or dynamics",
+            }
+            if not available and reason is None:
+                assembly_result["reason"] = "assembly mass is unavailable"
+        return {"units": {"mass": "kg", "length": "mm", "volume": "mm³"}, "part": surface, "assembly": assembly_result}
+
+    @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
@@ -203,6 +768,16 @@ class Session:
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
+        mesh["physical"] = self._physical_payload()
+        mesh["document"] = {
+            "name": self.document_name,
+            "units": "mm",
+            "material": copy.deepcopy(self.material),
+            "components": [
+                {key: copy.deepcopy(component[key]) for key in ("id", "name", "material")}
+                for component in self.components.values()
+            ],
+        }
         return mesh
 
     def _sketch_payload(self) -> dict | None:
@@ -244,6 +819,7 @@ class Session:
             "plane": plane,
         }
 
+    @_session_locked
     def sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
         if action == "new":
@@ -317,6 +893,7 @@ class Session:
         }
         return self.payload()
 
+    @_session_locked
     def fail_payload(self, exc: BaseException) -> dict:
         payload = self.payload()
         payload["ok"] = False
@@ -619,11 +1196,23 @@ def check_demos() -> int:
         print("FAIL  planar demo missing PhysicsJoint D6 authoring")
         return 1
     session.assembly.set_q("plane", 45.0, slide=2.0, slide_y=1.0)
-    plate = next(p for p in session.payload()["assembly"]["parts"] if p["id"] == "plate")
-    if abs(plate["bbox"]["min"][0] - 12.0) > 0.5:
+    planar_state = session.payload()["assembly"]
+    plate = next(p for p in planar_state["parts"] if p["id"] == "plate")
+    planar_joint = next(j for j in planar_state["joints"] if j["id"] == "plane")
+    root2 = math.sqrt(0.5)
+    xform = plate["xform"]
+    if (
+        abs(xform[0][0] - root2) > 1e-6
+        or abs(xform[1][0] - root2) > 1e-6
+        or abs(xform[0][3] - 12.0) > 1e-6
+        or abs(xform[1][3] - 6.0) > 1e-6
+        or abs(plate["bbox"]["min"][0] - (12.0 - 3.0 * root2)) > 0.1
+        or abs(plate["bbox"]["max"][0] - (12.0 + 4.0 * root2)) > 0.1
+        or planar_joint["dof"] != 3
+    ):
         print(f"FAIL  planar slide bbox {plate['bbox']}")
         return 1
-    print("PASS  planar (XY slide + Z rotate) drives")
+    print("PASS  planar XY translation + normalized Z rotation with 3 DOF")
 
     session = Session()
     session.apply("box")
@@ -635,7 +1224,397 @@ def check_demos() -> int:
         print(f"FAIL  sketch spline/project missing {sk.keys()}")
         return 1
     print("PASS  sketch spline + projected edges")
+    if check_workbench():
+        return 1
     print("viewport session ops tessellated via safe.py only")
+    return 0
+
+
+def check_workbench() -> int:
+    def rejected(label, operation) -> bool:
+        try:
+            operation()
+        except (ValueError, HistoryReplayError, JointError):
+            return True
+        except Exception as exc:
+            print(f"FAIL  {label} raised unexpected {type(exc).__name__}: {exc}")
+            return False
+        print(f"FAIL  {label} was accepted")
+        return False
+
+    session = Session()
+    session.apply("plane_xy")
+    session.sketch_action("line", {"a": [0, 0], "b": [4, 0]})
+    box_id = session.log[0]["id"]
+    session.set_document_name("Workbench roundtrip")
+    session.set_material({"name": "Aluminum", "density_kg_m3": 2700.0})
+    session.capture_component(
+        {"id": "root", "name": "Root block", "material": {"name": "Aluminum", "density_kg_m3": 2700.0}}
+    )
+    session.edit(box_id, {"length": 2.0, "width": 2.0, "height": 2.0})
+    session.capture_component(
+        {
+            "id": "arm",
+            "name": "Link",
+            "parent": "root",
+            "joint_id": "hinge",
+            "kind": "revolute",
+            "origin": [4.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0],
+            "lower": -90.0,
+            "upper": 90.0,
+            "material": {"name": "Steel", "density_kg_m3": 7850.0},
+        }
+    )
+    session.assembly_action(
+        "drive", {"joint": "hinge", "start": 0.0, "end": 35.0, "steps": 2}
+    )
+    session.capture_component(
+        {
+            "id": "cap",
+            "name": "Cap",
+            "parent": "arm",
+            "joint_id": "cap_mount",
+            "kind": "fixed",
+            "origin": [4.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0],
+            "material": {"name": "Steel", "density_kg_m3": 7850.0},
+        }
+    )
+    document = session.save_document()
+    restored = Session()
+    restored.load_document(copy.deepcopy(document))
+    restored_document = restored.save_document()
+    restored_joint = next(j for j in restored_document["assembly"]["joints"] if j["id"] == "hinge")
+    if (
+        restored_document["name"] != document["name"]
+        or restored_document["history"] != document["history"]
+        or restored_document["components"][0]["material"] != document["components"][0]["material"]
+        or abs(restored_joint["target"] - 35.0) > 1e-8
+        or restored.dag.current_sketch() is None
+        or restored.dag.nodes[restored.dag.sketch_node_id()].params.get("plane_ref") != "world-xy"
+    ):
+        print("FAIL  document roundtrip lost sketch reference, material, or joint target")
+        return 1
+    print("PASS  versioned document roundtrip preserves sketch, assembly, material, and joint target")
+
+    empty_document = copy.deepcopy(document)
+    empty_document["history"] = []
+    empty_session = Session()
+    empty_session.load_document(empty_document)
+    if empty_session.dag.order or empty_session.assembly is None or empty_session.payload()["assembly"] is None:
+        print("FAIL  empty modeling history silently reset the imported assembly")
+        return 1
+    print("PASS  empty document history retains its imported assembly")
+
+    before_invalid_import = restored.save_document()
+    bad_history = copy.deepcopy(document)
+    bad_history["history"][0]["op"] = "unknown_operation"
+    if not rejected("invalid document history", lambda: restored.load_document(bad_history)):
+        return 1
+    if restored.save_document() != before_invalid_import:
+        print("FAIL  invalid document import changed live state")
+        return 1
+    bad_transform = copy.deepcopy(document)
+    bad_transform["assembly"]["parts"][1]["local_from_joint"][0][3] = "NaN"
+    if not rejected("numeric-string document transform", lambda: restored.load_document(bad_transform)):
+        return 1
+    if restored.save_document() != before_invalid_import:
+        print("FAIL  invalid transform import changed live state")
+        return 1
+    bad_graph = copy.deepcopy(document)
+    bad_graph["assembly"]["joints"][0]["parent"] = "cap"
+    if not rejected("cyclic assembly import", lambda: restored.load_document(bad_graph)):
+        return 1
+    bad_parent = copy.deepcopy(document)
+    duplicate = copy.deepcopy(bad_parent["assembly"]["joints"][0])
+    duplicate["id"] = "duplicate_parent"
+    bad_parent["assembly"]["joints"].append(duplicate)
+    if not rejected("duplicate assembly parent import", lambda: restored.load_document(bad_parent)):
+        return 1
+    before_invalid_input = restored.save_document()
+    if not rejected(
+        "zero joint axis",
+        lambda: restored.capture_component(
+            {"id": "bad_axis", "parent": "root", "kind": "revolute", "axis": [0.0, 0.0, 0.0]}
+        ),
+    ):
+        return 1
+    if not rejected(
+        "reversed joint limits",
+        lambda: restored.capture_component(
+            {
+                "id": "bad_limits",
+                "parent": "root",
+                "kind": "revolute",
+                "lower": 10.0,
+                "upper": -10.0,
+            }
+        ),
+    ):
+        return 1
+    if not rejected(
+        "non-numeric drive input",
+        lambda: restored.assembly_action(
+            "drive", {"joint": "hinge", "start": "NaN", "end": 10.0, "steps": 2}
+        ),
+    ):
+        return 1
+    if not rejected(
+        "excessive drive steps",
+        lambda: restored.assembly_action(
+            "drive", {"joint": "hinge", "start": 0.0, "end": 10.0, "steps": 1000000}
+        ),
+    ):
+        return 1
+    if not rejected(
+        "negative drive steps",
+        lambda: restored.assembly_action(
+            "drive", {"joint": "hinge", "start": 0.0, "end": 10.0, "steps": -1}
+        ),
+    ):
+        return 1
+    if not rejected(
+        "numeric-string joint axis",
+        lambda: restored.capture_component(
+            {
+                "id": "bad_axis_value",
+                "parent": "root",
+                "kind": "revolute",
+                "axis": [0.0, "NaN", 1.0],
+            }
+        ),
+    ):
+        return 1
+    if not rejected(
+        "numeric-string joint transform",
+        lambda: restored.capture_component(
+            {
+                "id": "bad_origin",
+                "parent": "root",
+                "kind": "revolute",
+                "origin": ["NaN", 0.0, 0.0],
+            }
+        ),
+    ):
+        return 1
+    if not rejected(
+        "numeric-string set_q input",
+        lambda: restored.assembly_action(
+            "set_q", {"joint": "hinge", "value": "NaN"}
+        ),
+    ):
+        return 1
+    if not rejected(
+        "non-finite spherical RPY input",
+        lambda: restored.assembly_action(
+            "drive_ball", {"joint": "hinge", "start": [0.0, float("nan"), 0.0]}
+        ),
+    ):
+        return 1
+    if restored.save_document() != before_invalid_input:
+        print("FAIL  invalid assembly input changed live state")
+        return 1
+    spherical = Session()
+    spherical.assembly_action("spherical")
+    spherical_before = spherical.save_document()
+    if not rejected(
+        "numeric-string spherical RPY",
+        lambda: spherical.assembly_action(
+            "set_q", {"joint": "ball", "rpy": [0.0, "NaN", 0.0]}
+        ),
+    ):
+        return 1
+    if spherical.save_document() != spherical_before:
+        print("FAIL  invalid RPY changed spherical assembly state")
+        return 1
+    print("PASS  graph/import validation and invalid-input state preservation")
+
+    safe = restored.dag.safe
+    cube = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
+    cube_properties = safe.measure_solid(cube)
+    if cube.backend == "occt":
+        if (
+            not cube_properties.get("available")
+            or abs(cube_properties["volume_mm3"] - 1000.0) > 1e-6
+            or any(abs(cube_properties["centroid_mm"][i] - 5.0) > 1e-6 for i in range(3))
+        ):
+            print(f"FAIL  OCCT cube mass properties {cube_properties}")
+            return 1
+        print("PASS  OCCT cube volume and centroid")
+    elif cube_properties.get("available"):
+        print(f"FAIL  non-OCCT cube unexpectedly reported exact mass properties {cube_properties}")
+        return 1
+    else:
+        print("PASS  non-OCCT cube reports mass properties unavailable")
+    cube_session = Session()
+    cube_session.set_material({"name": "Test material", "density_kg_m3": 1000.0})
+    cube_mass = cube_session.payload()["physical"]["part"]
+    if cube_session.dag.body.backend == "occt":
+        if not cube_mass.get("available") or abs(cube_mass["mass_kg"] - 0.001) > 1e-9:
+            print(f"FAIL  known cube mass {cube_mass}")
+            return 1
+        print("PASS  known cube mass from density and B-Rep volume")
+    elif cube_mass.get("available"):
+        print(f"FAIL  non-OCCT cube mass unexpectedly available {cube_mass}")
+        return 1
+
+    left = safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0)
+    right = safe.box((2.0, 0.0, 0.0), 1.0, 1.0, 1.0)
+    asymmetric = safe.boolean_union(left, right)
+    asym_properties = safe.measure_solid(asymmetric)
+    if asymmetric.backend == "occt":
+        center = asym_properties.get("centroid_mm") or []
+        if (
+            not asym_properties.get("available")
+            or abs(asym_properties["volume_mm3"] - 9.0) > 1e-6
+            or len(center) != 3
+            or abs(center[0] - 10.5 / 9.0) > 1e-6
+            or abs(center[1] - 8.5 / 9.0) > 1e-6
+            or abs(center[2] - 8.5 / 9.0) > 1e-6
+            or all(abs(center[i] - [1.5, 1.0, 1.0][i]) <= 1e-6 for i in range(3))
+        ):
+            print(f"FAIL  asymmetric solid centroid is not its geometric centroid: {asym_properties}")
+            return 1
+        print("PASS  asymmetric OCCT centroid differs from bounding-box center")
+    elif asym_properties.get("available"):
+        print(f"FAIL  approximate USD geometry reported mass properties {asym_properties}")
+        return 1
+    else:
+        print("PASS  unsupported asymmetric USD geometry reports mass properties unavailable")
+
+    physical = Session()
+    physical.edit(physical.log[0]["id"], {"length": 2.0, "width": 2.0, "height": 2.0})
+    physical.capture_component(
+        {"id": "base", "material": {"name": "Light", "density_kg_m3": 1000.0}}
+    )
+    physical.edit(physical.log[0]["id"], {"length": 1.0, "width": 1.0, "height": 1.0})
+    physical.capture_component(
+        {
+            "id": "arm",
+            "parent": "base",
+            "joint_id": "turn",
+            "kind": "revolute",
+            "origin": [4.0, 0.0, 0.0],
+            "axis": [0.0, 0.0, 1.0],
+            "material": {"name": "Dense", "density_kg_m3": 2000.0},
+        }
+    )
+    body_measurements = {
+        id(physical.component_bodies["base"]): {
+            "available": True, "volume_mm3": 8.0, "centroid_mm": [1.0, 1.0, 1.0], "backend": "test"
+        },
+        id(physical.component_bodies["arm"]): {
+            "available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"
+        },
+        id(physical.dag.body): {
+            "available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"
+        },
+    }
+    physical.dag.safe.measure_solid = lambda body: body_measurements[id(body)]
+    physical._measurement_cache = {}
+    initial = physical.payload()["physical"]["assembly"]
+    if (
+        not initial["available"]
+        or abs(initial["mass_kg"] - 1e-5) > 1e-12
+        or any(abs(initial["centroid_mm"][i] - [1.7, 0.9, 0.9][i]) > 1e-8 for i in range(3))
+    ):
+        print(f"FAIL  unequal-density assembly mass/COM {initial}")
+        return 1
+    physical.assembly_action(
+        "drive", {"joint": "turn", "start": 0.0, "end": 90.0, "steps": 2}
+    )
+    rotated = physical.payload()["physical"]["assembly"]
+    if (
+        not rotated["available"]
+        or abs(rotated["mass_kg"] - 1e-5) > 1e-12
+        or any(abs(rotated["centroid_mm"][i] - [1.5, 0.9, 0.9][i]) > 1e-8 for i in range(3))
+    ):
+        print(f"FAIL  driven assembly COM transform {rotated}")
+        return 1
+    print("PASS  unequal-density two-part mass/COM and joint-driven centroid transform")
+
+    planar = Session()
+    planar.assembly_action("planar")
+    planar_measurements = {
+        id(planar.component_bodies["base"]): {
+            "available": True, "volume_mm3": 200.0, "centroid_mm": [5.0, 5.0, 1.0], "backend": "test"
+        },
+        id(planar.component_bodies["plate"]): {
+            "available": True, "volume_mm3": 12.0, "centroid_mm": [2.0, 1.5, 0.5], "backend": "test"
+        },
+        id(planar.dag.body): {
+            "available": True, "volume_mm3": 1000.0, "centroid_mm": [5.0, 5.0, 5.0], "backend": "test"
+        },
+    }
+    planar.dag.safe.measure_solid = lambda body: planar_measurements[id(body)]
+    planar._measurement_cache = {}
+    planar.assembly.set_q("plane", 0.0, slide=2.0, slide_y=1.0)
+    planar_before = planar.payload()["physical"]["assembly"]["centroid_mm"]
+    planar.assembly_action(
+        "drive", {"joint": "plane", "start": 0.0, "end": 45.0, "steps": 2}
+    )
+    planar_state = planar.payload()
+    plate_centroid = next(
+        row for row in planar_state["physical"]["assembly"]["components"] if row["id"] == "plate"
+    )["centroid_world_mm"]
+    planar_after = planar_state["physical"]["assembly"]["centroid_mm"]
+    expected_plate = [12.0 + 0.5 * math.sqrt(0.5), 6.0 + 3.5 * math.sqrt(0.5), 2.5]
+    if (
+        any(abs(plate_centroid[i] - expected_plate[i]) > 1e-8 for i in range(3))
+        or all(abs(planar_after[i] - planar_before[i]) <= 1e-8 for i in range(3))
+    ):
+        print(f"FAIL  planar nonzero rotation did not transform COM: {planar_before} -> {planar_after}")
+        return 1
+    print("PASS  planar joint rotation transforms part centroid and assembly COM")
+
+    chain = _joints.Assembly("rest-frame-chain")
+    chain.add_part("root", safe.box((0, 0, 0), 1, 1, 1))
+    middle_rotation = _joints.pin.rpy.rpyToMatrix([0.0, 0.0, math.pi / 6.0])
+    chain.add_part(
+        "middle",
+        safe.box((0, 0, 0), 1, 1, 1),
+        local_from_joint=_joints.pin.SE3(middle_rotation, _joints.np.array([1.0, 2.0, 0.0])),
+    )
+    chain.add_part(
+        "tip",
+        safe.box((0, 0, 0), 1, 1, 1),
+        local_from_joint=_joints.pin.SE3.Identity(),
+    )
+    chain.add_joint("root_hinge", "revolute", "root", "middle", origin=[0, 0, 0])
+    chain.add_joint("tip_hinge", "revolute", "middle", "tip", origin=[1, 2, 0])
+    chain.build()
+    chain.set_q("root_hinge", 90.0)
+    middle_pose = chain.parts["middle"].xform
+    tip_pose = chain.parts["tip"].xform
+    if (
+        any(abs(middle_pose.translation[i] - [-2.0, 1.0, 0.0][i]) > 1e-6 for i in range(3))
+        or any(
+            abs(middle_pose.rotation[i, 0] - [-0.5, math.sqrt(3.0) / 2.0, 0.0][i]) > 1e-6
+            for i in range(3)
+        )
+        or any(abs(tip_pose.translation[i] - [-2.0, 1.0, 0.0][i]) > 1e-6 for i in range(3))
+    ):
+        print(f"FAIL  nested joint-frame chain poses middle={middle_pose} tip={tip_pose}")
+        return 1
+    cache = _joints.UsdGeom.XformCache()
+    usd_pose = cache.GetLocalToWorldTransform(chain.stage.GetPrimAtPath("/World/middle"))
+    usd_origin = usd_pose.Transform(_joints.Gf.Vec3d(0.0, 0.0, 0.0))
+    usd_x = usd_pose.TransformDir(_joints.Gf.Vec3d(1.0, 0.0, 0.0))
+    if (
+        any(abs(usd_origin[i] - middle_pose.translation[i]) > 1e-6 for i in range(3))
+        or any(abs(usd_x[i] - middle_pose.rotation[i, 0]) > 1e-6 for i in range(3))
+    ):
+        print(f"FAIL  exported USD transform differs from viewport pose: {usd_pose}")
+        return 1
+    print("PASS  three-part nested joint frames and USD transforms match FK with rotated parent")
+
+    history_before_clear = restored.log
+    restored.clear_assembly()
+    if restored.log != history_before_clear or restored.assembly is not None:
+        print("FAIL  clear assembly changed modeling history")
+        return 1
+    print("PASS  clearing assembly preserves current modeling history")
     return 0
 
 
@@ -658,6 +1637,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
+        if length > MAX_DOCUMENT_BYTES:
+            raise ValueError("request exceeds the 16 MiB size limit")
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8") or "{}")
 
@@ -679,9 +1660,13 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if parsed.path == "/api/session":
-            if not SESSION.log:
-                SESSION.reset()
             self._json(200, SESSION.payload())
+            return
+        if parsed.path == "/api/document":
+            try:
+                self._json(200, SESSION.save_document())
+            except Exception as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
             return
         self._send(404, b"not found", "text/plain")
 
@@ -706,6 +1691,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/session/reset":
                 self._json(200, SESSION.reset())
+                return
+            if parsed.path == "/api/document/name":
+                self._json(200, SESSION.set_document_name(data.get("name", "")))
+                return
+            if parsed.path == "/api/document/material":
+                self._json(200, SESSION.set_material(data.get("material") or {}))
+                return
+            if parsed.path == "/api/document/open":
+                self._json(200, SESSION.load_document(data.get("document")))
                 return
             if parsed.path == "/api/sketch":
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)

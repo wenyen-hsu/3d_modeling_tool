@@ -35,6 +35,7 @@ JOINT_KINDS = (
     "planar",
 )
 DEG = math.pi / 180.0
+MAX_DRIVE_STEPS = 100
 FUSION_NAME = {
     "fixed": "Rigid",
     "revolute": "Revolute",
@@ -48,6 +49,24 @@ FUSION_NAME = {
 
 class JointError(RuntimeError):
     """Assembly graph or drive failed. Not a kernel assert."""
+
+
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise JointError(f"{label} must be a number")
+    try:
+        result = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise JointError(f"{label} must be finite") from exc
+    if not math.isfinite(result):
+        raise JointError(f"{label} must be finite")
+    return result
+
+
+def _finite_vector(value, length: int, label: str) -> list[float]:
+    if not isinstance(value, (list, tuple, np.ndarray)) or len(value) != length:
+        raise JointError(f"{label} must contain {length} numbers")
+    return [_finite_number(item, label) for item in value]
 
 
 def _load_safe():
@@ -132,12 +151,21 @@ class Joint:
     ):
         if kind not in JOINT_KINDS:
             raise JointError(f"unknown joint kind {kind!r}")
+        origin = _finite_vector(origin, 3, "joint origin")
+        axis = _finite_vector(axis, 3, "joint axis")
+        axis_norm = float(np.linalg.norm(np.asarray(axis, dtype=float)))
+        if not math.isfinite(axis_norm) or axis_norm < 1e-12:
+            raise JointError("joint axis must be non-zero")
+        lower = None if lower is None else _finite_number(lower, "joint lower limit")
+        upper = None if upper is None else _finite_number(upper, "joint upper limit")
+        if lower is not None and upper is not None and lower > upper:
+            raise JointError("joint lower limit must not exceed upper limit")
         self.id = jid
         self.kind = kind
         self.parent = parent
         self.child = child
-        self.origin = tuple(float(c) for c in origin)
-        self.axis = tuple(float(c) for c in axis)
+        self.origin = tuple(origin)
+        self.axis = tuple(axis)
         self.lower = lower
         self.upper = upper
         if drive:
@@ -200,6 +228,31 @@ class Assembly:
         self.order.append(jid)
         return joint
 
+    def validate(self) -> None:
+        if not self.parts:
+            raise JointError("assembly has no parts")
+        if self.root not in self.parts:
+            raise JointError("assembly root is missing")
+        parents: dict[str, str] = {}
+        for joint in self.joints.values():
+            if joint.parent not in self.parts or joint.child not in self.parts:
+                raise JointError(f"joint {joint.id} references a missing part")
+            if joint.child == self.root:
+                raise JointError("grounded root cannot have a parent joint")
+            if joint.child in parents:
+                raise JointError(f"part {joint.child!r} has more than one parent joint")
+            parents[joint.child] = joint.parent
+        for pid in self.parts:
+            seen: set[str] = set()
+            current = pid
+            while current != self.root:
+                if current in seen:
+                    raise JointError("assembly joint graph contains a cycle")
+                seen.add(current)
+                current = parents.get(current)
+                if current is None:
+                    raise JointError(f"part {pid!r} is disconnected from the grounded root")
+
     def _parent_of(self, pid: str) -> str | None:
         for joint in self.joints.values():
             if joint.child == pid:
@@ -222,21 +275,19 @@ class Assembly:
         return [self.joints[jid] for jid in self.order if self.joints[jid].parent == pid]
 
     def build(self) -> None:
-        if not self.parts:
-            raise JointError("assembly has no parts")
+        self.validate()
         self.model = pin.Model()
         self.model.name = self.name
         self.q = np.zeros(0)
         frame_of = {self.root: 0}
+        rest_joint_world = {self.root: pin.SE3.Identity()}
         stack = [self.root]
         while stack:
             pid = stack.pop()
             parent_frame = frame_of[pid]
             for joint in self._children(pid):
-                placement = axis_frame(joint.origin, joint.axis)
-                if pid != self.root:
-                    parent_world = self.parts[pid].xform
-                    placement = parent_world.inverse() * placement
+                world_joint = axis_frame(joint.origin, joint.axis)
+                placement = rest_joint_world[pid].inverse() * world_joint
                 jname = joint.id
                 if joint.kind == "fixed":
                     jid = self.model.addJoint(parent_frame, pin.JointModelRZ(), placement, jname)
@@ -273,15 +324,14 @@ class Assembly:
                     jid = sid
                 elif joint.kind == "planar":
                     # Fusion Planar: 2 translations in plane + 1 rotation about
-                    # plane normal. Pinocchio JointModelPlanar (x, y, theta).
+                    # plane normal. Pinocchio stores q as [x, y, cos(theta), sin(theta)].
                     jid = self.model.addJoint(
                         parent_frame, pin.JointModelPlanar(), placement, jname
                     )
                     joint.q_index = int(self.model.joints[jid].idx_q)
                     joint.slide_index = joint.q_index  # x
                     joint.slide_y_index = joint.q_index + 1  # y
-                    # theta at q_index + 2; primary drive uses that via set_q
-                    joint.nq = 3
+                    joint.nq = int(self.model.joints[jid].nq)
                 elif joint.kind == "spherical":
                     jid = self.model.addJoint(parent_frame, pin.JointModelSpherical(), placement, jname)
                     joint.q_index = int(self.model.joints[jid].idx_q)
@@ -290,6 +340,7 @@ class Assembly:
                     raise JointError(f"unsupported kind {joint.kind}")
                 self.model.appendBodyToJoint(jid, pin.Inertia.Identity(), pin.SE3.Identity())
                 frame_of[joint.child] = jid
+                rest_joint_world[joint.child] = world_joint
                 stack.append(joint.child)
         self.data = self.model.createData()
         self.q = pin.neutral(self.model)
@@ -298,6 +349,35 @@ class Assembly:
                 self.q[joint.q_index] = 0.0
         self.author_usd()
         self.fk()
+
+    def definition(self) -> dict:
+        return {
+            "name": self.name,
+            "root": self.root,
+            "parts": [
+                {
+                    "id": pid,
+                    "local_from_joint": se3_to_list(part.local_from_joint),
+                }
+                for pid, part in self.parts.items()
+            ],
+            "joints": [
+                {
+                    "id": joint.id,
+                    "kind": joint.kind,
+                    "parent": joint.parent,
+                    "child": joint.child,
+                    "origin": list(joint.origin),
+                    "axis": list(joint.axis),
+                    "lower": joint.lower,
+                    "upper": joint.upper,
+                    "target": copy_joint_target(joint.target),
+                    "slide": float(joint.slide_target),
+                    "slide_y": float(joint.slide_y_target),
+                }
+                for joint in (self.joints[jid] for jid in self.order)
+            ],
+        }
 
     def fk(self) -> None:
         if self.model is None or self.data is None:
@@ -327,11 +407,18 @@ class Assembly:
         rz: float | None = None,
         rpy: Sequence[float] | None = None,
     ) -> dict:
-        if self.model is None:
-            self.build()
         joint = self.joints[jid]
+        value = None if value is None else _finite_number(value, "joint target")
+        slide = None if slide is None else _finite_number(slide, "joint slide target")
+        slide_y = None if slide_y is None else _finite_number(slide_y, "joint slide-y target")
+        rx = None if rx is None else _finite_number(rx, "joint rx target")
+        ry = None if ry is None else _finite_number(ry, "joint ry target")
+        rz = None if rz is None else _finite_number(rz, "joint rz target")
+        rpy = None if rpy is None else _finite_vector(rpy, 3, "joint RPY target")
         if joint.kind == "fixed":
             raise JointError("rigid joint has no drive DOF")
+        if self.model is None:
+            self.build()
         if joint.kind in ("revolute", "cylindrical", "pin_slot"):
             if value is None:
                 raise JointError("revolute/cylindrical/pin_slot set_q needs value")
@@ -354,14 +441,15 @@ class Assembly:
             lo = -math.pi if joint.lower is None else float(joint.lower) * DEG
             hi = math.pi if joint.upper is None else float(joint.upper) * DEG
             rad = max(lo, min(hi, float(value) * DEG))
-            # JointModelPlanar q = [x, y, theta]
+            # JointModelPlanar q = [x, y, cos(theta), sin(theta)].
             if slide is not None and joint.slide_index is not None:
                 self.q[joint.slide_index] = float(slide)
                 joint.slide_target = float(slide)
             if slide_y is not None and joint.slide_y_index is not None:
                 self.q[joint.slide_y_index] = float(slide_y)
                 joint.slide_y_target = float(slide_y)
-            self.q[joint.q_index + 2] = rad
+            self.q[joint.q_index + 2] = math.cos(rad)
+            self.q[joint.q_index + 3] = math.sin(rad)
             joint.target = rad / DEG
         elif joint.kind == "prismatic":
             if value is None:
@@ -375,7 +463,7 @@ class Assembly:
             # Full 3-DOF: RPY (deg) about the joint local frame → Pinocchio quaternion.
             # Legacy: bare ``value`` alone is treated as rz (same axis as old one-axis drive).
             if rpy is not None:
-                angles = [float(rpy[0]), float(rpy[1]), float(rpy[2])]
+                angles = rpy
             else:
                 cur = list(joint.target) if isinstance(joint.target, list) else [0.0, 0.0, 0.0]
                 if rx is not None:
@@ -406,33 +494,55 @@ class Assembly:
         axis: str | None = None,
     ) -> list[dict]:
         """Sweep a generalized coordinate. Ball accepts RPY triples or one axis."""
-        if steps < 1:
-            raise JointError("drive needs at least one step")
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= MAX_DRIVE_STEPS:
+            raise JointError(f"drive steps must be an integer from 1 to {MAX_DRIVE_STEPS}")
         joint = self.joints[jid]
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no drive DOF")
+        vector_start = isinstance(start, (list, tuple, np.ndarray))
+        vector_end = isinstance(end, (list, tuple, np.ndarray))
+        if vector_start != vector_end:
+            raise JointError("drive start and end must both be scalars or both be triples")
+        if vector_start:
+            start = _finite_vector(start, 3, "drive start")
+            end = _finite_vector(end, 3, "drive end")
+            if joint.kind != "spherical":
+                raise JointError("only Ball joints accept RPY drive triples")
+        else:
+            start = _finite_number(start, "drive start")
+            end = _finite_number(end, "drive end")
+        if joint.kind == "spherical" and not vector_start:
+            if axis is not None and not isinstance(axis, str):
+                raise JointError("ball drive axis must be rx/ry/rz")
+            axis = (axis or "rz").lower()
+            if axis not in ("rx", "ry", "rz", "x", "y", "z"):
+                raise JointError(f"ball drive axis must be rx/ry/rz, got {axis!r}")
+        if self.model is None:
+            self.build()
         frames = []
         if joint.kind == "spherical":
-            if isinstance(start, (list, tuple)) and isinstance(end, (list, tuple)):
-                s = [float(start[0]), float(start[1]), float(start[2])]
-                e = [float(end[0]), float(end[1]), float(end[2])]
+            if vector_start:
+                s = start
+                e = end
                 for i in range(steps + 1):
                     t = i / steps
                     rpy = [s[k] + (e[k] - s[k]) * t for k in range(3)]
                     frames.append(self.set_q(jid, rpy=rpy))
                 return frames
-            which = (axis or "rz").lower()
+            which = axis
             idx = {"rx": 0, "ry": 1, "rz": 2, "x": 0, "y": 1, "z": 2}.get(which)
             if idx is None:
                 raise JointError(f"ball drive axis must be rx/ry/rz, got {axis!r}")
             for i in range(steps + 1):
                 t = i / steps
-                angle = float(start) + (float(end) - float(start)) * t
+                angle = start + (end - start) * t
                 cur = [0.0, 0.0, 0.0]
                 cur[idx] = angle
                 frames.append(self.set_q(jid, rpy=cur))
             return frames
         for i in range(steps + 1):
             t = i / steps
-            frames.append(self.set_q(jid, float(start) + (float(end) - float(start)) * t))
+            frames.append(self.set_q(jid, start + (end - start) * t))
         return frames
 
     def author_usd(self) -> Usd.Stage:
@@ -541,8 +651,8 @@ class Assembly:
         xf.ClearXformOpOrder()
         mat = Gf.Matrix4d()
         t = np.eye(4)
-        t[:3, :3] = pose.rotation
-        t[:3, 3] = pose.translation
+        t[:3, :3] = pose.rotation.T
+        t[3, :3] = pose.translation
         mat.SetRow(0, Gf.Vec4d(*t[0]))
         mat.SetRow(1, Gf.Vec4d(*t[1]))
         mat.SetRow(2, Gf.Vec4d(*t[2]))
@@ -630,6 +740,10 @@ class Assembly:
                     "fusion": FUSION_NAME[joint.kind],
                     "parent": joint.parent,
                     "child": joint.child,
+                    "origin": list(joint.origin),
+                    "axis": list(joint.axis),
+                    "lower": joint.lower,
+                    "upper": joint.upper,
                     "target": (
                         list(joint.target)
                         if isinstance(joint.target, list)
@@ -637,11 +751,15 @@ class Assembly:
                     ),
                     "slide": joint.slide_target,
                     "slide_y": joint.slide_y_target,
-                    "dof": (
-                        3
-                        if joint.kind == "spherical"
-                        else (0 if joint.kind == "fixed" else joint.nq)
-                    ),
+                    "dof": {
+                        "fixed": 0,
+                        "revolute": 1,
+                        "prismatic": 1,
+                        "cylindrical": 2,
+                        "pin_slot": 2,
+                        "planar": 3,
+                        "spherical": 3,
+                    }[joint.kind],
                     "drives": joint.kind
                     in (
                         "revolute",
@@ -655,6 +773,8 @@ class Assembly:
             )
         return {
             "name": self.name,
+            "root": self.root,
+            "grounded": self.root,
             "parts": parts,
             "joints": joints,
             "q": [float(v) for v in self.q],
@@ -666,6 +786,10 @@ class Assembly:
             },
             "usda": self.usda(),
         }
+
+
+def copy_joint_target(target):
+    return list(target) if isinstance(target, list) else float(target)
 
 
 def _hinge_local() -> pin.SE3:
