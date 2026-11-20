@@ -29,7 +29,13 @@ function element(tagName, attributes = {}, value = "") {
   };
 }
 
-function loadWorkbench({ language = "en", storedLocale, storageThrows = false } = {}) {
+function loadWorkbench({
+  language = "en",
+  storedLocale,
+  storageThrows = false,
+  serverLocale = "",
+  fetchRejects = false,
+} = {}) {
   const translated = element("SPAN", { "data-i18n": "workbench.save_document" });
   const attributed = element("BUTTON", { "data-i18n-title": "workbench.new_sketch" });
   const untouched = element("INPUT", {}, "unsaved value");
@@ -38,9 +44,14 @@ function loadWorkbench({ language = "en", storedLocale, storageThrows = false } 
   const camera = { position: [4, 5, 6], target: [0, 0, 0] };
   const elements = [translated, attributed, untouched, selector];
   const events = [];
-  let fetchCount = 0;
+  const requests = [];
+  const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
   const document = {
-    documentElement: { lang: "" },
+    documentElement: {
+      lang: "",
+      getAttribute(name) { return htmlAttributes.has(name) ? htmlAttributes.get(name) : null; },
+      setAttribute(name, value) { htmlAttributes.set(name, String(value)); },
+    },
     getElementById(id) { return id === "workbench-locale" ? selector : null; },
     querySelectorAll(selectorText) {
       const match = /^\[([^\]]+)\]$/.exec(selectorText);
@@ -54,7 +65,12 @@ function loadWorkbench({ language = "en", storedLocale, storageThrows = false } 
       constructor(type, init) { this.type = type; this.detail = init.detail; }
     },
     dispatchEvent(event) { events.push(event); },
-    fetch() { fetchCount += 1; },
+    fetch(url, options) {
+      requests.push({ url, options });
+      return fetchRejects
+        ? Promise.reject(new Error("preference service unavailable"))
+        : Promise.resolve({ ok: true });
+    },
   };
   if (storageThrows) {
     Object.defineProperty(window, "localStorage", { get() { throw new Error("storage disabled"); } });
@@ -65,7 +81,7 @@ function loadWorkbench({ language = "en", storedLocale, storageThrows = false } 
     };
   }
   vm.runInNewContext(moduleSource, { window });
-  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, get fetchCount() { return fetchCount; } };
+  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests };
 }
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
@@ -149,6 +165,16 @@ test("locale selection persists, updates DOM translations, lang, selector, and e
   assert.equal(state.events.at(-1).type, "workbench:languagechange");
   assert.deepEqual({ ...state.events.at(-1).detail }, { locale: "en" });
   assert.deepEqual(state.window.localStorage.last, ["cadworkbench.locale", "en"]);
+  assert.deepEqual(JSON.parse(state.requests.at(-1).options.body), { locale: "en" });
+  assert.equal(state.requests.at(-1).url, "/api/preferences");
+  assert.equal(state.requests.at(-1).options.keepalive, true);
+});
+
+test("server locale bootstrap wins over stale origin storage", () => {
+  const state = loadWorkbench({ language: "en-US", storedLocale: "en", serverLocale: "zh-TW" });
+  assert.equal(state.ui.getLocale(), "zh-TW");
+  assert.equal(state.document.documentElement.lang, "zh-TW");
+  assert.equal(state.selector.value, "zh-TW");
 });
 
 test("navigator default and disabled storage do not block locale changes", () => {
@@ -156,6 +182,17 @@ test("navigator default and disabled storage do not block locale changes", () =>
   assert.equal(state.ui.getLocale(), "zh-TW");
   assert.doesNotThrow(() => state.ui.setLocale("en"));
   assert.equal(state.ui.getLocale(), "en");
+});
+
+test("invalid persisted locales fall back to the browser language", () => {
+  const traditionalChinese = loadWorkbench({
+    language: "zh-Hant",
+    storedLocale: "ja",
+    serverLocale: "not-a-locale",
+  });
+  assert.equal(traditionalChinese.ui.getLocale(), "zh-TW");
+  const english = loadWorkbench({ language: "en-US", storedLocale: "fr" });
+  assert.equal(english.ui.getLocale(), "en");
 });
 
 test("storage write failures do not block an in-page locale change", () => {
@@ -166,7 +203,14 @@ test("storage write failures do not block an in-page locale change", () => {
   assert.equal(state.translated.textContent, "儲存 .cadworkbench.json");
 });
 
-test("locale changes do not mutate inputs, model, camera, or call the server", () => {
+test("server persistence failure does not block an in-page locale change", async () => {
+  const state = loadWorkbench({ language: "en", fetchRejects: true });
+  assert.doesNotThrow(() => state.ui.setLocale("zh-TW"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.ui.getLocale(), "zh-TW");
+});
+
+test("locale changes preserve inputs, model, and camera and persist locale only", () => {
   const state = loadWorkbench({ language: "en" });
   const modelBefore = structuredClone(state.model);
   const cameraBefore = structuredClone(state.camera);
@@ -174,5 +218,6 @@ test("locale changes do not mutate inputs, model, camera, or call the server", (
   assert.equal(state.untouched.value, "unsaved value");
   assert.deepEqual(state.model, modelBefore);
   assert.deepEqual(state.camera, cameraBefore);
-  assert.equal(state.fetchCount, 0);
+  assert.deepEqual(state.requests.map((request) => request.url), ["/api/preferences"]);
+  assert.deepEqual(JSON.parse(state.requests[0].options.body), { locale: "zh-TW" });
 });
