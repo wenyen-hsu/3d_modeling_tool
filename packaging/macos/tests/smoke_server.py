@@ -73,6 +73,21 @@ def main() -> int:
             raise RuntimeError("GET /vendor/three/examples/jsm/controls/OrbitControls.js failed")
         print("PASS GET /vendor serves Three.js and OrbitControls")
 
+        project_root = Path(__file__).resolve().parents[3]
+        localized_assets = (
+            ("/static/ui-i18n.js", "scripts/phase1/static/ui-i18n.js"),
+            ("/guide.js", "scripts/phase1/static/guide.js"),
+            ("/assistant.js", "scripts/phase1/static/assistant.js"),
+        )
+        if any((project_root / source).is_file() for _, source in localized_assets):
+            for route, source in localized_assets:
+                if not (project_root / source).is_file():
+                    raise RuntimeError(f"localized viewer asset is missing from the checkout: {source}")
+                status, body = request(f"{base}{route}")
+                if status != 200 or b"WorkbenchUI" not in body:
+                    raise RuntimeError(f"GET {route} did not serve its WorkbenchUI module")
+            print("PASS GET /static/ui-i18n.js, /guide.js, and /assistant.js")
+
         status, operations = request(f"{base}/api/ops")
         if status != 200 or not json.loads(operations).get("joints"):
             raise RuntimeError("GET /api/ops returned no joint operations")
