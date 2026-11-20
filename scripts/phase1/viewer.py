@@ -16,6 +16,7 @@ import argparse
 import ast
 import copy
 import importlib.util
+import ipaddress
 import json
 import math
 import re
@@ -83,6 +84,7 @@ DOCUMENT_VERSION = 1
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
+MAX_MCP_SNAPSHOT_BYTES = 4 * 1024 * 1024
 DEFAULT_MATERIAL = {"name": "Steel", "density_kg_m3": 7850.0}
 
 
@@ -111,6 +113,18 @@ def _finite_number(value, label: str) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{label} must be finite")
     return result
+
+
+def _is_loopback_address(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        address = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
 
 
 def _finite_tree(value, depth: int = 0) -> None:
@@ -752,6 +766,86 @@ class Session:
             if not available and reason is None:
                 assembly_result["reason"] = "assembly mass is unavailable"
         return {"units": {"mass": "kg", "length": "mm", "volume": "mm³"}, "part": surface, "assembly": assembly_result}
+
+    @_session_locked
+    def mcp_snapshot(self) -> dict:
+        mesh = self.dag.mesh or _hist.empty_mesh()
+        assembly_snapshot = None
+        if self.assembly is not None:
+            joints = []
+            for jid in self.assembly.order:
+                joint = self.assembly.joints[jid]
+                q = []
+                if joint.q_index is not None:
+                    q = [
+                        float(value)
+                        for value in self.assembly.q[joint.q_index : joint.q_index + joint.nq]
+                    ]
+                joints.append(
+                    {
+                        "id": joint.id,
+                        "kind": joint.kind,
+                        "fusion": _joints.FUSION_NAME[joint.kind],
+                        "parent": joint.parent,
+                        "child": joint.child,
+                        "origin": list(joint.origin),
+                        "axis": list(joint.axis),
+                        "lower": joint.lower,
+                        "upper": joint.upper,
+                        "target": copy.deepcopy(joint.target),
+                        "slide": float(joint.slide_target),
+                        "slide_y": float(joint.slide_y_target),
+                        "configuration": q,
+                    }
+                )
+            assembly_snapshot = {
+                "name": self.assembly.name,
+                "root": self.assembly.root,
+                "grounded_root": self.assembly.root,
+                "open_chain": True,
+                "solver": self.assembly.backend,
+                "configuration": [float(value) for value in self.assembly.q],
+                "parts": [
+                    {
+                        "id": pid,
+                        "pose_matrix": _joints.se3_to_list(part.xform),
+                    }
+                    for pid, part in self.assembly.parts.items()
+                ],
+                "joints": joints,
+            }
+        return {
+            "document": {
+                "name": self.document_name,
+                "units": "mm",
+                "material": copy.deepcopy(self.material),
+                "components": [
+                    {
+                        "id": component["id"],
+                        "name": component["name"],
+                        "material": copy.deepcopy(component["material"]),
+                    }
+                    for component in self.components.values()
+                ],
+            },
+            "model": {
+                "has_solid": self.dag.body is not None,
+                "backend": mesh.get("backend", "none"),
+                "faces": mesh.get("faces", 0),
+                "manifold": mesh.get("manifold", False),
+                "bbox": copy.deepcopy(mesh.get("bbox")),
+            },
+            "history": self.dag.to_list(),
+            "selection": copy.deepcopy(self.dag.selection),
+            "work_features": {
+                "plane": copy.deepcopy(self.dag.plane),
+                "axis": copy.deepcopy(self.dag.axis),
+                "point": copy.deepcopy(self.dag.point),
+                "works": copy.deepcopy(self.dag.works.as_dict()),
+            },
+            "physical": self._physical_payload(),
+            "assembly": assembly_snapshot,
+        }
 
     @_session_locked
     def payload(self) -> dict:
@@ -1723,6 +1817,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/session":
             self._json(200, SESSION.payload())
+            return
+        if self.path == "/api/mcp/snapshot":
+            server_address = self.server.server_address[0]
+            if not _is_loopback_address(server_address) or not _is_loopback_address(
+                self.client_address[0]
+            ):
+                self._json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "MCP snapshots require a loopback-bound viewer and local requester",
+                    },
+                )
+                return
+            try:
+                body = json.dumps(
+                    SESSION.mcp_snapshot(),
+                    allow_nan=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            except Exception:
+                self._json(500, {"ok": False, "error": "MCP snapshot unavailable"})
+                return
+            if len(body) > MAX_MCP_SNAPSHOT_BYTES:
+                self._json(413, {"ok": False, "error": "MCP snapshot exceeds the 4 MiB limit"})
+                return
+            self._send(200, body, "application/json")
             return
         if parsed.path == "/api/document":
             try:
