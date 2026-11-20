@@ -419,6 +419,10 @@ test("AI input validation requires a question, valid endpoint, and model", async
   await h.control("ask-button").dispatch("click");
   assert.match(h.control("status").textContent, /Enter a model name/);
   assert.equal(fetchCount, 0);
+  assert.equal(h.control("provenance").textContent, "Request not sent");
+  assert.doesNotMatch(h.control("provenance").textContent, /AI request failed/);
+  assert.equal(h.control("answer").textContent, "");
+  assert.equal(h.control("status").getAttribute("aria-live"), "polite");
 });
 
 test("Traditional Chinese initial UI and local validation errors are localized", async () => {
@@ -443,27 +447,41 @@ test("Traditional Chinese initial UI and local validation errors are localized",
   await h.control("ask-button").dispatch("click");
   assert.match(h.control("status").textContent, /傳送問題前，請先勾選同意選項/);
   assert.equal(fetchCount, 0);
+  assert.equal(h.control("provenance").textContent, "請求未送出");
+  assert.doesNotMatch(h.control("provenance").textContent, /AI 請求失敗/);
+  assert.equal(h.control("answer").textContent, "");
+  assert.equal(h.control("status").getAttribute("aria-live"), "polite");
 });
 
-test("request failures do not silently fall back or reflect response bodies or secrets", async () => {
-  let fetchCount = 0;
-  let requestSignal;
-  const h = createHarness({
-    fetch: async (_url, options) => {
-      fetchCount += 1;
-      requestSignal = options.signal;
-      return new Response("raw server secret response", { status: 500 });
-    },
-  });
-  configureAi(h, { token: "very-secret-token" });
-  await h.control("ask-button").dispatch("click");
-  assert.equal(fetchCount, 1);
-  assert.equal(requestSignal.aborted, true);
-  assert.match(h.control("provenance").textContent, /AI request failed \(no fallback\)/);
-  assert.match(h.control("answer").textContent, /No offline advice was generated/);
-  assert.doesNotMatch(h.control("answer").textContent, /raw server secret|very-secret-token/);
-  assert.doesNotMatch(h.control("status").textContent, /raw server secret|very-secret-token/);
-  assert.doesNotMatch(h.control("answer").textContent, /Bracket \/ plate workflow/);
+test("request failures are announced once and keep failure provenance in both locales", async (t) => {
+  for (const [locale, badge, error] of [
+    ["en", "AI request failed (no fallback)", "The AI request failed. No offline advice was generated. Choose Get offline advice to request local guidance."],
+    ["zh-TW", "AI 請求失敗（未改用離線回答）", "AI 請求失敗。未產生離線建議；若要取得本機指引，請另按「取得離線建議」。"],
+  ]) {
+    await t.test(locale, async () => {
+      let fetchCount = 0;
+      let requestSignal;
+      const h = createHarness({
+        locale,
+        fetch: async (_url, options) => {
+          fetchCount += 1;
+          requestSignal = options.signal;
+          return new Response("raw server secret response", { status: 500 });
+        },
+      });
+      configureAi(h, { token: "very-secret-token" });
+      await h.control("ask-button").dispatch("click");
+      assert.equal(fetchCount, 1);
+      assert.equal(requestSignal.aborted, true);
+      assert.equal(h.control("provenance").textContent, badge);
+      assert.equal(h.control("answer").textContent, "");
+      assert.equal(h.control("status").textContent, error);
+      assert.doesNotMatch(h.control("answer").textContent, /raw server secret|very-secret-token/);
+      assert.doesNotMatch(h.control("status").textContent, /raw server secret|very-secret-token/);
+      assert.doesNotMatch(h.control("answer").textContent, /Bracket \/ plate workflow/);
+      assert.equal(h.control("status").getAttribute("aria-live"), "polite");
+    });
+  }
 });
 
 test("invalid response shapes and oversized responses show generic errors", async (t) => {
@@ -477,7 +495,8 @@ test("invalid response shapes and oversized responses show generic errors", asyn
       configureAi(h);
       await h.control("ask-button").dispatch("click");
       assert.match(h.control("provenance").textContent, /AI request failed \(no fallback\)/);
-      assert.match(h.control("answer").textContent, /No offline advice was generated/);
+      assert.equal(h.control("answer").textContent, "");
+      assert.notEqual(h.control("status").textContent, "");
       assert.doesNotMatch(h.control("answer").textContent, /not-json|choices|xxxx/);
     });
   }
@@ -496,7 +515,8 @@ test("Content-Length oversize aborts the unread response stream", async () => {
   configureAi(h);
   await h.control("ask-button").dispatch("click");
   assert.equal(requestSignal.aborted, true);
-  assert.match(h.control("answer").textContent, /response exceeded the allowed size/);
+  assert.equal(h.control("answer").textContent, "");
+  assert.match(h.control("status").textContent, /response exceeded the allowed size/);
 });
 
 test("settings changes abort in-flight requests and suppress stale responses", async () => {
@@ -572,8 +592,9 @@ test("timeout is generic, aborts the request, and does not run offline advice", 
   configureAi(h);
   await h.control("ask-button").dispatch("click");
   assert.equal(requestSignal.aborted, true);
-  assert.match(h.control("answer").textContent, /timed out/);
-  assert.doesNotMatch(h.control("answer").textContent, /network detail secret|Bracket \/ plate workflow/);
+  assert.equal(h.control("answer").textContent, "");
+  assert.match(h.control("status").textContent, /timed out/);
+  assert.doesNotMatch(h.control("status").textContent, /network detail secret|Bracket \/ plate workflow/);
 });
 
 test("clear settings wipes configuration and cancels an active request", async () => {

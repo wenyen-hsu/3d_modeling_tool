@@ -32,6 +32,7 @@
       badgeOffline: "Offline reference (not AI)",
       badgeAi: "AI response received (unverified advice)",
       badgeFailure: "AI request failed (no fallback)",
+      badgeNotSent: "Request not sent",
       statusReady: "Choose offline advice or explicitly ask your configured AI endpoint.",
       statusOffline: "Offline reference shown. No AI request was made.",
       statusSending: "Sending only the current question to the configured endpoint…",
@@ -80,6 +81,7 @@
       badgeOffline: "離線參考（非 AI）",
       badgeAi: "已收到 AI 回覆（未驗證建議）",
       badgeFailure: "AI 請求失敗（未改用離線回答）",
+      badgeNotSent: "請求未送出",
       statusReady: "選擇離線建議，或明確詢問已設定的 AI 端點。",
       statusOffline: "已顯示離線參考；未發出 AI 請求。",
       statusSending: "正在將目前問題傳送至設定的端點…",
@@ -351,7 +353,7 @@
         return `${advice}\n\n${tr("offlineLimits")}`;
       }
       if (state.answer.kind === "ai") return state.answer.text;
-      if (state.answer.kind === "error") return tr(state.answer.key);
+      if (state.answer.kind === "error") return "";
       return "";
     }
 
@@ -359,6 +361,7 @@
       if (state.activeRequest) return "badgeSending";
       if (state.answer.kind === "offline") return "badgeOffline";
       if (state.answer.kind === "ai") return "badgeAi";
+      if (state.answer.kind === "validation") return "badgeNotSent";
       if (state.answer.kind === "error") return "badgeFailure";
       return "badgeReady";
     }
@@ -418,8 +421,8 @@
       }
     }
 
-    function showError(key) {
-      state.answer = { kind: "error", key };
+    function showValidationError(key) {
+      state.answer = { kind: "validation" };
       state.statusKey = key;
       renderLocalized();
     }
@@ -427,7 +430,7 @@
     function showOfflineAdvice() {
       const value = String(question.value || "");
       if (value.length > MAX_QUESTION_CHARS) {
-        showError("errorQuestionTooLong");
+        showValidationError("errorQuestionTooLong");
         return;
       }
       clearActiveRequest();
@@ -515,7 +518,7 @@
       if (state.busy) return;
       const validation = validateInputs();
       if (!validation.ok) {
-        showError(validation.key);
+        showValidationError(validation.key);
         return;
       }
 
