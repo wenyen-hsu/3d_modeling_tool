@@ -70,4 +70,10 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin "$BACKEND" --check
 
 echo 'Running copied-app HTTP/API/assembly server smoke with a clean environment.'
 "$VENV/bin/python" "$SCRIPT_DIR/tests/smoke_server.py" "$BACKEND" "$COPY_ROOT"
+if [[ -f "$REPO_ROOT/scripts/mcp/server.py" ]]; then
+  echo 'Running copied-app frozen MCP protocol and benign assembly smoke.'
+  "$VENV/bin/python" "$SCRIPT_DIR/tests/smoke_mcp_assembly.py" "$BACKEND"
+else
+  echo 'Skipping frozen MCP protocol smoke; companion bridge is not in this checkout.'
+fi
 echo 'Copied-app validation passed.'
