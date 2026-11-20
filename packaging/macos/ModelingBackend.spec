@@ -1,7 +1,7 @@
 from pathlib import Path
 import sys
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 
 PACKAGE_DIR = Path(SPECPATH).resolve()
@@ -21,6 +21,43 @@ for package in ("OCP", "pxr", "pinocchio"):
     datas += package_datas
     binaries += package_binaries
     hiddenimports += package_hiddenimports
+
+MCP_PACKAGES = (
+    "mcp.server",
+    "mcp.shared",
+    "anyio",
+    "certifi",
+    "cffi",
+    "cryptography",
+    "httpx",
+    "httpx_sse",
+    "jsonschema",
+    "jwt",
+    "multipart",
+    "pydantic",
+    "pydantic_core",
+    "pydantic_settings",
+    "rpds",
+    "sse_starlette",
+    "starlette",
+    "uvicorn",
+)
+
+for package in MCP_PACKAGES:
+    package_datas, package_binaries, package_hiddenimports = collect_all(package)
+    datas += package_datas
+    binaries += package_binaries
+    hiddenimports += package_hiddenimports
+
+for package in ("mcp", "cryptography"):
+    datas += copy_metadata(package, recursive=True)
+
+hiddenimports += [
+    "_cffi_backend",
+    "cryptography.hazmat.bindings._rust",
+    "pydantic_core._pydantic_core",
+    "rpds.rpds",
+]
 
 for library in (CMEEL_PREFIX / "lib").glob("*.dylib"):
     binaries.append((str(library), "cmeel.prefix/lib"))

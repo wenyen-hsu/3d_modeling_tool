@@ -8,7 +8,7 @@ The native AppKit launcher starts the frozen Python backend on `127.0.0.1` using
 
 ## Local MCP stdio (companion bridge)
 
-Once the companion `scripts/mcp/server.py` bridge and its pinned SDK are included in the build, configure an MCP client with this command:
+The macOS package pins `mcp==1.30.0` and collects the SDK server modules, runtime dependencies, distribution metadata, and native extensions. Once the companion `scripts/mcp/server.py` bridge is included in the build, configure an MCP client with this command:
 
 ```json
 {
@@ -23,7 +23,17 @@ Once the companion `scripts/mcp/server.py` bridge and its pinned SDK are include
 
 Start the app before connecting. The backend writes `~/Library/Application Support/3D Modeling Tool/connection.json` after binding its loopback server; the MCP wrapper reads the live port and PID from that private state and does not launch the app. If the app is stopped or the state is missing or stale, the wrapper exits nonzero with an error on stderr. An explicit `--port N` bypasses connection-file discovery. After restarting the app, reconnect the MCP client so it uses the new session port. The wrapper reserves stdout for the MCP stdio protocol.
 
-The packaged request handler rewrites only the page import map and serves `/vendor/`; other requests continue through the viewer's normal handler. Companion `/guide.js` and `/assistant.js` assets should be exposed by those normal viewer routes rather than duplicated in packaging code. This packaging change adds no MCP SDK dependency; full frozen MCP validation waits for the companion bridge and SDK revision.
+The packaged request handler rewrites only the page import map and serves `/vendor/`; other requests continue through the viewer's normal handler. Companion `/guide.js` and `/assistant.js` assets should be exposed by those normal viewer routes rather than duplicated in packaging code. The bridge source is not yet on this packaging branch, so frozen MCP validation is deferred until it is integrated.
+
+After a build contains the bridge, use the stdio smoke harness with the app already running:
+
+```sh
+VENV="$HOME/.local/share/uv/3d-modeling-tool-cpython-3.12.16-seeded" \
+  ./packaging/macos/tests/smoke_mcp.sh \
+  "/path/to/ModelingBackend" "READ_ONLY_TOOL_NAME" '{}'
+```
+
+Pass the companion bridge's read-only tool name and a JSON-object argument string. The harness waits for the app's connection state and HTTP listener, initializes the stdio session, lists tools, requires the selected tool to advertise `readOnlyHint`, and calls it. Its diagnostics go to stderr; the frozen executable's stdout is consumed exclusively as MCP protocol data. It does not start the app.
 
 ## Build
 

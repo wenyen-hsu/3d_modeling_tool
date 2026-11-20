@@ -49,7 +49,8 @@ for asset in \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OpenSSL/LICENSE.txt" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/Pinocchio/LICENSE" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/Python/LICENSE" \
-  "$COPY_APP/Contents/Resources/ThirdPartyLicenses/NumPy/LICENSE.txt"; do
+  "$COPY_APP/Contents/Resources/ThirdPartyLicenses/NumPy/LICENSE.txt" \
+  "$COPY_APP/Contents/Resources/ThirdPartyLicenses/MCP/mcp-1.30.0_LICENSE"; do
   if [[ ! -s "$asset" ]]; then
     echo "Required bundled resource is missing: $asset" >&2
     exit 1
