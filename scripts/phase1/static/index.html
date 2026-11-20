@@ -166,6 +166,8 @@
     .workbench-panel .readout.error { color: var(--warn); }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
     .component-row strong { color: var(--text); font-size: 10px; }
+    .component-row .component-physical { color: var(--muted); font-size: 10px; line-height: 1.4; }
+    .component-row .component-physical.error { color: var(--warn); }
     .workbench-panel .hint { line-height: 1.4; }
     .tree-meta { padding: 6px 10px 4px; border-bottom: 1px solid var(--line); }
     p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
@@ -453,6 +455,7 @@
     let workGroup = null;
     let sketchGroup = null;
     let current = null;
+    let assemblyDisplayed = false;
     let sketchTool = null;
     let sketchPending = [];
     let sketchPick = [];
@@ -512,12 +515,16 @@
     function addSolid(group, positions, indices, edges, color) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      const vertexColors = new Float32Array((positions.length / 3) * 3);
+      vertexColors.fill(1);
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(vertexColors, 3));
       geo.setIndex(indices);
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(
         geo,
         new THREE.MeshStandardMaterial({
           color,
+          vertexColors: true,
           metalness: 0.12,
           roughness: 0.48,
           side: THREE.DoubleSide,
@@ -547,19 +554,19 @@
       edgeLines = [];
       const asm = mesh.assembly;
       if (asm && asm.parts && asm.parts.length) {
+        assemblyDisplayed = true;
         const colors = [0x8aa4b8, 0xd4a574, 0x7ad0c0, 0xc47ad0];
         asm.parts.forEach((part, i) => {
-          const solid = addSolid(partGroup, part.positions, part.indices, part.edges, colors[i % colors.length]);
-          if (i === 0) faceMesh = solid;
+          addSolid(partGroup, part.positions, part.indices, part.edges, colors[i % colors.length]);
         });
       } else {
+        assemblyDisplayed = false;
         faceMesh = addSolid(partGroup, mesh.positions, mesh.indices, mesh.edges, 0x8aa4b8);
         const colors = new Float32Array((mesh.positions.length / 3) * 3);
         for (let i = 0; i < colors.length; i += 3) {
           colors[i] = 0.54; colors[i + 1] = 0.64; colors[i + 2] = 0.72;
         }
         faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-        faceMesh.material.vertexColors = true;
         edgeLines = partGroup.children.filter((c) => c.isLineSegments);
       }
       scene.add(partGroup);
@@ -576,9 +583,11 @@
         };
       }
       fit(box);
-      document.getElementById("sel").textContent = mesh.selection
-        ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
-        : "Nothing picked";
+      document.getElementById("sel").textContent = assemblyDisplayed
+        ? "Face/edge picking is disabled for assemblies to avoid mismapped topology IDs"
+        : mesh.selection
+          ? `Picked ${mesh.selection.kind} ${mesh.selection.id}`
+          : "Nothing picked";
       const pl = mesh.plane;
       const ax = mesh.axis || {};
       const pt = mesh.point || {};
@@ -623,6 +632,7 @@
         : `Unavailable: ${part.reason || "accurate B-Rep measurement is unsupported"}`;
 
       const assembly = properties.assembly || {};
+      const componentProperties = new Map((assembly.components || []).map((record) => [record.id, record]));
       const assemblyReadout = document.getElementById("assembly-physical");
       assemblyReadout.classList.toggle("error", !!mesh.assembly && !assembly.available);
       if (!mesh.assembly) {
@@ -642,6 +652,20 @@
         const title = document.createElement("strong");
         title.textContent = `${component.id} · ${component.name}${mesh.assembly && mesh.assembly.root === component.id ? " · grounded" : ""}`;
         row.appendChild(title);
+        const physicalRecord = componentProperties.get(component.id) || {};
+        const physicalReadout = document.createElement("div");
+        physicalReadout.className = "component-physical";
+        const worldCenter = physicalRecord.centroid_world_mm;
+        if (physicalRecord.available && Array.isArray(worldCenter) && worldCenter.length === 3) {
+          physicalReadout.textContent =
+            `Mass: ${Number(physicalRecord.mass_kg).toPrecision(5)} kg · World COM: ` +
+            `(${worldCenter.map((value) => Number(value).toFixed(3)).join(", ")}) mm`;
+        } else {
+          physicalReadout.classList.add("error");
+          physicalReadout.textContent =
+            `Mass/COM unavailable: ${physicalRecord.reason || assembly.reason || "exact component measurement is unsupported"}`;
+        }
+        row.appendChild(physicalReadout);
         const mat = component.material || {};
         const nameInput = document.createElement("input");
         nameInput.value = mat.name || "";
@@ -855,6 +879,7 @@
     function paintSelection(sel) {
       if (!faceMesh || !current) return;
       const colors = faceMesh.geometry.getAttribute("color");
+      if (!colors) return;
       for (let i = 0; i < colors.count; i++) {
         colors.setXYZ(i, 0.54, 0.64, 0.72);
       }

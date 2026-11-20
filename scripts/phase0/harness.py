@@ -925,7 +925,19 @@ def user_op_joints() -> str:
         raise RegressionFail("planar USDA missing PhysicsJoint")
     planar.set_q("plane", 45.0, slide=2.0, slide_y=1.0)
     plate = planar.world_mesh("plate")["bbox"]
-    if abs(plate["min"][0] - 12.0) > 0.5:
+    plate_pose = planar.parts["plate"].xform
+    root2 = math.sqrt(0.5)
+    expected_min = [12.0 - 3.0 * root2, 6.0, 2.0]
+    expected_max = [12.0 + 4.0 * root2, 6.0 + 7.0 * root2, 3.0]
+    if (
+        any(abs(plate["min"][axis] - expected_min[axis]) > 1e-6 for axis in range(3))
+        or any(abs(plate["max"][axis] - expected_max[axis]) > 1e-6 for axis in range(3))
+        or abs(plate_pose.rotation[0, 0] - root2) > 1e-6
+        or abs(plate_pose.rotation[0, 1] + root2) > 1e-6
+        or abs(plate_pose.rotation[1, 0] - root2) > 1e-6
+        or abs(plate_pose.rotation[1, 1] - root2) > 1e-6
+        or any(abs(plate_pose.translation[axis] - [12.0, 6.0, 2.0][axis]) > 1e-6 for axis in range(3))
+    ):
         raise RegressionFail(f"planar bbox {plate}")
     notes.append("Planar")
 

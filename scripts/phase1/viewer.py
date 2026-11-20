@@ -579,7 +579,7 @@ class Session:
         encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DOCUMENT_BYTES:
             raise ValueError("document exceeds the 16 MiB size limit")
-        return document
+        return json.loads(encoded.decode("utf-8"))
 
     @_session_locked
     def load_document(self, document: dict) -> dict:
@@ -1500,19 +1500,47 @@ def check_workbench() -> int:
             "material": {"name": "Dense", "density_kg_m3": 2000.0},
         }
     )
-    body_measurements = {
-        id(physical.component_bodies["base"]): {
-            "available": True, "volume_mm3": 8.0, "centroid_mm": [1.0, 1.0, 1.0], "backend": "test"
-        },
-        id(physical.component_bodies["arm"]): {
-            "available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"
-        },
-        id(physical.dag.body): {
-            "available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"
-        },
+    physical_bodies = {
+        "base": physical.component_bodies["base"],
+        "arm": physical.component_bodies["arm"],
+        "modeled": physical.dag.body,
     }
-    physical.dag.safe.measure_solid = lambda body: body_measurements[id(body)]
-    physical._measurement_cache = {}
+    physical_expected = {
+        "base": (8.0, [1.0, 1.0, 1.0]),
+        "arm": (1.0, [0.5, 0.5, 0.5]),
+        "modeled": (1.0, [0.5, 0.5, 0.5]),
+    }
+    physical_fallbacks = {
+        "base": {"available": True, "volume_mm3": 8.0, "centroid_mm": [1.0, 1.0, 1.0], "backend": "test"},
+        "arm": {"available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"},
+        "modeled": {"available": True, "volume_mm3": 1.0, "centroid_mm": [0.5, 0.5, 0.5], "backend": "test"},
+    }
+    physical_measurements = {}
+    physical_fallback_keys = []
+    for key, body in physical_bodies.items():
+        measured = safe.measure_solid(body)
+        if body.backend == "occt" and measured.get("available") and measured.get("backend") == "occt":
+            volume, centroid = physical_expected[key]
+            if (
+                abs(measured["volume_mm3"] - volume) > 1e-6
+                or any(abs(measured["centroid_mm"][i] - centroid[i]) > 1e-6 for i in range(3))
+            ):
+                print(f"FAIL  native OCCT {key} component measurement {measured}")
+                return 1
+            physical_measurements[key] = measured
+        else:
+            physical_measurements[key] = physical_fallbacks[key]
+            physical_fallback_keys.append(key)
+    physical_measurement_label = (
+        f"isolated math fallback for {', '.join(physical_fallback_keys)}"
+        if physical_fallback_keys
+        else "native OCCT"
+    )
+    physical._measurement_cache = {
+        id(body): physical_measurements[key]
+        for key, body in physical_bodies.items()
+    }
+    physical._surface_measurement = None
     initial = physical.payload()["physical"]["assembly"]
     if (
         not initial["available"]
@@ -1532,23 +1560,54 @@ def check_workbench() -> int:
     ):
         print(f"FAIL  driven assembly COM transform {rotated}")
         return 1
-    print("PASS  unequal-density two-part mass/COM and joint-driven centroid transform")
+    print(
+        "PASS  unequal-density two-part mass/COM and joint-driven centroid transform "
+        f"({physical_measurement_label})"
+    )
 
     planar = Session()
     planar.assembly_action("planar")
-    planar_measurements = {
-        id(planar.component_bodies["base"]): {
-            "available": True, "volume_mm3": 200.0, "centroid_mm": [5.0, 5.0, 1.0], "backend": "test"
-        },
-        id(planar.component_bodies["plate"]): {
-            "available": True, "volume_mm3": 12.0, "centroid_mm": [2.0, 1.5, 0.5], "backend": "test"
-        },
-        id(planar.dag.body): {
-            "available": True, "volume_mm3": 1000.0, "centroid_mm": [5.0, 5.0, 5.0], "backend": "test"
-        },
+    planar_bodies = {
+        "base": planar.component_bodies["base"],
+        "plate": planar.component_bodies["plate"],
+        "modeled": planar.dag.body,
     }
-    planar.dag.safe.measure_solid = lambda body: planar_measurements[id(body)]
-    planar._measurement_cache = {}
+    planar_expected = {
+        "base": (200.0, [5.0, 5.0, 1.0]),
+        "plate": (12.0, [2.0, 1.5, 0.5]),
+        "modeled": (1000.0, [5.0, 5.0, 5.0]),
+    }
+    planar_fallbacks = {
+        "base": {"available": True, "volume_mm3": 200.0, "centroid_mm": [5.0, 5.0, 1.0], "backend": "test"},
+        "plate": {"available": True, "volume_mm3": 12.0, "centroid_mm": [2.0, 1.5, 0.5], "backend": "test"},
+        "modeled": {"available": True, "volume_mm3": 1000.0, "centroid_mm": [5.0, 5.0, 5.0], "backend": "test"},
+    }
+    planar_measurements = {}
+    planar_fallback_keys = []
+    for key, body in planar_bodies.items():
+        measured = safe.measure_solid(body)
+        if body.backend == "occt" and measured.get("available") and measured.get("backend") == "occt":
+            volume, centroid = planar_expected[key]
+            if (
+                abs(measured["volume_mm3"] - volume) > 1e-6
+                or any(abs(measured["centroid_mm"][i] - centroid[i]) > 1e-6 for i in range(3))
+            ):
+                print(f"FAIL  native OCCT planar {key} measurement {measured}")
+                return 1
+            planar_measurements[key] = measured
+        else:
+            planar_measurements[key] = planar_fallbacks[key]
+            planar_fallback_keys.append(key)
+    planar_measurement_label = (
+        f"isolated math fallback for {', '.join(planar_fallback_keys)}"
+        if planar_fallback_keys
+        else "native OCCT"
+    )
+    planar._measurement_cache = {
+        id(body): planar_measurements[key]
+        for key, body in planar_bodies.items()
+    }
+    planar._surface_measurement = None
     planar.assembly.set_q("plane", 0.0, slide=2.0, slide_y=1.0)
     planar_before = planar.payload()["physical"]["assembly"]["centroid_mm"]
     planar.assembly_action(
@@ -1566,11 +1625,14 @@ def check_workbench() -> int:
     ):
         print(f"FAIL  planar nonzero rotation did not transform COM: {planar_before} -> {planar_after}")
         return 1
-    print("PASS  planar joint rotation transforms part centroid and assembly COM")
+    print(
+        "PASS  planar joint rotation transforms part centroid and assembly COM "
+        f"({planar_measurement_label})"
+    )
 
     chain = _joints.Assembly("rest-frame-chain")
     chain.add_part("root", safe.box((0, 0, 0), 1, 1, 1))
-    middle_rotation = _joints.pin.rpy.rpyToMatrix([0.0, 0.0, math.pi / 6.0])
+    middle_rotation = _joints.pin.rpy.rpyToMatrix(0.0, 0.0, math.pi / 6.0)
     chain.add_part(
         "middle",
         safe.box((0, 0, 0), 1, 1, 1),
