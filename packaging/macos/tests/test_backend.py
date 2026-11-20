@@ -9,12 +9,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import backend
-from backend import _write_ready_file, offline_import_map, resolve_vendor_file
+from backend import _render_root_html, _write_ready_file, offline_import_map, resolve_vendor_file
 
 
 class BackendPackagingTests(unittest.TestCase):
@@ -31,6 +32,57 @@ class BackendPackagingTests(unittest.TestCase):
     def test_import_map_rejects_unexpected_upstream_version(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "expected Three.js 0.170.0"):
             offline_import_map("no import map")
+
+    def test_root_uses_viewer_optional_module_injection_before_offline_rewrite(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            static = Path(temporary)
+            template = (
+                '<script type="importmap">{"imports":{"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",'
+                '"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>'
+                '<div id="help-panel-host"></div><div id="assistant-panel-host"></div>'
+                '<!-- workbench-modules -->'
+            )
+            (static / "index.html").write_text(template, encoding="utf-8")
+            for filename in ("guide.js", "assistant.js"):
+                (static / filename).write_text("void 0;", encoding="utf-8")
+
+            def inject(html: str, static_root: Path) -> str:
+                self.assertEqual(static_root, static)
+                self.assertIn("cdn.jsdelivr.net", html)
+                self.assertTrue((static_root / "guide.js").is_file())
+                self.assertTrue((static_root / "assistant.js").is_file())
+                return html.replace(
+                    "<!-- workbench-modules -->",
+                    '<script defer src="/guide.js"></script>'
+                    '<script defer src="/assistant.js"></script>',
+                )
+
+            viewer = SimpleNamespace(STATIC=static, _inject_optional_modules=inject)
+            rendered = _render_root_html(viewer)
+
+            self.assertIn('<script defer src="/guide.js"></script>', rendered)
+            self.assertIn('<script defer src="/assistant.js"></script>', rendered)
+            self.assertIn('id="help-panel-host"', rendered)
+            self.assertIn('id="assistant-panel-host"', rendered)
+            self.assertIn('"three": "/vendor/three/build/three.module.js"', rendered)
+            self.assertIn('"three/addons/": "/vendor/three/examples/jsm/"', rendered)
+            self.assertNotIn("cdn.jsdelivr.net", rendered)
+            self.assertNotIn("workbench-modules", rendered)
+
+    def test_root_falls_back_when_baseline_viewer_has_no_injection_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            static = Path(temporary)
+            template = (
+                '"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", '
+                '"three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"'
+            )
+            (static / "index.html").write_text(template, encoding="utf-8")
+
+            rendered = _render_root_html(SimpleNamespace(STATIC=static))
+
+            self.assertIn('"three": "/vendor/three/build/three.module.js"', rendered)
+            self.assertIn('"three/addons/": "/vendor/three/examples/jsm/"', rendered)
+            self.assertNotIn("cdn.jsdelivr.net", rendered)
 
     def test_vendor_path_resolves_existing_file_and_rejects_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
