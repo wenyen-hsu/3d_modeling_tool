@@ -2,6 +2,8 @@
 
 Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through `scripts/phase0/safe.py` only. **Do not switch the kernel.**
 
+Local read-only MCP client setup (English and 繁體中文): [`docs/local-mcp.md`](docs/local-mcp.md).
+
 ## Safe script API
 
 `scripts/phase0/safe.py`
