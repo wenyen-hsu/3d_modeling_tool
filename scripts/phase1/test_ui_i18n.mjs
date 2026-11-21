@@ -195,6 +195,19 @@ test("Combine target and tool labels render localized body text across locale sw
     assert.deepEqual(labels.map((label) => label.textContent), [expected, expected]);
   }
 });
+test("sketch panel text markers use the translator's span contract", () => {
+  const panelStart = indexSource.indexOf('<section class="workbench-panel"');
+  const panelEnd = indexSource.indexOf("</section>", panelStart);
+  assert.ok(panelStart >= 0 && panelEnd > panelStart);
+  const panel = indexSource.slice(panelStart, panelEnd);
+  const markers = [...panel.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bdata-i18n="([^"]+)"/gi)];
+  assert.ok(markers.length > 0);
+  for (const [, tagName, key] of markers) {
+    assert.equal(tagName.toUpperCase(), "SPAN", `${key} must use a span for text translation`);
+  }
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_selection_hint"));
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_entity_ids"));
+});
 test("sketch sidebar status interpolates the translated state and DOF", () => {
   const { ui } = loadWorkbench();
   const summary = ui.t("workbench.sketch_status_summary", {
