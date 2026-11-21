@@ -1212,13 +1212,62 @@
     window.addEventListener("resize", resize);
     resize();
 
+    function constructionPlaneVisualBounds(bbox, planes, planeSize) {
+      const min = bbox.min.slice();
+      const max = bbox.max.slice();
+      const include = (point) => {
+        for (let axis = 0; axis < 3; axis += 1) {
+          min[axis] = Math.min(min[axis], point[axis]);
+          max[axis] = Math.max(max[axis], point[axis]);
+        }
+      };
+      const magnitude = (vector) => Math.hypot(vector[0], vector[1], vector[2]);
+      const normalized = (vector) => {
+        const length = magnitude(vector);
+        return vector.map((value) => value / length);
+      };
+      Object.values(planes || {}).forEach((plane) => {
+        if (!plane || !plane.origin || !plane.normal) return;
+        const origin = plane.origin.map(Number);
+        const normal = normalized(plane.normal.map(Number));
+        const rawX = (plane.xdir || [1, 0, 0]).map(Number);
+        const projection = rawX[0] * normal[0] + rawX[1] * normal[1] + rawX[2] * normal[2];
+        const xdir = normalized(rawX.map((value, axis) => value - projection * normal[axis]));
+        const ydir = [
+          normal[1] * xdir[2] - normal[2] * xdir[1],
+          normal[2] * xdir[0] - normal[0] * xdir[2],
+          normal[0] * xdir[1] - normal[1] * xdir[0],
+        ];
+        const half = planeSize / 2;
+        for (const xSign of [-1, 1]) {
+          for (const ySign of [-1, 1]) {
+            include(origin.map((value, axis) => value + half * (xSign * xdir[axis] + ySign * ydir[axis])));
+          }
+        }
+        const labelCenter = origin.map((value, axis) => value + 0.04 * normal[axis] + planeSize * 0.34 * xdir[axis]);
+        const labelRadius = Math.hypot(planeSize * 0.52, planeSize * 0.1) / 2;
+        for (let axis = 0; axis < 3; axis += 1) {
+          const lower = labelCenter.slice();
+          const upper = labelCenter.slice();
+          lower[axis] -= labelRadius;
+          upper[axis] += labelRadius;
+          include(lower);
+          include(upper);
+        }
+      });
+      return { min, max };
+    }
+
     function fit(bbox) {
       const min = new THREE.Vector3().fromArray(bbox.min);
       const max = new THREE.Vector3().fromArray(bbox.max);
       const center = min.clone().add(max).multiplyScalar(0.5);
       const size = Math.max(max.distanceTo(min), 1);
+      const viewDirection = camera.position.clone().sub(controls.target);
+      if (viewDirection.lengthSq() < 1e-12) viewDirection.set(0.9, 0.7, 1.15);
+      viewDirection.normalize();
       controls.target.copy(center);
-      camera.position.copy(center).add(new THREE.Vector3(size * 0.9, size * 0.7, size * 1.15));
+      camera.position.copy(center).addScaledVector(viewDirection, size * Math.hypot(0.9, 0.7, 1.15));
       camera.near = size / 200;
       camera.far = size * 30;
       camera.updateProjectionMatrix();
@@ -1423,6 +1472,7 @@
           max: [Math.max(...xyz.map((p) => p[0])), Math.max(...xyz.map((p) => p[1])), Math.max(...xyz.map((p) => p[2]))],
         };
       }
+      box = constructionPlaneVisualBounds(box, mesh.works && mesh.works.planes, constructionPlaneSize);
       fit(box);
       renderSelectionReadout(mesh);
       const pl = mesh.plane;
@@ -2005,7 +2055,9 @@
           const editButton = document.createElement("button");
           editButton.type = "button";
           editButton.className = "replay-one";
-          setText(editButton, "workbench.plane_edit");
+          const editLabel = document.createElement("span");
+          setText(editLabel, "workbench.plane_edit");
+          editButton.appendChild(editLabel);
           editButton.addEventListener("click", () => openConstructionPlanePanel(node));
           li.appendChild(editButton);
           list.appendChild(li);

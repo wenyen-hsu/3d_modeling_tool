@@ -164,6 +164,44 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
+test("construction-plane timeline edit label follows the selected locale", () => {
+  const historyRenderer = declaration(indexSource, "function renderHistory(nodes) {");
+  assert.match(historyRenderer, /const editLabel = document\.createElement\("span"\)/);
+  assert.match(historyRenderer, /setText\(editLabel, "workbench\.plane_edit"\)/);
+  const state = loadWorkbench();
+  const label = element("SPAN");
+  label.setAttribute("data-i18n", "workbench.plane_edit");
+  state.elements.push(label);
+  state.ui.setLocale("zh-TW");
+  assert.equal(label.textContent, "編輯基準面");
+  state.ui.setLocale("en");
+  assert.equal(label.textContent, "Edit plane");
+});
+
+test("construction-plane fit bounds include quad corners and label extents", () => {
+  const boundsSource = declaration(indexSource, "function constructionPlaneVisualBounds(bbox, planes, planeSize) {");
+  const context = vm.createContext({});
+  vm.runInContext(`${boundsSource}\nglobalThis.measureBounds = constructionPlaneVisualBounds;`, context);
+  const body = { min: [0, 0, 0], max: [10, 10, 10] };
+  const empty = context.measureBounds(body, {}, 40);
+  assert.deepEqual(Array.from(empty.min), body.min);
+  assert.deepEqual(Array.from(empty.max), body.max);
+
+  const distant = context.measureBounds(body, {
+    distant: { origin: [0, 0, 100], normal: [0, 0, 1], xdir: [1, 0, 0], name: "distant" },
+  }, 40);
+  assert.ok(distant.min[0] <= -20 && distant.max[0] >= 20, "includes plane quad corners");
+  assert.ok(distant.min[2] < 100 && distant.max[2] > 110, "includes plane location and label extents");
+
+  const rotated = context.measureBounds(body, {
+    rotated: { origin: [30, -20, 40], normal: [1, 0, 0], xdir: [0, 1, 0], name: "rotated" },
+  }, 20);
+  assert.ok(rotated.min[0] < 30 && rotated.max[0] > 30);
+  assert.ok(rotated.min[1] <= -30 && rotated.max[1] >= -10);
+  assert.ok(rotated.min[2] <= 30 && rotated.max[2] >= 50);
+  assert.match(declaration(indexSource, "function fit(bbox) {"), /camera\.position\.clone\(\)\.sub\(controls\.target\)/);
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";
