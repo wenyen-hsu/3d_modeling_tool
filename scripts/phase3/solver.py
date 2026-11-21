@@ -1,48 +1,68 @@
 #!/usr/bin/env python3
-"""Independent 2D geometric constraint solver.
-
-SolveSpace-equivalent: constraints are residual equations, solved with
-damped Newton / Levenberg–Marquardt. Not usd-brep. Not a 3D assembly
-solver. Not joints.
-
-First constraint set: coincident, horizontal, vertical, parallel,
-tangent, linear distance, radial dimension.
-"""
+"""Independent two-dimensional geometric constraint solver."""
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
-TOL = 1e-7
+SOLVE_TOL = 1e-6
 RANK_TOL = 1e-8
-MAX_ITER = 40
+GEOMETRY_TOL = 1e-10
+MAX_ITER = 80
+
+SUPPORTED_CONSTRAINTS = {
+    "coincident", "horizontal", "vertical", "parallel", "perpendicular",
+    "tangent", "equal", "distance", "horizontal_distance",
+    "vertical_distance", "radius", "diameter", "angle", "fix",
+    "midpoint", "concentric", "collinear", "symmetry", "curvature",
+}
 
 
 class SolverError(RuntimeError):
-    """Sketch failed to solve or is inconsistent."""
+    """A sketch or constraint is invalid."""
 
 
-def _cross2(ax, ay, bx, by) -> float:
+def _cross2(ax: float, ay: float, bx: float, by: float) -> float:
     return ax * by - ay * bx
 
 
-def _len2(ax, ay) -> float:
+def _dot2(ax: float, ay: float, bx: float, by: float) -> float:
+    return ax * bx + ay * by
+
+
+def _len2(ax: float, ay: float) -> float:
     return math.hypot(ax, ay)
 
 
+def _wrap_pi(angle: float) -> float:
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _oriented_angle(ax: float, ay: float, bx: float, by: float, orientation: float) -> float:
+    return math.atan2(
+        orientation * _cross2(ax, ay, bx, by),
+        orientation * _dot2(ax, ay, bx, by),
+    )
+
+
 class ConstraintSystem:
-    """Points + circles + residual constraints."""
+    """Points, lines, circles, Catmull-Rom splines, and residual constraints."""
 
     def __init__(self):
         self.points: dict[str, list[float]] = {}
         self.lines: dict[str, tuple[str, str]] = {}
         self.circles: dict[str, dict[str, Any]] = {}
+        self.splines: dict[str, dict[str, Any]] = {}
         self.constraints: list[dict[str, Any]] = []
         self._pins: list[tuple[str, float, float]] = []
 
     def add_point(self, pid: str, x: float, y: float) -> str:
-        self.points[pid] = [float(x), float(y)]
+        x, y = float(x), float(y)
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise SolverError("point coordinates must be finite")
+        self.points[pid] = [x, y]
         return pid
 
     def add_line(self, lid: str, a: str, b: str) -> str:
@@ -54,21 +74,49 @@ class ConstraintSystem:
     def add_circle(self, cid: str, center: str, radius: float) -> str:
         if center not in self.points:
             raise SolverError(f"circle {cid} references missing center")
-        if radius <= 0:
-            raise SolverError(f"circle {cid} radius must be positive")
-        self.circles[cid] = {"center": center, "r": float(radius)}
+        radius = float(radius)
+        if not math.isfinite(radius) or radius <= GEOMETRY_TOL:
+            raise SolverError(f"circle {cid} radius must be finite and positive")
+        self.circles[cid] = {"center": center, "r": radius}
         return cid
 
+    def add_spline(self, sid: str, points: list[str], *, closed: bool = False) -> str:
+        if len(points) < 2 or any(pid not in self.points for pid in points):
+            raise SolverError(f"spline {sid} references missing or insufficient control points")
+        self.splines[sid] = {"points": list(points), "closed": bool(closed)}
+        return sid
+
     def add_constraint(self, kind: str, **kwargs) -> dict:
+        if kind not in SUPPORTED_CONSTRAINTS:
+            raise SolverError(f"unknown constraint {kind!r}")
         cid = kwargs.pop("id", None) or f"c{len(self.constraints) + 1}"
-        row = {"id": cid, "kind": kind, **kwargs}
+        if any(con["id"] == cid for con in self.constraints):
+            raise SolverError(f"duplicate constraint id {cid!r}")
+        row = {"id": str(cid), "kind": kind, **kwargs}
+        if kind in {"distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"}:
+            try:
+                value = float(row["value"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise SolverError(f"{cid}: dimension needs a finite numeric value") from exc
+            if not math.isfinite(value):
+                raise SolverError(f"{cid}: dimension needs a finite numeric value")
+            if kind in {"distance", "radius", "diameter"} and value <= 0:
+                raise SolverError(f"{cid}: {kind} dimension must be positive")
         self.constraints.append(row)
+        try:
+            self.validate()
+        except Exception:
+            self.constraints.pop()
+            raise
         return row
 
     def pin(self, pid: str, x: float, y: float) -> None:
         if pid not in self.points:
             raise SolverError(f"pin missing point {pid}")
-        self._pins.append((pid, float(x), float(y)))
+        x, y = float(x), float(y)
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise SolverError("pin coordinates must be finite")
+        self._pins.append((pid, x, y))
 
     def clear_pins(self) -> None:
         self._pins = []
@@ -77,22 +125,20 @@ class ConstraintSystem:
         names: list[str] = []
         index: dict[str, int] = {}
         for pid in self.points:
-            index[f"{pid}.x"] = len(names)
-            names.append(f"{pid}.x")
-            index[f"{pid}.y"] = len(names)
-            names.append(f"{pid}.y")
+            for axis in ("x", "y"):
+                index[f"{pid}.{axis}"] = len(names)
+                names.append(f"{pid}.{axis}")
         for cid in self.circles:
             index[f"{cid}.r"] = len(names)
             names.append(f"{cid}.r")
         return names, index
 
     def _pack(self) -> list[float]:
-        x: list[float] = []
-        for pid in self.points:
-            x.extend(self.points[pid])
-        for cid in self.circles:
-            x.append(float(self.circles[cid]["r"]))
-        return x
+        out: list[float] = []
+        for point in self.points.values():
+            out.extend((float(point[0]), float(point[1])))
+        out.extend(float(circle["r"]) for circle in self.circles.values())
+        return out
 
     def _unpack(self, x: list[float]) -> None:
         i = 0
@@ -100,379 +146,703 @@ class ConstraintSystem:
             self.points[pid] = [float(x[i]), float(x[i + 1])]
             i += 2
         for cid in self.circles:
-            self.circles[cid]["r"] = max(float(x[i]), 1e-6)
+            self.circles[cid]["r"] = float(x[i])
             i += 1
 
     def _pt(self, x: list[float], index: dict[str, int], pid: str) -> tuple[float, float]:
+        if pid not in self.points:
+            raise SolverError(f"constraint references missing point {pid!r}")
         return x[index[f"{pid}.x"]], x[index[f"{pid}.y"]]
 
-    def _residuals(self, x: list[float]) -> tuple[list[float], list[list[float]], list[str]]:
-        names, index = self._var_index()
-        n = len(names)
-        r: list[float] = []
-        J: list[list[float]] = []
-        labels: list[str] = []
-
-        def row(label: str, value: float, grads: dict[str, float]) -> None:
-            r.append(value)
-            jac = [0.0] * n
-            for key, g in grads.items():
-                jac[index[key]] = g
-            J.append(jac)
-            labels.append(label)
-
-        for con in self.constraints:
-            kind = con["kind"]
-            cid = con["id"]
-            if kind == "coincident":
-                ax, ay = self._pt(x, index, con["a"])
-                bx, by = self._pt(x, index, con["b"])
-                row(f"{cid}.x", ax - bx, {f"{con['a']}.x": 1.0, f"{con['b']}.x": -1.0})
-                row(f"{cid}.y", ay - by, {f"{con['a']}.y": 1.0, f"{con['b']}.y": -1.0})
-            elif kind == "horizontal":
-                a, b = self.lines[con["a"]]
-                _ax, ay = self._pt(x, index, a)
-                _bx, by = self._pt(x, index, b)
-                row(cid, by - ay, {f"{b}.y": 1.0, f"{a}.y": -1.0})
-            elif kind == "vertical":
-                a, b = self.lines[con["a"]]
-                ax, _ay = self._pt(x, index, a)
-                bx, _by = self._pt(x, index, b)
-                row(cid, bx - ax, {f"{b}.x": 1.0, f"{a}.x": -1.0})
-            elif kind == "parallel":
-                a1, b1 = self.lines[con["a"]]
-                a2, b2 = self.lines[con["b"]]
-                ax, ay = self._pt(x, index, a1)
-                bx, by = self._pt(x, index, b1)
-                cx, cy = self._pt(x, index, a2)
-                dx, dy = self._pt(x, index, b2)
-                ux, uy = bx - ax, by - ay
-                vx, vy = dx - cx, dy - cy
-                lu, lv = _len2(ux, uy), _len2(vx, vy)
-                if lu < 1e-12 or lv < 1e-12:
-                    row(cid, 1.0, {f"{b1}.x": 1.0})
-                    continue
-                cross = _cross2(ux, uy, vx, vy)
-                scale = lu * lv
-                s = cross / scale
-                inv = 1.0 / scale
-                row(
-                    cid,
-                    s,
-                    {
-                        f"{a1}.x": (-vy) * inv - s * (-ux) / (lu * lu),
-                        f"{a1}.y": vx * inv - s * (-uy) / (lu * lu),
-                        f"{b1}.x": vy * inv - s * ux / (lu * lu),
-                        f"{b1}.y": (-vx) * inv - s * uy / (lu * lu),
-                        f"{a2}.x": uy * inv - s * (-vx) / (lv * lv),
-                        f"{a2}.y": (-ux) * inv - s * (-vy) / (lv * lv),
-                        f"{b2}.x": (-uy) * inv - s * vx / (lv * lv),
-                        f"{b2}.y": ux * inv - s * vy / (lv * lv),
-                    },
-                )
-            elif kind == "tangent":
-                self._tangent_rows(con, x, index, row)
-            elif kind == "distance":
-                self._distance_rows(con, x, index, row)
-            elif kind == "radius":
-                rval = x[index[f"{con['a']}.r"]]
-                target = float(con["value"])
-                row(cid, rval - target, {f"{con['a']}.r": 1.0})
-            else:
-                raise SolverError(f"unknown constraint {kind!r}")
-
-        for pid, px, py in self._pins:
-            ax, ay = self._pt(x, index, pid)
-            row(f"pin:{pid}.x", ax - px, {f"{pid}.x": 1.0})
-            row(f"pin:{pid}.y", ay - py, {f"{pid}.y": 1.0})
-        return r, J, labels
-
-    def _distance_rows(self, con, x, index, row) -> None:
-        cid = con["id"]
-        target = float(con["value"])
-        if con.get("a") in self.lines and "b" not in con:
-            p1, p2 = self.lines[con["a"]]
-        else:
-            p1, p2 = con["a"], con["b"]
-        ax, ay = self._pt(x, index, p1)
-        bx, by = self._pt(x, index, p2)
-        dx, dy = bx - ax, by - ay
-        length = _len2(dx, dy)
-        if length < 1e-12:
-            row(cid, -target, {f"{p2}.x": 1.0, f"{p1}.x": -1.0})
-            return
-        inv = 1.0 / length
-        row(
-            cid,
-            length - target,
-            {
-                f"{p1}.x": -dx * inv,
-                f"{p1}.y": -dy * inv,
-                f"{p2}.x": dx * inv,
-                f"{p2}.y": dy * inv,
-            },
-        )
-
-    def _tangent_rows(self, con, x, index, row) -> None:
-        cid = con["id"]
-        a, b = con["a"], con["b"]
-        if a in self.lines and b in self.circles:
-            lid, cidc = a, b
-        elif b in self.lines and a in self.circles:
-            lid, cidc = b, a
-        elif a in self.circles and b in self.circles:
-            self._circle_circle_tangent(con, x, index, row)
-            return
-        else:
-            raise SolverError(f"{cid}: tangent needs a line+circle or two circles")
-        p1, p2 = self.lines[lid]
-        center = self.circles[cidc]["center"]
-        ax, ay = self._pt(x, index, p1)
-        bx, by = self._pt(x, index, p2)
-        cx, cy = self._pt(x, index, center)
-        rval = x[index[f"{cidc}.r"]]
+    def _line(self, x: list[float], index: dict[str, int], lid: str):
+        if lid not in self.lines:
+            raise SolverError(f"constraint references missing line {lid!r}")
+        a, b = self.lines[lid]
+        ax, ay = self._pt(x, index, a)
+        bx, by = self._pt(x, index, b)
         ux, uy = bx - ax, by - ay
-        wx, wy = cx - ax, cy - ay
-        cross = _cross2(ux, uy, wx, wy)
-        elen = _len2(ux, uy)
-        if elen < 1e-12:
-            row(cid, -rval, {f"{cidc}.r": -1.0})
-            return
-        dist = cross / elen
-        side = 1.0 if dist >= 0 else -1.0
-        inv = 1.0 / elen
-        inv3 = 1.0 / (elen ** 3)
-        row(
-            cid,
-            dist - side * rval,
-            {
-                f"{p1}.x": (by - cy) * inv + cross * ux * inv3,
-                f"{p1}.y": (cx - bx) * inv + cross * uy * inv3,
-                f"{p2}.x": (cy - ay) * inv - cross * ux * inv3,
-                f"{p2}.y": (ax - cx) * inv - cross * uy * inv3,
-                f"{center}.x": -(by - ay) * inv,
-                f"{center}.y": (bx - ax) * inv,
-                f"{cidc}.r": -side,
-            },
-        )
+        length = _len2(ux, uy)
+        if length <= GEOMETRY_TOL:
+            raise SolverError(f"line {lid!r} is degenerate")
+        return a, b, ax, ay, bx, by, ux, uy, length
 
-    def _circle_circle_tangent(self, con, x, index, row) -> None:
-        cid = con["id"]
-        c1, c2 = con["a"], con["b"]
-        p1 = self.circles[c1]["center"]
-        p2 = self.circles[c2]["center"]
-        ax, ay = self._pt(x, index, p1)
-        bx, by = self._pt(x, index, p2)
-        r1 = x[index[f"{c1}.r"]]
-        r2 = x[index[f"{c2}.r"]]
-        dx, dy = bx - ax, by - ay
-        sign = -1.0 if con.get("inner") else 1.0
-        target = r1 + sign * r2
-        row(
-            cid,
-            dx * dx + dy * dy - target * target,
-            {
-                f"{p1}.x": -2 * dx,
-                f"{p1}.y": -2 * dy,
-                f"{p2}.x": 2 * dx,
-                f"{p2}.y": 2 * dy,
-                f"{c1}.r": -2 * target,
-                f"{c2}.r": -2 * target * sign,
-            },
-        )
+    def _circle(self, x: list[float], index: dict[str, int], cid: str):
+        if cid not in self.circles:
+            raise SolverError(f"constraint references missing circle {cid!r}")
+        center = self.circles[cid]["center"]
+        cx, cy = self._pt(x, index, center)
+        radius = x[index[f"{cid}.r"]]
+        if not math.isfinite(radius) or radius <= GEOMETRY_TOL:
+            raise SolverError(f"circle {cid!r} radius is degenerate")
+        return center, cx, cy, radius
 
-    def solve(self) -> dict:
+    def _point_pair(self, con: dict[str, Any]) -> tuple[str, str]:
+        if con.get("a") in self.lines and not con.get("b"):
+            return self.lines[con["a"]]
+        a, b = con.get("a"), con.get("b")
+        if a not in self.points or b not in self.points:
+            raise SolverError(f"{con['id']}: expected two sketch points")
+        return a, b
+
+    def _spline_kinematics(self, sid: str, endpoint: str, x, index):
+        spline = self.splines.get(sid)
+        if spline is None:
+            raise SolverError(f"constraint references missing spline {sid!r}")
+        if spline.get("closed"):
+            raise SolverError(f"curvature requires an open spline ({sid})")
+        ids = spline.get("points") or []
+        if len(ids) < 2:
+            raise SolverError(f"spline {sid!r} needs at least two control points")
+        if endpoint not in ("start", "end"):
+            raise SolverError(f"{sid}: endpoint must be 'start' or 'end'")
+        if any(pid not in self.points for pid in ids):
+            raise SolverError(f"spline {sid!r} references missing control points")
+        i = 0 if endpoint == "start" else len(ids) - 2
+        pids = (ids[max(i - 1, 0)], ids[i], ids[i + 1], ids[min(i + 2, len(ids) - 1)])
+        p0, p1, p2, p3 = [self._pt(x, index, pid) for pid in pids]
+        if endpoint == "start":
+            pos = p1
+            vx = 0.5 * (-p0[0] + p2[0])
+            vy = 0.5 * (-p0[1] + p2[1])
+            ax = 2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]
+            ay = 2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]
+        else:
+            pos = p2
+            vx = 0.5 * (-p1[0] + p3[0])
+            vy = 0.5 * (-p1[1] + p3[1])
+            ax = -p0[0] + 4.0 * p1[0] - 5.0 * p2[0] + 2.0 * p3[0]
+            ay = -p0[1] + 4.0 * p1[1] - 5.0 * p2[1] + 2.0 * p3[1]
+        speed = _len2(vx, vy)
+        if speed <= GEOMETRY_TOL:
+            raise SolverError(f"{sid}: curvature endpoint tangent is degenerate")
+        curvature = _cross2(vx, vy, ax, ay) / (speed ** 3)
+        return pos, (vx, vy), curvature
+
+    def _constraint_values(self, con: dict[str, Any], x, index) -> list[float]:
+        cid, kind = con["id"], con["kind"]
+        a, b = con.get("a"), con.get("b")
+
+        if kind == "coincident":
+            if a in self.points and b in self.points:
+                ax, ay = self._pt(x, index, a)
+                bx, by = self._pt(x, index, b)
+                return [ax - bx, ay - by]
+            if a in self.points and b in self.lines:
+                point, lid = a, b
+            elif b in self.points and a in self.lines:
+                point, lid = b, a
+            else:
+                point = a if a in self.points else b if b in self.points else None
+                circle = b if point == a else a
+                if point is not None and circle in self.circles:
+                    pid = self.circles[circle]["center"]
+                    px, py = self._pt(x, index, point)
+                    cx, cy = self._pt(x, index, pid)
+                    _, _, _, radius = self._circle(x, index, circle)
+                    distance = _len2(px - cx, py - cy)
+                    if distance <= GEOMETRY_TOL:
+                        raise SolverError(f"{cid}: point-circle coincidence is degenerate")
+                    return [distance - radius]
+                raise SolverError(f"{cid}: coincident supports point-point, point-line, or point-circle")
+            _p1, _p2, ax, ay, _bx, _by, ux, uy, length = self._line(x, index, lid)
+            px, py = self._pt(x, index, point)
+            return [_cross2(ux, uy, px - ax, py - ay) / length]
+
+        if kind in ("horizontal", "vertical"):
+            if a in self.lines:
+                p1, p2 = self.lines[a]
+            else:
+                p1, p2 = self._point_pair(con)
+            ax, ay = self._pt(x, index, p1)
+            bx, by = self._pt(x, index, p2)
+            return [by - ay if kind == "horizontal" else bx - ax]
+
+        if kind in ("distance", "horizontal_distance", "vertical_distance"):
+            p1, p2 = self._point_pair(con)
+            ax, ay = self._pt(x, index, p1)
+            bx, by = self._pt(x, index, p2)
+            target = float(con["value"])
+            if kind == "horizontal_distance":
+                return [bx - ax - target]
+            if kind == "vertical_distance":
+                return [by - ay - target]
+            distance = _len2(bx - ax, by - ay)
+            if distance <= GEOMETRY_TOL:
+                raise SolverError(f"{cid}: distance between coincident points is degenerate")
+            return [distance - target]
+
+        if kind in ("radius", "diameter"):
+            _center, _cx, _cy, radius = self._circle(x, index, a)
+            target = float(con["value"])
+            return [radius - target if kind == "radius" else 2.0 * radius - target]
+
+        if kind == "parallel" or kind == "perpendicular":
+            _a1, _b1, _ax, _ay, _bx, _by, ux, uy, lu = self._line(x, index, a)
+            _a2, _b2, _cx, _cy, _dx, _dy, vx, vy, lv = self._line(x, index, b)
+            value = _cross2(ux, uy, vx, vy) if kind == "parallel" else _dot2(ux, uy, vx, vy)
+            return [value / (lu * lv)]
+
+        if kind == "equal":
+            if a in self.lines and b in self.lines:
+                *_, ux, uy, lu = self._line(x, index, a)
+                *_, vx, vy, lv = self._line(x, index, b)
+                return [lu - lv]
+            if a in self.circles and b in self.circles:
+                return [self._circle(x, index, a)[3] - self._circle(x, index, b)[3]]
+            raise SolverError(f"{cid}: equal needs two lines or two circles")
+
+        if kind == "tangent":
+            mode = con.get("mode")
+            if mode is None:
+                mode = "internal" if con.get("inner") else "external"
+            if mode not in ("external", "internal"):
+                raise SolverError(f"{cid}: tangent mode must be external or internal")
+            if a in self.lines and b in self.circles:
+                lid, circle = a, b
+            elif b in self.lines and a in self.circles:
+                lid, circle = b, a
+            else:
+                lid = circle = None
+            if lid is not None:
+                _p1, _p2, ax, ay, _bx, _by, ux, uy, length = self._line(x, index, lid)
+                center, cx, cy, radius = self._circle(x, index, circle)
+                del center
+                line_side = con.get("line_side", 1.0)
+                if line_side not in (1, -1, 1.0, -1.0):
+                    raise SolverError(f"{cid}: line-circle tangent side must be +1 or -1")
+                return [_cross2(ux, uy, cx - ax, cy - ay) / length - float(line_side) * radius]
+            if a in self.circles and b in self.circles:
+                _p1, ax, ay, r1 = self._circle(x, index, a)
+                _p2, bx, by, r2 = self._circle(x, index, b)
+                distance = _len2(bx - ax, by - ay)
+                if distance <= GEOMETRY_TOL:
+                    raise SolverError(f"{cid}: circle-circle tangent centers are degenerate")
+                target = r1 + r2 if mode == "external" else abs(r1 - r2)
+                return [distance - target]
+            raise SolverError(f"{cid}: tangent needs a line and circle or two circles")
+
+        if kind == "midpoint":
+            if a not in self.points or b not in self.lines:
+                raise SolverError(f"{cid}: midpoint needs a point and a line")
+            p1, p2, ax, ay, bx, by, _ux, _uy, _length = self._line(x, index, b)
+            del p1, p2
+            px, py = self._pt(x, index, a)
+            return [px - (ax + bx) * 0.5, py - (ay + by) * 0.5]
+
+        if kind == "concentric":
+            if a not in self.circles or b not in self.circles:
+                raise SolverError(f"{cid}: concentric needs two circles")
+            ca, ax, ay, _ra = self._circle(x, index, a)
+            cb, bx, by, _rb = self._circle(x, index, b)
+            del ca, cb
+            return [ax - bx, ay - by]
+
+        if kind == "collinear":
+            _p1, _p2, ax, ay, _bx, _by, ux, uy, lu = self._line(x, index, a)
+            _p3, _p4, cx, cy, _dx, _dy, vx, vy, lv = self._line(x, index, b)
+            return [_cross2(ux, uy, vx, vy) / (lu * lv), _cross2(ux, uy, cx - ax, cy - ay) / lu]
+
+        if kind == "symmetry":
+            line_id = con.get("line") or b
+            if a not in self.points or b not in self.points or line_id not in self.lines:
+                raise SolverError(f"{cid}: symmetry needs two points and an axis line")
+            _p1, _p2, ox, oy, _qx, _qy, ux, uy, length = self._line(x, index, line_id)
+            ax, ay = self._pt(x, index, a)
+            bx, by = self._pt(x, index, b)
+            mx, my = (ax + bx) * 0.5 - ox, (ay + by) * 0.5 - oy
+            return [_cross2(ux, uy, mx, my) / length, _dot2(bx - ax, by - ay, ux, uy) / length]
+
+        if kind == "fix":
+            snapshot = con.get("snapshot")
+            if not isinstance(snapshot, dict):
+                raise SolverError(f"{cid}: fixed geometry has no persisted snapshot")
+            values: list[float] = []
+            for pid, xy in snapshot.get("points", {}).items():
+                px, py = self._pt(x, index, pid)
+                if len(xy) != 2:
+                    raise SolverError(f"{cid}: invalid fixed point snapshot")
+                values.extend((px - float(xy[0]), py - float(xy[1])))
+            for circle, radius in snapshot.get("radii", {}).items():
+                values.append(self._circle(x, index, circle)[3] - float(radius))
+            if not values:
+                raise SolverError(f"{cid}: fixed geometry snapshot is empty")
+            return values
+
+        if kind == "angle":
+            _p1, _p2, _ax, _ay, _bx, _by, ux, uy, _lu = self._line(x, index, a)
+            _p3, _p4, _cx, _cy, _dx, _dy, vx, vy, _lv = self._line(x, index, b)
+            measured = math.atan2(_cross2(ux, uy, vx, vy), _dot2(ux, uy, vx, vy))
+            target = math.radians(float(con["value"]))
+            return [_wrap_pi(measured - target)]
+
+        if kind == "curvature":
+            endpoint = con.get("endpoint")
+            pos1, tangent1, curvature1 = self._spline_kinematics(a, endpoint, x, index)
+            vx1, vy1 = tangent1
+            if b in self.lines:
+                p1, p2, _ax, _ay, _bx, _by, ux, uy, _length = self._line(x, index, b)
+                line_endpoint = con.get("other_endpoint")
+                if line_endpoint not in ("start", "end"):
+                    raise SolverError(f"{cid}: curvature needs an explicit line endpoint")
+                lx, ly = self._pt(x, index, p1 if line_endpoint == "start" else p2)
+                orientation = float(con.get("orientation", 1.0))
+                return [
+                    pos1[0] - lx,
+                    pos1[1] - ly,
+                    _oriented_angle(vx1, vy1, ux, uy, orientation),
+                    curvature1,
+                ]
+            if b in self.circles:
+                _center, cx, cy, radius = self._circle(x, index, b)
+                rx, ry = pos1[0] - cx, pos1[1] - cy
+                radial = _len2(rx, ry)
+                if radial <= GEOMETRY_TOL:
+                    raise SolverError(f"{cid}: spline endpoint at circle center is degenerate")
+                orientation = float(con.get("orientation", 1.0))
+                circle_direction = float(con.get("circle_direction", 1.0))
+                tangent_ccw = (-ry, rx)
+                return [
+                    radial - radius,
+                    _oriented_angle(vx1, vy1, tangent_ccw[0], tangent_ccw[1], orientation),
+                    curvature1 - circle_direction / radius,
+                ]
+            if b in self.splines:
+                pos2, tangent2, curvature2 = self._spline_kinematics(
+                    b, con.get("other_endpoint"), x, index
+                )
+                vx2, vy2 = tangent2
+                orientation = float(con.get("orientation", 1.0))
+                return [
+                    pos1[0] - pos2[0],
+                    pos1[1] - pos2[1],
+                    _oriented_angle(vx1, vy1, vx2, vy2, orientation),
+                    curvature1 - orientation * curvature2,
+                ]
+            raise SolverError(f"{cid}: curvature needs an open spline endpoint and line, circle, or open spline")
+
+        raise SolverError(f"unknown constraint {kind!r}")
+
+    def _residuals(self, x: list[float], *, include_pins: bool = True):
+        _names, index = self._var_index()
+        residuals: list[float] = []
+        owners: list[str] = []
+        for con in self.constraints:
+            values = self._constraint_values(con, x, index)
+            residuals.extend(values)
+            owners.extend([con["id"]] * len(values))
+        if include_pins:
+            for pid, px, py in self._pins:
+                ax, ay = self._pt(x, index, pid)
+                residuals.extend((ax - px, ay - py))
+                owners.extend((f"pin:{pid}", f"pin:{pid}"))
+        if any(not math.isfinite(value) for value in residuals):
+            raise SolverError("constraint residual is non-finite")
+        return residuals, owners
+
+    def validate(self) -> None:
         x = self._pack()
+        self._validate_vector(x)
+
+    def _validate_vector(self, x: list[float]) -> None:
+        if not self._valid_state(x):
+            raise SolverError("Sketch contains non-finite coordinates or a non-positive radius")
+        _names, index = self._var_index()
+        for lid in self.lines:
+            self._line(x, index, lid)
+        for sid, spline in self.splines.items():
+            points = spline.get("points") or []
+            if len(points) < 2 or len(set(points)) < 2:
+                raise SolverError(f"spline {sid!r} needs at least two distinct control points")
+            if any(pid not in self.points for pid in points):
+                raise SolverError(f"spline {sid!r} references missing control points")
+        self._residuals(x, include_pins=False)
+
+    def _valid_state(self, x: list[float]) -> bool:
+        if any(not math.isfinite(value) for value in x):
+            return False
+        radius_start = len(self.points) * 2
+        return all(value > GEOMETRY_TOL for value in x[radius_start:])
+
+    def _jacobian(self, x: list[float], base, owners, *, include_pins: bool):
+        if not base:
+            return []
+        angular_rows = set()
+        offset = 0
+        for con in self.constraints:
+            count = 0
+            while offset + count < len(owners) and owners[offset + count] == con["id"]:
+                count += 1
+            if con["kind"] == "angle":
+                angular_rows.add(offset)
+            elif con["kind"] == "curvature":
+                angular_rows.add(offset + (1 if con.get("b") in self.circles else 2))
+            offset += count
+        jacobian = [[0.0] * len(x) for _ in base]
+        for column, value in enumerate(x):
+            step = 1e-6 * max(1.0, abs(value))
+            plus = list(x)
+            minus = list(x)
+            plus[column] += step
+            minus[column] -= step
+            plus_values = minus_values = None
+            if self._valid_state(plus):
+                try:
+                    plus_values, plus_owners = self._residuals(plus, include_pins=include_pins)
+                    if plus_owners != owners:
+                        plus_values = None
+                except SolverError:
+                    plus_values = None
+            if self._valid_state(minus):
+                try:
+                    minus_values, minus_owners = self._residuals(minus, include_pins=include_pins)
+                    if minus_owners != owners:
+                        minus_values = None
+                except SolverError:
+                    minus_values = None
+            if plus_values is not None and minus_values is not None:
+                for row in range(len(base)):
+                    plus_delta = _wrap_pi(plus_values[row] - base[row]) if row in angular_rows else plus_values[row] - base[row]
+                    minus_delta = _wrap_pi(minus_values[row] - base[row]) if row in angular_rows else minus_values[row] - base[row]
+                    jacobian[row][column] = (plus_delta - minus_delta) / (2.0 * step)
+            elif plus_values is not None:
+                for row in range(len(base)):
+                    delta = _wrap_pi(plus_values[row] - base[row]) if row in angular_rows else plus_values[row] - base[row]
+                    jacobian[row][column] = delta / step
+            elif minus_values is not None:
+                for row in range(len(base)):
+                    delta = _wrap_pi(base[row] - minus_values[row]) if row in angular_rows else base[row] - minus_values[row]
+                    jacobian[row][column] = delta / step
+            else:
+                raise SolverError("could not linearize a degenerate constraint state")
+        if any(not math.isfinite(value) for row in jacobian for value in row):
+            raise SolverError("constraint Jacobian contains non-finite values")
+        return jacobian
+
+    def _analyze(self, x: list[float], *, include_pins: bool):
+        residuals, owners = self._residuals(x, include_pins=include_pins)
+        jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
+        by_constraint: dict[str, float] = {}
+        row_groups: dict[str, list[list[float]]] = {}
+        for residual, owner, row in zip(residuals, owners, jacobian):
+            by_constraint[owner] = max(by_constraint.get(owner, 0.0), abs(residual))
+            row_groups.setdefault(owner, []).append(row)
+        persistent_rows = [row for con in self.constraints for row in row_groups.get(con["id"], [])]
+        rank = _rank(persistent_rows)
         n = len(x)
-        if n == 0:
-            return self._result("solved", 0, [], [], "empty sketch")
+        redundant: list[str] = []
+        cumulative: list[list[float]] = []
+        prior_rank = 0
+        for con in self.constraints:
+            group = row_groups.get(con["id"], [])
+            next_rows = cumulative + group
+            next_rank = _rank(next_rows)
+            if next_rank == prior_rank:
+                redundant.append(con["id"])
+            cumulative = next_rows
+            prior_rank = next_rank
+        return {
+            "residuals": residuals,
+            "owners": owners,
+            "jacobian": jacobian,
+            "constraint_residuals": by_constraint,
+            "rank": rank,
+            "dof": max(n - rank, 0),
+            "redundant_constraint_ids": redundant,
+            "residual": max((abs(value) for value in residuals), default=0.0),
+        }
+
+    def _optimize(self, initial=None, *, include_pins=True, detect_conflicts=True):
+        x = list(initial if initial is not None else self._pack())
+        if not self._valid_state(x):
+            return self._failure("degenerate", "Sketch contains non-finite coordinates or a non-positive radius")
         lam = 1e-4
-        last_r: list[float] = []
-        last_J: list[list[float]] = []
-        last_labels: list[str] = []
-        for _ in range(MAX_ITER):
-            r, J, labels = self._residuals(x)
-            last_r, last_J, last_labels = r, J, labels
-            if not r:
-                self._unpack(x)
-                return self._result("underconstrained", n, r, labels, None)
-            if max(abs(v) for v in r) < TOL:
-                break
-            dx = _lm_step(J, r, lam)
-            if dx is None:
-                lam *= 8
-                continue
-            accepted = False
-            scale = 1.0
-            while scale > 1e-4:
-                trial = [x[i] + scale * dx[i] for i in range(n)]
-                r2, _, _ = self._residuals(trial)
-                if _norm(r2) < _norm(r) * (1.0 - 1e-4 * scale):
-                    x = trial
-                    lam = max(lam / 3.0, 1e-8)
-                    accepted = True
-                    break
-                scale *= 0.5
-            if not accepted:
-                lam *= 8
-                if lam > 1e8:
-                    break
-        self._unpack(x)
-        r, J, labels = last_r, last_J, last_labels
-        rank = _rank(J)
-        dof = max(n - rank, 0)
-        resid = max((abs(v) for v in r), default=0.0)
-        if resid > 1e-4:
-            diagnosis = self._diagnose(r, labels)
-            return self._result("overconstrained", dof, r, labels, diagnosis)
-        if dof > 0:
-            return self._result("underconstrained", dof, r, labels, None)
-        return self._result("solved", 0, r, labels, None)
-
-    def drag(self, pid: str, u: float, v: float) -> dict:
-        """Pin a point to (u, v) and re-solve. Under-constrained sketches move."""
-        if pid not in self.points:
-            raise SolverError(f"drag missing point {pid}")
-        self.clear_pins()
-        self.pin(pid, u, v)
         try:
-            out = self.solve()
-        finally:
-            self.clear_pins()
-        out["dragged"] = pid
-        if out["status"] == "overconstrained":
-            out["diagnosis"] = out.get("diagnosis") or f"{pid} cannot drag (over-constrained)"
-        return out
+            self._validate_vector(x)
+            for _ in range(MAX_ITER):
+                residuals, owners = self._residuals(x, include_pins=include_pins)
+                jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
+                current_norm = _norm(residuals)
+                if max((abs(value) for value in residuals), default=0.0) <= SOLVE_TOL:
+                    break
+                step = _lm_step(jacobian, residuals, lam)
+                if step is None:
+                    lam = min(lam * 8.0, 1e12)
+                    continue
+                accepted = False
+                scale = 1.0
+                while scale > 1e-5:
+                    trial = [x[i] + scale * step[i] for i in range(len(x))]
+                    if self._valid_state(trial):
+                        try:
+                            trial_residuals, _ = self._residuals(trial, include_pins=include_pins)
+                        except SolverError:
+                            trial_residuals = None
+                        if trial_residuals is not None and _norm(trial_residuals) < current_norm:
+                            x = trial
+                            lam = max(lam / 3.0, 1e-10)
+                            accepted = True
+                            break
+                    scale *= 0.5
+                if not accepted:
+                    lam = min(lam * 8.0, 1e12)
+                    if lam >= 1e12:
+                        break
 
-    def _diagnose(self, residuals, labels) -> str:
-        worst = sorted(
-            ((abs(residuals[i]), labels[i]) for i in range(len(residuals))),
-            reverse=True,
+            if not self._valid_state(x):
+                return self._failure("degenerate", "Solver produced invalid geometry")
+            self._validate_vector(x)
+            analysis = self._analyze(x, include_pins=include_pins)
+        except (SolverError, KeyError, ValueError, OverflowError, ZeroDivisionError) as exc:
+            return self._failure("degenerate", str(exc) or "Invalid or degenerate sketch geometry")
+
+        if analysis["residual"] <= SOLVE_TOL:
+            status = "underconstrained" if analysis["dof"] > 0 else "solved"
+            return self._result(x, status, analysis)
+
+        conflicts = self._find_conflicts(x, analysis, include_pins=include_pins) if detect_conflicts else []
+        if conflicts:
+            return self._result(
+                x,
+                "overconstrained",
+                analysis,
+                diagnosis="Unsatisfied constraints: " + ", ".join(conflicts),
+                conflict_constraint_ids=conflicts,
+                failure_type="inconsistent_constraints",
+            )
+        return self._result(
+            x,
+            "numerical_failure",
+            analysis,
+            diagnosis="Solver did not reach the residual tolerance; no conflicting set was established",
+            failure_type="numerical_or_degenerate",
         )
-        names = [name for val, name in worst[:4] if val > 1e-4]
-        if not names:
-            return "over-constrained (inconsistent residuals)"
-        prefix = names[0].split(".")[0]
-        culprits = [c["id"] for c in self.constraints if c["id"] == prefix or names[0].startswith(c["id"])]
-        if not culprits:
-            culprits = [prefix]
-        return "over-constrained: " + ", ".join(culprits)
 
-    def _result(self, status, dof, residuals, labels, diagnosis) -> dict:
+    def _find_conflicts(self, x, analysis, *, include_pins):
+        candidates = [con["id"] for con in self.constraints]
+        implicated: list[str] = []
+        for cid in candidates:
+            probe = self._copy_for_probe()
+            probe.constraints = [con for con in probe.constraints if con["id"] != cid]
+            result = probe._optimize(x, include_pins=include_pins, detect_conflicts=False)
+            if result.get("ok"):
+                implicated.append(cid)
+        if implicated:
+            return implicated
+        if include_pins and self._pins:
+            probe = self._copy_for_probe()
+            probe.clear_pins()
+            result = probe._optimize(x, include_pins=False, detect_conflicts=False)
+            if result.get("ok"):
+                point_ids = {pid for pid, _px, _py in self._pins}
+                related = []
+                for con in self.constraints:
+                    snapshot = con.get("snapshot") or {}
+                    refs = {con.get(key) for key in ("a", "b", "line")}
+                    refs |= set(snapshot.get("points", {}))
+                    if refs & point_ids or any(pid in refs for pid in point_ids):
+                        related.append(con["id"])
+                return related
+        return []
+
+    def _copy_for_probe(self):
+        probe = ConstraintSystem()
+        probe.points = copy.deepcopy(self.points)
+        probe.lines = copy.deepcopy(self.lines)
+        probe.circles = copy.deepcopy(self.circles)
+        probe.splines = copy.deepcopy(self.splines)
+        probe.constraints = copy.deepcopy(self.constraints)
+        probe._pins = list(self._pins)
+        return probe
+
+    def _failure(self, status: str, diagnosis: str):
         return {
             "status": status,
-            "dof": int(dof),
-            "can_drag": status == "underconstrained",
-            "ok": status in ("solved", "underconstrained"),
+            "dof": None,
+            "can_drag": False,
+            "ok": False,
             "diagnosis": diagnosis,
-            "residual": max((abs(v) for v in residuals), default=0.0),
-            "points": {pid: [float(p[0]), float(p[1])] for pid, p in self.points.items()},
-            "circles": {
-                cid: {
-                    "center": circ["center"],
-                    "r": float(circ["r"]),
-                    "c": list(self.points[circ["center"]]),
-                }
-                for cid, circ in self.circles.items()
-            },
+            "failure_type": status,
+            "residual": None,
+            "constraint_residuals": {},
+            "constraint_row_residuals": {},
+            "rank": 0,
+            "redundant_constraint_ids": [],
+            "conflict_constraint_ids": [],
+            "points": copy.deepcopy(self.points),
+            "circles": copy.deepcopy(self.circles),
             "lines": {lid: [a, b] for lid, (a, b) in self.lines.items()},
         }
 
+    def _result(
+        self,
+        x,
+        status,
+        analysis,
+        *,
+        diagnosis=None,
+        conflict_constraint_ids=None,
+        failure_type=None,
+    ):
+        by_rows: dict[str, list[float]] = {}
+        for residual, owner in zip(analysis["residuals"], analysis["owners"]):
+            by_rows.setdefault(owner, []).append(float(residual))
+        points = {}
+        circles = {}
+        i = 0
+        for pid in self.points:
+            points[pid] = [float(x[i]), float(x[i + 1])]
+            i += 2
+        for cid, circle in self.circles.items():
+            center_id = circle["center"]
+            circles[cid] = {
+                "center": center_id,
+                "r": float(x[i]),
+                "c": points[center_id][:],
+            }
+            i += 1
+        return {
+            "status": status,
+            "dof": int(analysis["dof"]),
+            "can_drag": status == "underconstrained",
+            "ok": status in ("solved", "underconstrained"),
+            "diagnosis": diagnosis,
+            "failure_type": failure_type,
+            "residual": float(analysis["residual"]),
+            "constraint_residuals": copy.deepcopy(analysis["constraint_residuals"]),
+            "constraint_row_residuals": by_rows,
+            "rank": int(analysis["rank"]),
+            "redundant_constraint_ids": list(analysis["redundant_constraint_ids"]),
+            "conflict_constraint_ids": list(conflict_constraint_ids or []),
+            "conflict_analysis": "leave-one-constraint-out; implicated set, not a minimal proof"
+            if conflict_constraint_ids
+            else None,
+            "points": points,
+            "circles": circles,
+            "lines": {lid: [a, b] for lid, (a, b) in self.lines.items()},
+        }
 
-def _norm(v: list[float]) -> float:
-    return math.sqrt(sum(a * a for a in v))
+    def solve(self) -> dict:
+        out = self._optimize()
+        if out.get("ok"):
+            for pid, xy in out["points"].items():
+                self.points[pid] = list(xy)
+            for cid, circle in out["circles"].items():
+                self.circles[cid]["r"] = circle["r"]
+        return out
+
+    def drag(self, pid: str, u: float, v: float) -> dict:
+        """Temporarily pin one point, solve, then report persistent DOF."""
+        if pid not in self.points:
+            raise SolverError(f"drag missing point {pid}")
+        probe = self._copy_for_probe()
+        probe.pin(pid, u, v)
+        dragged = probe._optimize(include_pins=True)
+        if not dragged.get("ok"):
+            dragged["dragged"] = pid
+            return dragged
+
+        candidate = [coord for point in dragged["points"].values() for coord in point]
+        candidate.extend(dragged["circles"][cid]["r"] for cid in self.circles)
+        probe.clear_pins()
+        try:
+            persistent = probe._analyze(candidate, include_pins=False)
+        except (SolverError, KeyError, ValueError, OverflowError) as exc:
+            failed = probe._failure("degenerate", str(exc))
+            failed["dragged"] = pid
+            return failed
+        status = "underconstrained" if persistent["dof"] > 0 else "solved"
+        result = probe._result(candidate, status, persistent)
+        result["dragged"] = pid
+        if result["ok"]:
+            self.points = copy.deepcopy(result["points"])
+            for cid, circle in result["circles"].items():
+                self.circles[cid]["r"] = circle["r"]
+        return result
 
 
-def _lm_step(J: list[list[float]], r: list[float], lam: float) -> list[float] | None:
-    m = len(J)
-    n = len(J[0]) if J else 0
-    if n == 0:
-        return []
+def _norm(values: list[float]) -> float:
+    return math.sqrt(sum(value * value for value in values))
+
+
+def _lm_step(jacobian: list[list[float]], residuals: list[float], lam: float):
+    m = len(jacobian)
+    n = len(jacobian[0]) if jacobian else 0
+    if not n or not m:
+        return [0.0] * n
     if m <= n:
-        # min-norm: (J J^T + λI) μ = r,  dx = -J^T μ
-        a = [[0.0] * m for _ in range(m)]
+        matrix = [[0.0] * m for _ in range(m)]
         for i in range(m):
             for k in range(m):
-                a[i][k] = sum(J[i][p] * J[k][p] for p in range(n))
-            a[i][i] += lam
-        mu = _solve_dense(a, r[:])
-        if mu is None:
+                matrix[i][k] = sum(jacobian[i][p] * jacobian[k][p] for p in range(n))
+            matrix[i][i] += lam
+        multipliers = _solve_dense(matrix, residuals[:])
+        if multipliers is None:
             return None
-        return [-sum(J[i][p] * mu[i] for i in range(m)) for p in range(n)]
-    a = [[0.0] * n for _ in range(n)]
-    b = [0.0] * n
+        return [-sum(jacobian[i][p] * multipliers[i] for i in range(m)) for p in range(n)]
+    matrix = [[0.0] * n for _ in range(n)]
+    vector = [0.0] * n
     for i in range(m):
         for p in range(n):
-            b[p] -= J[i][p] * r[i]
-            jp = J[i][p]
-            if jp == 0:
+            vector[p] -= jacobian[i][p] * residuals[i]
+            if jacobian[i][p] == 0:
                 continue
             for q in range(n):
-                a[p][q] += jp * J[i][q]
+                matrix[p][q] += jacobian[i][p] * jacobian[i][q]
     for i in range(n):
-        a[i][i] += lam
-    return _solve_dense(a, b)
+        matrix[i][i] += lam
+    return _solve_dense(matrix, vector)
 
 
-def _solve_dense(a: list[list[float]], b: list[float]) -> list[float] | None:
-    n = len(b)
-    mat = [row[:] + [b[i]] for i, row in enumerate(a)]
+def _solve_dense(matrix: list[list[float]], vector: list[float]):
+    n = len(vector)
+    augmented = [row[:] + [vector[i]] for i, row in enumerate(matrix)]
     for col in range(n):
-        pivot = col
-        best = abs(mat[col][col])
-        for row in range(col + 1, n):
-            val = abs(mat[row][col])
-            if val > best:
-                best = val
-                pivot = row
-        if best < RANK_TOL:
+        pivot = max(range(col, n), key=lambda row: abs(augmented[row][col]))
+        best = abs(augmented[pivot][col])
+        if best < 1e-18:
             return None
         if pivot != col:
-            mat[col], mat[pivot] = mat[pivot], mat[col]
-        div = mat[col][col]
+            augmented[col], augmented[pivot] = augmented[pivot], augmented[col]
+        divisor = augmented[col][col]
         for j in range(col, n + 1):
-            mat[col][j] /= div
+            augmented[col][j] /= divisor
         for row in range(n):
             if row == col:
                 continue
-            fac = mat[row][col]
-            if fac == 0:
+            factor = augmented[row][col]
+            if factor == 0:
                 continue
             for j in range(col, n + 1):
-                mat[row][j] -= fac * mat[col][j]
-    return [mat[i][n] for i in range(n)]
+                augmented[row][j] -= factor * augmented[col][j]
+    result = [augmented[i][n] for i in range(n)]
+    return result if all(math.isfinite(value) for value in result) else None
 
 
-def _rank(J: list[list[float]]) -> int:
-    if not J:
+def _rank(jacobian: list[list[float]]) -> int:
+    if not jacobian:
         return 0
-    m, n = len(J), len(J[0])
-    a = [row[:] for row in J]
+    rows, columns = len(jacobian), len(jacobian[0])
+    matrix = [row[:] for row in jacobian]
     rank = 0
-    row = 0
-    for col in range(n):
-        pivot = None
-        best = RANK_TOL
-        for i in range(row, m):
-            if abs(a[i][col]) > best:
-                best = abs(a[i][col])
-                pivot = i
-        if pivot is None:
+    pivot_row = 0
+    for column in range(columns):
+        pivot = max(range(pivot_row, rows), key=lambda row: abs(matrix[row][column]), default=None)
+        if pivot is None or abs(matrix[pivot][column]) <= RANK_TOL:
             continue
-        a[row], a[pivot] = a[pivot], a[row]
-        scale = a[row][col]
-        for j in range(col, n):
-            a[row][j] /= scale
-        for i in range(m):
-            if i == row:
+        matrix[pivot_row], matrix[pivot] = matrix[pivot], matrix[pivot_row]
+        scale = matrix[pivot_row][column]
+        for j in range(column, columns):
+            matrix[pivot_row][j] /= scale
+        for row in range(rows):
+            if row == pivot_row:
                 continue
-            fac = a[i][col]
-            if fac == 0:
+            factor = matrix[row][column]
+            if factor == 0:
                 continue
-            for j in range(col, n):
-                a[i][j] -= fac * a[row][j]
+            for j in range(column, columns):
+                matrix[row][j] -= factor * matrix[pivot_row][j]
         rank += 1
-        row += 1
-        if row == m:
+        pivot_row += 1
+        if pivot_row == rows:
             break
     return rank

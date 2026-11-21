@@ -662,9 +662,17 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
         solved = _sketch.solve(sk)
-        keys = ("points", "lines", "circles", "splines", "projected", "constraints")
+        if not solved.get("ok"):
+            raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
+        keys = ("points", "lines", "circles", "splines", "projected", "constraints", "parameters")
         node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
-        node.params["_solved"] = {k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")}
+        node.params["_solved"] = {
+            k: copy.deepcopy(solved.get(k)) for k in (
+                "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
+                "constraint_residuals", "constraint_row_residuals", "conflict_constraint_ids",
+                "redundant_constraint_ids", "conflict_analysis", "failure_type",
+            )
+        }
         used = sk.get("plane") or plane
         works.plane = used
         return body, pre_fillet
@@ -677,8 +685,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if p.get("plane_ref"):
             sk["plane"] = plane
         solved = _sketch.solve(sk)
-        if solved["status"] == "overconstrained":
-            raise HistoryReplayError(solved.get("diagnosis") or "sketch over-constrained")
+        if not solved.get("ok"):
+            raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
         pts = _sketch.closed_loop_uv(sk)
         used = sk.get("plane") or plane
         if op == "sketch_extrude":
@@ -704,6 +712,10 @@ def _sketch_doc(raw, plane) -> dict:
     if isinstance(raw, dict) and raw.get("points"):
         sk = copy.deepcopy(raw)
         sk.setdefault("plane", copy.deepcopy(plane))
+        sk.setdefault("splines", {})
+        sk.setdefault("projected", {})
+        sk.setdefault("constraints", [])
+        sk.setdefault("parameters", {})
         return sk
     return _sketch.default_extrude_sketch(plane)
 
