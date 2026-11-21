@@ -352,7 +352,7 @@ test("AI request requires consent and sends only fixed prompt plus current quest
   assert.equal(payload.messages[1].content, "Recommend a safe bracket workflow.");
   assert.match(payload.messages[0].content, /no access to CAD state/);
   assert.match(payload.messages[0].content, /Closed assembly loops are refused/);
-  assert.match(payload.messages[0].content, /sketches with lines, circles, closed splines, and projected body edges/);
+  assert.match(payload.messages[0].content, /sketches with lines, midpoint lines, points, rectangles, circles, arcs, polygons, slots, ellipses, conics, control\/fit\/closed splines, text in frames or on paths, and projected body edges/);
   assert.match(payload.messages[0].content, /Patterns translate or rotate and fuse copies of the entire current solid/);
   assert.match(payload.messages[0].content, /Hole operation cuts one hole at a time/);
   assert.match(payload.messages[0].content, /Combine operates on one selected target and one or more selected tool bodies/);

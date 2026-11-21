@@ -197,6 +197,29 @@ class ConstraintSystem:
             raise SolverError(f"{sid}: endpoint must be 'start' or 'end'")
         if any(pid not in self.points for pid in ids):
             raise SolverError(f"spline {sid!r} references missing control points")
+        kind = spline.get("kind", "fit")
+        if kind in ("control", "bezier", "blend"):
+            points = [self._pt(x, index, pid) for pid in ids]
+            t = 0. if endpoint == "start" else 1.
+            if kind == "control":
+                from scipy.interpolate import BSpline
+                degree = min(3, len(points)-1)
+                knots = [0.]*(degree+1) + [i/(len(points)-degree) for i in range(1, len(points)-degree)] + [1.]*(degree+1)
+                curve = BSpline(knots, points, degree)
+                pos = curve(t)
+                vx, vy = curve(t, nu=1)
+                ax, ay = curve(t, nu=2) if degree >= 2 else (0., 0.)
+            else:
+                degree = len(points)-1
+                p0, p1, p2 = points[:3] if t == 0 else list(reversed(points[-3:]))
+                pos = p0
+                sign = 1 if t == 0 else -1
+                vx, vy = [sign*degree*(p1[k]-p0[k]) for k in (0, 1)]
+                ax, ay = [degree*(degree-1)*(p2[k]-2*p1[k]+p0[k]) for k in (0, 1)]
+            speed = _len2(vx, vy)
+            if speed <= GEOMETRY_TOL:
+                raise SolverError(f"{sid}: curvature endpoint tangent is degenerate")
+            return pos, (vx, vy), _cross2(vx, vy, ax, ay)/(speed**3)
         i = 0 if endpoint == "start" else len(ids) - 2
         pids = (ids[max(i - 1, 0)], ids[i], ids[i + 1], ids[min(i + 2, len(ids) - 1)])
         p0, p1, p2, p3 = [self._pt(x, index, pid) for pid in pids]

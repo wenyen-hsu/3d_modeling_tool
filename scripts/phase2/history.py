@@ -722,7 +722,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        keys = ("points", "lines", "circles", "splines", "projected", "constraints", "parameters")
+        keys = (*_sketch.ENTITY_COLLECTIONS, "construction", "centerlines", "tool_parameters", "constraints", "parameters")
         node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
         node.params["_solved"] = {
             k: copy.deepcopy(solved.get(k)) for k in (
