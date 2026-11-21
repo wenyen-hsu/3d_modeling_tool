@@ -96,6 +96,57 @@ The index includes empty `#help-panel-host` and `#assistant-panel-host` extensio
 
 After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
 
+## Construction-plane browser acceptance
+
+The optional Python Playwright runner drives the integrated viewer's real controls, not application
+helpers. Install the pinned dev dependency in the existing app environment:
+
+```sh
+.venv/bin/python -m pip install -r requirements-dev.txt
+# Use installed Chrome (the tested Linux command):
+PATH="/home/ubuntu/.local/share/nodejs/node-v22.23.5-linux-x64/bin:$PATH" \
+  .venv/bin/python scripts/phase1/test_construction_planes_app.py \
+  --browser-executable "$(command -v google-chrome)" \
+  --out "$HOME/construction-plane-acceptance" --source-checks
+# Alternatively install Playwright's bundled browser, then omit --browser-executable:
+.venv/bin/python -m playwright install chromium
+```
+
+By default this starts `scripts/phase1/viewer.py --no-open` on a free loopback port with a temporary
+`HOME`, `XDG_CONFIG_HOME`, and `APPDATA`, and terminates the process/removes that profile on exit.
+The browser uses a fresh context, not your Chrome profile. `--app-root`, `--python`, and `--headed`
+are available. Never attach this suite to an instance holding user documents: resets and explicit
+saves are destructive, including replacement of the last-saved recovery backup. An existing app
+must be a dedicated disposable instance with an already-isolated app-data directory:
+
+```sh
+.venv/bin/python scripts/phase1/test_construction_planes_app.py \
+  --base-url http://127.0.0.1:8765 --allow-reset \
+  --browser-executable "$(command -v google-chrome)" --out "$HOME/plane-target-results"
+.venv/bin/python scripts/phase1/test_construction_planes_app_runner.py  # pure CLI/snapshot checks
+```
+
+Non-loopback URLs additionally require `--allow-remote`. `--revision SHA` for an external target is
+recorded as **supplied/unverified**; the API cannot confirm its server revision. Spawned targets
+record the app checkout SHA and dirty flag, alongside the harness hash, OS/Python, and browser version.
+
+`--out` receives `report.json`, downloaded `.cadworkbench.json` fixtures with SHA-256 provenance,
+failure screenshots, and server/source-check logs. Any failure or unrun required case exits nonzero.
+The eight plane cases create/edit/select-next/sketch/closed-spline/extrude/save/Open/Recover via UI;
+HTTP is explicitly labeled **fixture setup/body/face/edge selection** or **read-only assertion**,
+not canvas-picking evidence. Persistence compares the full serialized document plus canonical
+history, geometry, work features, active body, selection and undo/redo availability; no timestamps
+or model fields in that projection are stripped. Rejection checks compare the complete session and
+document, not the persistence projection.
+
+Evidence tiers are separate: **browser-integrated** (this runner), **source** (existing suites via
+`--source-checks`), and **native Mac** (not claimed here). Source mode runs the existing construction
+planes, cumulative modeling, document recovery, phase-0 harness, `viewer.py --check`, and Node i18n
+suites; it records each command, exit code and log. Representative revolve replay remains covered
+by `test_rotated_plane_sketch_extrude_and_revolve_replay` in the source construction suite, not by
+browser revolve geometry. Non-cylindrical curved/conical tangency, curved-face perpendicular,
+curved-path Along Path, and canvas edge/vertex picking are explicitly reported **unsupported**, not passed.
+
 ## Plans
 
 `docs/project-plan.md`  
