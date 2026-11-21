@@ -51,8 +51,8 @@ CASES = {
     "test_unstitch_solid_or_surface": ([BOX], "op", "surface_unstitch", {"mode": "face", "face_ids": "$top"}, {"mode": "face", "face_ids": [99]}),
     "test_merge": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(0, 20, 10, 30, 1))], "op", "surface_merge",
                    {"source_body_ids": ["$0", "$1"]}, {"source_body_ids": ["$0", "$2"]}),
-    "test_reverse_normal": ([SHEET, ("cylinder", {"new_body": True}), ("project_to_surface", {"target_body_id": "$1", "face_id": 0})], "op", "surface_reverse_normal",
-                            {"source_body_ids": ["$0"]}, {"source_body_ids": ["$2"]}),
+    "test_reverse_normal": ([SHEET, ("box", {"length": 10, "width": 10, "height": 10, "new_body": True})], "op", "surface_reverse_normal",
+                            {"source_body_ids": ["$0"]}, {"source_body_ids": ["$1"]}),
     "test_scale": ([SHEET], "op", "surface_scale", {"factor": 2}, {"factor": 0}),
     "test_split_face_body": ([SHEET, ("box", {"length": 10, "width": 10, "height": 10, "new_body": True})], "op", "surface_split",
                              {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [5, 0, 0]}, {"source_body_ids": ["$0"], "mode": "face", "plane_origin": [15, 0, 0]}),
@@ -152,7 +152,7 @@ def main():
                         ids, extra = [], {}
                         for step_op, step_params in setup:
                             code, out = api("/api/session/apply", {"op": step_op, "params": subst(step_params, ids, extra)})
-                            assert code == 200 and out.get("ok", True), (row, step_op, out)
+                            assert code == 200 and out.get("ok", True), (row, step_op, str(out.get("error"))[:200])
                             ids.append(api("/api/session")[1]["active_body_id"])
                             if step_op == "box":
                                 extra["$top"] = face_where(ids[-1], 2, 10)
@@ -180,7 +180,7 @@ def main():
                         results.append({"row": row, "case": case, "op": op, "params": subst(params, ids, extra), "pass": ok,
                                         "document_changed": changed, "saved_bytes_unchanged": files_before == files_after,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
-                        print(("PASS" if ok else "FAIL"), name, flush=True)
+                        print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
                 browser.close()
         finally:
             process.terminate()
