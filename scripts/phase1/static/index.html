@@ -519,7 +519,7 @@
             <label><span data-i18n="workbench.sketch_pattern_angle">Span (degrees)</span><input id="skpat-angle" type="number" step="any" value="360" /></label>
           </div>
           <p class="hint"><span data-i18n="workbench.sketch_pattern_hint">Source is kept. Mirror adds solver symmetry relations. Edit saved groups here; changes rebuild downstream profiles.</span></p>
-          <div class="error" id="skpat-error" role="alert"></div>
+          <div class="error" role="alert"><span id="skpat-error"></span></div>
           <div class="actions"><button type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button><button id="skpat-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button></div>
         </form>
       </section>
@@ -699,7 +699,7 @@
             <button id="solid-pattern-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
           </div>
         </form>
-        <div id="solid-pattern-error" class="readout error" role="alert" aria-live="assertive"></div>
+        <div class="readout error" role="alert" aria-live="assertive"><span id="solid-pattern-error"></span></div>
       </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
@@ -1514,7 +1514,7 @@
         list.appendChild(empty);
         const option = document.createElement("option");
         option.value = "";
-        option.textContent = localized("workbench.body_list_empty");
+        setOptionText(option, "workbench.body_list_empty");
         target.appendChild(option);
       }
       const selectedTarget = bodies.some((body) => body.id === oldTarget)
@@ -2607,7 +2607,7 @@
         seeds.appendChild(option);
       });
       setText(document.getElementById("solid-pattern-title"), operationMessages[op]);
-      solidPatternError.textContent = "";
+      setText(solidPatternError, "");
       updateSolidPatternKeepOriginal();
       renderSolidPatternActiveBody(current);
       solidPatternPanel.hidden = false;
@@ -2722,7 +2722,7 @@
 
     solidPatternForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      solidPatternError.textContent = "";
+      setText(solidPatternError, "");
       if (!current || (!current.active_body_id && solidPatternOperation !== "pattern_construction")) {
         setText(solidPatternError, "workbench.solid_pattern_no_body");
         return;
@@ -3247,7 +3247,7 @@
       const select = skpat("edit"), previous = select.value;
       select.replaceChildren(new Option("—", ""));
       Object.entries(mesh?.sketch?.patterns || {}).forEach(([id, group]) => {
-        select.appendChild(new Option(`${id} · ${localized(sketchPatternLabels[group.kind])}`, id));
+        select.appendChild(new Option(`${id} · ${workbenchUI.t(sketchPatternLabels[group.kind])}`, id));
       });
       if (mesh?.sketch?.patterns?.[previous]) select.value = previous;
       document.querySelectorAll("[data-sketch-pattern]").forEach((button) => {
@@ -3269,7 +3269,7 @@
       sketchPatternForm.reset();
       skpat("entities").value = document.getElementById("sketch-entity-ids").value;
       skpat("count-u").value = button.dataset.sketchPattern === "circ" ? 4 : 3;
-      skpat("error").textContent = "";
+      setText(skpat("error"), "");
       displaySketchPatternKind(button.dataset.sketchPattern);
       sketchPatternPanel.hidden = false;
     }));
@@ -3292,7 +3292,7 @@
     sketchPatternForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (workbenchBusy || current?.assembly || !current?.sketch) return;
-      skpat("error").textContent = "";
+      setText(skpat("error"), "");
       const n = (name) => skpat(name).valueAsNumber;
       const uv = (name) => [n(`${name}-u`), n(`${name}-v`)];
       const params = { entities: skpat("entities").value.split(",").map((id) => id.trim()).filter(Boolean) };
@@ -3310,8 +3310,8 @@
         const result = await post("/api/sketch", { action, id, params });
         show(result);
         if (result.ok) sketchPatternPanel.hidden = true;
-        else skpat("error").textContent = result.error;
-      } catch (error) { skpat("error").textContent = localized(error.message); }
+        else setText(skpat("error"), result.error);
+      } catch (error) { setText(skpat("error"), error.message); }
       finally { setWorkbenchBusy(false); }
     });
     window.addEventListener("workbench:languagechange", () => {
@@ -3616,7 +3616,7 @@
           document.getElementById("path-body-id").value = captured.path_body_id;
           document.getElementById("path-edge-ref").value = captured.path_edge_ref;
           pathEdgeCapturePending = false;
-          solidPatternError.textContent = "";
+          setText(solidPatternError, "");
         } catch (error) { setText(solidPatternError, error.message); }
         return;
       }
