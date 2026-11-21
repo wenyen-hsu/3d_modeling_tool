@@ -44,7 +44,7 @@ class RunnerTests(unittest.TestCase):
                 runner._create_spline_ui(page)
                 button.click.assert_called_once_with()
                 if tool:
-                    control.fill.assert_called_once_with("[[0,2],[3,0],[6,2],[3,4]]")
+                    control.fill.assert_called_once_with("[[1,2],[3,1],[5,2],[3,3]]")
                 else:
                     control.click.assert_not_called()
         button.click.side_effect = TimeoutError("spline button unavailable")

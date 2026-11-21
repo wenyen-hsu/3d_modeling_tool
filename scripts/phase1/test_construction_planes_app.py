@@ -850,7 +850,7 @@ def _create_spline_ui(page) -> None:
         _loc(page, 'details:has(> .sketch-submenu > #sk-spline) > summary').click()
     button.click()
     if tool_panel:
-        _loc(page, "#sketch-tool-points").fill("[[0,2],[3,0],[6,2],[3,4]]")
+        _loc(page, "#sketch-tool-points").fill("[[1,2],[3,1],[5,2],[3,3]]")
         _loc(page, "#sketch-tool-apply").click()
 
 
