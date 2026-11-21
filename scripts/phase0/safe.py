@@ -359,8 +359,34 @@ def _gk_mass_properties(shape, relative_accuracy, centroid=False):
         accuracy = max(1e-12, accuracy * .01)
 
 
+def _gauss_moments(shape, volume, relative_accuracy):
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    accuracies = min(1e-10, relative_accuracy), min(1e-12, relative_accuracy)
+    if accuracies[0] == accuracies[1]:
+        return None
+    previous = None
+    try:
+        for accuracy in accuracies:
+            moments = GProp_GProps()
+            error = BRepGProp.VolumeProperties_s(shape, moments, accuracy)
+            if not (0 <= error <= relative_accuracy
+                    and math.isclose(moments.Mass(), volume, rel_tol=relative_accuracy)):
+                return None
+            if previous is not None and not (
+                    math.isclose(previous.Mass(), moments.Mass(), rel_tol=relative_accuracy)
+                    and _moments_agree(previous, moments, relative_accuracy)):
+                return None
+            previous = moments
+        return previous
+    except Exception:
+        return None
+
+
 def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
     from OCP.BRepGProp import BRepGProp
     from OCP.GeomAbs import GeomAbs_BezierCurve, GeomAbs_BSplineCurve
     from OCP.GProp import GProp_GProps
@@ -376,22 +402,17 @@ def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
             props = _gk_mass_properties(shape, relative_accuracy)
             if centroid:
                 volume = props.Mass()
-                moments = GProp_GProps()
-                try:
-                    error = BRepGProp.VolumeProperties_s(shape, moments, min(1e-10, relative_accuracy))
-                    if (0 <= error <= relative_accuracy
-                            and math.isclose(moments.Mass(), props.Mass(), rel_tol=relative_accuracy)):
-                        refined = GProp_GProps()
-                        error = BRepGProp.VolumeProperties_s(shape, refined, min(1e-12, relative_accuracy))
-                        if (0 <= error <= relative_accuracy
-                                and math.isclose(refined.Mass(), volume, rel_tol=relative_accuracy)
-                                and math.isclose(moments.Mass(), refined.Mass(), rel_tol=relative_accuracy)
-                                and _moments_agree(moments, refined, relative_accuracy)):
-                            return _MassProperties(volume, refined)
-                except Exception:
-                    pass
-                props = _gk_mass_properties(shape, relative_accuracy, centroid=True)
-                return _MassProperties(volume, props)
+                moments = _gauss_moments(shape, volume, relative_accuracy)
+                if moments is None:
+                    try:
+                        integration_shape = BRepBuilderAPI_NurbsConvert(shape, True).Shape()
+                        if not integration_shape.IsNull():
+                            moments = _gauss_moments(integration_shape, volume, relative_accuracy)
+                    except Exception:
+                        pass
+                if moments is None:
+                    moments = _gk_mass_properties(shape, relative_accuracy, centroid=True)
+                return _MassProperties(volume, moments)
             return props
         edges.Next()
     from OCP.BRepAdaptor import BRepAdaptor_Surface

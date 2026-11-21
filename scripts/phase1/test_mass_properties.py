@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+import io
 import json
 import math
 import os
@@ -8,14 +10,18 @@ import sys
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.BRepTools import BRepTools
 from OCP.GeomAbs import GeomAbs_BSplineCurve
 from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopoDS import TopoDS
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+BRepBuilderAPI = importlib.import_module("OCP.BRepBuilderAPI")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
@@ -315,8 +321,10 @@ class DefaultMassPropertiesTests(unittest.TestCase):
     def test_curved_sweep_volume_centroid_and_inertia(self):
         safe, body = self.curved_sweep()
         with patch.object(safe, "_gk_face_properties", wraps=safe._gk_face_properties) as integrate, \
-                patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as whole:
+                patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as whole, \
+                patch.object(BRepBuilderAPI, "BRepBuilderAPI_NurbsConvert", wraps=BRepBuilderAPI.BRepBuilderAPI_NurbsConvert) as convert:
             measured = safe.measure_solid(body)
+        convert.assert_not_called()
         self.assertTrue(measured["available"], measured.get("reason"))
         self.assertTrue(integrate.called)
         self.assertTrue(all(not call.args[5] for call in whole.call_args_list))
@@ -361,7 +369,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
         def disagree(shape, props, accuracy):
             reference = GProp_GProps()
             gauss(shape, reference, accuracy)
-            target = volume * (1 + (-.75e-6 if not compared else .75e-6))
+            target = volume * (1 + (-.75e-6 if len(compared) % 2 == 0 else .75e-6))
             props.Add(reference, target / reference.Mass())
             compared.append(props.Mass())
             return 0.0
@@ -372,13 +380,14 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 patch.object(safe, "_moments_agree", return_value=True), \
                 patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
             props = safe._mass_properties(body.raw, centroid=True)
-        self.assertEqual(len(compared), 2)
+        self.assertEqual(len(compared), 4)
         self.assertTrue(all(math.isclose(candidate, volume, rel_tol=safe.VOLUME_ACCURACY) for candidate in compared))
-        self.assertFalse(math.isclose(*compared, rel_tol=safe.VOLUME_ACCURACY))
+        for pair in (compared[:2], compared[2:]):
+            self.assertFalse(math.isclose(*pair, rel_tol=safe.VOLUME_ACCURACY))
         integrate.assert_called_once()
         self.assertEqual(props.Mass(), volume)
 
-    def test_plane_extrude_rejects_inconsistent_gauss_despite_tiny_error_estimates(self):
+    def plane_extrude_fixture(self):
         session = Session()
         session.dag.load_definitions([])
         plane = session.apply("plane_points", {"a": [1, 2, 3], "b": [11, 2, 3], "c": [1, 12, 4]})
@@ -388,6 +397,12 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                                          "region_ids": [region["id"] for region in sketch["sketch"]["regions"]]})
         safe = session.dag.safe
         body = min(session.dag.bodies.values(), key=lambda candidate: candidate.volume())
+        return safe, body, plane["plane"]
+
+    def test_plane_extrude_retries_inconsistent_gauss_on_integration_copy(self):
+        safe, body, frame = self.plane_extrude_fixture()
+        before = io.BytesIO()
+        BRepTools.Write_s(body.raw, before)
         def values(props):
             center, inertia = props.CentreOfMass(), props.MatrixOfInertia()
             return {"volume": props.Mass(), "centroid": [center.X(), center.Y(), center.Z()],
@@ -397,33 +412,72 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             props = GProp_GProps()
             error = BRepGProp.VolumeProperties_s(body.raw, props, accuracy)
             evaluations.append(props)
-            records.append({"accuracy": accuracy, "reported_error": error, "properties": values(props)})
+            records.append({"accuracy": accuracy, "reported_error": error, "properties": values(props),
+                            "representation": "original"})
             self.assertGreaterEqual(error, 0)
             self.assertLess(error, safe.VOLUME_ACCURACY)
-        with self.capture_gk(safe) as trace:
+        gauss, retried = BRepGProp.VolumeProperties_s, []
+        def integrate(shape, props, accuracy):
+            error = gauss(shape, props, accuracy)
+            retried.append({"representation": "original" if shape.IsSame(body.raw) else "integration-copy",
+                            "accuracy": accuracy, "reported_error": error, "properties": values(props)})
+            return error
+        with self.capture_gk(safe) as trace, \
+                patch.object(BRepGProp, "VolumeProperties_s", side_effect=integrate), \
+                patch.object(BRepBuilderAPI, "BRepBuilderAPI_NurbsConvert", wraps=BRepBuilderAPI.BRepBuilderAPI_NurbsConvert) as convert:
             returned = safe._mass_properties(body.raw, centroid=True)
+        convert.assert_called_once()
+        self.assertTrue(convert.call_args.args[0].IsSame(body.raw))
+        self.assertTrue(convert.call_args.args[1])
+        after = io.BytesIO()
+        BRepTools.Write_s(body.raw, after)
+        self.assertEqual(before.getvalue(), after.getvalue())
         fallback = any(row["scope"] == "whole" and row["centroid"] for row in trace)
         actual = values(returned)
-        deltas = [{"volume": abs(record["properties"]["volume"] - actual["volume"]),
-                   "centroid": [abs(a-b) for a, b in zip(record["properties"]["centroid"], actual["centroid"])],
-                   "inertia": [[abs(record["properties"]["inertia"][i][j] - actual["inertia"][i][j])
-                                for j in range(3)] for i in range(3)]} for record in records]
+        with self.capture_gk(safe) as reference_trace:
+            reference = safe._gk_mass_properties(body.raw, safe.VOLUME_ACCURACY, centroid=True)
+        expected = values(reference)
+        compared = records + [record for record in retried if record["representation"] == "integration-copy"]
+        deltas = [{"representation": record["representation"], "accuracy": record["accuracy"],
+                   "volume": abs(record["properties"]["volume"] - expected["volume"]),
+                   "centroid": [abs(a-b) for a, b in zip(record["properties"]["centroid"], expected["centroid"])],
+                   "inertia": [[abs(record["properties"]["inertia"][i][j] - expected["inertia"][i][j])
+                                for j in range(3)] for i in range(3)]} for record in compared]
         self.precision_artifact("plane-three-points-gauss-inconsistency", {
-            "gauss_evaluations": records, "gk_integrations": trace,
+            "gauss_evaluations": records, "gauss_retry_evaluations": retried, "gk_integrations": trace,
             "gk_error_estimates": self.scalar_error_estimates(trace),
             "scalar_refinement_taken": any(row["scope"] == "face" and row["accuracy"] < safe.VOLUME_ACCURACY for row in trace),
             "gauss_vs_full_gk_absolute_deltas": deltas, "full_gk_fallback_called": fallback,
-            "returned": actual, "comparison_tolerance": safe.VOLUME_ACCURACY,
+            "returned": actual, "full_gk_reference": expected, "comparison_tolerance": safe.VOLUME_ACCURACY,
+            "full_gk_reference_integrations": reference_trace, "canonical_scalar": returned.Mass(),
+            "original_brep_unchanged": before.getvalue() == after.getvalue(),
         })
-        self.assertTrue(fallback)
+        self.assertFalse(fallback)
+        self.assertEqual([row["accuracy"] for row in retried if row["representation"] == "integration-copy"], [1e-10, 1e-12])
+        for i in range(3):
+            self.close(actual["centroid"][i], expected["centroid"][i])
+            for j in range(3):
+                self.close(actual["inertia"][i][j], expected["inertia"][i][j])
         self.assertFalse(math.isclose(evaluations[0].Mass(), evaluations[1].Mass(), rel_tol=safe.VOLUME_ACCURACY))
         self.assertTrue(all(not math.isclose(candidate.Mass(), returned.Mass(), rel_tol=safe.VOLUME_ACCURACY)
                             for candidate in evaluations))
         self.assertEqual(returned.Mass(), body.volume())
         self.close(returned.Mass(), 4 * 82 / 15)
-        frame = plane["plane"]
         for i, coordinate in enumerate(actual["centroid"]):
             self.close(coordinate, frame["origin"][i] + 3*frame["xdir"][i] + 2*frame["ydir"][i] + 2*frame["normal"][i])
+
+    def test_plane_extrude_falls_back_to_original_gk_when_nurbs_copy_fails(self):
+        safe, body, _ = self.plane_extrude_fixture()
+        volume = body.volume()
+        for failure in (RuntimeError("injected conversion failure"), None):
+            with self.subTest(failure=failure), \
+                    patch.object(BRepBuilderAPI, "BRepBuilderAPI_NurbsConvert", side_effect=failure,
+                                 return_value=SimpleNamespace(Shape=lambda: TopoDS_Shape())), \
+                    patch.object(safe, "_gk_mass_properties", wraps=safe._gk_mass_properties) as integrate:
+                props = safe._mass_properties(body.raw, centroid=True)
+            self.assertEqual(props.Mass(), volume)
+            self.assertTrue(integrate.call_args.kwargs["centroid"])
+            self.assertTrue(integrate.call_args.args[0].IsSame(body.raw))
 
     def test_moment_disagreement_uses_full_gk_and_preserves_scalar_volume(self):
         safe, body = self.curved_sweep()
@@ -441,7 +495,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             def disagree(shape, props, accuracy):
                 nonlocal calls
                 calls += 1
-                error = gauss(incorrect.raw if calls == 1 else shape, props, accuracy)
+                error = gauss(incorrect.raw if calls % 2 == 1 else shape, props, accuracy)
                 center, inertia = props.CentreOfMass(), props.MatrixOfInertia()
                 compared.append({"volume": props.Mass(), "centroid": [center.X(), center.Y(), center.Z()],
                                  "inertia": [[inertia.Value(i, j) for j in range(1, 4)] for i in range(1, 4)]})
@@ -456,7 +510,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                     patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
                 props = safe._mass_properties(body.raw, centroid=True)
                 self.assertEqual(props.Mass(), volume)
-                self.assertEqual(calls, 2)
+                self.assertEqual(calls, 4)
                 self.assertTrue(integrate.call_args.args[5])
                 self.close(props.CentreOfMass().X(), 2 / math.pi * (10 + 1 / 40))
                 self.close(compared[0]["volume"], compared[1]["volume"])
@@ -498,7 +552,8 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 gauss, gauss_trace = BRepGProp.VolumeProperties_s, []
                 def integrate_gauss(*args):
                     error = gauss(*args)
-                    gauss_trace.append({"accuracy": args[2], "error": error, "properties": values(args[1])})
+                    gauss_trace.append({"accuracy": args[2], "error": error, "properties": values(args[1]),
+                                        "representation": "original" if args[0].IsSame(body.raw) else "integration-copy"})
                     return error
                 with self.capture_gk(safe) as gk_trace, \
                         patch.object(BRepGProp, "VolumeProperties_s", side_effect=integrate_gauss):
