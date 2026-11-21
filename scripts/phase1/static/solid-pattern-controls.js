@@ -44,6 +44,19 @@ export function validateSolidPatternCommand(op, args) {
         || typeof args.seed_ref !== "string" || !args.seed_ref.trim()) {
       fail("workbench.construction_pattern_missing_seed");
     }
+    const layout = args.layout ?? "linear";
+    if (!["linear", "circular", "path"].includes(layout)) fail("workbench.feature_pattern_invalid_layout");
+    if (layout !== "linear") {
+      let parameters = args;
+      if (layout === "circular" && args.axis_ref) {
+        if (typeof args.axis_ref !== "string" || !args.axis_ref.trim()) fail("workbench.solid_pattern_invalid_direction");
+        parameters = { ...args, axis_origin: [0, 0, 0], axis_dir: [0, 0, 1] };
+      } else if (layout === "circular" && (!vector(args.axis_dir) || !nonzero(args.axis_dir))) {
+        fail("workbench.solid_pattern_invalid_direction");
+      }
+      validateSolidPatternCommand(layout === "circular" ? "pattern_circ" : "pattern_path", { ...parameters, result_mode: "separate" });
+      return args;
+    }
     if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
     if (!finiteNumber(args.spacing)) fail("workbench.solid_pattern_invalid_spacing");
     if (args.direction != null && (!vector(args.direction) || !nonzero(args.direction))) {

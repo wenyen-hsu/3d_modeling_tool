@@ -12,6 +12,20 @@ const rectangular = {
   result_mode: "separate",
 };
 
+test("construction circular and linked-path layouts validate independently of linear spacing", () => {
+  const seed = { seed_kind: "point", seed_ref: "seed" };
+  const circular = { ...seed, layout: "circular", count: 4, angle_deg: -360, axis_origin: [0, 0, 0], axis_dir: [0, 0, 1] };
+  assert.equal(validateSolidPatternCommand("pattern_construction", circular), circular);
+  assert.doesNotThrow(() => validateSolidPatternCommand("pattern_construction", { ...seed, layout: "circular", count: 3, angle_deg: 180, axis_ref: "world-z" }));
+  const path = { ...seed, layout: "path", count: 3, path_source: "sketch", path_sketch_id: "n1", path_curve_ref: "circle", path_fraction: 0.25, reverse: true, orientation: "path_direction" };
+  assert.equal(validateSolidPatternCommand("pattern_construction", path), path);
+  for (const invalid of [{ axis_dir: [0, 0, 0] }, { count: 1, axis_dir: [0, 0, 0] }, { angle_deg: Infinity }, { count: 1.5 }, { layout: "rectangular" }]) {
+    assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...circular, ...invalid }));
+  }
+  assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...path, path_curve_ref: "" }));
+  assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...seed, layout: "path", count: 3, path_start: [0, 0, 0], path_end: [0, 0, 0] }));
+});
+
 test("feature seeds use legacy or generalized IDs and validate all layouts transactionally", async () => {
   const commands = [
     { layout: "linear", count: 3, spacing: 5, direction: [1, 0, 0] },

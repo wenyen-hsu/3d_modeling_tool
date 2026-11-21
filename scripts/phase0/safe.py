@@ -1291,24 +1291,43 @@ def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> 
     return {"name": name, "kind": "xyz", "origin": _vec3(xyz)}
 
 
-def pattern_construction_copies(seed: dict, *, count: int, spacing: float, direction=None) -> list[dict]:
-    """Translate construction definitions only; count includes the unchanged seed."""
+def pattern_construction_copies(seed: dict, *, count: int, spacing: float = 5, direction=None,
+                                layout="linear", axis_origin=(0, 0, 0), axis_dir=(0, 0, 1),
+                                angle_deg=360, curve=None, path_start=(0, 0, 0), path_end=(24, 0, 0),
+                                orientation="identical", reverse=False, path_fraction=1) -> list[dict]:
+    """Transform construction definitions only; count includes the unchanged seed."""
     count = _pattern_count(count, "construction pattern count")
-    spacing = _finite_number(spacing, "construction pattern spacing")
     origin = _strict_vector(seed["origin"], "construction seed origin")
     for key in ("normal", "direction", "xdir"):
         if key in seed:
             _strict_vector(seed[key], f"construction seed {key}", nonzero=True)
-    if direction is None:
-        direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
-    unit = _strict_unit(direction, "construction pattern direction")
+    if layout == "circular":
+        transforms = _circular_transforms(count=count, angle_deg=angle_deg,
+            axis_origin=axis_origin, axis_dir=_strict_unit(axis_dir, "construction rotation axis"))
+    elif layout == "path":
+        transforms = _path_transforms(count=count, curve=curve, path_start=path_start, path_end=path_end,
+            orientation=orientation, reverse=reverse, path_fraction=path_fraction)
+    elif layout != "linear":
+        raise KernelAssertError("construction layout must be linear, circular, or path")
+    else:
+        spacing = _finite_number(spacing, "construction pattern spacing")
+        if direction is None:
+            direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
+        unit = _strict_unit(direction, "construction pattern direction")
+        copies = []
+        for instance in range(1, count):
+            item = copy.deepcopy(seed)
+            item["origin"] = _strict_vector(tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+                                            "construction pattern station")
+            copies.append(item)
+        return copies
     copies = []
-    for instance in range(1, count):
+    for transform in transforms:
         item = copy.deepcopy(seed)
-        item["origin"] = _strict_vector(
-            tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
-            "construction pattern station",
-        )
+        item["origin"] = _strict_vector(_feature_point(origin, transform), "construction pattern station")
+        for key in ("normal", "direction", "xdir"):
+            if key in seed:
+                item[key] = _strict_vector(_feature_point(seed[key], transform, True), f"construction {key}", nonzero=True)
         copies.append(item)
     return copies
 

@@ -575,13 +575,20 @@
         <div id="solid-pattern-count-hint" class="hint"><span data-i18n="workbench.solid_pattern_count_hint">Pattern counts include the unchanged source body, with at most 100 total instances.</span></div>
         <form id="solid-pattern-form" novalidate>
           <div data-pattern-fields="pattern_construction" hidden>
-            <div class="hint"><span data-i18n="workbench.construction_pattern_scope">Translate construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.</span></div>
+            <div class="hint"><span data-i18n="workbench.construction_pattern_scope">Pattern construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.</span></div>
             <label><span data-i18n="workbench.construction_seed_kind">Seed type</span><select id="construction-pattern-kind">
               <option value="plane" data-i18n-option="workbench.construction_plane">Plane</option>
               <option value="axis" data-i18n-option="workbench.construction_axis">Axis</option>
               <option value="point" data-i18n-option="workbench.construction_point">Point</option>
             </select></label>
             <label><span data-i18n="workbench.construction_seed_ref">Construction seed</span><select id="construction-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.feature_pattern_layout">Layout</span><select id="construction-pattern-layout">
+              <option value="linear" data-i18n-option="workbench.feature_layout_linear">Linear</option>
+              <option value="circular" data-i18n-option="workbench.feature_layout_circular">Circular</option>
+              <option value="path" data-i18n-option="workbench.feature_layout_path">Path</option>
+            </select></label>
+            <label id="construction-pattern-axis-row" hidden><span data-i18n="workbench.construction_rotation_axis">Rotation axis</span><select id="construction-pattern-axis"></select></label>
+            <div id="construction-pattern-linear">
             <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
             <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="5" /></label>
             <label class="keep-tools"><input id="construction-pattern-auto-direction" type="checkbox" checked /><span data-i18n="workbench.construction_auto_direction">Use seed normal / axis direction (points: +X)</span></label>
@@ -589,6 +596,7 @@
               <label><span>X</span><input type="number" step="any" value="0" /></label>
               <label><span>Y</span><input type="number" step="any" value="0" /></label>
               <label><span>Z</span><input type="number" step="any" value="1" /></label>
+            </div>
             </div>
           </div>
           <div data-pattern-fields="pattern_feature" hidden>
@@ -1078,6 +1086,7 @@
       direction: "workbench.parameter_direction", spacing: "workbench.feature_pattern_spacing",
       compute: "workbench.feature_pattern_compute", seed_hole_id: "workbench.feature_pattern_seed",
       seed_feature_id: "workbench.feature_pattern_seed", layout: "workbench.feature_pattern_layout",
+      axis_ref: "workbench.construction_rotation_axis",
       extent: "workbench.hole_extent", target_point: "workbench.hole_target_point",
       target_normal: "workbench.hole_target_normal",
       seed_kind: "workbench.construction_seed_kind", seed_ref: "workbench.construction_seed_ref",
@@ -2607,6 +2616,7 @@
       document.getElementById("solid-pattern-result-row").hidden = feature || construction;
       document.getElementById("solid-pattern-mode-hint").hidden = feature || construction;
       populateConstructionSeeds();
+      populateConstructionAxes();
       const sketches = document.getElementById("path-sketch-id");
       sketches.replaceChildren();
       ((current && current.history) || []).filter((node) => node.op === "sketch").forEach((node) => {
@@ -2658,6 +2668,9 @@
     }
 
     function featureLayoutOperation() {
+      if (solidPatternOperation === "pattern_construction") {
+        return { circular: "pattern_circ", path: "pattern_path" }[document.getElementById("construction-pattern-layout").value] || "pattern_construction";
+      }
       return solidPatternOperation === "pattern_feature"
         ? ({ rectangular: "pattern_rect", circular: "pattern_circ", path: "pattern_path" }[document.getElementById("feature-pattern-layout").value] || "pattern_feature")
         : solidPatternOperation;
@@ -2669,6 +2682,23 @@
         section.hidden = section.dataset.patternFields !== solidPatternOperation && section.dataset.patternFields !== layoutOperation;
       });
       document.getElementById("feature-pattern-linear").hidden = layoutOperation !== "pattern_feature";
+      document.getElementById("construction-pattern-linear").hidden = layoutOperation !== "pattern_construction";
+      document.getElementById("construction-pattern-axis-row").hidden = solidPatternOperation !== "pattern_construction" || layoutOperation !== "pattern_circ";
+    }
+
+    function populateConstructionAxes() {
+      const select = document.getElementById("construction-pattern-axis");
+      select.replaceChildren();
+      const explicit = document.createElement("option");
+      explicit.value = "";
+      setOptionText(explicit, "workbench.construction_explicit_axis");
+      select.appendChild(explicit);
+      Object.keys(current?.works?.axes || {}).forEach((name) => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      });
     }
 
     function populateFeatureSeeds() {
@@ -2708,10 +2738,16 @@
 
     function collectSolidPatternArgs(op = solidPatternOperation) {
       if (op === "pattern_construction") {
-        return { seed_kind: document.getElementById("construction-pattern-kind").value,
-          seed_ref: document.getElementById("construction-pattern-seed").value,
-          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
-          direction: document.getElementById("construction-pattern-auto-direction").checked ? null : solidPatternVector("direction") };
+        const layout = document.getElementById("construction-pattern-layout").value;
+        const axis_ref = layout === "circular" ? document.getElementById("construction-pattern-axis").value : "";
+        const args = layout === "linear"
+          ? { count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
+              direction: document.getElementById("construction-pattern-auto-direction").checked ? null : solidPatternVector("direction") }
+          : axis_ref ? { count: solidPatternNumber("count"), angle_deg: solidPatternNumber("angle_deg"), axis_ref }
+          : collectSolidPatternArgs(featureLayoutOperation());
+        delete args.result_mode;
+        return { ...args, layout, seed_kind: document.getElementById("construction-pattern-kind").value,
+          seed_ref: document.getElementById("construction-pattern-seed").value };
       }
       if (op === "pattern_feature") {
         const layout = document.getElementById("feature-pattern-layout").value;
@@ -2787,6 +2823,7 @@
     document.getElementById("feature-pattern-type").addEventListener("change", populateFeatureSeeds);
     solidPatternMode.addEventListener("change", updateSolidPatternKeepOriginal);
     document.getElementById("construction-pattern-kind").addEventListener("change", populateConstructionSeeds);
+    document.getElementById("construction-pattern-layout").addEventListener("change", updateFeatureLayout);
     document.getElementById("construction-pattern-seed").addEventListener("change", updateConstructionDirection);
     document.getElementById("construction-pattern-auto-direction").addEventListener("change", updateConstructionDirection);
     document.getElementById("path-use-selected-edge").addEventListener("click", () => {

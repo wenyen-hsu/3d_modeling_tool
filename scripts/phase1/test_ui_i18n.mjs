@@ -177,7 +177,11 @@ test("feature panel filters eligible same-body seeds and switches layouts with t
   selectors.set("feature-pattern-seed", seeds);
   const linear = { hidden: false };
   selectors.set("feature-pattern-linear", linear);
-  const sections = ["pattern_feature", "pattern_rect", "pattern_circ", "pattern_path", "mirror"].map((op) => ({ dataset: { patternFields: op }, hidden: true }));
+  const constructionLayout = element("SELECT", {}, "linear");
+  selectors.set("construction-pattern-layout", constructionLayout);
+  selectors.set("construction-pattern-linear", { hidden: false });
+  selectors.set("construction-pattern-axis-row", { hidden: true });
+  const sections = ["pattern_feature", "pattern_construction", "pattern_rect", "pattern_circ", "pattern_path", "mirror"].map((op) => ({ dataset: { patternFields: op }, hidden: true }));
   const history = [
     ...["hole", "press_pull", "fillet", "chamfer"].map((op, i) => ({ id: `n${i}`, op, params: { body_id: "body" } })),
     { id: "extrude", op: "extrude", params: { body_id: "body", operation: "cut" } },
@@ -213,6 +217,16 @@ test("feature panel filters eligible same-body seeds and switches layouts with t
     assert.deepEqual(sections.filter((section) => !section.hidden).map((section) => section.dataset.patternFields),
       value === "linear" ? ["pattern_feature"] : ["pattern_feature", expected]);
     assert.ok(state.ui.t(`workbench.feature_layout_${value}`).length > 0);
+  }
+  context.solidPatternOperation = "pattern_construction";
+  for (const [value, expected] of [["linear", "pattern_construction"], ["circular", "pattern_circ"], ["path", "pattern_path"]]) {
+    constructionLayout.value = value;
+    vm.runInContext("updateFeatureLayout()", context);
+    assert.equal(vm.runInContext("featureLayoutOperation()", context), expected);
+    assert.equal(selectors.get("construction-pattern-linear").hidden, value !== "linear");
+    assert.equal(selectors.get("construction-pattern-axis-row").hidden, value !== "circular");
+    assert.deepEqual(sections.filter((section) => !section.hidden).map((section) => section.dataset.patternFields),
+      value === "linear" ? ["pattern_construction"] : ["pattern_construction", expected]);
   }
 });
 

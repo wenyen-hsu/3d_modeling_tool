@@ -115,7 +115,9 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "pattern_feature": ("seed_feature_id", "seed_hole_id", "layout", "count", "spacing", "direction", "compute",
                         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "angle_deg", "axis_origin", "axis_dir",
                         "path_source", "path_start", "path_end", "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
-    "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction"),
+    "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction", "layout", "axis_ref",
+                             "axis_origin", "axis_dir", "angle_deg", "path_source", "path_start", "path_end",
+                             "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
     "mirror": ("point", "normal", "result_mode", "keep_original"),
     "pattern_rect": (
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
@@ -168,7 +170,10 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
                         "path_start": [0, 0, 0], "path_end": [24, 0, 0], "orientation": "identical",
                         "reverse": False, "path_fraction": 1.0},
     "pattern_construction": {"seed_kind": "plane", "seed_ref": "world-xy", "count": 3,
-                             "spacing": 5.0, "direction": None},
+                             "spacing": 5.0, "direction": None, "layout": "linear", "axis_ref": "",
+                             "axis_origin": [0, 0, 0], "axis_dir": [0, 0, 1], "angle_deg": 360,
+                             "path_source": "segment", "path_start": [0, 0, 0], "path_end": [24, 0, 0],
+                             "orientation": "identical", "reverse": False, "path_fraction": 1},
     "pattern_rect": {
         "count_u": 3,
         "count_v": 2,
@@ -542,9 +547,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             "point": (works.resolve_point, works.points),
         }[kind]
         seed = resolver(ref)
+        axis = works.resolve_axis(p["axis_ref"]) if p.get("layout") == "circular" and p.get("axis_ref") else None
         copies = safe.pattern_construction_copies(
             seed, count=p.get("count", 3), spacing=p.get("spacing", 5),
-            direction=p.get("direction"),
+            direction=p.get("direction"), layout=p.get("layout", "linear"),
+            axis_origin=axis["origin"] if axis else p.get("axis_origin", [0, 0, 0]),
+            axis_dir=axis["direction"] if axis else p.get("axis_dir", [0, 0, 1]),
+            angle_deg=p.get("angle_deg", 360), curve=resolved.get("path_wire"),
+            **{key: p[key] for key in ("path_start", "path_end", "orientation", "reverse", "path_fraction") if key in p},
         )
         for instance, item in enumerate(copies, 1):
             name = _generated_construction_id(node.id, instance)
@@ -875,6 +885,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if p.get("plane_ref"):
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
+        if p.get("plane_ref"):
+            sk["plane"] = plane
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
@@ -888,6 +900,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             )
         }
         used = sk.get("plane") or plane
+        if p.get("plane_ref"):
+            node.params["plane"] = copy.deepcopy(used)
         works.plane = used
         return body, pre_fillet
     if op in ("sketch_extrude", "sketch_revolve"):
@@ -1212,7 +1226,7 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
-                if node.op == "pattern_path":
+                if node.op == "pattern_path" or (node.op == "pattern_construction" and node.params.get("layout") == "path"):
                     resolved["path_wire"] = resolve_path_wire(self.safe, node.params, bodies, path_sketches)
                 result, pre_fillet = run_node(
                     self.safe,
@@ -1352,6 +1366,7 @@ class HistoryDAG:
         new_body = params.get("new_body") is True
         multibody_mode = any(
             node.op == "combine" or node.params.get("new_body") is True or feature_extrusion(node.op, node.params)
+            or (node.op == "pattern_construction" and node.params.get("layout") == "path" and node.params.get("path_source") == "sketch")
             for node in self.nodes.values()
         )
         if op == "sketch":
