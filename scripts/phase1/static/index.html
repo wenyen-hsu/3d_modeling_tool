@@ -874,7 +874,7 @@
       cylindrical: "workbench.cylindrical_short", spherical: "workbench.ball_demo_short",
       pin_slot: "workbench.pin_slot_short", planar: "workbench.planar_demo",
     };
-    const selectionKindMessages = { face: "workbench.face", edge: "workbench.edge_kind" };
+    const selectionKindMessages = { face: "workbench.face", edge: "workbench.edge_kind", vertex: "workbench.vertex_kind" };
     const constructionPlaneOperations = new Set([
       "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
       "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
@@ -1190,6 +1190,9 @@
     let faceMesh = null;
     let bodyFaceMeshes = [];
     let edgeLines = [];
+    let vertexPoints = null;
+    let constructionPickSlot = null;
+    let constructionPickedRefs = {};
     let planeHelper = null;
     let selectedPlaneRef = null;
     let constructionPlaneSize = 40;
@@ -1461,6 +1464,12 @@
         });
       }
       scene.add(partGroup);
+      vertexPoints = new THREE.Points(
+        new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute((mesh.vertices || []).flatMap((vertex) => vertex.position), 3)),
+        new THREE.PointsMaterial({ color: 0xffd45c, size: 7, sizeAttenuation: false }),
+      );
+      vertexPoints.visible = constructionPickSlot && constructionPickSlot.kind === "vertex";
+      partGroup.add(vertexPoints);
       paintSelection(mesh.selection);
       showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
@@ -2256,6 +2265,7 @@
           body_id: current && current.active_body_id,
         });
         updateSelectionOnly(selected);
+        return selected;
       } catch (err) {
         if (pressPullPick && pressPullPending) {
           pressPullError = { key: "workbench.press_pull_failed", params: { reason: err.message } };
@@ -2470,6 +2480,55 @@
       root.appendChild(label);
     }
 
+    function armConstructionReference(slot, kind) {
+      constructionPickSlot = slot ? { slot, kind } : null;
+      if (vertexPoints) vertexPoints.visible = kind === "vertex";
+      document.querySelectorAll("[data-construction-pick]").forEach((button) => {
+        button.classList.toggle("active", button.dataset.constructionPick === slot);
+      });
+      if (slot) setStatus("workbench.plane_pick_prompt", { slot, kind: enumLabel(kind, selectionKindMessages) });
+    }
+
+    async function captureConstructionReference(event, rect) {
+      if (!constructionPickSlot) return false;
+      const { slot, kind } = constructionPickSlot;
+      const pixelDistance = (position) => {
+        const p = position.clone().project(camera);
+        return Math.hypot(rect.left + (p.x + 1) * rect.width / 2 - event.clientX,
+          rect.top + (1 - p.y) * rect.height / 2 - event.clientY);
+      };
+      const tolerance = camera.position.distanceTo(controls.target) * 2 * Math.tan(camera.fov * Math.PI / 360) / rect.height * 10;
+      raycaster.params.Points.threshold = tolerance;
+      raycaster.params.Line.threshold = tolerance;
+      const front = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
+      const visible = (hit) => !front || hit.distance <= front.distance + tolerance;
+      const vertexHit = vertexPoints && vertexPoints.visible && raycaster.intersectObject(vertexPoints, false)
+        .filter((hit) => visible(hit) && pixelDistance(new THREE.Vector3(...current.vertices[hit.index].position)) <= 10)[0];
+      const edgeHit = raycaster.intersectObjects(edgeLines, false).filter((hit) => visible(hit) && pixelDistance(hit.point) <= 10)[0];
+      const hit = kind === "vertex" ? vertexHit : edgeHit;
+      if (!hit) return true;
+      const id = kind === "vertex" ? hit.index : hit.object.userData.edgeId;
+      const frames = kind === "vertex" ? current.vertices : current.edge_frames;
+      if (kind === "edge" && !frames[id].is_straight) {
+        setStatus("workbench.plane_pick_straight_only");
+        return true;
+      }
+      if (!await selectFromPointer({ kind, id })) return true;
+      const points = kind === "vertex" ? [frames[id].position] : [frames[id].start, frames[id].end];
+      const relative = points.map((point) => point.map((value, i) => {
+        const low = current.bbox.min[i], span = current.bbox.max[i] - low;
+        return span ? (value - low) / span : 0;
+      }));
+      constructionPickedRefs[slot] = { body_id: current.active_body_id,
+        query: { kind, near: frames[id].position || frames[id].mid, index: id, count: frames.length, relative } };
+      const button = document.querySelector(`[data-construction-pick="${slot}"]`);
+      setText(button, "workbench.plane_pick_filled", { slot, id });
+      const buttons = [...document.querySelectorAll("[data-construction-pick]")];
+      const next = buttons[buttons.indexOf(button) + 1];
+      armConstructionReference(next?.dataset.constructionPick, next?.dataset.pickKind);
+      return true;
+    }
+
     function syncConstructionPlanePickedPoint() {
       const button = document.getElementById("construction-plane-use-picked-point");
       if (button) button.disabled = !(current && current.selection && current.selection.kind === "face" && current.selection.point);
@@ -2533,6 +2592,8 @@
       const root = document.getElementById("construction-plane-fields");
       const method = document.getElementById("construction-plane-method").value;
       const values = { ...constructionPlaneDefaults(method), ...(params || {}) };
+      constructionPickedRefs = structuredClone(values.picked_refs || {});
+      armConstructionReference(null, null);
       const planes = constructionPlaneChoiceItems("planes");
       const axes = constructionPlaneChoiceItems("axes");
       root.replaceChildren();
@@ -2628,6 +2689,29 @@
         root.appendChild(picked);
         syncConstructionPlanePickedPoint();
       }
+      const slots = { plane_angle: { axis: "edge" }, plane_two_edges: { edge_a: "edge", edge_b: "edge" },
+        plane_points: { a: "vertex", b: "vertex", c: "vertex" }, plane_along_path: { path: "edge" } }[method];
+      if (slots) {
+        Object.entries(slots).forEach(([slot, kind]) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.constructionPick = slot;
+          button.dataset.pickKind = kind;
+          const ref = constructionPickedRefs[slot];
+          setText(button, ref ? "workbench.plane_pick_filled" : "workbench.plane_pick_slot", { slot, id: ref?.query?.index });
+          button.addEventListener("click", () => armConstructionReference(slot, kind));
+          root.appendChild(button);
+        });
+        const clear = document.createElement("button");
+        clear.type = "button";
+        setText(clear, "workbench.plane_clear_picks");
+        clear.addEventListener("click", () => {
+          constructionPickedRefs = {};
+          armConstructionReference(null, null);
+          root.querySelectorAll("[data-construction-pick]").forEach((button) => setText(button, "workbench.plane_pick_slot", { slot: button.dataset.constructionPick }));
+        });
+        root.appendChild(clear);
+      }
       updateConstructionPlaneFieldVisibility();
       updateConstructionPlanePathExtentOptions();
     }
@@ -2635,6 +2719,7 @@
     function constructionPlaneParams() {
       const root = document.getElementById("construction-plane-fields");
       const params = {};
+      params.picked_refs = structuredClone(constructionPickedRefs);
       for (const control of root.querySelectorAll("[data-plane-field]")) {
         if (!constructionPlaneFieldActive(control)) continue;
         const value = control.value;
@@ -2717,6 +2802,7 @@
     }
 
     function closeConstructionPlanePanel() {
+      armConstructionReference(null, null);
       editingConstructionPlaneId = null;
       constructionPlaneRebindFace = false;
       document.getElementById("construction-plane-rebind-face").hidden = true;
@@ -3513,6 +3599,13 @@
         }
       }
       if (dragged) return;
+      if (constructionPickSlot) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.set((ev.clientX - rect.left) / rect.width * 2 - 1, -(ev.clientY - rect.top) / rect.height * 2 + 1);
+        raycaster.setFromCamera(pointer, camera);
+        await captureConstructionReference(ev, rect);
+        return;
+      }
       if (sketchTool && plane) {
         const uv = planeUV(ev, plane);
         if (uv) {

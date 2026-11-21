@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -316,6 +317,7 @@ def empty_mesh() -> dict:
         "tri_face_ids": [],
         "face_frames": [],
         "edge_frames": [],
+        "vertices": [],
         "volume": 0.0,
         "faces": 0,
         "manifold": False,
@@ -333,6 +335,10 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     if ident is None:
         return None
     ident = int(ident)
+    if kind == "vertex":
+        vertices = mesh.get("vertices") or []
+        if 0 <= ident < len(vertices):
+            return {"kind": "vertex", "near": list(vertices[ident]["position"])}
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if 0 <= ident < len(frames):
@@ -348,6 +354,22 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     return None
 
 
+def _relative_reference(mesh: dict, kind: str, frame: dict) -> list:
+    low, high = mesh["bbox"]["min"], mesh["bbox"]["max"]
+    points = [frame["position"]] if kind == "vertex" else [frame["start"], frame["end"]]
+    return [[(point[i]-low[i])/(high[i]-low[i]) if high[i] != low[i] else 0.0 for i in range(3)] for point in points]
+
+
+def picked_query_from_selection(selection: dict, mesh: dict) -> dict:
+    query = query_from_selection(selection, mesh)
+    kind = selection.get("kind")
+    if kind not in ("edge", "vertex") or query is None:
+        raise HistoryReplayError("picked reference requires an available edge or vertex")
+    frames = mesh["vertices" if kind == "vertex" else "edge_frames"]
+    index = int(selection["id"])
+    return {**query, "index": index, "count": len(frames), "relative": _relative_reference(mesh, kind, frames[index])}
+
+
 def resolve_query(mesh: dict, query: dict | None) -> dict:
     """Match a stored near-point / normal query against the current tessellation."""
     if not query:
@@ -356,6 +378,36 @@ def resolve_query(mesh: dict, query: dict | None) -> dict:
     near = _vec(query.get("near"))
     normal = query.get("normal")
     nrm = _unit(normal) if normal is not None else None
+    if "index" in query:
+        frames = mesh.get("vertices" if kind == "vertex" else "edge_frames") or []
+        index = query["index"]
+        if type(index) is not int or type(query.get("count")) is not int or query["count"] != len(frames) or not 0 <= index < len(frames):
+            raise HistoryReplayError("picked reference topology changed or is unavailable; pick the reference again")
+        relative = query.get("relative")
+        if kind not in ("vertex", "edge") or not isinstance(relative, list) or len(relative) != (1 if kind == "vertex" else 2):
+            raise HistoryReplayError("picked reference requires a normalized geometric query")
+        if any(not isinstance(point, (list, tuple)) or len(point) != 3 or
+               any(type(value) not in (int, float) or not math.isfinite(value) for value in point) for point in relative):
+            raise HistoryReplayError("picked reference coordinates must be finite")
+        matches = []
+        for frame in frames:
+            points = _relative_reference(mesh, kind, frame)
+            if min(max(_dist(a, b) for a, b in zip(points, target)) for target in (relative, relative[::-1])) <= 1e-7:
+                matches.append(frame)
+        if len(matches) != 1:
+            raise HistoryReplayError("picked reference geometry is missing or ambiguous; pick the reference again")
+        index = int(matches[0]["id"])
+        if kind == "vertex":
+            return {"point": list(frames[index]["position"]), "resolved": {"kind": kind, "id": index}}
+        if kind == "edge":
+            return {"edge_ids": [index], "resolved": {"kind": kind, "id": index}}
+        raise HistoryReplayError("picked reference must be an edge or vertex")
+    if kind == "vertex":
+        vertices = mesh.get("vertices") or []
+        if not vertices:
+            raise HistoryReplayError("selection query: no vertices to match")
+        best = min(vertices, key=lambda vertex: _dist(near, vertex["position"]))
+        return {"point": list(best["position"]), "resolved": {"kind": kind, "id": best["id"]}}
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if not frames:
@@ -571,7 +623,16 @@ def _line_from_params(safe, works: WorkBook, params: dict, prefix: str) -> dict:
 def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
-    p = node.params
+    p = dict(node.params)
+    for slot, value in resolved.get("picked_refs", {}).items():
+        if slot in ("a", "b", "c"):
+            p[slot], p[f"{slot}_ref"] = value, None
+        elif slot == "axis":
+            p.update(axis_mode="endpoints", axis_a=value[0], axis_b=value[1])
+        elif slot == "path":
+            p.update(path_mode="segment", start=value[0], end=value[1])
+        else:
+            p.update({f"{slot}_mode": "points", f"{slot}_start": value[0], f"{slot}_end": value[1]})
     plane = works.plane
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
@@ -1070,6 +1131,9 @@ class HistoryDAG:
         dependent_indexes = []
         for nid in kept:
             node = self.nodes[nid]
+            if node.params.get("picked_refs"):
+                dependent_indexes.append(self.order.index(nid))
+                referenced.update(ref.get("body_id") for ref in node.params["picked_refs"].values() if isinstance(ref, dict) and isinstance(ref.get("body_id"), str))
             if node.op == "combine" and isinstance(node.params, dict):
                 target = node.params.get("target_body_id")
                 tools = node.params.get("tool_body_ids")
@@ -1259,6 +1323,24 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                refs = node.params.get("picked_refs", {})
+                slots = {"plane_angle": {"axis": "edge"}, "plane_two_edges": {"edge_a": "edge", "edge_b": "edge"},
+                         "plane_points": dict.fromkeys(("a", "b", "c"), "vertex"), "plane_along_path": {"path": "edge"}}
+                if not isinstance(refs, dict) or any(slot not in slots.get(node.op, {}) for slot in refs):
+                    raise HistoryReplayError("invalid construction reference slots")
+                picked = {}
+                for slot, ref in refs.items():
+                    if not isinstance(ref, dict) or not isinstance(ref.get("body_id"), str) or ref["body_id"] not in bodies:
+                        raise HistoryReplayError("picked reference body is unavailable")
+                    query = ref.get("query")
+                    if not isinstance(query, dict) or query.get("kind") != slots[node.op][slot]:
+                        raise HistoryReplayError("picked reference has the wrong selection kind")
+                    if "index" not in query:
+                        raise HistoryReplayError("picked reference requires a captured geometric query")
+                    source = bodies[ref["body_id"]]
+                    match = resolve_query(self.safe.tessellate(source), query)
+                    picked[slot] = match["point"] if query["kind"] == "vertex" else self.safe.straight_edge_endpoints(source, match["edge_ids"][0])
+                resolved["picked_refs"] = picked
                 result, pre_fillet = run_node(
                     self.safe,
                     node,

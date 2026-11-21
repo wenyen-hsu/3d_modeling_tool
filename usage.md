@@ -12,7 +12,7 @@ Its binary Boolean wrappers operate on supplied solids. The viewer's selected-bo
 
 Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, simple sweep, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), legacy axis-point and two-point midplane work features, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
 
-**Construction-plane v1 scope (limited support, not blanket Fusion parity):** Offset Plane accepts a named/world plane or a selected planar face; Plane At Angle accepts a named axis or two endpoint coordinates in a named plane; Tangent Plane accepts an actual selected cylindrical face only; Midplane accepts two named parallel planes only; Perpendicular Plane accepts a named plane or planar face only; Through Two Edges accepts straight named axes or endpoint-defined lines; Through Three Points accepts coordinates or named points; Along Path accepts a straight segment or named axis, with proportional stationing only on bounded segments. Canvas edge/vertex picks, curved edges/paths/chains, tangent-to-cone, post-offset controls, and plane resize controls are not included. The legacy `plane_mid` two-point bisector remains separate from the new plane-to-plane `plane_midplane` operation.
+**Construction-plane scope (limited support, not blanket Fusion parity):** Eight editable construction-plane workflows support downstream sketches. Tangent and point-based Perpendicular accept smooth trimmed faces. Angle, Two Edges and straight Along Path can capture model edges; Three Points can capture model vertices. Named/typed inputs remain available. Midplane requires named parallel planes. Curved path/chain semantics, post-offset controls and plane resize controls remain outside this scope. The legacy `plane_mid` point-bisector remains separate from the plane-to-plane `plane_midplane` operation.
 
 The command families correspond to Autodesk's [construction tools overview](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-TOOLS.htm): [Offset Plane](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-OFFSET-PLANE.htm), [Plane At Angle](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-PLANE-AT-ANGLE.htm), [Tangent Plane](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-TANGENT-PLANE.htm), [Midplane](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-MIDPLANE.htm), [Perpendicular Plane](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-PLANE-TANGENT-TO-FACE-AT-POINT.htm), [Plane Through Two Edges](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-PLANE-THROUGH-TWO-EDGES.htm), [Plane Through Three Points](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-PLANE-THROUGH-THREE-POINTS.htm), and [Plane Along Path](https://help.autodesk.com/cloudhelp/ENU/Fusion-Model/files/SLD-CONSTRUCT-PLANE-ALONG-PATH.htm). These links describe the reference product; supported reference families above are narrower.
 
@@ -72,7 +72,19 @@ Mass and geometric centroid are reported only when the solid is retained as a na
 
 **Construction planes:** world XY/XZ/YZ references plus editable Offset Plane, Plane At Angle, Tangent Plane, Midplane, Perpendicular Plane, Plane Through Two Edges, Plane Through Three Points, and Plane Along Path history operations. Created planes have stable history-node references, can be selected for the next sketch, and are replayed from history. Sketch and linked sketch-feature replay resolve the source plane reference; `source_sketch_id`, body IDs, and `new_body` behavior remain history contracts.
 
-Supported reference limits are explicit: Offset accepts named planes or a picked planar face. Tangent accepts any smooth face (including cone, sphere, torus, BSpline and plane) with a point on its trimmed surface. Perpendicular retains named-plane/legacy planar placement, and adds surface-point placement with an angle measured from surface U around the oriented normal; the resulting plane contains that normal. Typed points must be within 0.000001 mm of the face. Undefined normals/U tangents (poles, apices, degeneracies), points outside trims and ambiguous seam normals are rejected; smooth periodic seams are allowed. Viewport face hits are projected to the exact surface; **Use picked point** copies that point into editable XYZ fields. Sphere is available in Create and its radius is editable in history. At Angle accepts a named axis or two endpoint coordinates lying in its reference plane; Two Edges accepts straight named axes or endpoint-defined lines and rejects skew/parallel lines; Three Points accepts coordinates; Along Path accepts a straight segment or named axis, with distance, bounded fraction, or a point projected to the line. Curved paths/chains and construction edge/vertex capture remain unsupported. The older `plane_mid` and `plane_axis_point` remain for compatibility; user-facing Midplane requires named parallel planes.
+Supported reference limits are explicit: Offset accepts named planes or a picked planar face. Tangent accepts any smooth face (including cone, sphere, torus, BSpline and plane) with a point on its trimmed surface. Perpendicular retains named-plane/legacy planar placement, and adds surface-point placement with an angle measured from surface U around the oriented normal; the resulting plane contains that normal. Typed points must be within 0.000001 mm of the face. Undefined normals/U tangents (poles, apices, degeneracies), points outside trims and ambiguous seam normals are rejected; smooth periodic seams are allowed. Viewport face hits are projected to the exact surface; **Use picked point** copies that point into editable XYZ fields. Sphere is available in Create and its radius is editable in history. Angle, Two Edges and Along Path accept picked straight model edges, named axes or typed endpoints; Angle requires the axis in its reference plane and Two Edges rejects skew/parallel lines. Three Points accepts picked model vertices, coordinates or named points. Along Path supports distance, bounded fraction or a point projected to the straight path. Curved paths/chains remain unsupported. The older `plane_mid` and `plane_axis_point` remain for compatibility; user-facing Midplane requires named parallel planes.
+
+**Picked construction references:** click **Pick** for the desired slot, then click a model edge or
+yellow vertex in the canvas. Vertex targets appear while a vertex slot is armed. Picking advances
+to the next slot automatically. Each reference stores its own body ID and geometric query, so
+switching active bodies between picks is allowed when the resulting geometry is valid. Use
+**Clear picked references / use typed values** to return to typed/named inputs. Replays retain the
+source-body history and re-resolve the references after dimension edits. Queries include normalized
+vertex/endpoint positions within the source body bounds plus capture index/count guards. Replay
+matches geometry, not just the old index: reordering is supported; missing/ambiguous matches,
+count changes or missing bodies reject transactionally. These are not persistent kernel topology
+names: non-affine geometry edits may conservatively require repicking. Distinct edges sharing
+endpoints are no longer collapsed; formerly collapsed edges are appended to preserve old display IDs.
 
 **Other work features:** world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
@@ -149,7 +161,18 @@ sketch-revolved cone through UI, canvas-pick a face, use the picked point, and e
 Perpendicular through downstream recompute and Save/Open/Recover. Their canvas targets are computed
 from read-only mesh snapshots in the default camera view, not injected browser helpers. These cases
 provide face-picking evidence; legacy safety fixtures still use HTTP selections. Curved-path Along
-Path and construction edge/vertex capture remain explicitly **unsupported**, not passed.
+Path remains explicitly **unsupported**, not passed. Four additional `picked-*` browser cases create
+a box through UI, canvas-pick all construction slots, build a dependent sketch/solid, edit the
+source box length in history, and assert rigid recomputation plus UI Save/Open/Recover.
+
+Stage-2 verification on this environment:
+
+```sh
+PATH="$HOME/.local/share/nodejs/node-v22.23.5-linux-x64/bin:$PATH" \
+  .venv/bin/python scripts/phase1/test_construction_planes_app.py \
+  --browser-executable "$HOME/.local/bin/google-chrome" --source-checks --out "$HOME/cp-stage2"
+.venv/bin/python scripts/phase1/test_construction_planes_app_runner.py
+```
 
 Loft history exposes its existing `sections` parameter as JSON XYZ rings (`null` restores the
 default sections). The curved-face fixture uses three equal square sections with a lateral bulge

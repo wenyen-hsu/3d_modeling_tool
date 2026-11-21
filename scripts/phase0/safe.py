@@ -1796,13 +1796,20 @@ def _unique_edge_polylines(shape, deflection: float):
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     edges = []
     raw_edges = []
-    seen: set[tuple] = set()
+    extra_edges = []
+    legacy_slots = set()
+    seen = TopTools_IndexedMapOfShape()
     exp = TopExp_Explorer(shape, TopAbs_EDGE)
     while exp.More():
         edge = TopoDS.Edge_s(exp.Current())
+        if seen.Contains(edge):
+            exp.Next()
+            continue
+        seen.Add(edge)
         try:
             curve = BRepAdaptor_Curve(edge)
             if curve.LastParameter() - curve.FirstParameter() <= 0:
@@ -1817,15 +1824,53 @@ def _unique_edge_polylines(shape, deflection: float):
             pnt = disc.Value(i)
             pts.extend((float(pnt.X()), float(pnt.Y()), float(pnt.Z())))
         if len(pts) >= 6:
-            a = (round(pts[0], 6), round(pts[1], 6), round(pts[2], 6))
-            b = (round(pts[-3], 6), round(pts[-2], 6), round(pts[-1], 6))
-            key = tuple(sorted((a, b)))
-            if key not in seen:
-                seen.add(key)
+            key = tuple(sorted((tuple(round(v, 6) for v in pts[:3]), tuple(round(v, 6) for v in pts[-3:]))))
+            if key in legacy_slots:
+                extra_edges.append((pts, edge))
+            else:
+                legacy_slots.add(key)
                 edges.append(pts)
                 raw_edges.append(edge)
         exp.Next()
+    # Keep legacy display IDs; append formerly collapsed topological edges.
+    for pts, edge in extra_edges:
+        edges.append(pts)
+        raw_edges.append(edge)
     return edges, raw_edges
+
+
+def model_vertices(body: Solid) -> list[dict]:
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    from OCP.TopoDS import TopoDS
+
+    seen = TopTools_IndexedMapOfShape()
+    exp = TopExp_Explorer(_as_occt(body).raw, TopAbs_VERTEX)
+    vertices = []
+    while exp.More():
+        vertex = TopoDS.Vertex_s(exp.Current())
+        if not seen.Contains(vertex):
+            seen.Add(vertex)
+            p = BRep_Tool.Pnt_s(vertex)
+            vertices.append({"id": len(vertices), "position": [p.X(), p.Y(), p.Z()]})
+        exp.Next()
+    return vertices
+
+
+def straight_edge_endpoints(body: Solid, edge_id: int) -> tuple:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GeomAbs import GeomAbs_Line
+
+    _, edges = _unique_edge_polylines(_as_occt(body).raw, .2)
+    if type(edge_id) is not int or not 0 <= edge_id < len(edges):
+        raise KernelAssertError("selected edge is unavailable")
+    curve = BRepAdaptor_Curve(edges[edge_id])
+    if curve.GetType() != GeomAbs_Line:
+        raise KernelAssertError("construction reference requires a straight edge; curved edges are not supported here")
+    a, b = curve.Value(curve.FirstParameter()), curve.Value(curve.LastParameter())
+    return (a.X(), a.Y(), a.Z()), (b.X(), b.Y(), b.Z())
 
 
 def fillet_by_ids(body: Solid, edge_ids: Sequence[int], *, radius: float = 1.0) -> Solid:
@@ -2290,6 +2335,8 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
             # fall through with face rebuild relaxed only for display via retry.
             src = _as_occt(body)
     from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GeomAbs import GeomAbs_Line
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
     from OCP.TopExp import TopExp_Explorer
@@ -2358,6 +2405,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
                 "end": list(end),
                 "direction": direction,
                 "npoints": len(pts) // 3,
+                "is_straight": BRepAdaptor_Curve(_raw[i]).GetType() == GeomAbs_Line,
             }
         )
 
@@ -2369,6 +2417,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "tri_face_ids": tri_face_ids,
         "face_frames": face_frames,
         "edge_frames": edge_frames,
+        "vertices": model_vertices(src),
         "volume": body.volume(),
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),

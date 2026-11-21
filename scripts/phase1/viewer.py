@@ -883,12 +883,14 @@ class Session:
 
     @_session_locked
     def select(self, kind: str | None, ident: int | None, body_id: object = None, point=None) -> dict:
-        if kind in ("face", "edge") and ident is not None:
+        if kind in ("face", "edge", "vertex") and ident is not None:
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
-                raise ValueError("face and edge selections must reference the active body")
+                raise ValueError("face, edge and vertex selections must reference the active body")
             if body_id is None and len(self.dag.bodies) > 1:
-                raise ValueError("body_id is required for face or edge selection with multiple bodies")
+                raise ValueError("body_id is required for model selection with multiple bodies")
             selected_id = int(ident)
+            if kind == "vertex" and not 0 <= selected_id < len((self.dag.mesh or {}).get("vertices", [])):
+                raise ValueError("selected vertex is unavailable")
             selection = {"kind": kind, "id": selected_id}
             if kind == "face" and point is not None:
                 evaluated = self.dag.safe.evaluate_face_point(self.dag.body, selected_id, point, project_hit=True)

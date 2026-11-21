@@ -254,6 +254,23 @@ test("Use picked point follows face selection even when its panel was already op
   }
 });
 
+test("construction reference arming exposes vertices only for vertex slots and can cancel", () => {
+  const buttons = ["a", "edge_a"].map((slot) => ({ dataset: { constructionPick: slot }, active: false,
+    classList: { toggle(name, active) { buttons.find((button) => button.classList === this).active = active; } } }));
+  const context = vm.createContext({ document: { querySelectorAll: () => buttons }, vertexPoints: { visible: false },
+    constructionPickSlot: null, selectionKindMessages: {}, enumLabel: (kind) => kind, setStatus() {} });
+  vm.runInContext(declaration(indexSource, "function armConstructionReference(slot, kind) {"), context);
+  context.armConstructionReference("a", "vertex");
+  assert.equal(context.vertexPoints.visible, true);
+  assert.deepEqual(buttons.map((button) => button.active), [true, false]);
+  context.armConstructionReference("edge_a", "edge");
+  assert.equal(context.vertexPoints.visible, false);
+  assert.deepEqual(buttons.map((button) => button.active), [false, true]);
+  context.armConstructionReference(null, null);
+  assert.equal(context.constructionPickSlot, null);
+  assert.deepEqual(buttons.map((button) => button.active), [false, false]);
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";
