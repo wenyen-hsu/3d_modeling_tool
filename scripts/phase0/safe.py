@@ -1605,6 +1605,240 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     return out
 
 
+def _sketch_profile_edges(sk):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.GC import GC_MakeArcOfCircle
+    from OCP.Geom import Geom_BezierCurve
+    from OCP.TColgp import TColgp_Array1OfPnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    def point(pid):
+        uv = sk["points"][pid]
+        return gp_Pnt(_finite_number(uv[0], "profile u"), _finite_number(uv[1], "profile v"), 0)
+
+    edges = []
+    for ident, ends in sk.get("lines", {}).items():
+        if ident not in sk.get("construction_lines", []):
+            a, b = map(point, ends)
+            if a.Distance(b) <= 1e-9:
+                raise KernelAssertError("profile has a zero-length edge")
+            edges.append((ident, BRepBuilderAPI_MakeEdge(a, b).Edge()))
+    for ident, circle in sk.get("circles", {}).items():
+        radius = _finite_number(circle["r"], "profile radius")
+        if radius <= 0:
+            raise KernelAssertError("profile radius must be positive")
+        edges.append((ident, BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(point(circle["center"]), gp_Dir(0, 0, 1)), radius)).Edge()))
+    for ident, arc in sk.get("arcs", {}).items():
+        if len(arc["points"]) != 3:
+            raise KernelAssertError("profile arc requires start, middle and end points")
+        curve = GC_MakeArcOfCircle(*(point(pid) for pid in arc["points"]))
+        if not curve.IsDone():
+            raise KernelAssertError("profile arc points are coincident or collinear")
+        edges.append((ident, BRepBuilderAPI_MakeEdge(curve.Value()).Edge()))
+    for ident, spline in sk.get("splines", {}).items():
+        points = [point(pid).Coord() for pid in spline["points"]]
+        closed = spline.get("closed", False)
+        if len(points) < 2:
+            raise KernelAssertError("profile spline requires at least two points")
+
+        def at(i):
+            return points[i % len(points)] if closed else points[max(0, min(len(points)-1, i))]
+
+        for i in range(len(points) if closed else len(points)-1):
+            a, b, c, d = (at(i+j) for j in (-1, 0, 1, 2))
+            poles = TColgp_Array1OfPnt(1, 4)
+            for j, values in enumerate((b, tuple(b[k]+(c[k]-a[k])/6 for k in range(3)),
+                                       tuple(c[k]-(d[k]-b[k])/6 for k in range(3)), c), 1):
+                poles.SetValue(j, gp_Pnt(*values))
+            edges.append((ident, BRepBuilderAPI_MakeEdge(Geom_BezierCurve(poles)).Edge()))
+    if not edges:
+        raise KernelAssertError("sketch has no closed profile regions")
+    if len(edges) > 2000:
+        raise KernelAssertError("profile exceeds 2000 native curve segments")
+    return edges
+
+
+def sketch_arc_polylines(sk, plane):
+    if not sk.get("arcs"):
+        return {}
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+
+    result = {}
+    if sk.get("arcs"):
+        for ident, edge in _sketch_profile_edges({"points": sk["points"], "arcs": sk["arcs"]}):
+            curve = BRepAdaptor_Curve(edge)
+            result[ident] = [plane_point_uv(plane, *curve.Value(curve.FirstParameter() +
+                (curve.LastParameter()-curve.FirstParameter())*i/32).Coord()[:2]) for i in range(33)]
+    return result
+
+
+def sketch_regions(sk):
+    """Return atomic native planar faces with source-boundary fingerprints."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepTools import BRepTools
+    from OCP.Bnd import Bnd_Box
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE, TopAbs_INTERNAL
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pln, gp_Pnt, gp_Dir
+
+    def shapes(shape, kind):
+        iterator = TopExp_Explorer(shape, kind)
+        result = []
+        while iterator.More():
+            result.append(iterator.Current())
+            iterator.Next()
+        return result
+
+    sources = _sketch_profile_edges(sk)
+    box = Bnd_Box()
+    tools = TopTools_ListOfShape()
+    for _, edge in sources:
+        tools.Append(edge)
+        BRepBndLib.Add_s(edge, box)
+    xmin, ymin, _, xmax, ymax, _ = box.Get()
+    margin = max(xmax-xmin, ymax-ymin, 1)
+    frame = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)),
+        xmin-margin, xmax+margin, ymin-margin, ymax+margin).Face()
+    arguments = TopTools_ListOfShape()
+    arguments.Append(frame)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(arguments)
+    splitter.SetTools(tools)
+    splitter.SetNonDestructive(True)
+    splitter.Build()
+    if not splitter.IsDone():
+        raise KernelAssertError("native planar region decomposition failed")
+    pieces = []
+    for ident, edge in sources:
+        replacements = list(splitter.Modified(edge)) or [edge]
+        for replacement in replacements:
+            pieces.extend((ident, part) for part in shapes(replacement, TopAbs_EDGE))
+    identities = []
+
+    def token(edge):
+        for i, known in enumerate(identities):
+            if edge.IsSame(known):
+                return i
+        identities.append(edge)
+        return len(identities)-1
+
+    records, covered = [], set()
+    for raw in shapes(splitter.Shape(), TopAbs_FACE):
+        face = TopoDS.Face_s(raw)
+        bounds = Bnd_Box()
+        BRepBndLib.Add_s(face, bounds)
+        x0, y0, _, x1, y1, _ = bounds.Get()
+        if x0 < xmin-margin/2 or y0 < ymin-margin/2 or x1 > xmax+margin/2 or y1 > ymax+margin/2:
+            continue
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        if props.Mass() <= 1e-9:
+            continue
+        boundaries, provenance, sides, valid_edges = [], set(), set(), []
+        outer = BRepTools.OuterWire_s(face)
+        for wire in shapes(face, TopAbs_WIRE):
+            if not BRep_Tool.IsClosed_s(wire):
+                continue
+            edge_list = [edge for edge in shapes(wire, TopAbs_EDGE) if edge.Orientation() != TopAbs_INTERNAL]
+            signature = frozenset(token(edge) for edge in edge_list)
+            boundaries.append((wire.IsSame(outer), signature))
+            valid_edges.extend(edge_list)
+        for i, (ident, part) in enumerate(pieces):
+            for edge in valid_edges:
+                if part.IsSame(edge):
+                    covered.add(i)
+                    provenance.add(ident)
+                    sides.add((ident, part.Orientation() == edge.Orientation()))
+        if not provenance:
+            raise KernelAssertError("profile region has no source boundary")
+        center = props.CentreOfMass().Coord()[:2]
+        fingerprint = tuple(sorted(_feature_edge_reference(TopoDS.Edge_s(edge)) for edge in valid_edges))
+        records.append({"_face": face, "_boundaries": boundaries, "_sources": tuple(sorted(provenance)), "_sides": tuple(sorted(sides)),
+                        "fingerprint": hashlib.sha256(repr(fingerprint).encode()).hexdigest(),
+                        "area": props.Mass(), "centroid_uv": list(center)})
+    if not records or len(covered) != len(pieces):
+        raise KernelAssertError("sketch has an open contour or zero-area profile")
+    source_order = list(dict.fromkeys(ident for ident, _ in sources))
+    records.sort(key=lambda row: (min(source_order.index(ident) for ident in row["_sources"]),
+                                  row["centroid_uv"][0], row["centroid_uv"][1], -row["area"]))
+    for record in records:
+        outer = next(signature for is_outer, signature in record["_boundaries"] if is_outer)
+        parent = next((row for row in records if row is not record and any(not is_outer and signature == outer
+                       for is_outer, signature in row["_boundaries"])), None)
+        record["_parent"] = parent
+    for record in records:
+        depth, parent = 0, record["_parent"]
+        while parent is not None:
+            depth += 1
+            if depth > len(records):
+                raise KernelAssertError("cyclic profile nesting")
+            parent = parent["_parent"]
+        record["default_selected"] = depth % 2 == 0
+        key = record["_sources"]
+        if sum(row["_sources"] == key for row in records) > 1:
+            key = (*key, record["_sides"])
+            if sum(row["_sources"] == record["_sources"] and row["_sides"] == record["_sides"] for row in records) > 1:
+                key = (*key, record["fingerprint"])
+        record["id"] = "region-" + hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+        record["body_key"] = record["_sources"][0] if len(record["_sources"]) == 1 and record["_sources"][0] in sk.get("circles", {}) else record["id"]
+    return records
+
+
+def sketch_region_summary(sk):
+    try:
+        return {"regions": [{key: row[key] for key in ("id", "area", "centroid_uv", "fingerprint", "default_selected")}
+                            for row in sketch_regions(sk)], "region_error": None}
+    except Exception as exc:
+        return {"regions": [], "region_error": str(exc)}
+
+
+def sweep_sketch_regions(regions, *, region_ids=None, plane=None, distance=4, direction=None,
+                         revolve=False, angle_deg=360, axis_origin=None, axis_dir=None):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    if region_ids is None:
+        chosen = [row for row in regions if row["default_selected"]]
+    else:
+        if (not isinstance(region_ids, list) or not region_ids or any(not isinstance(ident, str) for ident in region_ids)
+                or len(set(region_ids)) != len(region_ids)):
+            raise KernelAssertError("select one or more distinct nonzero-area region IDs")
+        chosen = [row for row in regions if row["id"] in region_ids]
+        if len(chosen) != len(region_ids):
+            raise KernelAssertError("selected profile region is missing, stale, or zero-area")
+    plane = plane or work_plane("xy")
+    tr = gp_Trsf()
+    tr.SetDisplacement(gp_Ax3(), gp_Ax3(gp_Pnt(*plane["origin"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"])))
+    if revolve:
+        span = _finite_number(angle_deg, "profile revolve angle")
+        if not 0 < abs(span) <= 360:
+            raise KernelAssertError("profile revolve span must be nonzero within +/-360")
+        axis = gp_Ax1(gp_Pnt(*(axis_origin if axis_origin is not None else plane["origin"])),
+                      gp_Dir(*_strict_unit(axis_dir if axis_dir is not None else _cross(plane["xdir"], plane["normal"]), "revolve axis")))
+    else:
+        depth = _finite_number(distance, "profile distance")
+        vector = _strict_unit(direction if direction is not None else plane["normal"], "profile direction")
+        if abs(depth) <= 1e-9 or abs(_dot3(vector, plane["normal"])) <= 1e-9:
+            raise KernelAssertError("profile extrusion must have nonzero distance out of the plane")
+    results = []
+    for row in chosen:
+        face = BRepBuilderAPI_Transform(row["_face"], tr, True).Shape()
+        raw = (BRepPrimAPI_MakeRevol(face, axis, math.radians(span)).Shape() if revolve
+               else BRepPrimAPI_MakePrism(face, gp_Vec(*(depth*v for v in vector))).Shape())
+        solid = Solid("occt", raw)
+        validate_native_solid(solid)
+        results.append(solid)
+    return results, [row["body_key"] for row in chosen]
+
+
 def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=None) -> list[Solid]:
     """Extrude disjoint circular sketch regions as separate exact native bodies."""
     plane = plane or work_plane("xy")

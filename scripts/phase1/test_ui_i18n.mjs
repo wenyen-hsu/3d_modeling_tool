@@ -27,6 +27,7 @@ function element(tagName, attributes = {}, value = "") {
     textContent: "",
     getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
     setAttribute(name, next) { attrs.set(name, String(next)); },
+    removeAttribute(name) { attrs.delete(name); },
     hasAttribute(name) { return attrs.has(name); },
     matches(selector) {
       const match = /^\[([^\]]+)\]$/.exec(selector);
@@ -164,6 +165,35 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
+  const state = loadWorkbench();
+  const regions = [
+    { id: "outer", area: 87.433629, centroid_uv: [5, 5], default_selected: true },
+    { id: "inner", area: 12.566371, centroid_uv: [5, 5], default_selected: false },
+  ];
+  const select = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); state.elements.push(option); } };
+  const selectors = new Map([['profile-regions', select], ...['panel', 'depth-angle', 'result-mode', 'error'].map((key) => [`profile-${key}`, element('DIV')])]);
+  const context = vm.createContext({ workbenchUI: state.ui, workbenchBusy: false, profileOperation: "sketch_extrude", profileNode: null,
+    current: { sketch: { regions } }, document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+  });
+  vm.runInContext(["function setOptionText(element, key, params = {}) {", "function setText(element, key, params = {}) {",
+    "function populateRegionOptions(select, regions, selected) {", "function openProfilePanel(op, node = null) {"].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  assert.deepEqual(select.options.map((option) => [option.value, option.selected]), [["outer", true], ["inner", false]]);
+  context.node = { id: "feature", params: { region_ids: ["inner"], distance: 2, result_mode: "fused" }, profile_summary: { regions } };
+  vm.runInContext("openProfilePanel('sketch_extrude', node)", context);
+  for (const locale of ['en', 'zh-TW', 'en']) {
+    state.ui.setLocale(locale);
+    assert.equal(select.options[0].textContent, state.ui.t('workbench.profile_region_option', { index: 1, area: '87.433629' }));
+    assert.ok(select.options.every((option) => !option.textContent.includes('[object Object]')));
+    assert.deepEqual(select.options.map((option) => option.selected), [false, true]);
+  }
+  context.current = { sketch: { regions: [], region_error: 'open contour' } };
+  vm.runInContext("openProfilePanel('sketch_revolve')", context);
+  assert.equal(select.options.length, 0);
+  assert.equal(selectors.get('profile-error').textContent, 'open contour');
 });
 
 test("feature panel filters eligible same-body seeds and switches layouts with translated options", () => {

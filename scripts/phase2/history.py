@@ -109,7 +109,8 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "shell": ("distance",),
     "translate": ("offset",),
     "plane_offset": ("distance",),
-    "sketch_extrude": ("distance",),
+    "sketch_extrude": ("distance", "region_ids", "result_mode"),
+    "sketch_revolve": ("angle_deg", "region_ids", "result_mode"),
     "press_pull": ("distance",),
     "hole": ("origin", "direction", "diameter", "depth", "extent", "target_point", "target_normal"),
     "pattern_feature": ("seed_feature_id", "seed_hole_id", "layout", "count", "spacing", "direction", "compute",
@@ -222,8 +223,8 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "point_mid": {"a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0], "name": "midpoint"},
     "point_intersect": {"axis_ref": "z", "plane_ref": "world-xy", "name": "intersect"},
     "sketch": {},
-    "sketch_extrude": {"distance": 4.0},
-    "sketch_revolve": {},
+    "sketch_extrude": {"distance": 4.0, "region_ids": None, "result_mode": "separate"},
+    "sketch_revolve": {"angle_deg": 360.0, "region_ids": None, "result_mode": "separate"},
 }
 
 
@@ -916,32 +917,32 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
         used = sk.get("plane") or plane
-        if op == "sketch_extrude":
-            operation = p.get("operation", "new_body")
-            if operation not in ("new_body", "cut", "join"):
-                raise HistoryReplayError("sketch extrusion operation must be new_body, cut, or join")
-            direction = works.resolve_axis(p["axis_ref"])["direction"] if p.get("axis_ref") else None
-            profile_lines = set(sk["lines"]) - set(sk.get("construction_lines", []))
-            if sk["circles"] and not profile_lines and not sk.get("splines") and (len(sk["circles"]) > 1 or sk.get("patterns")):
-                profiles = [(sk["points"][circle["center"]], circle["r"]) for circle in sk["circles"].values()]
-                tools = safe.extrude_circle_profiles(profiles, distance=p.get("distance", 4.0), plane=used, direction=direction)
-                if operation == "new_body":
-                    return tools, None
-                tool = tools[0]
-                for item in tools[1:]:
-                    tool = safe.boolean_union(tool, item)
-            else:
-                tool = safe.extrude_contour(_sketch.closed_loop_uv(sk), float(p.get("distance", 4.0)), used, direction=direction)
-            resolved["feature_tool"] = tool
-            return (safe.apply_feature_tool(body, tool, operation) if operation != "new_body" else tool), None
         axis_origin = axis_dir = None
         if p.get("axis_ref"):
             axis = works.resolve_axis(p["axis_ref"])
             axis_origin, axis_dir = axis["origin"], axis["direction"]
-        elif used is None or used.get("kind") == "xy":
+        elif op == "sketch_revolve" and (used is None or used.get("kind") == "xy"):
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(_sketch.closed_loop_uv(sk), used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        regions = safe.sketch_regions(sk)
+        tools, resolved["profile_ids"] = safe.sweep_sketch_regions(regions, region_ids=p.get("region_ids"), plane=used,
+            distance=p.get("distance", 4), direction=axis_dir, revolve=op == "sketch_revolve",
+            angle_deg=p.get("angle_deg", 360), axis_origin=axis_origin, axis_dir=axis_dir)
+        operation = p.get("operation", "new_body")
+        if operation not in ("new_body", "cut", "join"):
+            raise HistoryReplayError("sketch feature operation must be new_body, cut, or join")
+        if op == "sketch_revolve" and operation != "new_body":
+            raise HistoryReplayError("revolve uses new bodies; use result_mode=fused to group selected regions")
+        mode = p.get("result_mode", "separate")
+        if mode not in ("separate", "fused"):
+            raise HistoryReplayError("sketch result_mode must be separate or fused")
+        if operation == "new_body" and mode == "separate":
+            return tools, None
+        tool = tools[0]
+        for item in tools[1:]:
+            tool = safe.boolean_union(tool, item)
+        resolved["feature_tool"] = tool
+        return (safe.apply_feature_tool(body, tool, operation) if operation != "new_body" else tool), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
@@ -1287,7 +1288,7 @@ class HistoryDAG:
                         body_ops.clear()
                         pre_fillets.clear()
                     results = result if isinstance(result, list) else [result]
-                    profile_ids = list((node.params.get("sketch") or node.params).get("circles", {})) if isinstance(result, list) else []
+                    profile_ids = resolved.get("profile_ids", [])
                     for instance, created in enumerate(results):
                         created_id = nid if instance == 0 else _generated_body_id(f"{nid}:{profile_ids[instance]}", 1)
                         bodies[created_id] = created

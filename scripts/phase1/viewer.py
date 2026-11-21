@@ -1907,6 +1907,9 @@ class Session:
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
         mesh["history"] = self.dag.to_list()
+        for row in mesh["history"]:
+            if row["op"] in ("sketch_extrude", "sketch_revolve"):
+                row["profile_summary"] = self.dag.safe.sketch_region_summary(row["params"].get("sketch") or {})
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -1957,6 +1960,7 @@ class Session:
             ]
             splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
         solved = sk.get("_solved") or {}
+        arc_samples = self.dag.safe.sketch_arc_polylines(sk, plane)
         return {
             "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
@@ -1967,6 +1971,9 @@ class Session:
             "circles": sk.get("circles") or {},
             "circles3": circles3,
             "splines": splines,
+            "arcs": {ident: {**arc, "samples3": arc_samples.get(ident, [])}
+                     for ident, arc in sk.get("arcs", {}).items()},
+            **self.dag.safe.sketch_region_summary(sk),
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
@@ -2066,6 +2073,8 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "arc":
+            skmod.add_arc(sk, data.get("points") or [], data.get("id"))
         elif action == "constrain":
             kind = data.get("kind")
             allowed = (

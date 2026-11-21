@@ -218,6 +218,7 @@
     .body-tools input, .keep-tools input { width: auto; }
     .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
     .body-fields label { display: grid; grid-template-columns: minmax(24px, 30%) minmax(0, 1fr); }
+    #profile-panel label { grid-template-columns: minmax(0, 1fr); }
     #box-body-fields[hidden], #cylinder-body-fields[hidden] { display: none; }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
     .component-row strong { color: var(--text); font-size: 10px; }
@@ -492,6 +493,19 @@
           <button id="sketch-delete-parameter" type="button"><span data-i18n="workbench.sketch_delete_parameter">Delete parameter</span></button>
         </div>
         <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
+      </section>
+      <section class="workbench-panel" id="profile-panel" hidden>
+        <h2 data-i18n="workbench.profile_regions">Sketch regions</h2>
+        <p class="hint" data-i18n="workbench.profile_hint">Select one or more bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.</p>
+        <label><span data-i18n="workbench.profile_regions">Sketch regions</span><select id="profile-regions" multiple size="5"></select></label>
+        <label><span data-i18n="workbench.profile_depth_angle">Distance / angle</span><input id="profile-depth-angle" type="number" step="any" value="4" /></label>
+        <label><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="profile-result-mode">
+          <option value="separate" data-i18n-option="workbench.result_separate">Separate bodies</option>
+          <option value="fused" data-i18n-option="workbench.result_fused">Fused composite</option>
+        </select></label>
+        <div id="profile-error" class="hint" aria-live="polite"></div>
+        <button type="button" id="profile-apply"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button>
+        <button type="button" id="profile-cancel"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
       </section>
       <section class="workbench-panel" id="sketch-pattern-panel" hidden>
         <h2 id="sketch-pattern-title"></h2>
@@ -1106,7 +1120,7 @@
     };
     const entityKindMessages = {
       point: "workbench.sketch_entity_point", line: "workbench.sketch_entity_line",
-      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline",
+      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline", arc: "workbench.sketch_entity_arc",
     };
 
     function operationLabel(operation) {
@@ -1952,14 +1966,14 @@
         mark.userData.sketchKind = "point";
         sketchGroup.add(mark);
       });
-      Object.entries(sketch.splines || {}).forEach(([sid, spline]) => {
+      Object.entries({ ...sketch.splines, ...sketch.arcs }).forEach(([sid, spline]) => {
         const samples = spline.samples3 || [];
         if (samples.length < 2) return;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flatMap((point) => point), 3));
         const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9bd37b }));
         curve.userData.sketchId = sid;
-        curve.userData.sketchKind = "spline";
+        curve.userData.sketchKind = sketch.arcs?.[sid] ? "arc" : "spline";
         sketchGroup.add(curve);
       });
       scene.add(sketchGroup);
@@ -1997,6 +2011,7 @@
         ...Object.keys(sketch.lines || {}).map((id) => [id, "line"]),
         ...Object.keys(sketch.circles || {}).map((id) => [id, "circle"]),
         ...Object.keys(sketch.splines || {}).map((id) => [id, "spline"]),
+        ...Object.keys(sketch.arcs || {}).map((id) => [id, "arc"]),
       ];
       if (entityList) {
         if (!entities.length) entityList.textContent = workbenchUI.t("workbench.sketch_no_entities");
@@ -2144,6 +2159,8 @@
     }
 
     const historyParameterDefaults = {
+      sketch_extrude: { distance: 4, region_ids: null, result_mode: "separate" },
+      sketch_revolve: { angle_deg: 360, region_ids: null, result_mode: "separate" },
       pattern_construction: { seed_kind: "plane", seed_ref: "world-xy", count: 3, spacing: 5, direction: null },
       hole: { origin: [10, 10, 0], direction: [0, 0, 1], extent: "distance",
         target_point: [0, 0, 0], target_normal: [0, 0, 1] },
@@ -2170,6 +2187,7 @@
         const kind = params.seed_kind || "plane";
         return constructionPatternDirection(kind, constructionSeed(kind, params.seed_ref || "world-xy"));
       }
+      if (key === "region_ids") return value ?? null;
       if (Array.isArray(value)) return value.map((n) => Number(n));
       return value;
     }
@@ -2177,6 +2195,10 @@
     function collectParams(li, node) {
       const params = {};
       (node.editable || []).forEach((key) => {
+        if (key === "region_ids") {
+          params[key] = Array.from(li.querySelector(`[data-field="${key}"]`).selectedOptions, (option) => option.value);
+          return;
+        }
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
             li.querySelector(`[data-field="${axis}"]`).valueAsNumber
@@ -2250,6 +2272,19 @@
                 label.appendChild(input);
                 fields.appendChild(label);
               });
+              return;
+            }
+            if (key === "region_ids") {
+              const label = document.createElement("label");
+              const text = document.createElement("span");
+              setText(text, "workbench.profile_regions");
+              const select = document.createElement("select");
+              select.multiple = true;
+              select.size = 3;
+              select.dataset.field = key;
+              populateRegionOptions(select, node.profile_summary?.regions || [], node.params.region_ids);
+              label.append(text, select);
+              fields.appendChild(label);
               return;
             }
             if (Array.isArray(value)) {
@@ -2326,6 +2361,13 @@
           btn.appendChild(btnText);
           btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
           fields.appendChild(btn);
+          if (["sketch_extrude", "sketch_revolve"].includes(node.op)) {
+            const regions = document.createElement("button");
+            regions.type = "button";
+            setText(regions, "workbench.profile_regions");
+            regions.addEventListener("click", () => openProfilePanel(node.op, node));
+            fields.appendChild(regions);
+          }
           li.appendChild(fields);
         }
         list.appendChild(li);
@@ -3220,6 +3262,8 @@
       if (b.dataset.op === "press_pull") return;
       if (solidPatternOps.has(b.dataset.op)) {
         b.addEventListener("click", () => openSolidPatternPanel(b.dataset.op));
+      } else if (["sketch_extrude", "sketch_revolve"].includes(b.dataset.op)) {
+        b.addEventListener("click", () => openProfilePanel(b.dataset.op));
       } else {
         b.addEventListener("click", () => apply(b.dataset.op));
       }
@@ -3319,6 +3363,47 @@
         setWorkbenchBusy(false);
       }
     }
+    let profileOperation = "sketch_extrude", profileNode = null;
+    function populateRegionOptions(select, regions, selected) {
+      select.replaceChildren();
+      regions.forEach((region, index) => {
+        const option = document.createElement("option");
+        option.value = region.id;
+        option.title = `${region.id} · (${region.centroid_uv.join(", ")})`;
+        setOptionText(option, "workbench.profile_region_option", { index: index+1, area: region.area.toFixed(6) });
+        option.selected = selected == null ? region.default_selected : selected.includes(region.id);
+        select.appendChild(option);
+      });
+    }
+    function openProfilePanel(op, node = null) {
+      if (workbenchBusy || current?.assembly) return;
+      profileOperation = op;
+      profileNode = node;
+      const panel = document.getElementById("profile-panel");
+      const select = document.getElementById("profile-regions");
+      const sketch = node?.profile_summary || current?.sketch;
+      const selected = node?.params?.region_ids;
+      populateRegionOptions(select, sketch?.regions || [], selected);
+      document.getElementById("profile-depth-angle").value = op === "sketch_extrude" ? node?.params?.distance ?? 4 : node?.params?.angle_deg ?? 360;
+      document.getElementById("profile-result-mode").value = node?.params?.result_mode || "separate";
+      const error = document.getElementById("profile-error");
+      error.textContent = sketch?.region_error || "";
+      error.removeAttribute("data-i18n");
+      if (!sketch) setText(error, "workbench.profile_missing_sketch");
+      panel.hidden = false;
+    }
+    document.getElementById("profile-cancel").addEventListener("click", () => { document.getElementById("profile-panel").hidden = true; });
+    document.getElementById("profile-apply").addEventListener("click", async () => {
+      if (workbenchBusy || current?.assembly) return;
+      const region_ids = Array.from(document.getElementById("profile-regions").selectedOptions, (option) => option.value);
+      const error = document.getElementById("profile-error");
+      if (!region_ids.length) { setText(error, "workbench.profile_select_region"); return; }
+      const value = document.getElementById("profile-depth-angle").valueAsNumber;
+      const args = { region_ids, result_mode: document.getElementById("profile-result-mode").value,
+        [profileOperation === "sketch_extrude" ? "distance" : "angle_deg"]: value };
+      if (profileNode) await editNode(profileNode.id, args);
+      else await apply(profileOperation, args);
+    });
     const sketchPatternPanel = document.getElementById("sketch-pattern-panel");
     const sketchPatternForm = document.getElementById("sketch-pattern-form");
     let sketchPatternKind = "rect";

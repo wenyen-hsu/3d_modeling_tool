@@ -70,7 +70,7 @@ DIMENSION_KINDS = {
     "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"
 }
 PARAMETER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "projected")
+ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "arcs", "projected")
 MAX_EXPRESSION_EVALUATION_NODES = 4096
 
 
@@ -81,6 +81,7 @@ def empty_sketch(plane: dict | None = None) -> dict:
         "lines": {},
         "circles": {},
         "splines": {},
+        "arcs": {},
         "projected": {},
         "constraints": [],
         "parameters": {},
@@ -572,6 +573,7 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
     """Create or regenerate owned entities and solver relations atomically."""
     candidate = copy.deepcopy(sk)
     groups = candidate.setdefault("patterns", {})
+    candidate.setdefault("arcs", {})
     if kind not in ("mirror", "rect", "circ"):
         raise SolverError("unknown sketch pattern type")
     allowed = {"entities", "suppressed"} | {
@@ -618,14 +620,14 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
     sources = {}
     points = set()
     for ident in entities:
-        collection = next((key for key in ("points", "lines", "circles", "splines") if ident in candidate[key]), None)
+        collection = next((key for key in ("points", "lines", "circles", "splines", "arcs") if ident in candidate[key]), None)
         if collection is None:
             raise SolverError(f"missing sketch entity {ident!r}")
         sources[ident] = collection
         value = candidate[collection][ident]
         points.update([ident] if collection == "points" else value if collection == "lines"
                       else [value["center"]] if collection == "circles" else value["points"])
-    owned = {key: [] for key in ("points", "lines", "circles", "splines")}
+    owned = {key: [] for key in ("points", "lines", "circles", "splines", "arcs")}
 
     def put(collection, ident, value):
         _ensure_entity_id_available(candidate, ident, collection)
@@ -889,6 +891,16 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
     sp = sk["splines"][sid]
     ctrl = [list(sk["points"][pid]) for pid in sp["points"]]
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
+
+
+def add_arc(sk: dict, points, aid: str | None = None) -> str:
+    """Define an analytic three-point arc from solved sketch point references."""
+    if len(points) != 3 or any(pid not in sk["points"] for pid in points):
+        raise SolverError("arc requires start, middle and end sketch point IDs")
+    aid = aid or _nid(sk, "arc")
+    _ensure_entity_id_available(sk, aid, "arcs")
+    sk.setdefault("arcs", {})[aid] = {"points": list(points)}
+    return aid
 
 
 def closed_loop_uv(sk: dict) -> list[list[float]]:
