@@ -351,6 +351,13 @@ def evaluate_expression(
             name = node.id
             parameters = sk.get("parameters") or {}
             if name not in parameters:
+                document_parameters = sk.get("_document_parameters") or {}
+                if name in document_parameters:
+                    row = document_parameters[name]
+                    unit = _context.get("unit")
+                    if unit is not None and row["unit"] not in ("", unit):
+                        raise SolverError(f"parameter {name!r} has incompatible units; expected {unit}")
+                    return bounded(row["value"])
                 raise SolverError(f"undefined sketch parameter {name!r}")
             if name in _stack:
                 raise SolverError("parameter cycle: " + " → ".join((*_stack, name)))
@@ -399,8 +406,11 @@ def _validate_parameters(sk: dict) -> None:
 
 
 def _resolved_dimension(sk: dict, row: dict) -> float:
-    value = evaluate_expression(sk, row["expression"] if "expression" in row else row.get("value"))
     kind = row["kind"]
+    value = evaluate_expression(
+        sk, row["expression"] if "expression" in row else row.get("value"),
+        _context={"memo": {}, "nodes": 0, "unit": "deg" if kind == "angle" else "mm"},
+    )
     if kind in {"distance", "radius", "diameter"} and value <= 0:
         raise SolverError(f"{kind} dimension must be positive")
     if kind == "angle":

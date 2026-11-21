@@ -11,8 +11,10 @@ Sketch is a replay node, so the viewer list may be labeled 時間軸.
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
+import keyword
 import re
 from pathlib import Path
 from typing import Any
@@ -80,6 +82,7 @@ WORK_OPS = PLANE_OPS + (
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
+PARAMETER_NODE = "document_parameters"
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
@@ -101,6 +104,105 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "pattern_circ": ("count", "angle_deg"),
     "point_xyz": ("origin",),
 }
+
+
+def model_parameter_unit(field: str) -> str | None:
+    if field in ("offset", "origin"):
+        return None
+    if field.startswith("count"):
+        return ""
+    return "deg" if field == "angle_deg" else "mm"
+
+
+def _check_expression_units(expression, units, unit):
+    if not isinstance(expression, str) or len(expression) > 256:
+        return
+    try:
+        tree = ast.parse(expression.strip(), mode="eval")
+    except SyntaxError:
+        return
+    for ref in (node.id for node in ast.walk(tree) if isinstance(node, ast.Name)):
+        if ref not in units:
+            continue
+        if units[ref] not in ("", unit):
+            raise HistoryReplayError(f"parameter {ref!r} has incompatible units; expected {unit or 'unitless'}")
+
+
+def parameter_rows(rows: list) -> dict[str, dict]:
+    if not isinstance(rows, list) or len(rows) > 128:
+        raise HistoryReplayError("parameter table must be a list of at most 128 rows")
+    definitions = {}
+    numeric = {}
+    units = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"name", "type", "unit", "expression"}:
+            raise HistoryReplayError("parameter rows require name, type, unit, and expression")
+        name, kind, unit, expression = (row[key] for key in ("name", "type", "unit", "expression"))
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) or keyword.iskeyword(name):
+            raise HistoryReplayError("parameter name must be an ASCII identifier")
+        if name in definitions:
+            raise HistoryReplayError(f"duplicate parameter {name!r}")
+        definitions[name] = dict(row)
+        if kind == "text":
+            if unit != "" or not isinstance(expression, str) or len(expression) > 1024:
+                raise HistoryReplayError("text parameters require a string and no unit")
+            definitions[name]["value"] = expression
+        elif kind == "number":
+            if unit not in ("mm", "deg", "") or type(expression) not in (int, float, str):
+                raise HistoryReplayError("numeric parameters require a numeric expression in mm, deg, or unitless")
+            if isinstance(expression, str) and len(expression) > 256:
+                raise HistoryReplayError("parameter expressions must contain at most 256 characters")
+            numeric[name] = expression.strip() if isinstance(expression, str) else expression
+            units[name] = unit
+        else:
+            raise HistoryReplayError(f"invalid parameter type {kind!r}")
+    context = {"memo": {}, "nodes": 0}
+    for name, expression in numeric.items():
+        _check_expression_units(expression, units, units[name])
+        definitions[name]["value"] = _sketch.evaluate_expression(
+            {"parameters": numeric}, name, _context=context
+        )
+    return definitions
+
+
+def resolve_sketch_inputs(sketch: dict, parameters: dict) -> dict:
+    sk = copy.deepcopy(sketch)
+    sk.pop("_document_parameters", None)
+    numeric = {name: row for name, row in parameters.items() if row["type"] == "number"}
+    if numeric:
+        sk["_document_parameters"] = numeric
+    return sk
+
+
+def resolve_sketch_text(sketch: dict, parameters: dict) -> list[dict]:
+    labels = sketch.get("text_labels", [])
+    if not isinstance(labels, list) or len(labels) > 100:
+        raise HistoryReplayError("sketch text must be a list of at most 100 labels")
+
+    def substitute(match):
+        name = match[1]
+        row = parameters.get(name)
+        if not row or row["type"] != "text":
+            raise HistoryReplayError(f"undefined text parameter {name!r}")
+        return row["value"]
+
+    result = []
+    for label in labels:
+        if not isinstance(label, dict) or set(label) != {"template", "position"}:
+            raise HistoryReplayError("sketch text requires a template and position")
+        template, position = label["template"], label["position"]
+        if not isinstance(template, str) or len(template) > 1024:
+            raise HistoryReplayError("sketch text template must contain at most 1024 characters")
+        if not isinstance(position, list) or len(position) != 2:
+            raise HistoryReplayError("sketch text position must contain two coordinates")
+        text = re.sub(r"\$\{([^{}]*)\}", substitute, template)
+        if len(text) > 8192:
+            raise HistoryReplayError("resolved sketch text exceeds 8192 characters")
+        result.append({
+            "text": text,
+            "position": [_sketch.evaluate_expression({}, coord) for coord in position],
+        })
+    return result
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
@@ -901,7 +1003,10 @@ class HistoryDAG:
                 raise HistoryReplayError(f"history node {index} has an invalid id")
             if nid in nodes:
                 raise HistoryReplayError(f"duplicate history node id {nid!r}")
-            if op not in ALL_OPS:
+            if op == PARAMETER_NODE or nid == PARAMETER_NODE:
+                if index != 0 or op != PARAMETER_NODE or nid != PARAMETER_NODE:
+                    raise HistoryReplayError("document parameters must be the first history node")
+            elif op not in ALL_OPS:
                 raise HistoryReplayError(f"history node {nid!r} has unknown op {op!r}")
             params, query, parents = row.get("params"), row.get("query"), row.get("parents")
             if not isinstance(params, dict):
@@ -991,6 +1096,7 @@ class HistoryDAG:
 
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
+        parameters = self.document_parameters()
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         pre_fillets: dict[str, Any] = {}
@@ -998,6 +1104,8 @@ class HistoryDAG:
         works = WorkBook(self.safe)
         for nid in self.order:
             node = self.nodes[nid]
+            if node.op == PARAMETER_NODE:
+                continue
             resolved: dict = {}
             try:
                 if node.op == "combine":
@@ -1021,14 +1129,30 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                replay_node = copy.copy(node)
+                replay_node.params = dict(node.params)
+                for field in EDITABLE.get(node.op, ()):
+                    expression = node.params.get(field)
+                    if isinstance(expression, str) and model_parameter_unit(field) is not None:
+                        replay_node.params[field] = self._model_value(field, expression, parameters)
+                if node.op == "sketch":
+                    replay_node.params = resolve_sketch_inputs(node.params, parameters)
+                    resolve_sketch_text(replay_node.params, parameters)
+                elif node.op in ("sketch_extrude", "sketch_revolve"):
+                    if isinstance(node.params.get("sketch"), dict):
+                        replay_node.params["sketch"] = resolve_sketch_inputs(node.params["sketch"], parameters)
+                        resolve_sketch_text(replay_node.params["sketch"], parameters)
                 result, pre_fillet = run_node(
                     self.safe,
-                    node,
+                    replay_node,
                     resolved,
                     target_body,
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "sketch":
+                    replay_node.params.pop("_document_parameters", None)
+                    node.params = replay_node.params
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
@@ -1114,7 +1238,7 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            self._retain(lambda n: n.op in WORK_OPS or n.op == PARAMETER_NODE)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
@@ -1124,7 +1248,7 @@ class HistoryDAG:
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body:
-                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
+                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch or n.op == PARAMETER_NODE)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -1183,7 +1307,7 @@ class HistoryDAG:
                 downstream.params["sketch"] = copy.deepcopy(updated)
 
     def edit(self, node_id: str, params: dict) -> dict:
-        if node_id not in self.nodes:
+        if node_id not in self.nodes or node_id == PARAMETER_NODE:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
@@ -1199,6 +1323,77 @@ class HistoryDAG:
             self.last_error = _exc_text(exc, f"edit {node_id} failed")
             raise HistoryReplayError(self.last_error) from exc
         return self.mesh or empty_mesh()
+
+    def document_parameters(self) -> dict:
+        node = self.nodes.get(PARAMETER_NODE)
+        if node is None:
+            return {}
+        if set(node.params) != {"rows"} or node.query is not None:
+            raise HistoryReplayError("invalid document parameter table")
+        return parameter_rows(node.params["rows"])
+
+    def replace_parameters(self, rows: list) -> None:
+        parameter_rows(rows)
+        snap = self._snapshot()
+        try:
+            if rows:
+                if PARAMETER_NODE not in self.nodes:
+                    if len(self.order) >= 1000:
+                        raise HistoryReplayError("history exceeds 1000 nodes")
+                    if self.order:
+                        self.nodes[self.order[0]].parents = [PARAMETER_NODE]
+                    self.order.insert(0, PARAMETER_NODE)
+                self.nodes[PARAMETER_NODE] = HistoryNode(
+                    PARAMETER_NODE, PARAMETER_NODE, {"rows": copy.deepcopy(rows)}
+                )
+            elif PARAMETER_NODE in self.nodes:
+                del self.nodes[PARAMETER_NODE]
+                self.order.pop(0)
+                if self.order:
+                    self.nodes[self.order[0]].parents = []
+            self.rebuild()
+        except Exception:
+            self._restore(snap)
+            raise
+
+    @staticmethod
+    def _model_value(field: str, expression, parameters: dict):
+        unit = model_parameter_unit(field)
+        if isinstance(expression, str) and len(expression) > 256:
+            raise HistoryReplayError("parameter expressions must contain at most 256 characters")
+        numeric = {name: row for name, row in parameters.items() if row["type"] == "number"}
+        _check_expression_units(expression, {name: row["unit"] for name, row in numeric.items()}, unit)
+        expression = expression.strip() if isinstance(expression, str) else expression
+        value = _sketch.evaluate_expression(
+            {"parameters": {name: row["value"] for name, row in numeric.items()}}, expression
+        )
+        if unit == "":
+            if not value.is_integer():
+                raise HistoryReplayError(f"model parameter {field!r} must be an integer")
+            return int(value)
+        return value
+
+    def model_parameters(self, parameters: dict) -> list[dict]:
+        return [
+            {"node_id": nid, "op": node.op, "field": field, "unit": model_parameter_unit(field),
+             "expression": expression, "value": self._model_value(field, expression, parameters)
+             if isinstance(expression, str) else expression}
+            for nid in self.order
+            for node in (self.nodes[nid],)
+            for field in EDITABLE.get(node.op, ())
+            if model_parameter_unit(field) is not None
+            for expression in (node.params.get(field),)
+            if type(expression) in (int, float, str)
+        ]
+
+    def edit_model_parameter(self, node_id: str, field: str, unit: str, expression) -> dict:
+        node = self.nodes.get(node_id)
+        if not node or field not in EDITABLE.get(node.op, ()) or model_parameter_unit(field) is None:
+            raise HistoryReplayError("unknown model parameter")
+        if unit != model_parameter_unit(field):
+            raise HistoryReplayError(f"incompatible unit for model parameter {field!r}")
+        self._model_value(field, expression, self.document_parameters())
+        return self.edit(node_id, {field: expression})
 
     def reset(self) -> dict:
         self.nodes = {}

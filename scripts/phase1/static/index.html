@@ -226,6 +226,12 @@
     #sel, #plane { color: var(--text); }
     .tree-note { padding: 6px 10px 8px; }
     #view { position: relative; min-width: 0; min-height: 0; background: var(--view); }
+    #sketch-text-overlay { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+    #sketch-text-overlay span { position: absolute; color: #f0c040; background: #20242b; white-space: pre; }
+    .parameter-scroll { overflow-x: auto; }
+    .parameter-table { width: 100%; text-align: start; }
+    .parameter-table input { width: 100%; min-width: 4rem; box-sizing: border-box; }
+    .parameter-table td, .parameter-table th { text-align: start; }
     canvas { display: block; width: 100%; height: 100%; }
     #statusbar {
       grid-column: 1 / -1;
@@ -587,7 +593,7 @@
         <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
         <button id="undo" type="button" data-i18n-title="workbench.undo" title="Undo" disabled><span data-i18n="workbench.undo">Undo</span></button>
         <button id="redo" type="button" data-i18n-title="workbench.redo" title="Redo" disabled><span data-i18n="workbench.redo">Redo</span></button>
-        <button id="replay"><span data-i18n="workbench.replay">Replay</span></button>
+        <button id="replay"><span data-i18n="workbench.compute_all">Compute All</span></button>
         <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
       <div class="tree-meta">
@@ -595,9 +601,34 @@
         <div id="plane" class="hint"><span id="plane-text"></span></div>
       </div>
       <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
+      <details id="parameters-panel">
+        <summary data-i18n="workbench.parameters">Parameters</summary>
+        <h2 data-i18n="workbench.user_parameters">User and text parameters</h2>
+        <div class="parameter-scroll"><table class="parameter-table">
+          <thead><tr><th data-i18n="workbench.parameter_name">Name</th><th data-i18n="workbench.parameter_type">Type</th><th data-i18n="workbench.parameter_unit">Unit</th><th data-i18n="workbench.parameter_expression">Expression or text</th><th data-i18n="workbench.parameter_value">Value</th><td></td></tr></thead>
+          <tbody id="user-parameter-rows"></tbody>
+        </table></div>
+        <button id="parameter-add" type="button" data-i18n="workbench.parameter_add">Add parameter</button>
+        <button id="parameter-apply" type="button" data-i18n="workbench.parameter_apply">Apply</button>
+        <button id="parameter-import" type="button" data-i18n="workbench.parameter_import">Import CSV</button>
+        <input id="parameter-file" type="file" accept=".csv,text/csv" hidden />
+        <a href="/api/parameters" download="parameters.csv" data-i18n="workbench.parameter_export">Export CSV</a>
+        <h2 data-i18n="workbench.model_parameters">Model parameters</h2>
+        <div class="parameter-scroll"><table class="parameter-table">
+          <thead><tr><th data-i18n="workbench.parameter_name">Name</th><th data-i18n="workbench.parameter_unit">Unit</th><th data-i18n="workbench.parameter_expression">Expression or text</th><th data-i18n="workbench.parameter_value">Value</th><td></td></tr></thead>
+          <tbody id="model-parameter-rows"></tbody>
+        </table></div>
+        <div id="sketch-text-editor" hidden>
+          <h2 data-i18n="workbench.sketch_text">Sketch text</h2>
+          <p class="hint" data-i18n="workbench.sketch_text_hint">Use ${NAME} to insert a text parameter. Labels do not change the profile.</p>
+          <div class="parameter-scroll"><table class="parameter-table"><tbody id="sketch-text-rows"></tbody></table></div>
+          <button id="sketch-text-add" type="button" data-i18n="workbench.sketch_text_add">Add label</button>
+          <button id="sketch-text-apply" type="button" data-i18n="workbench.parameter_apply">Apply</button>
+        </div>
+      </details>
       <ol id="history"></ol>
     </section>
-    <div id="view"></div>
+    <div id="view"><div id="sketch-text-overlay" aria-hidden="true"></div></div>
     <footer id="statusbar">
       <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
       <div id="document-status" aria-live="polite"><span id="document-status-text"></span></div>
@@ -1398,6 +1429,7 @@
       showWorks(mesh.works);
       showSketch(mesh.sketch);
       renderSketchConstraints(mesh.sketch);
+      renderParameters(mesh);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
@@ -1898,7 +1930,8 @@
           );
           return;
         }
-        params[key] = Number(li.querySelector(`[data-field="${key}"]`).value);
+        const raw = li.querySelector(`[data-field="${key}"]`).value.trim();
+        params[key] = raw && Number.isFinite(Number(raw)) ? Number(raw) : raw;
       });
       return params;
     }
@@ -1906,7 +1939,7 @@
     function renderHistory(nodes) {
       const list = document.getElementById("history");
       list.innerHTML = "";
-      nodes.forEach((node) => {
+      nodes.filter((node) => node.op !== "document_parameters").forEach((node) => {
         const li = document.createElement("li");
         li.dataset.id = node.id;
         const title = document.createElement("div");
@@ -1960,8 +1993,7 @@
               else labelText.textContent = key;
               label.appendChild(labelText);
               const input = document.createElement("input");
-              input.type = "number";
-              input.step = "0.1";
+              input.type = "text";
               input.dataset.field = key;
               input.value = fieldValue(node, key);
               if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
@@ -1982,6 +2014,165 @@
         list.appendChild(li);
       });
     }
+
+    const userParameterRows = document.getElementById("user-parameter-rows");
+    const modelParameterRows = document.getElementById("model-parameter-rows");
+    const sketchTextRows = document.getElementById("sketch-text-rows");
+    const sketchTextOverlay = document.getElementById("sketch-text-overlay");
+    let userParameterSignature;
+    let modelParameterSignature;
+    let sketchTextSignature;
+    let sketchTextViews = [];
+
+    function tableCell(row, value) {
+      const cell = row.insertCell();
+      if (value instanceof HTMLElement) cell.appendChild(value);
+      else cell.textContent = value;
+    }
+
+    function tableInput(field, value, key) {
+      const input = document.createElement("input");
+      input.dataset.field = field;
+      input.value = value;
+      setTranslatedAttribute(input, "aria-label", `workbench.${key}`);
+      return input;
+    }
+
+    function tableSelect(field, choices, value) {
+      const select = document.createElement("select");
+      select.dataset.field = field;
+      setTranslatedAttribute(select, "aria-label", `workbench.parameter_${field}`);
+      choices.forEach(([choice, label]) => {
+        const option = new Option(choice, choice);
+        if (label) setOptionText(option, `workbench.parameter_${label}`);
+        select.add(option);
+      });
+      select.value = value;
+      return select;
+    }
+
+    function tableButton(row, key, action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      setText(button, `workbench.${key}`);
+      button.addEventListener("click", () => { if (!workbenchBusy) action(); });
+      tableCell(row, button);
+    }
+
+    function appendUserParameter({ name = "", type = "number", unit = "mm", expression = "", value = "—" } = {}) {
+      const row = userParameterRows.insertRow();
+      tableCell(row, tableInput("name", name, "parameter_name"));
+      const kind = tableSelect("type", [["number", "number"], ["text", "text"]], type);
+      const units = tableSelect("unit", [["mm"], ["deg"], ["", "unitless"]], unit);
+      const syncUnits = () => {
+        units.disabled = kind.value === "text";
+        if (units.disabled) units.value = "";
+      };
+      kind.addEventListener("change", syncUnits);
+      syncUnits();
+      tableCell(row, kind);
+      tableCell(row, units);
+      tableCell(row, tableInput("expression", expression, "parameter_expression"));
+      tableCell(row, value);
+      tableButton(row, "parameter_remove", () => row.remove());
+    }
+
+    function appendSketchText({ template = "", position = [0, 0] } = {}) {
+      const row = sketchTextRows.insertRow();
+      tableCell(row, tableInput("template", template, "parameter_expression"));
+      tableCell(row, tableInput("u", position[0], "sketch_text_u"));
+      tableCell(row, tableInput("v", position[1], "sketch_text_v"));
+      tableButton(row, "parameter_remove", () => row.remove());
+    }
+
+    function renderParameters(mesh) {
+      const { user = [], model = [] } = mesh.parameters || {};
+      const userSignature = JSON.stringify(user);
+      if (userSignature !== userParameterSignature) {
+        userParameterSignature = userSignature;
+        userParameterRows.replaceChildren();
+        user.forEach(appendUserParameter);
+      }
+      const modelSignature = JSON.stringify(model);
+      if (modelSignature !== modelParameterSignature) {
+        modelParameterSignature = modelSignature;
+        modelParameterRows.replaceChildren();
+        model.forEach(({ node_id, field, unit, expression, value }) => {
+          const row = modelParameterRows.insertRow();
+          const name = document.createElement("span");
+          name.append(`${node_id} · `);
+          const label = document.createElement("span");
+          if (parameterMessages[field]) setText(label, parameterMessages[field]);
+          else label.textContent = field;
+          name.appendChild(label);
+          tableCell(row, name);
+          tableCell(row, unit || "—");
+          const input = tableInput("expression", expression, "parameter_expression");
+          tableCell(row, input);
+          tableCell(row, value);
+          tableButton(row, "parameter_apply", () => parameterPost({
+            action: "model", node_id, field, unit, expression: input.value,
+          }));
+        });
+      }
+      const sketch = mesh.sketch;
+      const labels = sketch && sketch.text_labels || [];
+      const textSignature = JSON.stringify([sketch && sketch.node_id, labels]);
+      if (textSignature !== sketchTextSignature) {
+        sketchTextSignature = textSignature;
+        document.getElementById("sketch-text-editor").hidden = !sketch || !sketch.node_id;
+        sketchTextRows.replaceChildren();
+        labels.forEach(appendSketchText);
+      }
+      sketchTextOverlay.replaceChildren();
+      sketchTextViews = (!mesh.assembly && sketch && sketch.text_labels3 || []).map(({ text, position }) => {
+        const label = document.createElement("span");
+        label.textContent = text;
+        sketchTextOverlay.appendChild(label);
+        return [label, new THREE.Vector3().fromArray(position)];
+      });
+    }
+
+    function tableFields(body) {
+      return [...body.rows].map((row) => Object.fromEntries(
+        [...row.querySelectorAll("[data-field]")].map((input) => [input.dataset.field, input.value])
+      ));
+    }
+
+    async function parameterPost(body) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try { await submitParameters(body); }
+      catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
+    }
+
+    async function submitParameters(body) {
+      const result = await post("/api/parameters", body);
+      if (body.action !== "model") userParameterSignature = undefined;
+      if (body.action === "model") modelParameterSignature = undefined;
+      show(result);
+    }
+
+    document.getElementById("parameter-add").addEventListener("click", () => appendUserParameter());
+    document.getElementById("parameter-apply").addEventListener("click", () => {
+      parameterPost({ action: "replace", rows: tableFields(userParameterRows) });
+    });
+    const parameterFile = document.getElementById("parameter-file");
+    document.getElementById("parameter-import").addEventListener("click", () => parameterFile.click());
+    parameterFile.addEventListener("change", async () => {
+      const [file] = parameterFile.files;
+      parameterFile.value = "";
+      if (!file || workbenchBusy) return;
+      try { await parameterPost({ action: "import", csv: await file.text() }); }
+      catch (error) { surfaceFailure(null, error.message); }
+    });
+    document.getElementById("sketch-text-add").addEventListener("click", () => appendSketchText());
+    document.getElementById("sketch-text-apply").addEventListener("click", () => {
+      const labels = tableFields(sketchTextRows).map(({ template, u, v }) => ({ template, position: [u, v] }));
+      sketchPost({ action: "set_text_labels", labels });
+    });
 
     function paintSelection(sel) {
       if (!faceMesh || !current) return;
@@ -2873,7 +3064,13 @@
       if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
-      try { show(await post("/api/session/replay", {})); }
+      const rows = tableFields(userParameterRows);
+      const applied = ((current && current.parameters && current.parameters.user) || []).map(
+        ({ name, type, unit, expression }) => ({ name, type, unit, expression: String(expression) })
+      );
+      const body = { action: "compute_all" };
+      if (JSON.stringify(rows) !== JSON.stringify(applied)) body.rows = rows;
+      try { await submitParameters(body); }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
     });
@@ -3002,6 +3199,12 @@
     function tick() {
       controls.update();
       renderer.render(scene, camera);
+      for (const [label, position] of sketchTextViews) {
+        const point = position.clone().project(camera);
+        label.hidden = point.z < -1 || point.z > 1;
+        label.style.left = `${(1 + point.x) * 50}%`;
+        label.style.top = `${(1 - point.y) * 50}%`;
+      }
       requestAnimationFrame(tick);
     }
     tick();
