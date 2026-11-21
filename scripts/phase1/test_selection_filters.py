@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import selection_filters as filters
+import viewer
+from selection_fixture import selection_fixture
+
+
+class SelectionFilterTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.session = selection_fixture(Path(self.temporary.name) / "last-saved.json")
+        self.session.save_document_to_backup()
+        self.before = self.signature()
+        self.saved_hash = self.backup_hash()
+        mesh = self.session.dag.body_meshes["BODY_A"]
+        top = next(frame for frame in mesh["face_frames"] if frame["normal"][2] > 0.99)
+        self.face_top = f"BODY_A:body_face:{top['id']}"
+        self.edge_e1 = f"BODY_A:body_edge:{mesh['edge_frames'][0]['id']}"
+        vertex = next(v for v in filters.body_vertices(mesh) if v["xyz"] == [0, 0, 0])
+        self.vertex_v1 = f"BODY_A:{vertex['id']}"
+        self.profile_p1 = self.session.payload()["sketch"]["profiles"][0]["id"]
+
+    def signature(self):
+        assembly = self.session.assembly
+        return {
+            "document": viewer._document_content_digest(self.session.save_document()),
+            "meshes": copy.deepcopy(self.session.dag.body_meshes),
+            "works": self.session.dag.works.as_dict(),
+            "legacy_selection": copy.deepcopy(self.session.dag.selection),
+            "assembly": assembly.snapshot() if assembly else None,
+        }
+
+    def backup_hash(self):
+        return hashlib.sha256(self.session.document_backup_path.read_bytes()).hexdigest()
+
+    def unchanged(self):
+        self.assertEqual(self.signature(), self.before)
+        self.assertEqual(self.backup_hash(), self.saved_hash)
+
+    def enable(self, kind, through=False):
+        self.session.set_selection_filters({"enabled_kinds": [kind], "select_through": through})
+        self.unchanged()
+
+    def pick(self, kind, ident):
+        result = self.session.pick_selection({"kind": kind, "id": ident})["selection"]
+        self.assertEqual((result["kind"], result["id"]), (kind, ident))
+        self.unchanged()
+        return result
+
+    def reject(self, kind, ident):
+        previous = copy.deepcopy(self.session.filtered_selection)
+        with self.assertRaises(filters.SelectionRejected):
+            self.session.pick_selection({"kind": kind, "id": ident})
+        self.assertEqual(self.session.filtered_selection, previous)
+        self.unchanged()
+
+    def test_body(self):
+        self.enable("body")
+        self.pick("body", "BODY_A")
+        hit = self.session.pick_selection({"ray": {"origin": [5, 5, 20], "direction": [0, 0, -1]}})
+        self.assertEqual(hit["selection"]["kind"], "body")
+        self.assertEqual(hit["selection"]["id"], "BODY_A")
+        self.unchanged()
+        self.reject("body_face", self.face_top)
+
+    def test_body_edge(self):
+        self.enable("body_edge")
+        self.assertEqual(self.pick("body_edge", self.edge_e1)["owner"], "BODY_A")
+        self.reject("sketch_curve", "S1")
+
+    def test_body_face(self):
+        self.enable("body_face")
+        self.assertEqual(self.pick("body_face", self.face_top)["owner"], "BODY_A")
+        result = self.session.pick_selection({"ray": {"origin": [5, 5, 20], "direction": [0, 0, -1]}})
+        self.assertEqual(result["selection"]["id"], self.face_top)
+        self.unchanged()
+        self.reject("work_geometry", "planes:W1")
+
+    def test_body_vertex(self):
+        self.enable("body_vertex")
+        self.assertEqual(self.pick("body_vertex", self.vertex_v1)["xyz"], [0, 0, 0])
+        payload = self.session.payload()
+        body = next(b for b in payload["bodies"] if b["id"] == "BODY_A")
+        self.assertEqual(len(body["mesh"]["vertex_frames"]), 8)
+        self.assertIn(self.vertex_v1, {v["id"] for v in body["mesh"]["vertex_frames"]})
+        self.reject("body", "BODY_A")
+
+    def test_dimension(self):
+        self.enable("dimension")
+        selected = self.pick("dimension", "DIM_D1")
+        self.assertEqual((selected["value"], selected["units"]), (10, "mm"))
+        self.reject("sketch_curve", "S1")
+
+    def test_sketch_constraint(self):
+        self.enable("sketch_constraint")
+        selected = self.pick("sketch_constraint", "CONSTRAINT_COINCIDENT_1")
+        self.assertEqual(selected["xyz"], [2, 3, 0])
+        self.reject("sketch_point", "P1")
+        self.reject("sketch_constraint", "DIM_D1")
+
+    def test_sketch_point(self):
+        self.enable("sketch_point")
+        self.assertEqual(self.pick("sketch_point", "P1")["xyz"], [2, 3, 0])
+        self.reject("sketch_constraint", "CONSTRAINT_COINCIDENT_1")
+
+    def test_sketch_curve(self):
+        self.enable("sketch_curve")
+        self.pick("sketch_curve", "S1")
+        self.reject("body", "BODY_A")
+        self.reject("sketch_curve", "DIM_D1")
+
+    def test_sketch_profile(self):
+        self.enable("sketch_profile")
+        selected = self.pick("sketch_profile", self.profile_p1)
+        self.assertEqual(selected["boundary_ids"], ["AB", "BC", "CD", "DA"])
+        self.assertEqual(len(selected["points3"]), 4)
+        self.reject("sketch_profile", "S1")
+
+    def test_work_geometry(self):
+        self.enable("work_geometry")
+        selected = self.pick("work_geometry", "planes:W1")
+        self.assertEqual(selected["geometry"]["name"], "W1")
+        self.pick("work_geometry", "axes:x")
+        self.pick("work_geometry", "points:origin")
+        self.reject("body_face", self.face_top)
+
+    def test_feature(self):
+        self.enable("feature")
+        self.assertEqual(self.pick("feature", "FEATURE_EXTRUDE_1")["operation"], "extrude")
+        self.reject("body_face", self.face_top)
+
+    def assembly_fixture(self):
+        self.session.capture_component({"id": "C_BASE", "body_id": "BODY_A"})
+        self.session.capture_component({"id": "C_LINK", "body_id": "BODY_A", "parent": "C_BASE",
+                                        "joint_id": "J_REV", "kind": "revolute", "origin": [10, 0, 0],
+                                        "axis": [0, 0, 1], "lower": -90, "upper": 90})
+        self.session.save_document_to_backup()
+        self.before, self.saved_hash = self.signature(), self.backup_hash()
+
+    def test_component(self):
+        self.assembly_fixture()
+        self.enable("component")
+        with patch.object(self.session.assembly, "fk", side_effect=AssertionError("recomputed")):
+            self.pick("component", "C_LINK")
+        self.reject("component", self.face_top)
+        self.reject("component", "missing:mesh_face:0")
+
+    def test_assembly_ray_respects_occlusion_kind(self):
+        self.assembly_fixture()
+        ray = {"ray": {"origin": [5, 5, 30], "direction": [0, 0, -1]}}
+        self.enable("component")
+        result = self.session.pick_selection(ray)
+        self.assertEqual(result["selection"]["kind"], "component")
+        self.unchanged()
+        self.enable("body")
+        with self.assertRaisesRegex(filters.SelectionRejected, "occluder_filtered_out"):
+            self.session.pick_selection(ray)
+        self.unchanged()
+
+    def test_joint(self):
+        self.assembly_fixture()
+        self.enable("joint")
+        with patch.object(self.session.assembly, "fk", side_effect=AssertionError("recomputed")):
+            self.assertEqual(self.pick("joint", "J_REV")["joint_kind"], "revolute")
+        self.reject("joint", "C_BASE")
+
+    def test_select_through(self):
+        ray = {"ray": {"origin": [45, 5, 30], "direction": [0, 0, -2]}}
+        self.enable("body")
+        self.assertEqual(self.session.pick_selection(ray)["selection"]["id"], "B_FRONT")
+        self.unchanged()
+        self.enable("body", through=True)
+        result = self.session.pick_selection(ray)
+        self.assertEqual(result["selection"]["id"], "B_BACK")
+        self.assertEqual([h["id"] for h in result["hits"]], ["B_FRONT", "B_BACK"])
+        self.assertLess(result["hits"][0]["distance"], result["hits"][1]["distance"])
+        self.unchanged()
+        with self.assertRaisesRegex(filters.SelectionRejected, "no_hit"):
+            self.session.pick_selection({"ray": {"origin": [100, 100, 30], "direction": [0, 0, -1]}})
+        self.unchanged()
+
+    def test_mesh_kinds_unavailable(self):
+        for kind in ("mesh_body", "mesh_face"):
+            self.enable(kind)
+            with self.assertRaisesRegex(filters.SelectionRejected, "kind_unavailable"):
+                self.session.pick_selection({"kind": kind, "id": "missing"})
+            self.unchanged()
+
+    def test_mesh_extension(self):
+        self.session.dag.mesh_bodies = {"M1": {"face_frames": [{"id": 0}]}}
+        for kind, ident in (("mesh_body", "M1"), ("mesh_face", "M1:mesh_face:0")):
+            self.enable(kind)
+            self.pick(kind, ident)
+            self.reject(kind, "BODY_A")
+
+    def test_invalid_requests_and_empty_filters(self):
+        original = self.session.selection_filter_payload()
+        for data in ({"enabled_kinds": ["unknown"]}, {"enabled_kinds": "body"},
+                     {"select_through": 1}, {"enabled_kinds": [{}]}, {"unexpected": True}, []):
+            with self.subTest(data=data), self.assertRaises(filters.SelectionRejected):
+                self.session.set_selection_filters(data)
+            self.assertEqual(self.session.selection_filter_payload(), original)
+            self.unchanged()
+        for data in ({"kind": "unknown", "id": "BODY_A"}, {"kind": "body", "id": []},
+                     {"kind": "body", "id": "missing"}, {}, [],
+                     {"ray": {"origin": [0, 0, 0], "direction": [0, 0, 0]}},
+                     {"ray": {"origin": [True, 0, 0], "direction": [0, 0, 1]}},
+                     {"ray": {"origin": [float("nan"), 0, 0], "direction": [0, 0, 1]}}):
+            with self.subTest(data=data), self.assertRaises(filters.SelectionRejected):
+                self.session.pick_selection(data)
+            self.unchanged()
+        self.session.set_selection_filters({"enabled_kinds": []})
+        with self.assertRaisesRegex(filters.SelectionRejected, "occluder_filtered_out"):
+            self.session.pick_selection({"ray": {"origin": [45, 5, 30], "direction": [0, 0, -1]}})
+        self.unchanged()
+
+    def test_metadata_stability_and_legacy_selection(self):
+        original = self.session.payload()
+        repeated = self.session.payload()
+        self.assertEqual(original["sketch"]["profiles"], repeated["sketch"]["profiles"])
+        self.assertEqual(original["bodies"], repeated["bodies"])
+        anchors = original["sketch"]["constraint_anchors"]
+        self.assertEqual({a["kind"] for a in anchors}, {"dimension", "sketch_constraint"})
+        self.unchanged()
+        active = self.session.dag.active_body_id
+        self.session.select("face", 0, active)
+        self.assertEqual(self.session.dag.selection, {"kind": "face", "id": 0})
+        self.assertIsNone(self.session.filtered_selection)
+
+    def test_profiles_disjoint_closed_curves_and_empty(self):
+        sketch = copy.deepcopy(self.session._sketch_payload())
+        sketch["circles"] = {"CIRCLE": {"center": "P1", "r": 2}}
+        sketch["splines"] = {"SPLINE": {"closed": True, "samples_uv": [[30, 0], [34, 0], [30, 4]]}}
+        profiles = filters.sketch_metadata(sketch)["profiles"]
+        self.assertEqual(len(profiles), 3)
+        self.assertEqual(filters.sketch_metadata(None), {"profiles": [], "constraint_anchors": []})
+        self.assertEqual(profiles, filters.sketch_metadata(copy.deepcopy(sketch))["profiles"])
+        sketch["lines"]["AC"] = ["A", "C"]
+        self.assertEqual(len(filters.sketch_metadata(sketch)["profiles"]), 4)
+        self.unchanged()
+
+    def test_http_endpoints(self):
+        with patch.object(viewer, "SESSION", self.session):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(thread.join)
+            self.addCleanup(server.shutdown)
+            base = f"http://127.0.0.1:{server.server_port}"
+
+            def request(path, data=None):
+                req = Request(base + path, data=json.dumps(data).encode() if data is not None else None,
+                              headers={"Content-Type": "application/json"})
+                try:
+                    response = urlopen(req, timeout=10)
+                except HTTPError as error:
+                    response = error
+                with response:
+                    return response.status, json.load(response)
+
+            status, body = request("/api/selection/filters")
+            self.assertEqual(status, 200)
+            self.assertEqual(set(body["enabled_kinds"]), set(filters.KIND_LABELS))
+            self.assertFalse(body["select_through"])
+            self.assertTrue(all(set(k["labels"]) == {"en", "zh-TW"} for k in body["kinds"]))
+            self.unchanged()
+            status, _ = request("/api/selection/filters", {"enabled_kinds": ["body"]})
+            self.assertEqual(status, 200)
+            status, body = request("/api/selection/pick", {"kind": "body", "id": "BODY_A"})
+            self.assertEqual((status, body["selection"]["id"]), (200, "BODY_A"))
+            self.unchanged()
+            status, body = request("/api/selection/pick", {"kind": "body_face", "id": self.face_top})
+            self.assertEqual((status, body["reason"]), (400, "kind_disabled"))
+            self.unchanged()
+            status, body = request("/api/selection/pick", {"ray": {"origin": [5, 5, 20], "direction": [0, 0, -1]}})
+            self.assertEqual((status, body["selection"]["id"]), (200, "BODY_A"))
+            self.unchanged()
+            status, body = request("/api/selection/filters", {"select_through": "yes"})
+            self.assertEqual((status, body["reason"]), (400, "invalid_filter_state"))
+            self.unchanged()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
