@@ -71,6 +71,23 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
                     self.assertIs(result.copy().native_exact, expected)
                     self.assertTrue(result.is_manifold_solid())
 
+    def test_legacy_native_history_fields_have_typed_defaults(self):
+        for op, field, value in (("box", "length", 17), ("cylinder", "radius", 7), ("revolve", "outer", 7)):
+            with self.subTest(op=op):
+                self.session.dag.load_definitions([])
+                self.session.apply(op, {})
+                node = self.session.payload()["history"][-1]
+                self.assertIs(node["params"]["new_body"], False)
+                self.assertLessEqual(set(node["editable"]), set(node["params"]))
+                params = {key: node["params"][key] for key in node["editable"]}
+                params[field] = value
+                self.assertTrue(self.session.edit(node["id"], params)["ok"])
+                self.assertEqual(self.session.dag.nodes[node["id"]].params[field], value)
+                before = self.session._document_bytes()[1]
+                with self.assertRaises((ValueError, viewer.HistoryReplayError)):
+                    self.session.edit(node["id"], {"new_body": "undefined"})
+                self.assertEqual(self.session._document_bytes()[1], before)
+
 
 if __name__ == "__main__":
     unittest.main()

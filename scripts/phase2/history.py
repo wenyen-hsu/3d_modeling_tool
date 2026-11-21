@@ -734,9 +734,10 @@ BODY_TARGET_OPS += NATIVE_MODIFY_OPS
 ALL_OPS += NATIVE_CREATE_OPS + NATIVE_MODIFY_OPS + ("delete_feature",)
 for _op, _schema in NATIVE_SCHEMAS.items():
     EDITABLE[_op] = tuple(_schema["params"])
-    DEFAULT_PARAMS.setdefault(_op, {
-        name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()
-    })
+    DEFAULT_PARAMS[_op] = {
+        **{name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()},
+        **DEFAULT_PARAMS.get(_op, {}),
+    }
 
 
 def _vec(value) -> tuple[float, float, float]:
