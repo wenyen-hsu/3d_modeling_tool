@@ -227,6 +227,10 @@ SCHEMAS["replace_face"]["params"].update({
     "replacement_keep_point": field("json", [], "Interior witness (empty: mass center)", "內部保留點（空白：質心）"),
 })
 SCHEMAS["draft_parting_line"]["params"]["parting_points"] = field("json", [], "Closed 3D parting polyline (empty: plane)", "閉合三維分模折線（空白：平面）")
+SCHEMAS["silhouette_split"]["params"].update({
+    "source_body_id": field("string", "", "Native silhouette source (empty: cylinder)", "原生輪廓來源（空白：圓柱）", reference="body"),
+    "view_direction": field("vector3", [0,0,1], "Orthographic view direction", "正交視線方向"),
+})
 
 
 def schemas():
@@ -1336,7 +1340,7 @@ def modify(op, p, shape, edges=(), bodies=None):
     if op == "draft_parting_line":
         return parting_draft(p, shape)
     if op == "silhouette_split":
-        return silhouette_parts(p, shape)
+        return native_silhouette_parts(p,shape,bodies or {}) if p.get("source_body_id") else silhouette_parts(p, shape)
     if op == "replace_face":
         if p.get("replacement_body_id"):
             return replace_target_face(p, shape, bodies or {})
@@ -1771,6 +1775,71 @@ def parting_draft(p, shape):
     unify = ShapeUpgrade_UnifySameDomain(result)
     unify.Build()
     return unify.Shape()
+
+
+def native_silhouette_parts(p, shape, bodies):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Bnd import Bnd_Box
+    from OCP.GeomAbs import GeomAbs_Torus
+    from OCP.HLRAlgo import HLRAlgo_Projector
+    from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopTools import TopTools_HSequenceOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    source=native_body(bodies,p["source_body_id"])
+    direction=gp_Dir(*vector(p["view_direction"],"view direction"))
+    frame=gp_Ax2(gp_Pnt(0,0,0),direction)
+    algorithm=HLRBRep_Algo();algorithm.Add(source);algorithm.Projector(HLRAlgo_Projector(frame));algorithm.Update();algorithm.Hide()
+    extractor=HLRBRep_HLRToShape(algorithm)
+    edges=TopTools_HSequenceOfShape();wires=TopTools_HSequenceOfShape()
+    for contour in (extractor.OutLineVCompound(),extractor.VCompound()):
+        if not contour.IsNull():
+            for edge in subshapes(contour,TopAbs_EDGE):edges.Append(edge)
+    faces=subshapes(source,TopAbs_FACE)
+    if len(faces)==1:
+        surface=BRepAdaptor_Surface(TopoDS.Face_s(faces[0]))
+        if surface.GetType()==GeomAbs_Torus and abs(surface.Torus().Axis().Direction().Dot(direction))>1-1e-9:
+            torus=surface.Torus()
+            local=gp_Trsf();local.SetTransformation(gp_Ax3(frame))
+            center=torus.Location().Transformed(local)
+            edges.Clear()
+            for radius in (torus.MajorRadius()+torus.MinorRadius(),torus.MajorRadius()-torus.MinorRadius()):
+                for edge in subshapes(circle_wire(radius,(center.X(),center.Y(),0)),TopAbs_EDGE):edges.Append(edge)
+    if not edges.Length():raise ValueError("HLR produced no visible native silhouette edges")
+    ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges,1e-7,False,wires)
+    region=None
+    for i in range(1,wires.Length()+1):
+        wire=TopoDS.Wire_s(wires.Value(i))
+        if not wire.Closed():raise ValueError("visible silhouette must form closed unambiguous wires")
+        face=BRepBuilderAPI_MakeFace(wire,True)
+        if not face.IsDone():raise ValueError("silhouette projection is not planar")
+        if not BRepLib.BuildCurves3d_s(face.Face()):raise ValueError("silhouette pcurves could not be lifted to native 3D curves")
+        if region is None:region=face.Face()
+        else:
+            left=BRepAlgoAPI_Cut(region,face.Face()).Shape()
+            right=BRepAlgoAPI_Cut(face.Face(),region).Shape()
+            region=BRepAlgoAPI_Fuse(left,right).Shape()
+    if region is None:raise ValueError("empty silhouette region")
+    bounds=Bnd_Box();BRepBndLib.AddOptimal_s(shape,bounds,False,False);values=bounds.Get()
+    projected=[gp_Vec(x,y,z).Dot(gp_Vec(direction)) for x in (values[0],values[3]) for y in (values[1],values[4]) for z in (values[2],values[5])]
+    start=min(projected)-1;length=max(projected)-start+1
+    transform=gp_Trsf();transform.SetDisplacement(gp_Ax3(),gp_Ax3(frame))
+    world=BRepBuilderAPI_Transform(region,transform,True).Shape()
+    transform.SetTranslation(gp_Vec(direction).Multiplied(start))
+    world=BRepBuilderAPI_Transform(world,transform,True).Shape()
+    curtain=BRepPrimAPI_MakePrism(world,gp_Vec(direction).Multiplied(length)).Shape()
+    inside=boolean(shape,curtain,"intersection");outside=boolean(shape,curtain,"difference")
+    if not subshapes(inside,TopAbs_SOLID) or not subshapes(outside,TopAbs_SOLID):
+        raise ValueError("silhouette must separate the target solid")
+    return subshapes(inside,TopAbs_SOLID)+subshapes(outside,TopAbs_SOLID)
 
 
 def silhouette_parts(p, shape):

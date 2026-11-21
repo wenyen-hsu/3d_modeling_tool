@@ -784,6 +784,24 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
 
+    def test_advanced_native_silhouette_sphere_torus_bspline(self):
+        for kind,direction in (("sphere",[0,0,1]),("sphere",[1,0,0]),("torus",[0,0,1]),("bspline",[0,0,1])):
+            if kind=="sphere":source=self.create("sphere",radius=5);expected=[500*math.pi,8000-500*math.pi]
+            elif kind=="torus":source=self.create("torus",major_radius=5,minor_radius=2);expected=[180*math.pi,800*math.pi,8000-980*math.pi]
+            else:
+                support=self.create("cylinder",origin=[0,0,-5],radius=3,height=5)
+                source=self.create("native_loft",mode="g2",support_body_id=support,support_face_id=0,sections=[{"id":"a","z":0,"radius":3},{"id":"b","z":5,"radius":5}])
+                expected=[500*math.pi,8000-500*math.pi]
+            host=self.create("box",origin=[-10,-10,-10],length=20,width=20,height=20,new_body=True)
+            params={"source_body_id":source,"body_id":host,"view_direction":direction}
+            self.rejected(lambda:self.session.apply("silhouette_split",{**params,"view_direction":[0,0,0]}))
+            self.rejected(lambda:self.session.apply("silhouette_split",{**params,"source_body_id":"STALE"}))
+            result=self.session.apply("silhouette_split",params);self.assertTrue(result["ok"])
+            volumes=sorted(body.volume() for ident,body in self.session.dag.bodies.items() if ident!=source)
+            self.assertEqual(len(volumes),len(expected))
+            for actual,want in zip(volumes,sorted(expected)):self.close(actual,want)
+            self.roundtrip()
+
     def test_advanced_nonplanar_parting_draft(self):
         self.create("box")
         points=[[0,0,3],[10,0,4],[10,10,7],[0,10,5],[0,0,3]]
