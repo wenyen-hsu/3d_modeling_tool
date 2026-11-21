@@ -255,9 +255,22 @@ def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
     while edges.More():
         kind = BRepAdaptor_Curve(TopoDS.Edge_s(edges.Current())).GetType()
         if kind in (GeomAbs_BezierCurve, GeomAbs_BSplineCurve):
-            error = BRepGProp.VolumePropertiesGK_s(shape, props, relative_accuracy, False, True, centroid)
+            error = BRepGProp.VolumePropertiesGK_s(shape, props, relative_accuracy, False, True, False)
             if error < 0 or not math.isfinite(error):
                 raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+            if centroid:
+                moments = GProp_GProps()
+                try:
+                    error = BRepGProp.VolumeProperties_s(shape, moments, min(1e-10, relative_accuracy))
+                    if (0 <= error <= relative_accuracy
+                            and math.isclose(moments.Mass(), props.Mass(), rel_tol=relative_accuracy)):
+                        return moments
+                except Exception:
+                    pass
+                props = GProp_GProps()
+                error = BRepGProp.VolumePropertiesGK_s(shape, props, relative_accuracy, False, True, True, True)
+                if error < 0 or not math.isfinite(error):
+                    raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
             return props
         edges.Next()
     from OCP.BRepAdaptor import BRepAdaptor_Surface

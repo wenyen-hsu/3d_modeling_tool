@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from OCP.BRepGProp import BRepGProp
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
 from viewer import Session
@@ -163,6 +165,60 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             self.assertNotIn("inertia_mm5", physical["part"])
         self.assertFalse(safe.sum_mass_properties([])["available"])
         self.assertFalse(safe.sum_mass_properties([approximate])["exact"])
+
+    def curved_sweep(self):
+        safe = viewer._hist._load_safe()
+        guide = safe.native_feature("cylinder", {"radius": 10, "height": 10})
+        body = safe.native_feature("native_sweep", {
+            "guide_mode": "surface", "guide_body_id": "guide", "guide_face_id": 0,
+            "path_uv": [[0, 5], [math.pi / 2, 5]], "radius": 1,
+        }, {"guide": guide})
+        return safe, body
+
+    def test_curved_sweep_volume_centroid_and_inertia(self):
+        safe, body = self.curved_sweep()
+        with patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as integrate:
+            measured = safe.measure_solid(body)
+        self.assertTrue(measured["available"], measured.get("reason"))
+        self.assertTrue(integrate.called)
+        self.assertTrue(all(not call.args[5] for call in integrate.call_args_list))
+        mass = 5 * math.pi ** 2
+        center = 2 / math.pi * (10 + 1 / 40)
+        expected = [
+            [mass * (50 + 5 / 8 - center ** 2), mass * (center ** 2 - 100.75 / math.pi), 0],
+            [mass * (center ** 2 - 100.75 / math.pi), mass * (50 + 5 / 8 - center ** 2), 0],
+            [0, 0, mass * (100.75 - 2 * center ** 2)],
+        ]
+        self.close(measured["volume_mm3"], mass)
+        self.close(measured["volume_mm3"], body.volume())
+        for i in range(3):
+            self.close(measured["centroid_mm"][i], [center, center, 5][i])
+            for j in range(3):
+                self.close(measured["inertia_mm5"][i][j], expected[i][j])
+
+    def test_curved_moments_fall_back_on_inaccurate_or_failed_quadrature(self):
+        safe, body = self.curved_sweep()
+        gauss, gk = BRepGProp.VolumeProperties_s, BRepGProp.VolumePropertiesGK_s
+        def fallback(shape, props, accuracy, closed, spans, centroid, inertia=False):
+            if centroid:
+                self.assertTrue(inertia)
+                return gauss(shape, props, 1e-10)
+            return gk(shape, props, accuracy, closed, spans, centroid)
+        for failure in (float("nan"), float("inf"), 1.0, 0.0, RuntimeError("injected quadrature failure")):
+            with self.subTest(failure=failure), \
+                    patch.object(BRepGProp, "VolumeProperties_s", side_effect=failure if isinstance(failure, Exception) else None,
+                                 return_value=failure), \
+                    patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
+                props = safe._mass_properties(body.raw, centroid=True)
+                self.close(props.Mass(), 5 * math.pi ** 2)
+                self.assertTrue(integrate.call_args.args[5])
+
+    def test_curved_moments_reject_failed_reference_volume(self):
+        safe, body = self.curved_sweep()
+        for failure in (-1.0, float("nan"), float("inf")):
+            with self.subTest(failure=failure), patch.object(BRepGProp, "VolumePropertiesGK_s", return_value=failure):
+                with self.assertRaises(safe.MeasurementUnavailable):
+                    safe._mass_properties(body.raw, centroid=True)
 
     @unittest.skipUnless(viewer._hist._load_safe().usd_brep_available(), "optional usd-brep foreign topology probe")
     def test_foreign_topology_rejected_without_warning(self):
