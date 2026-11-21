@@ -154,6 +154,7 @@
     .tree-head button:hover { border-color: var(--accent); }
     .tree-head button:disabled { opacity: 0.45; cursor: wait; }
     .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+    .workbench-panel[hidden] { display: none; }
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel input, .workbench-panel select {
@@ -176,6 +177,12 @@
     }
     .workbench-panel .interference-sample-controls #interference-samples { min-width: 0; box-sizing: border-box; }
     .workbench-panel .interference-sample-controls #check-interference { min-width: 0; white-space: normal; }
+    .workbench-panel .static-interference-controls { grid-template-columns: minmax(0, 1fr); }
+    .workbench-panel .static-interference-controls button { width: 100%; min-width: 0; white-space: normal; }
+    .workbench-panel .press-pull-distance { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+    .workbench-panel .press-pull-distance input { box-sizing: border-box; min-width: 0; }
+    .workbench-panel .press-pull-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workbench-panel .press-pull-controls button { min-width: 0; white-space: normal; }
     .workbench-panel .readout { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
     .workbench-panel .readout.error { color: var(--warn); }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
@@ -400,6 +407,22 @@
         <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
       </section>
+      <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
+        <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
+        <div id="press-pull-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.press_pull_pick_face">Select a face in the model.</span></div>
+        <div class="hint"><span data-i18n="workbench.press_pull_hint">Positive distance grows outward; negative distance cuts inward.</span></div>
+        <form id="press-pull-form" novalidate>
+          <label class="press-pull-distance" for="press-pull-distance">
+            <span data-i18n="workbench.press_pull_distance">Distance (mm)</span>
+            <input id="press-pull-distance" type="number" step="any" inputmode="decimal" autocomplete="off" data-i18n-aria-label="workbench.press_pull_distance" aria-label="Press/Pull distance in millimeters" />
+          </label>
+          <div class="field-row press-pull-controls">
+            <button id="press-pull-apply" type="submit" disabled><span data-i18n="workbench.press_pull_apply">Apply</span></button>
+            <button id="press-pull-cancel" type="button"><span data-i18n="workbench.press_pull_cancel">Cancel</span></button>
+          </div>
+        </form>
+        <div id="press-pull-error" class="readout error" role="alert" aria-live="assertive"></div>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.assembly_editor" aria-label="Assembly editor">
         <h2><span data-i18n="workbench.assembly_editor">Assembly · kinematic only</span></h2>
         <label><span data-i18n="workbench.component_id">Component ID</span><input id="component-id" value="part_1" maxlength="64" /></label>
@@ -424,6 +447,9 @@
         <div class="field-row interference-sample-controls"><label><span data-i18n="workbench.interference_samples">Sample poses</span><input id="interference-samples" type="number" min="2" max="101" step="1" value="21" data-i18n-aria-label="workbench.interference_samples" aria-label="Sample poses" /></label><button id="check-interference" type="button"><span data-i18n="workbench.check_interference">Check sampled travel</span></button></div>
         <div class="hint"><span data-i18n="workbench.interference_controls_hint">Samples authored travel limits for Slider/Revolute only. Sampled poses only; continuous travel is not guaranteed and face/edge contact is excluded.</span></div>
         <div id="interference-readout" class="readout" aria-live="polite"><span id="interference-result-summary" data-i18n="workbench.interference_result_empty">No sampled travel result.</span></div>
+        <div class="field-row static-interference-controls"><button id="check-static-interference" type="button"><span data-i18n="workbench.static_interference_button">Check current pose</span></button></div>
+        <div class="hint"><span data-i18n="workbench.static_interference_hint">Checks current pose only for volumetric overlap; face/edge contact is excluded. No clearance or dynamics guarantee.</span></div>
+        <div id="static-interference-readout" class="readout" aria-live="polite"><span id="static-interference-result-summary" data-i18n="workbench.static_interference_result_empty">No current-pose result.</span></div>
         <button id="clear-assembly" type="button"><span data-i18n="workbench.clear_assembly">Clear assembly (keep part)</span></button>
         <div id="assembly-physical" class="readout"><span id="assembly-physical-text" data-i18n="workbench.no_assembly">No assembly</span></div>
         <div class="hint"><span data-i18n="workbench.kinematic_hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</span></div>
@@ -432,6 +458,8 @@
       <div id="assistant-panel-host"></div>
       <header class="tree-head">
         <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
+        <button id="undo" type="button" data-i18n-title="workbench.undo" title="Undo" disabled><span data-i18n="workbench.undo">Undo</span></button>
+        <button id="redo" type="button" data-i18n-title="workbench.redo" title="Redo" disabled><span data-i18n="workbench.redo">Redo</span></button>
         <button id="replay"><span data-i18n="workbench.replay">Replay</span></button>
         <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
@@ -447,11 +475,14 @@
       <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
     </footer>
   </div>
+  <script src="/static/history-shortcuts.js"></script>
   <script src="/static/ui-i18n.js"></script>
+  <script src="/static/press-pull.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    const pressPullTools = window.PressPull;
 
     const view = document.getElementById("view");
     const statusText = document.getElementById("status-text");
@@ -460,6 +491,18 @@
     const workbenchUI = window.WorkbenchUI;
     let interferenceResult = null;
     let interferenceError = null;
+    let staticInterferenceResult = null;
+    let staticInterferenceError = null;
+    let pressPullPending = false;
+    let pressPullSelectionInFlight = false;
+    let pressPullOperationInFlight = false;
+    let pressPullError = null;
+    const pressPullPanel = document.getElementById("press-pull-panel");
+    const pressPullFaceReadout = document.getElementById("press-pull-face-readout");
+    const pressPullDistanceInput = document.getElementById("press-pull-distance");
+    const pressPullApplyButton = document.getElementById("press-pull-apply");
+    const pressPullCancelButton = document.getElementById("press-pull-cancel");
+    const pressPullErrorReadout = document.getElementById("press-pull-error");
 
     function setText(element, key, params = {}) {
       if (!element) return;
@@ -556,8 +599,79 @@
       renderInterferenceResult();
     }
 
+    function renderStaticInterferenceResult() {
+      const readout = document.getElementById("static-interference-readout");
+      if (!readout) return;
+      readout.replaceChildren();
+      readout.classList.toggle("error", !!staticInterferenceError);
+      const summary = document.createElement("span");
+      if (staticInterferenceError) {
+        setText(summary, staticInterferenceError.key, staticInterferenceError.params);
+        readout.appendChild(summary);
+        return;
+      }
+      if (!staticInterferenceResult) {
+        setText(summary, "workbench.static_interference_result_empty");
+        readout.appendChild(summary);
+        return;
+      }
+
+      const result = staticInterferenceResult;
+      const format = (value) => Number(value).toPrecision(5);
+      if (result.status === "no_pairs") {
+        setText(summary, "workbench.static_interference_no_pairs", {
+          threshold: format(result.threshold_mm3),
+        });
+      } else {
+        setText(
+          summary,
+          result.overlapping_pair_count > 0
+            ? "workbench.static_interference_overlap_summary"
+            : "workbench.static_interference_clear_summary",
+          {
+            overlapping_pair_count: result.overlapping_pair_count,
+            pair_count: result.pair_count,
+            threshold: format(result.threshold_mm3),
+          }
+        );
+      }
+      readout.appendChild(summary);
+      (result.pairs || []).forEach((pair) => {
+        const row = document.createElement("div");
+        row.className = "component-physical";
+        const detail = document.createElement("span");
+        setText(detail, "workbench.static_interference_pair_detail", {
+          left_name: pair.part_names[0],
+          left_id: pair.part_ids[0],
+          right_name: pair.part_names[1],
+          right_id: pair.part_ids[1],
+          volume: format(pair.volume_mm3),
+        });
+        row.appendChild(detail);
+        readout.appendChild(row);
+      });
+    }
+
+    function clearStaticInterferenceResult() {
+      staticInterferenceResult = null;
+      staticInterferenceError = null;
+      renderStaticInterferenceResult();
+    }
+
     const busyButtonStates = new WeakMap();
+    let workbenchBusy = false;
+    function updateHistoryButtons(mesh = current) {
+      const availability = (mesh && mesh.undo_redo) || {};
+      WorkbenchHistory.updateButtons(
+        document.getElementById("undo"),
+        document.getElementById("redo"),
+        availability,
+        workbenchBusy
+      );
+    }
+
     function setWorkbenchBusy(busy) {
+      workbenchBusy = !!busy;
       document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
         if (button.closest("#help-panel-host, #assistant-panel-host")) return;
         if (busy) {
@@ -568,6 +682,8 @@
           busyButtonStates.delete(button);
         }
       });
+      updateHistoryButtons();
+      renderPressPullPanel();
     }
 
     const operationMessages = {
@@ -654,6 +770,8 @@
     });
     window.addEventListener("workbench:languagechange", updateDocumentTitle);
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
+    window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
+    window.addEventListener("workbench:languagechange", renderPressPullPanel);
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
     updateDocumentTitle();
 
@@ -763,20 +881,24 @@
         })
       );
       group.add(mesh);
-      (edges || []).forEach((poly) => {
+      (edges || []).forEach((poly, edgeId) => {
         const edgePos = [];
         for (let i = 0; i + 5 < poly.length; i += 3) {
           edgePos.push(poly[i], poly[i + 1], poly[i + 2], poly[i + 3], poly[i + 4], poly[i + 5]);
         }
         const edgeGeo = new THREE.BufferGeometry();
         edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePos, 3));
-        group.add(new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ color: 0x1a1e24 })));
+        const line = new THREE.LineSegments(edgeGeo, new THREE.LineBasicMaterial({ color: 0x1a1e24 }));
+        line.userData.edgeId = edgeId;
+        group.add(line);
       });
       return mesh;
     }
 
     function show(mesh) {
+      cancelPressPull(false);
       clearInterferenceResult();
+      clearStaticInterferenceResult();
       current = mesh;
       scene.remove(partGroup);
       partGroup = new THREE.Group();
@@ -813,16 +935,7 @@
         };
       }
       fit(box);
-      if (assemblyDisplayed) {
-        setText(selectionText, "workbench.face_edge_disabled");
-      } else if (mesh.selection) {
-        setText(selectionText, "workbench.picked", {
-          kind: enumLabel(mesh.selection.kind, selectionKindMessages),
-          id: mesh.selection.id,
-        });
-      } else {
-        setText(selectionText, "workbench.nothing_picked");
-      }
+      renderSelectionReadout(mesh);
       const pl = mesh.plane;
       const ax = mesh.axis || {};
       const pt = mesh.point || {};
@@ -832,6 +945,7 @@
         point: pt.name || "—",
       });
       renderHistory(mesh.history || mesh.log || []);
+      updateHistoryButtons(mesh);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
@@ -1223,6 +1337,125 @@
       });
     }
 
+    function renderSelectionReadout(mesh) {
+      if (assemblyDisplayed) {
+        setText(selectionText, "workbench.face_edge_disabled");
+      } else if (mesh && mesh.selection) {
+        setText(selectionText, "workbench.picked", {
+          kind: enumLabel(mesh.selection.kind, selectionKindMessages),
+          id: mesh.selection.id,
+        });
+      } else {
+        setText(selectionText, "workbench.nothing_picked");
+      }
+    }
+
+    function renderPressPullPanel() {
+      if (!pressPullPanel) return;
+      const unsupported = assemblyDisplayed;
+      const faceSelection = current && current.selection;
+      const candidate = pressPullTools.buildPressPullCommand({
+        active: true,
+        selection: faceSelection,
+        faceFrames: current && current.face_frames,
+        distance: "1",
+      });
+      if (unsupported) {
+        setText(pressPullFaceReadout, "workbench.press_pull_assembly_unsupported");
+      } else if (pressPullSelectionInFlight) {
+        setText(pressPullFaceReadout, "workbench.press_pull_selecting_face");
+      } else if (candidate) {
+        setText(pressPullFaceReadout, "workbench.press_pull_selected_face", { id: faceSelection.id });
+      } else {
+        setText(pressPullFaceReadout, "workbench.press_pull_pick_face");
+      }
+      if (pressPullError) {
+        setText(pressPullErrorReadout, pressPullError.key, pressPullError.params || {});
+      } else {
+        pressPullErrorReadout.textContent = "";
+      }
+      const command = pressPullTools.buildPressPullCommand({
+        active: pressPullPending,
+        selection: faceSelection,
+        faceFrames: current && current.face_frames,
+        distance: pressPullDistanceInput.value,
+        busy: workbenchBusy || unsupported || pressPullSelectionInFlight || pressPullOperationInFlight,
+      });
+      pressPullApplyButton.disabled = !command;
+      pressPullDistanceInput.disabled = unsupported || !pressPullPending || pressPullOperationInFlight;
+    }
+
+    function cancelPressPull(announce = true) {
+      const wasOpen = !pressPullPanel.hidden;
+      pressPullPending = false;
+      pressPullError = null;
+      pressPullPanel.hidden = true;
+      pressPullDistanceInput.value = "";
+      if (announce && wasOpen) setStatus("workbench.status_press_pull_cancelled");
+      renderPressPullPanel();
+    }
+
+    function openPressPull() {
+      if (pressPullOperationInFlight || pressPullSelectionInFlight) return;
+      const alreadyOpen = !pressPullPanel.hidden;
+      pressPullPending = !assemblyDisplayed;
+      pressPullError = null;
+      if (!alreadyOpen) pressPullDistanceInput.value = "";
+      pressPullPanel.hidden = false;
+      renderPressPullPanel();
+      if (!assemblyDisplayed) pressPullDistanceInput.focus();
+      setStatus(assemblyDisplayed ? "workbench.press_pull_assembly_unsupported" : "workbench.status_press_pull_open");
+    }
+
+    function updateSelectionOnly(data) {
+      if (!current || !data || !Object.prototype.hasOwnProperty.call(data, "selection")) return;
+      current.selection = data.selection;
+      paintSelection(data.selection);
+      renderSelectionReadout(current);
+      renderPressPullPanel();
+    }
+
+    async function selectFromPointer(pick) {
+      const pressPullPick = pressPullPending;
+      if (pressPullPick && current) {
+        current.selection = null;
+        paintSelection(null);
+        renderSelectionReadout(current);
+      }
+      pressPullSelectionInFlight = true;
+      renderPressPullPanel();
+      setWorkbenchBusy(true);
+      try {
+        const selected = await post("/api/session/select", pick);
+        updateSelectionOnly(selected);
+      } catch (err) {
+        if (pressPullPick && pressPullPending) {
+          pressPullError = { key: "workbench.press_pull_failed", params: { reason: err.message } };
+          renderPressPullPanel();
+        } else {
+          setStatus("workbench.status_error", { message: err.message });
+        }
+      } finally {
+        pressPullSelectionInFlight = false;
+        setWorkbenchBusy(false);
+        renderPressPullPanel();
+      }
+    }
+
+    async function clearPendingFace() {
+      if (!pressPullPending) return;
+      pressPullError = { key: "workbench.press_pull_no_face_hit" };
+      if (current) {
+        current.selection = null;
+        paintSelection(null);
+        renderSelectionReadout(current);
+      }
+      renderPressPullPanel();
+      if (!workbenchBusy && !pressPullSelectionInFlight && !pressPullOperationInFlight) {
+        await selectFromPointer({ kind: null, id: null });
+      }
+    }
+
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
       const message = (data && data.error) || fallback || "Replay failed";
@@ -1245,6 +1478,7 @@
     }
 
     async function apply(op, args) {
+      cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
       try {
@@ -1257,6 +1491,7 @@
     }
 
     async function editNode(id, params) {
+      cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_replaying");
       try {
@@ -1267,6 +1502,31 @@
         setWorkbenchBusy(false);
       }
     }
+
+    async function runHistoryAction(action) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_replaying");
+      try {
+        show(await post(`/api/session/${action}`, {}));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    document.getElementById("undo").addEventListener("click", () => runHistoryAction("undo"));
+    document.getElementById("redo").addEventListener("click", () => runHistoryAction("redo"));
+    WorkbenchHistory.bindShortcuts({
+      document,
+      isBusy: () => workbenchBusy,
+      canUndo: () => !!(current && current.undo_redo && current.undo_redo.can_undo),
+      canRedo: () => !!(current && current.undo_redo && current.undo_redo.can_redo),
+      undo: () => runHistoryAction("undo"),
+      redo: () => runHistoryAction("redo"),
+    });
 
     document.getElementById("save-document").addEventListener("click", async () => {
       try {
@@ -1420,9 +1680,94 @@
         interferenceSamples.disabled = wereSamplesDisabled;
       }
     });
+    document.getElementById("check-static-interference").addEventListener("click", async () => {
+      clearStaticInterferenceResult();
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_checking_static_interference");
+      try {
+        const result = await post("/api/assembly", { action: "check_static_interference" });
+        if (!result || result.ok !== true) throw new Error("current-pose result was unavailable");
+        staticInterferenceResult = result;
+        renderStaticInterferenceResult();
+        setStatus("workbench.status_static_interference_complete");
+      } catch (err) {
+        const payload = err.payload || {};
+        staticInterferenceError = {
+          key: payload.status === "too_complex"
+            ? "workbench.static_interference_too_complex"
+            : "workbench.static_interference_unavailable",
+          params: { reason: payload.error || err.message },
+        };
+        renderStaticInterferenceResult();
+        setStatus("workbench.status_static_interference_failed");
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    });
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
-      b.addEventListener("click", () => apply(b.dataset.op));
+      if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
+    });
+    document.querySelector('button[data-op="press_pull"]').addEventListener("click", openPressPull);
+    pressPullDistanceInput.addEventListener("input", () => {
+      pressPullError = null;
+      renderPressPullPanel();
+    });
+    pressPullCancelButton.addEventListener("click", () => cancelPressPull());
+    document.getElementById("press-pull-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const command = pressPullTools.buildPressPullCommand({
+        active: pressPullPending,
+        selection: current && current.selection,
+        faceFrames: current && current.face_frames,
+        distance: pressPullDistanceInput.value,
+        busy: workbenchBusy || assemblyDisplayed || pressPullSelectionInFlight || pressPullOperationInFlight,
+      });
+      if (!command) {
+        const validFace = pressPullTools.buildPressPullCommand({
+          active: true,
+          selection: current && current.selection,
+          faceFrames: current && current.face_frames,
+          distance: "1",
+        });
+        pressPullError = {
+          key: assemblyDisplayed
+            ? "workbench.press_pull_assembly_unsupported"
+            : validFace
+              ? "workbench.press_pull_invalid_distance"
+              : "workbench.press_pull_pick_face",
+        };
+        renderPressPullPanel();
+        return;
+      }
+      pressPullOperationInFlight = true;
+      pressPullError = null;
+      renderPressPullPanel();
+      setWorkbenchBusy(true);
+      setStatus("workbench.status_press_pull_submitting");
+      try {
+        show(await post("/api/session/apply", command));
+        setStatus("workbench.status_press_pull_complete");
+      } catch (err) {
+        pressPullError = { key: "workbench.press_pull_failed", params: { reason: err.message } };
+        renderPressPullPanel();
+        setStatus("workbench.status_press_pull_failed");
+      } finally {
+        pressPullOperationInFlight = false;
+        setWorkbenchBusy(false);
+        renderPressPullPanel();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (
+        event.key === "Escape"
+        && !pressPullPanel.hidden
+        && !pressPullSelectionInFlight
+        && !pressPullOperationInFlight
+      ) {
+        event.preventDefault();
+        cancelPressPull();
+      }
     });
     document.querySelectorAll("button[data-asm]").forEach((b) => {
       b.addEventListener("click", () => assemblyPost({ action: b.dataset.asm }));
@@ -1430,6 +1775,7 @@
     document.getElementById("asm-drive").addEventListener("click", driveSelectedJoint);
 
     async function assemblyPost(body) {
+      cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_assembly", { action: actionLabel(body.action) });
       try {
@@ -1465,8 +1811,12 @@
     });
 
     async function sketchPost(body) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
       try { show(await post("/api/sketch", body)); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     }
 
     async function constrain(kind) {
@@ -1515,18 +1865,28 @@
       return [d.dot(x), d.dot(y)];
     }
     document.getElementById("replay").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
       try { show(await post("/api/session/replay", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     });
     document.getElementById("reset").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
       try { show(await post("/api/session/reset", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
+      finally { setWorkbenchBusy(false); }
     });
 
     let pointerDown = null;
-    view.addEventListener("pointerdown", (ev) => {
+    const canvas = renderer.domElement;
+    canvas.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
-      pointerDown = { x: ev.clientX, y: ev.clientY, id: null };
+      pointerDown = { clientX: ev.clientX, clientY: ev.clientY, id: null, pointerId: ev.pointerId, button: ev.button };
+      if (workbenchBusy || pressPullPending || pressPullSelectionInFlight || pressPullOperationInFlight) return;
       if (!sketchGroup) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1535,11 +1895,47 @@
       const hit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchKind === "point");
       if (hit) pointerDown.id = hit.object.userData.sketchId;
     });
-    view.addEventListener("pointerup", async (ev) => {
-      if (ev.button !== 0 || !pointerDown) return;
-      const dragged = Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y) > 5;
+    function clearPointerGesture(ev) {
+      if (pointerDown && pointerDown.pointerId === ev.pointerId) {
+        pointerDown = null;
+        if (pressPullPending) void clearPendingFace();
+      }
+    }
+    canvas.addEventListener("pointercancel", clearPointerGesture);
+    canvas.addEventListener("lostpointercapture", clearPointerGesture);
+    canvas.addEventListener("pointerup", async (ev) => {
+      const gesture = pressPullTools.classifyPointerGesture(pointerDown, ev);
+      if (!gesture.matches) {
+        if (pointerDown && pointerDown.pointerId === ev.pointerId && pressPullPending) {
+          pointerDown = null;
+          await clearPendingFace();
+        }
+        return;
+      }
+      const dragged = gesture.dragged;
       const startId = pointerDown.id;
       pointerDown = null;
+      if (workbenchBusy || pressPullSelectionInFlight || pressPullOperationInFlight) return;
+      if (pressPullPending) {
+        if (dragged) return;
+        if (!faceMesh || !current) {
+          await clearPendingFace();
+          return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const faceHit = raycaster.intersectObject(faceMesh, false)[0];
+        const facePick = pressPullTools.choosePickTarget({ faceHit, edgeHit: null, current, faceOnly: true });
+        if (!facePick) {
+          await clearPendingFace();
+          return;
+        }
+        pressPullError = null;
+        await selectFromPointer(facePick);
+        return;
+      }
       const plane = (current && current.sketch && current.sketch.plane) || (current && current.plane);
       if (dragged && startId && plane && current && current.sketch && current.sketch.can_drag) {
         const uv = planeUV(ev, plane);
@@ -1583,20 +1979,8 @@
       if (!faceMesh) return;
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
-      let kind = null, id = null;
-      if (edgeHit && (!faceHit || edgeHit.distance < faceHit.distance + 0.02)) {
-        kind = "edge";
-        id = edgeHit.object.userData.edgeId;
-      } else if (faceHit && current) {
-        kind = "face";
-        id = (current.tri_face_ids || [])[faceHit.faceIndex];
-      }
-      if (kind == null) return;
-      try {
-        show(await post("/api/session/select", { kind, id }));
-      } catch (err) {
-        setStatus("workbench.status_error", { message: err.message });
-      }
+      const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
+      if (pick) await selectFromPointer(pick);
     });
 
     function tick() {

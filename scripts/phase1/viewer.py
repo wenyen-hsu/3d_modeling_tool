@@ -67,6 +67,63 @@ HistoryReplayError = _hist.HistoryReplayError
 query_from_selection = _hist.query_from_selection
 
 
+def _press_pull_face_query(mesh, selection, explicit_query):
+    if explicit_query is None:
+        if not isinstance(selection, dict) or selection.get("kind") != "face":
+            raise HistoryReplayError("press_pull requires a selected face or explicit face query")
+        ident = selection.get("id")
+        frames = (mesh or {}).get("face_frames") or []
+        if (
+            isinstance(ident, bool)
+            or not isinstance(ident, int)
+            or ident < 0
+            or ident >= len(frames)
+            or not isinstance(frames[ident], dict)
+            or frames[ident].get("id") != ident
+        ):
+            raise HistoryReplayError("press_pull selected face is invalid")
+        explicit_query = query_from_selection(selection, mesh)
+
+    if not isinstance(explicit_query, dict) or explicit_query.get("kind") != "face":
+        raise HistoryReplayError("press_pull requires a face query")
+
+    def finite_vec3(value, label):
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+        vector = []
+        for item in value:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+            try:
+                number = float(item)
+            except (OverflowError, ValueError):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector") from None
+            if not math.isfinite(number):
+                raise HistoryReplayError(f"press_pull face query {label} must be a finite 3-vector")
+            vector.append(number)
+        return vector
+
+    near = finite_vec3(explicit_query.get("near"), "near")
+    normal = finite_vec3(explicit_query.get("normal"), "normal")
+    if math.hypot(*normal) == 0.0:
+        raise HistoryReplayError("press_pull face query normal must be non-zero")
+    query = {"kind": "face", "near": near, "normal": normal}
+    try:
+        resolved = _hist.resolve_query(mesh, query)
+    except Exception as exc:
+        raise HistoryReplayError(f"press_pull face query is invalid: {exc}") from exc
+    face_id = resolved.get("face_id") if isinstance(resolved, dict) else None
+    frames = (mesh or {}).get("face_frames") or []
+    if (
+        isinstance(face_id, bool)
+        or not isinstance(face_id, int)
+        or face_id < 0
+        or face_id >= len(frames)
+    ):
+        raise HistoryReplayError("press_pull face query does not resolve to a face")
+    return query
+
+
 def _forbid_raw_kernel(*paths: Path) -> None:
     if not paths:
         paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH, JOINTS_PATH)
@@ -88,6 +145,8 @@ JointError = _joints.JointError
 DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
 DOCUMENT_VERSION = 1
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+MAX_UNDO_REDO_DEPTH = 50
+MAX_UNDO_REDO_BYTES = 8 * 1024 * 1024
 MAX_COMPONENTS = 100
 MAX_ASSEMBLY_JOINTS = 200
 DEFAULT_INTERFERENCE_SAMPLES = 21
@@ -311,6 +370,43 @@ def _fresh_dag(definitions: list[dict]) -> HistoryDAG:
     return dag
 
 
+def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[dict]]]:
+    if "undo_redo" not in document:
+        return [], []
+    block = document["undo_redo"]
+    if not isinstance(block, dict) or set(block) != {"version", "undo", "redo"}:
+        raise ValueError("undo_redo must contain only version, undo, and redo")
+    if type(block["version"]) is not int or block["version"] != 1:
+        raise ValueError("unsupported undo_redo version")
+    try:
+        encoded = json.dumps(block, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"undo_redo is not valid JSON data: {exc}") from exc
+    if len(encoded) > MAX_UNDO_REDO_BYTES:
+        raise ValueError("undo_redo exceeds the 8 MiB size limit")
+
+    allowed_node_keys = {"id", "op", "params", "query", "parents"}
+    stacks = []
+    for name in ("undo", "redo"):
+        raw_stack = block[name]
+        if not isinstance(raw_stack, list) or len(raw_stack) > MAX_UNDO_REDO_DEPTH:
+            raise ValueError(f"undo_redo {name} must contain at most {MAX_UNDO_REDO_DEPTH} snapshots")
+        validated = []
+        for index, definitions in enumerate(raw_stack):
+            label = f"undo_redo {name} snapshot {index}"
+            if not isinstance(definitions, list) or len(definitions) > 1000:
+                raise ValueError(f"{label} must contain at most 1000 history nodes")
+            if any(not isinstance(node, dict) or set(node) != allowed_node_keys for node in definitions):
+                raise ValueError(f"{label} has an invalid history node shape")
+            try:
+                candidate = _fresh_dag(definitions)
+            except Exception as exc:
+                raise ValueError(f"{label} is invalid: {exc}") from exc
+            validated.append(_history_definitions(candidate))
+        stacks.append(validated)
+    return stacks[0], stacks[1]
+
+
 DEMO_BOXES = {
     "revolute": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
     "slider": {"base": (10.0, 10.0, 2.0), "slide": (3.0, 3.0, 3.0)},
@@ -326,6 +422,9 @@ class Session:
     def __init__(self):
         self.lock = threading.RLock()
         self.dag = HistoryDAG()
+        self.undo_stack: list[list[dict]] = []
+        self.redo_stack: list[list[dict]] = []
+        self._modeling_command_depth = 0
         self.dag.reset()
         self.assembly = None
         self.document_name = "Untitled"
@@ -343,16 +442,108 @@ class Session:
     def mesh(self):
         return self.dag.mesh
 
+    def _run_modeling_command(self, operation):
+        if self._modeling_command_depth:
+            return operation()
+        snapshot = {
+            "dag": self.dag._snapshot(),
+            "definitions": _history_definitions(self.dag),
+            "undo": copy.deepcopy(self.undo_stack),
+            "redo": copy.deepcopy(self.redo_stack),
+            "surface_measurement": self._surface_measurement,
+            "measurement_cache": dict(self._measurement_cache),
+        }
+        self._modeling_command_depth = 1
+        try:
+            result = operation()
+            if isinstance(result, dict) and result.get("ok") is False:
+                error = str(result.get("error") or "Modeling operation failed")
+                self._restore_modeling_command(snapshot, error)
+                failed = self.payload()
+                failed["ok"] = False
+                failed["error"] = error
+                return failed
+            definitions = _history_definitions(self.dag)
+            if definitions != snapshot["definitions"]:
+                self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
+                self.redo_stack.clear()
+                self._trim_undo_redo_stacks()
+                self._surface_measurement = None
+                self._measurement_cache = {}
+                return self.payload()
+            return result
+        except Exception as exc:
+            self._restore_modeling_command(snapshot, str(exc))
+            raise
+        finally:
+            self._modeling_command_depth = 0
+
+    def _restore_modeling_command(self, snapshot: dict, error: str | None = None) -> None:
+        self.dag._restore(snapshot["dag"])
+        self.undo_stack = snapshot["undo"]
+        self.redo_stack = snapshot["redo"]
+        self._surface_measurement = snapshot["surface_measurement"]
+        self._measurement_cache = snapshot["measurement_cache"]
+        if error is not None:
+            self.dag.last_error = error
+
+    def _trim_undo_redo_stacks(self) -> None:
+        del self.undo_stack[:-MAX_UNDO_REDO_DEPTH]
+        del self.redo_stack[:-MAX_UNDO_REDO_DEPTH]
+
+        def serialized_size(snapshot: list[dict]) -> int:
+            return len(json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+
+        undo_sizes = [serialized_size(snapshot) for snapshot in self.undo_stack]
+        redo_sizes = [serialized_size(snapshot) for snapshot in self.redo_stack]
+        empty_block = {"version": 1, "undo": [], "redo": []}
+        total_size = len(
+            json.dumps(empty_block, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        )
+        total_size += sum(undo_sizes) + max(0, len(undo_sizes) - 1)
+        total_size += sum(redo_sizes) + max(0, len(redo_sizes) - 1)
+
+        while total_size > MAX_UNDO_REDO_BYTES and (undo_sizes or redo_sizes):
+            candidates = [
+                (len(sizes), sizes[0], name, sizes)
+                for name, sizes in (("undo", undo_sizes), ("redo", redo_sizes))
+                if sizes
+            ]
+            farthest = [candidate for candidate in candidates if candidate[0] > 1]
+            _, removed_size, name, sizes = max(farthest or candidates, key=lambda item: (item[0], item[1]))
+            stack = self.undo_stack if name == "undo" else self.redo_stack
+            stack.pop(0)
+            sizes.pop(0)
+            total_size -= removed_size + (1 if sizes else 0)
+
     @_session_locked
     def apply(self, op: str, extra: dict | None = None) -> dict:
+        return self._run_modeling_command(lambda: self._apply(op, extra))
+
+    def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         query = extra.get("query")
-        if query is None and op in (
+        if op == "press_pull":
+            if self.assembly is not None:
+                raise HistoryReplayError("press_pull is unavailable while an assembly is displayed")
+            distance = extra.get("distance")
+            if isinstance(distance, bool) or not isinstance(distance, (int, float)):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm")
+            try:
+                distance = float(distance)
+            except (OverflowError, ValueError):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm") from None
+            if not math.isfinite(distance):
+                raise HistoryReplayError("press_pull requires an explicit finite distance in mm")
+            if abs(distance) < 1e-6:
+                raise HistoryReplayError("press_pull distance must have magnitude at least 1e-6 mm")
+            extra["distance"] = distance
+            query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
+        elif query is None and op in (
             "fillet",
             "chamfer",
             "planar_cut",
             "plane_offset",
-            "press_pull",
             "axis_edge",
         ):
             query = query_from_selection(self.dag.selection, self.dag.mesh)
@@ -374,6 +565,9 @@ class Session:
 
     @_session_locked
     def edit(self, node_id: str, params: dict) -> dict:
+        return self._run_modeling_command(lambda: self._edit(node_id, params))
+
+    def _edit(self, node_id: str, params: dict) -> dict:
         self.dag.edit(node_id, params)
         self._surface_measurement = None
         self._measurement_cache = {}
@@ -397,6 +591,8 @@ class Session:
     @_session_locked
     def reset(self) -> dict:
         self.dag.reset()
+        self.undo_stack = []
+        self.redo_stack = []
         self.assembly = None
         self.components = {}
         self.component_bodies = {}
@@ -404,6 +600,28 @@ class Session:
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
+
+    def _travel_history(self, source: list[list[dict]], destination: list[list[dict]]) -> dict:
+        if not source:
+            return self.payload()
+        current = _history_definitions(self.dag)
+        candidate = _fresh_dag(copy.deepcopy(source[-1]))
+        candidate.selection = None
+        source.pop()
+        destination.append(current)
+        self._trim_undo_redo_stacks()
+        self.dag = candidate
+        self._surface_measurement = None
+        self._measurement_cache = {}
+        return self.payload()
+
+    @_session_locked
+    def undo(self) -> dict:
+        return self._travel_history(self.undo_stack, self.redo_stack)
+
+    @_session_locked
+    def redo(self) -> dict:
+        return self._travel_history(self.redo_stack, self.undo_stack)
 
     @_session_locked
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
@@ -427,6 +645,8 @@ class Session:
             return self.payload()
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
+        if action == "check_static_interference":
+            return self._check_static_interference()
         if action == "check_interference":
             return self._check_interference(data)
         if action == "drive":
@@ -483,6 +703,99 @@ class Session:
             )
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
+
+    def _check_static_interference(self) -> dict:
+        try:
+            self.assembly.validate()
+        except Exception as exc:
+            error = str(exc) or "assembly graph could not be validated"
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"current-pose interference unavailable: {error}",
+                "pairs": [],
+            }
+
+        part_ids = list(self.assembly.parts)
+        pair_count = len(part_ids) * (len(part_ids) - 1) // 2
+        if pair_count > MAX_INTERFERENCE_OPERATIONS:
+            return {
+                "ok": False,
+                "status": "too_complex",
+                "method": "current_pose",
+                "current_pose_only": True,
+                "continuous_guarantee": False,
+                "pair_count": pair_count,
+                "error": (
+                    f"current-pose interference requires {pair_count} pair checks; "
+                    f"the limit is {MAX_INTERFERENCE_OPERATIONS}"
+                ),
+                "pairs": [],
+            }
+        if pair_count == 0:
+            return {
+                "ok": True,
+                "method": "current_pose",
+                "current_pose_only": True,
+                "continuous_guarantee": False,
+                "status": "no_pairs",
+                "pair_count": 0,
+                "overlapping_pair_count": 0,
+                "threshold_mm3": INTERFERENCE_VOLUME_THRESHOLD_MM3,
+                "pairs": [],
+            }
+
+        safe = self.dag.safe
+        try:
+            if not set(part_ids).issubset(self.component_bodies):
+                raise safe.MeasurementUnavailable("native component geometry is missing")
+            bodies = {part_id: self.component_bodies[part_id] for part_id in part_ids}
+            for body in bodies.values():
+                safe.validate_native_solid(body)
+
+            world_bodies = {
+                part_id: safe.transform_native_solid(
+                    bodies[part_id], _joints.se3_to_list(self.assembly.parts[part_id].xform)
+                )
+                for part_id in part_ids
+            }
+            pairs = []
+            for left_id, right_id in combinations(part_ids, 2):
+                volume = safe.native_intersection_volume(
+                    world_bodies[left_id], world_bodies[right_id]
+                )
+                if volume <= INTERFERENCE_VOLUME_THRESHOLD_MM3:
+                    continue
+                left_name = self.components.get(left_id, {}).get("name") or left_id
+                right_name = self.components.get(right_id, {}).get("name") or right_id
+                pairs.append(
+                    {
+                        "part_ids": [left_id, right_id],
+                        "part_names": [left_name, right_name],
+                        "volume_mm3": volume,
+                    }
+                )
+        except Exception as exc:
+            error = str(exc) or "native geometry could not be evaluated"
+            return {
+                "ok": False,
+                "status": "unavailable",
+                "error": f"current-pose interference unavailable: {error}",
+                "pairs": [],
+            }
+
+        pairs.sort(key=lambda item: tuple(item["part_ids"]))
+        return {
+            "ok": True,
+            "method": "current_pose",
+            "current_pose_only": True,
+            "continuous_guarantee": False,
+            "status": "interference_at_current_pose" if pairs else "no_interference_at_current_pose",
+            "pair_count": pair_count,
+            "overlapping_pair_count": len(pairs),
+            "threshold_mm3": INTERFERENCE_VOLUME_THRESHOLD_MM3,
+            "pairs": pairs,
+        }
 
     def _check_interference(self, data: dict) -> dict:
         joint_id = data.get("joint")
@@ -849,6 +1162,16 @@ class Session:
 
     @_session_locked
     def save_document(self) -> dict:
+        undo_redo = {
+            "version": 1,
+            "undo": copy.deepcopy(self.undo_stack),
+            "redo": copy.deepcopy(self.redo_stack),
+        }
+        undo_redo_size = len(
+            json.dumps(undo_redo, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        )
+        if undo_redo_size > MAX_UNDO_REDO_BYTES:
+            raise ValueError("undo_redo exceeds the 8 MiB size limit")
         document = {
             "format": DOCUMENT_FORMAT,
             "version": DOCUMENT_VERSION,
@@ -858,6 +1181,7 @@ class Session:
             "history": _history_definitions(self.dag),
             "components": [copy.deepcopy(component) for component in self.components.values()],
             "assembly": self.assembly.definition() if self.assembly else None,
+            "undo_redo": undo_redo,
         }
         encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_DOCUMENT_BYTES:
@@ -885,6 +1209,7 @@ class Session:
         material = _material(document.get("material"))
         history = document.get("history")
         candidate_dag = _fresh_dag(history)
+        undo_stack, redo_stack = _validated_undo_redo(document)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -922,6 +1247,8 @@ class Session:
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
+        self.undo_stack = undo_stack
+        self.redo_stack = redo_stack
         self.components = candidate_components
         self.component_bodies = candidate_bodies
         self.assembly = candidate_assembly
@@ -1127,6 +1454,10 @@ class Session:
         mesh["point"] = dict(self.dag.point)
         mesh["works"] = self.dag.works.as_dict()
         mesh["selection"] = self.dag.selection
+        mesh["undo_redo"] = {
+            "can_undo": bool(self.undo_stack),
+            "can_redo": bool(self.redo_stack),
+        }
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
@@ -1184,6 +1515,9 @@ class Session:
 
     @_session_locked
     def sketch_action(self, action: str, data: dict) -> dict:
+        return self._run_modeling_command(lambda: self._sketch_action(action, data))
+
+    def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
@@ -1272,8 +1606,9 @@ def check_static_routes() -> int:
     marker = html.find(WORKBENCH_MODULE_MARKER)
     locale_marker = html.find(INITIAL_LOCALE_MARKER)
     locale_script = html.find('<script src="/static/ui-i18n.js"></script>')
+    press_pull_script = html.find('<script src="/static/press-pull.js"></script>')
     entrypoint = html.find('<script type="module">')
-    if not (0 <= locale_marker < locale_script < marker < entrypoint):
+    if not (0 <= locale_marker < locale_script < press_pull_script < marker < entrypoint):
         print("FAIL  localization script/module marker order")
         return 1
 
@@ -1301,6 +1636,18 @@ def check_static_routes() -> int:
     ):
         print("FAIL  /static/ JavaScript response")
         return 1
+    press_pull_asset = _resolved_static_file("press-pull.js")
+    press_pull_response = request("/static/press-pull.js")
+    if (
+        press_pull_asset is None
+        or _static_content_type(press_pull_asset) != STATIC_MIME_TYPES[".js"]
+        or press_pull_response.get("status") != 200
+        or press_pull_response.get("headers", {}).get("Content-Type") != STATIC_MIME_TYPES[".js"]
+        or press_pull_response.get("body") != press_pull_asset.read_bytes()
+    ):
+        print("FAIL  /static/press-pull.js response")
+        return 1
+    print("PASS  /static/press-pull.js standalone HTTP route and MIME type")
     traversal_response = request("/static/%2e%2e/viewer.py")
     if traversal_response.get("status") != 404:
         print("FAIL  /static/ traversal response")
@@ -1548,7 +1895,7 @@ def check_locale_preferences() -> int:
 def check_interference() -> int:
     safe = Session().dag.safe
     if not safe.occt_available():
-        print("SKIP  sampled interference kernel checks require native OCP")
+        print("SKIP  interference kernel checks require native OCP")
         return 0
 
     def native_box_for(kernel_safe, *args, **kwargs):
@@ -1643,6 +1990,59 @@ def check_interference() -> int:
             or before["usd"] != after["usd"]
         ):
             raise AssertionError(f"{label} mutated document, snapshot, q, targets, poses, data, or USD")
+
+    def make_static_pair_session(second_origin=10.0):
+        session = Session()
+        session_safe = session.dag.safe
+        bodies = {
+            "ground": native_box_for(session_safe, (0, 0, 0), 20, 10, 10),
+        }
+        if second_origin is not None:
+            bodies["part"] = native_box_for(session_safe, (0, 0, 0), 20, 10, 10)
+        session.component_bodies = bodies
+        names = {"ground": "Ground box", "part": "Second box"}
+        session.components = {
+            part_id: {
+                "id": part_id,
+                "name": names[part_id],
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id in bodies
+        }
+        assembly = _joints.Assembly("static-interference-check")
+        for part_id, body in bodies.items():
+            assembly.add_part(part_id, body=body)
+        if second_origin is not None:
+            assembly.add_joint(
+                "mount", "fixed", "ground", "part", origin=(second_origin, 0, 0)
+            )
+        assembly.build()
+        session.assembly = assembly
+        return session
+
+    def make_public_static_session(second_origin):
+        session = Session()
+        box_params = {
+            "origin": [0.0, 0.0, 0.0],
+            "length": 20.0,
+            "width": 10.0,
+            "height": 10.0,
+        }
+        session.apply("box", box_params)
+        session.capture_component({"id": "ground", "name": "Ground box"})
+        session.apply("box", box_params)
+        session.capture_component(
+            {
+                "id": "part",
+                "name": "Second box",
+                "parent": "ground",
+                "joint_id": "mount",
+                "kind": "fixed",
+                "origin": [second_origin, 0.0, 0.0],
+            }
+        )
+        return session
 
     try:
         left = native_box((0, 0, 0), 2, 2, 2)
@@ -1907,10 +2307,316 @@ def check_interference() -> int:
         if common_calls != 7:
             raise AssertionError(f"injected failure did not follow partial overlap work: {common_calls} calls")
         assert_unchanged(failure, before_failure, "failed analysis")
+
+        static_overlap = make_static_pair_session(10.0)
+        static_before = live_state(static_overlap)
+        static_result = static_overlap.assembly_action(
+            "check_static_interference", {"joint": "ignored", "samples": "ignored"}
+        )
+        if (
+            static_result.get("ok") is not True
+            or static_result.get("method") != "current_pose"
+            or static_result.get("current_pose_only") is not True
+            or static_result.get("continuous_guarantee") is not False
+            or static_result.get("status") != "interference_at_current_pose"
+            or static_result.get("pair_count") != 1
+            or static_result.get("overlapping_pair_count") != 1
+            or static_result.get("threshold_mm3") != INTERFERENCE_VOLUME_THRESHOLD_MM3
+            or len(static_result.get("pairs", [])) != 1
+        ):
+            raise AssertionError(f"unexpected static overlap result: {static_result!r}")
+        static_pair = static_result["pairs"][0]
+        if static_pair["part_ids"] != ["ground", "part"] or static_pair["part_names"] != ["Ground box", "Second box"]:
+            raise AssertionError(f"unexpected static overlap pair: {static_pair!r}")
+        close(static_pair["volume_mm3"], 1000.0, "static overlap volume", tolerance=1.0)
+        assert_unchanged(static_overlap, static_before, "static overlap analysis")
+
+        static_gap = make_static_pair_session(20.1)
+        gap_before = live_state(static_gap)
+        gap_result = static_gap.assembly_action("check_static_interference")
+        if (
+            gap_result.get("status") != "no_interference_at_current_pose"
+            or gap_result.get("pair_count") != 1
+            or gap_result.get("overlapping_pair_count") != 0
+            or gap_result.get("pairs") != []
+        ):
+            raise AssertionError(f"0.1 mm static gap was reported as overlap: {gap_result!r}")
+        assert_unchanged(static_gap, gap_before, "static gap analysis")
+
+        static_contact = make_static_pair_session(20.0).assembly_action(
+            "check_static_interference"
+        )
+        if (
+            static_contact.get("status") != "no_interference_at_current_pose"
+            or static_contact.get("pair_count") != 1
+            or static_contact.get("overlapping_pair_count") != 0
+            or static_contact.get("pairs") != []
+        ):
+            raise AssertionError(f"static face contact was reported as overlap: {static_contact!r}")
+
+        singleton = make_static_pair_session(None)
+        singleton_result = singleton.assembly_action("check_static_interference")
+        if (
+            singleton_result.get("status") != "no_pairs"
+            or singleton_result.get("pair_count") != 0
+            or singleton_result.get("overlapping_pair_count") != 0
+            or singleton_result.get("pairs") != []
+        ):
+            raise AssertionError(f"singleton static result was not no_pairs: {singleton_result!r}")
+
+        missing_limits = Session()
+        missing_safe = missing_limits.dag.safe
+        missing_bodies = {
+            "ground": native_box_for(missing_safe, (50, 50, 50), 1, 1, 1),
+            "slider": native_box_for(missing_safe, (0, 0, 0), 1, 1, 1),
+            "stop": native_box_for(missing_safe, (0, 0, 0), 0.2, 1, 1),
+        }
+        missing_limits.component_bodies = missing_bodies
+        missing_limits.components = {
+            part_id: {
+                "id": part_id,
+                "name": name,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id, name in (
+                ("ground", "Ground"), ("slider", "Slider"), ("stop", "Stop")
+            )
+        }
+        missing_assembly = _joints.Assembly("static-missing-limits")
+        for part_id, body in missing_bodies.items():
+            missing_assembly.add_part(part_id, body=body)
+        missing_assembly.add_joint(
+            "travel", "prismatic", "ground", "slider", origin=(0, 0, 0), axis=(1, 0, 0)
+        )
+        missing_assembly.add_joint(
+            "stop_mount", "fixed", "ground", "stop", origin=(1.4, 0, 0)
+        )
+        missing_assembly.build()
+        missing_assembly.set_q("travel", 1.0)
+        missing_limits.assembly = missing_assembly
+        missing_before = live_state(missing_limits)
+        missing_result = missing_limits.assembly_action("check_static_interference")
+        if (
+            missing_result.get("status") != "interference_at_current_pose"
+            or missing_result.get("pair_count") != 3
+            or missing_result.get("overlapping_pair_count") != 1
+            or missing_result.get("pairs", [{}])[0].get("part_ids") != ["slider", "stop"]
+        ):
+            raise AssertionError(f"static current pose required authored limits or missed q: {missing_result!r}")
+        close(missing_result["pairs"][0]["volume_mm3"], 0.2, "nonzero prismatic current-pose volume")
+        assert_unchanged(missing_limits, missing_before, "static nonzero prismatic analysis")
+
+        compound = Session()
+        compound_safe = compound.dag.safe
+        compound_bodies = {
+            "ground": native_box_for(compound_safe, (50, 50, 50), 1, 1, 1),
+            "slider": native_box_for(compound_safe, (0, 0, 0), 2, 1, 1),
+            "stop": native_box_for(compound_safe, (0, 0, 0), 1, 1, 1),
+        }
+        compound.component_bodies = compound_bodies
+        compound.components = {
+            part_id: {
+                "id": part_id,
+                "name": name,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id, name in (
+                ("ground", "Ground"), ("slider", "Pin-slot slider"), ("stop", "Stop")
+            )
+        }
+        compound_assembly = _joints.Assembly("static-compound-current-pose")
+        for part_id, body in compound_bodies.items():
+            compound_assembly.add_part(part_id, body=body)
+        compound_assembly.add_joint(
+            "compound",
+            "pin_slot",
+            "ground",
+            "slider",
+            origin=(0, 0, 0),
+            axis=(0, 0, 1),
+            lower=0,
+            upper=90,
+        )
+        compound_assembly.add_joint(
+            "stop_mount", "fixed", "ground", "stop", origin=(-0.5, 2.5, 0)
+        )
+        compound_assembly.build()
+        compound_assembly.set_q("compound", 90, slide=2)
+        compound.assembly = compound_assembly
+        compound_before = live_state(compound)
+        compound_result = compound.assembly_action("check_static_interference")
+        if (
+            compound_result.get("status") != "interference_at_current_pose"
+            or compound_result.get("pair_count") != 3
+            or compound_result.get("overlapping_pair_count") != 1
+            or compound_result.get("pairs", [{}])[0].get("part_ids") != ["slider", "stop"]
+        ):
+            raise AssertionError(f"static compound current pose failed: {compound_result!r}")
+        close(compound_result["pairs"][0]["volume_mm3"], 0.5, "compound current-pose volume")
+        assert_unchanged(compound, compound_before, "static compound analysis")
+
+        missing_geometry = make_static_pair_session(10.0)
+        missing_geometry.component_bodies.pop("part")
+        missing_geometry_result = missing_geometry.assembly_action("check_static_interference")
+        if (
+            missing_geometry_result.get("ok") is not False
+            or missing_geometry_result.get("status") != "unavailable"
+            or missing_geometry_result.get("pairs") != []
+        ):
+            raise AssertionError(f"missing static geometry was not unavailable: {missing_geometry_result!r}")
+
+        non_native_static = make_static_pair_session(10.0)
+        non_native_static.component_bodies["part"] = non_native_static.dag.safe.Solid("usd-brep", None)
+        non_native_result = non_native_static.assembly_action("check_static_interference")
+        if (
+            non_native_result.get("ok") is not False
+            or non_native_result.get("status") != "unavailable"
+            or non_native_result.get("pairs") != []
+        ):
+            raise AssertionError(f"non-native static geometry was not unavailable: {non_native_result!r}")
+
+        invalid_graph = make_static_pair_session(10.0)
+        invalid_graph.assembly.add_part(
+            "orphan", body=native_box_for(invalid_graph.dag.safe, (0, 0, 0), 1, 1, 1)
+        )
+        graph_result = invalid_graph.assembly_action("check_static_interference")
+        if (
+            graph_result.get("ok") is not False
+            or graph_result.get("status") != "unavailable"
+            or graph_result.get("pairs") != []
+        ):
+            raise AssertionError(f"disconnected static component was not unavailable: {graph_result!r}")
+
+        static_failure = Session()
+        static_failure_safe = static_failure.dag.safe
+        failure_bodies = {
+            "ground": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+            "overlap": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+            "far": native_box_for(static_failure_safe, (0, 0, 0), 20, 10, 10),
+        }
+        static_failure.component_bodies = failure_bodies
+        static_failure.components = {
+            part_id: {
+                "id": part_id,
+                "name": part_id,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            for part_id in failure_bodies
+        }
+        failure_assembly = _joints.Assembly("static-injected-failure")
+        for part_id, body in failure_bodies.items():
+            failure_assembly.add_part(part_id, body=body)
+        failure_assembly.add_joint("overlap_mount", "fixed", "ground", "overlap", origin=(10, 0, 0))
+        failure_assembly.add_joint("far_mount", "fixed", "ground", "far", origin=(100, 0, 0))
+        failure_assembly.build()
+        static_failure.assembly = failure_assembly
+        static_failure_before = live_state(static_failure)
+        original_static_common = static_failure_safe.native_intersection_volume
+        static_common_calls = 0
+
+        def fail_static_common(left, right):
+            nonlocal static_common_calls
+            static_common_calls += 1
+            if static_common_calls == 2:
+                raise RuntimeError("injected static common failure after an overlap")
+            return original_static_common(left, right)
+
+        static_failure_safe.native_intersection_volume = fail_static_common
+        try:
+            static_failed = static_failure.assembly_action("check_static_interference")
+        finally:
+            static_failure_safe.native_intersection_volume = original_static_common
+        if (
+            static_failed.get("ok") is not False
+            or static_failed.get("status") != "unavailable"
+            or static_failed.get("pairs") != []
+            or static_common_calls != 2
+        ):
+            raise AssertionError(f"static boolean failure returned partial results: {static_failed!r}")
+        assert_unchanged(static_failure, static_failure_before, "failed static analysis")
+
+        public_overlap = make_public_static_session(10.0)
+        overlap_document = public_overlap.save_document()
+        if not all(component.get("history") for component in overlap_document["components"]):
+            raise AssertionError("public overlap fixture has an empty component history")
+        reopened_overlap = Session()
+        reopened_overlap.load_document(overlap_document)
+        reopened_overlap_before = live_state(reopened_overlap)
+        reopened_overlap_result = reopened_overlap.assembly_action("check_static_interference")
+        if (
+            reopened_overlap_result.get("status") != "interference_at_current_pose"
+            or reopened_overlap_result.get("pair_count") != 1
+            or reopened_overlap_result.get("overlapping_pair_count") != 1
+        ):
+            raise AssertionError(f"reopened public overlap fixture changed result: {reopened_overlap_result!r}")
+        close(reopened_overlap_result["pairs"][0]["volume_mm3"], 1000.0, "reopened overlap volume", tolerance=1.0)
+        assert_unchanged(reopened_overlap, reopened_overlap_before, "reopened overlap analysis")
+
+        public_gap = make_public_static_session(20.1)
+        gap_document = public_gap.save_document()
+        reopened_gap = Session()
+        reopened_gap.load_document(gap_document)
+        reopened_gap_before = live_state(reopened_gap)
+        reopened_gap_result = reopened_gap.assembly_action("check_static_interference")
+        if (
+            reopened_gap_result.get("status") != "no_interference_at_current_pose"
+            or reopened_gap_result.get("pair_count") != 1
+            or reopened_gap_result.get("overlapping_pair_count") != 0
+            or reopened_gap_result.get("pairs") != []
+        ):
+            raise AssertionError(f"reopened public gap fixture changed result: {reopened_gap_result!r}")
+        assert_unchanged(reopened_gap, reopened_gap_before, "reopened gap analysis")
+
+        budget_static = Session()
+        budget_safe = budget_static.dag.safe
+        budget_body = native_box_for(budget_safe, (0, 0, 0), 1, 1, 1)
+        budget_assembly = _joints.Assembly("static-pair-budget")
+        budget_ids = [f"part_{index}" for index in range(46)]
+        budget_static.components = {}
+        budget_static.component_bodies = {}
+        for part_id in budget_ids:
+            budget_assembly.add_part(part_id, body=budget_body)
+            budget_static.components[part_id] = {
+                "id": part_id,
+                "name": part_id,
+                "material": dict(DEFAULT_MATERIAL),
+                "history": [],
+            }
+            budget_static.component_bodies[part_id] = budget_body
+        for index in range(1, len(budget_ids)):
+            budget_assembly.add_joint(
+                f"fixed_{index}", "fixed", budget_ids[index - 1], budget_ids[index]
+            )
+        budget_assembly.build()
+        budget_static.assembly = budget_assembly
+        static_native_called = False
+        original_static_validate = budget_safe.validate_native_solid
+
+        def forbid_static_native(body):
+            nonlocal static_native_called
+            static_native_called = True
+            raise AssertionError("native work occurred before static budget rejection")
+
+        budget_safe.validate_native_solid = forbid_static_native
+        try:
+            static_budget_result = budget_static.assembly_action("check_static_interference")
+        finally:
+            budget_safe.validate_native_solid = original_static_validate
+        if (
+            static_budget_result.get("status") != "too_complex"
+            or static_budget_result.get("pair_count") != 1035
+            or static_budget_result.get("pairs") != []
+            or static_native_called
+        ):
+            raise AssertionError(f"static pair budget was not enforced before native work: {static_budget_result!r}")
+        print("PASS  static current-pose overlap, gap/contact, all joint poses, budget, native errors, and read-only/reopen state")
         print("PASS  sampled slider/revolute results, strict limits/counts, budget, native-only errors, and state restoration")
         return 0
     except Exception as exc:
-        print(f"FAIL  sampled interference regression: {exc}")
+        print(f"FAIL  interference regression: {exc}")
         return 1
 
 
@@ -2071,6 +2777,177 @@ def check_demos() -> int:
         print(f"FAIL  sketch_revolve vol={revolved['volume']}")
         return 1
     print(f"PASS  sketch revolve via safe.py vol={revolved['volume']:.3f}")
+
+    session = Session()
+    def press_pull_state(target):
+        return (
+            target.save_document(),
+            copy.deepcopy(target.dag.selection),
+            tuple(target.dag.order),
+            target.dag.body.volume() if target.dag.body is not None else None,
+        )
+
+    def press_pull_rejected(target, params, label):
+        before = press_pull_state(target)
+        try:
+            target.apply("press_pull", params)
+        except HistoryReplayError:
+            pass
+        else:
+            print(f"FAIL  press_pull accepted {label}")
+            return False
+        if press_pull_state(target) != before:
+            print(f"FAIL  press_pull {label} mutated session state")
+            return False
+        return True
+
+    guard = Session()
+    guard_mesh = guard.mesh
+    plus_x = next(frame for frame in guard_mesh["face_frames"] if frame["normal"][0] > 0.99)
+    valid_query = {
+        "kind": "face",
+        "near": list(plus_x["centroid"]),
+        "normal": list(plus_x["normal"]),
+    }
+    invalid_inputs = [
+        ({}, "missing distance and face"),
+        ({"distance": 3.0}, "missing face"),
+        ({"distance": 3.0, "query": {"kind": "edge", "near": [10, 5, 5], "normal": [1, 0, 0]}}, "edge query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [10, 5], "normal": [1, 0, 0]}}, "short face query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [math.nan, 5, 5], "normal": [1, 0, 0]}}, "non-finite face query"),
+        ({"distance": 3.0, "query": {"kind": "face", "near": [10, 5, 5], "normal": [0, 0, 0]}}, "zero face normal"),
+        ({"distance": math.nan, "query": valid_query}, "NaN distance"),
+        ({"distance": math.inf, "query": valid_query}, "infinite distance"),
+        ({"distance": True, "query": valid_query}, "boolean distance"),
+        ({"distance": 0.0, "query": valid_query}, "zero distance"),
+        ({"distance": 5e-7, "query": valid_query}, "sub-kernel distance"),
+    ]
+    for params, label in invalid_inputs:
+        if not press_pull_rejected(guard, params, label):
+            return 1
+    guard.select("face", plus_x["id"])
+    if not press_pull_rejected(guard, {}, "missing distance with selected face"):
+        return 1
+    guard.select("edge", 0)
+    if not press_pull_rejected(guard, {"distance": 3.0}, "edge selection"):
+        return 1
+    guard.select("face", len(guard_mesh["face_frames"]))
+    if not press_pull_rejected(guard, {"distance": 3.0}, "out-of-range face selection"):
+        return 1
+
+    assembly_guard = Session()
+    assembly_guard.assembly_action("slider")
+    if not press_pull_rejected(assembly_guard, {"distance": 3.0, "query": valid_query}, "assembly display"):
+        return 1
+
+    selected_positive = Session()
+    selected_positive.select("face", next(
+        frame["id"] for frame in selected_positive.mesh["face_frames"] if frame["normal"][0] > 0.99
+    ))
+    positive = selected_positive.apply("press_pull", {"distance": 3.0})
+    if abs(positive["volume"] - 1300.0) > 1.0:
+        print(f"FAIL  selected-face press_pull +3 volume={positive['volume']}")
+        return 1
+    selected_negative = Session()
+    selected_negative.select("face", next(
+        frame["id"] for frame in selected_negative.mesh["face_frames"] if frame["normal"][0] > 0.99
+    ))
+    negative = selected_negative.apply("press_pull", {"distance": -2.0})
+    if abs(negative["volume"] - 800.0) > 1.0:
+        print(f"FAIL  selected-face press_pull -2 volume={negative['volume']}")
+        return 1
+
+    acceptance = Session()
+    acceptance.apply("box", {"length": 4.0, "width": 3.0, "height": 2.0})
+    if abs(acceptance.payload()["volume"] - 24.0) > 1e-8:
+        print(f"FAIL  acceptance box 4x3x2 volume={acceptance.payload()['volume']}")
+        return 1
+    box_id = acceptance.log[-1]["id"]
+    resized = acceptance.edit(box_id, {"length": 5.0})
+    if abs(resized["volume"] - 30.0) > 1e-8:
+        print(f"FAIL  acceptance box edit volume={resized['volume']}")
+        return 1
+    positive_x = next(frame for frame in acceptance.mesh["face_frames"] if frame["normal"][0] > 0.99)
+    positions = acceptance.mesh["positions"]
+    indices = acceptance.mesh["indices"]
+    triangle_faces = acceptance.mesh["tri_face_ids"]
+    face_area = 0.0
+    for triangle, face_id in enumerate(triangle_faces):
+        if face_id != positive_x["id"]:
+            continue
+        vertex_ids = indices[triangle * 3 : triangle * 3 + 3]
+        points = [positions[index * 3 : index * 3 + 3] for index in vertex_ids]
+        left = [points[1][axis] - points[0][axis] for axis in range(3)]
+        right = [points[2][axis] - points[0][axis] for axis in range(3)]
+        cross = (
+            left[1] * right[2] - left[2] * right[1],
+            left[2] * right[0] - left[0] * right[2],
+            left[0] * right[1] - left[1] * right[0],
+        )
+        face_area += math.sqrt(sum(component * component for component in cross)) / 2.0
+    if abs(face_area - 6.0) > 1e-8:
+        print(f"FAIL  acceptance +X face area={face_area}")
+        return 1
+    history_before_press = len(acceptance.log)
+    acceptance.select("face", positive_x["id"])
+    accepted = acceptance.apply("press_pull", {"distance": 5.0 / 3.0})
+    if (
+        abs(accepted["volume"] - 40.0) > 1e-8
+        or abs(accepted["volume"] - 42.0) < 1e-8
+        or len(acceptance.log) != history_before_press + 1
+    ):
+        print(
+            f"FAIL  acceptance press_pull volume={accepted['volume']} "
+            f"history={len(acceptance.log) - history_before_press}"
+        )
+        return 1
+    edited_acceptance = acceptance.edit(acceptance.log[-1]["id"], {"distance": 2.5})
+    if abs(edited_acceptance["volume"] - 45.0) > 1e-8:
+        print(f"FAIL  acceptance press_pull edit volume={edited_acceptance['volume']}")
+        return 1
+    saved_acceptance = acceptance.save_document()
+    reopened_acceptance = Session()
+    reopened = reopened_acceptance.load_document(saved_acceptance)
+    if abs(reopened["volume"] - 45.0) > 1e-8 or reopened_acceptance.log != acceptance.log:
+        print(f"FAIL  press_pull save/reopen volume={reopened['volume']}")
+        return 1
+
+    rollback = Session()
+    rollback_doc = rollback.save_document()
+    rollback_before = press_pull_state(rollback)
+    original_press_pull = rollback.dag.safe.press_pull
+
+    def fail_press_pull(*args, **kwargs):
+        raise RuntimeError("injected press_pull failure")
+
+    rollback.dag.safe.press_pull = fail_press_pull
+    try:
+        rollback.select("face", next(
+            frame["id"] for frame in rollback.mesh["face_frames"] if frame["normal"][0] > 0.99
+        ))
+        rollback_before = press_pull_state(rollback)
+        try:
+            rollback.apply("press_pull", {"distance": 3.0})
+            print("FAIL  injected press_pull failure looked successful")
+            return 1
+        except HistoryReplayError:
+            pass
+    finally:
+        rollback.dag.safe.press_pull = original_press_pull
+    if (
+        rollback.save_document() != rollback_doc
+        or rollback.dag.selection != rollback_before[1]
+        or tuple(rollback.dag.order) != rollback_before[2]
+        or abs(rollback.dag.body.volume() - rollback_before[3]) > 1e-8
+    ):
+        print("FAIL  failed press_pull did not roll back last-good body")
+        return 1
+    reopened_rollback = Session()
+    reopened_rollback.load_document(rollback_doc)
+    if abs(reopened_rollback.payload()["volume"] - 1000.0) > 1e-8:
+        print("FAIL  failed press_pull rollback document did not reopen")
+        return 1
+    print("PASS  press_pull explicit input, signed selection, 4x3x2 acceptance, rollback, and reopen")
 
     session = Session()
     session.apply("box")
@@ -2839,6 +3716,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/session/replay":
                 self._json(200, SESSION.replay())
+                return
+            if parsed.path == "/api/session/undo":
+                self._json(200, SESSION.undo())
+                return
+            if parsed.path == "/api/session/redo":
+                self._json(200, SESSION.redo())
                 return
             if parsed.path == "/api/session/reset":
                 self._json(200, SESSION.reset())
