@@ -66,7 +66,7 @@ test("tool commands preserve degree angles, numeric/point/entity arguments and r
   ]) assert.throws(() => buildCommand(action, points, values), message);
 });
 
-test("browser: point-picked sketch tools, error retention, selection prefill, patterns and slot extrusion", { timeout: 180000 }, async (t) => {
+test("browser: all 47 sketch actions, exact-curve selection and slot extrusion", { timeout: 240000 }, async (t) => {
   const { chromium } = require("playwright");
   const THREE = require("three");
   const evidence = process.env.EVIDENCE_DIR || join(homedir(), "evidence");
@@ -138,6 +138,7 @@ test("browser: point-picked sketch tools, error retention, selection prefill, pa
   async function param(name, value) {
     const input = page.locator('[data-sketch-param="' + name + '"]');
     if (typeof value === "boolean") await input.setChecked(value);
+    else if (await input.evaluate((element) => element.tagName === "SELECT")) await input.selectOption(String(value));
     else await input.fill(String(value));
   }
   async function result(trigger) {
@@ -252,6 +253,341 @@ test("browser: point-picked sketch tools, error retention, selection prefill, pa
   assert.equal(await page.locator("#sketch-tool-title").textContent(), "Conic curve");
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#sketch-tool-panel").isVisible(), false);
+
+  const covered = new Set();
+  const screenshotNames = [];
+  function point(actual, expected) {
+    assert.equal(actual.length, expected.length);
+    actual.forEach((value, i) => near(value, expected[i], 1e-7));
+  }
+  function additions(sketch, before, collection) {
+    return Object.entries(sketch[collection]).filter(([id]) => !(id in before[collection]));
+  }
+  function endpoints(sketch, id) { return sketch.lines[id].map((pid) => sketch.points[pid]); }
+  function length(sketch, id) { const [a, b] = endpoints(sketch, id); return Math.hypot(a[0]-b[0], a[1]-b[1]); }
+  async function command(action, points = [], values = {}) {
+    await choose(action);
+    for (const [name, value] of Object.entries(values)) await param(name, value);
+    if (points.length) await page.locator("#sketch-tool-points").fill(JSON.stringify(points));
+    const submitted = page.waitForRequest((request) => request.url().endsWith("/api/sketch") && request.method() === "POST");
+    const sketch = await result(() => page.locator("#sketch-tool-apply").click());
+    assert.equal((await submitted).postDataJSON().action, action);
+    return sketch;
+  }
+  async function action(name, points, values, verify) {
+    let failure;
+    await t.test("UI action: " + name, async () => {
+      try {
+        const before = plain(mesh.sketch);
+        const sketch = await command(name, points, values);
+        verify(sketch, before);
+        covered.add(name);
+      } catch (error) { failure = error; throw error; }
+    });
+    if (failure) throw failure;
+    return mesh.sketch;
+  }
+  async function newSketch(bounds = [[-10, -10], [65, 45]]) {
+    await page.keyboard.press("Escape");
+    // Only the empty fixture is API-created; every tested tool and its prerequisites use the toolbar.
+    const response = await page.request.post(base + "/api/session/apply", { data: { op: "sketch", args: {
+      points: { seed0: bounds[0], seed1: bounds[1] }, lines: {}, circles: {}, constraints: [], parameters: {},
+    } } });
+    mesh = await response.json();
+    assert.equal(mesh.ok, true, mesh.error);
+    await page.reload();
+    await page.waitForSelector("#view canvas");
+    await page.waitForFunction(() => !document.getElementById("status-text").textContent.includes("Loading"));
+  }
+  async function fixtureLine(a, b) {
+    const before = plain(mesh.sketch);
+    const sketch = await command("line", [a, b]);
+    return additions(sketch, before, "lines")[0][0];
+  }
+  async function renderedSelection(name, collection, id, index = 100) {
+    await t.test("render/select: " + name, async () => {
+      await page.keyboard.press("Escape");
+      await page.locator("#sketch-entity-ids").fill("");
+      const row = mesh.sketch[collection][id];
+      assert.ok(row.samples3.length > 20);
+      assert.ok(row.samples3.every((p) => p.length === 3 && p.every(Number.isFinite)));
+      const pixel = screenPoint(row.samples_uv[index], await page.locator("#view canvas").boundingBox());
+      await page.mouse.click(pixel.x, pixel.y);
+      await page.waitForFunction((expected) => document.getElementById("sketch-entity-ids").value === expected, id);
+      const nameOnDisk = "sketch-" + name.replaceAll(" ", "-") + ".png";
+      await page.screenshot({ path: join(evidence, nameOnDisk) });
+      screenshotNames.push(nameOnDisk);
+    });
+  }
+
+  await newSketch();
+  await action("line", [[0, 0], [3, 4]], {}, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    near(length(sketch, id), 5, 1e-9);
+    point(endpoints(sketch, id)[1], [3, 4]);
+  });
+  await action("midpoint_line", [[1, 2], [4, 6]], {}, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    point(endpoints(sketch, id)[0], [-2, -2]);
+    point(endpoints(sketch, id)[1], [4, 6]);
+    assert.ok(sketch.constraints.some((c) => c.kind === "midpoint"));
+  });
+  await action("sketch_point", [[9, 7]], {}, (sketch, before) => {
+    const rows = additions(sketch, before, "points");
+    assert.equal(rows.length, 1);
+    point(rows[0][1], [9, 7]);
+  });
+  for (const [name, points, corner, width, height] of [
+    ["rectangle_two_point", [[0, 0], [6, 4]], [0, 0], 6, 4],
+    ["rectangle_three_point", [[0, 0], [3, 4], [-1, 7]], [0, 0], 5, 5],
+    ["rectangle_center", [[1, 2], [4, 4]], [-2, 0], 6, 4],
+  ]) await action(name, points, {}, (sketch, before) => {
+    const rows = additions(sketch, before, "lines");
+    assert.equal(rows.length, 4);
+    point(endpoints(sketch, rows[0][0])[0], corner);
+    near(length(sketch, rows[0][0]), width, 1e-7);
+    near(length(sketch, rows[1][0]), height, 1e-7);
+  });
+
+  await newSketch();
+  for (const [name, points, values, center] of [
+    ["circle", [[2, 3], [7, 3]], {}, [2, 3]],
+    ["circle_center_diameter", [[2, 3]], { diameter: 10 }, [2, 3]],
+    ["circle_two_point", [[-1, 2], [5, 10]], {}, [2, 6]],
+    ["circle_three_point", [[6, 2], [1, 7], [-4, 2]], {}, [1, 2]],
+  ]) await action(name, points, values, (sketch, before) => {
+    const rows = additions(sketch, before, "circles");
+    assert.equal(rows.length, 1);
+    point(sketch.points[rows[0][1].center], center);
+    near(rows[0][1].r, 5, 1e-7);
+  });
+  const tangentFirst = await fixtureLine([0, 0], [4, 0]);
+  const tangentSecond = await fixtureLine([0, 0], [0, 3]);
+  await action("circle_two_tangent", [], { first: tangentFirst, second: tangentSecond, radius: 2, tangent_sides: "1,-1" }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "circles");
+    point(sketch.points[row.center], [2, 2]);
+    near(row.r, 2, 1e-7);
+  });
+  const tangentThird = await fixtureLine([4, 0], [0, 3]);
+  await action("circle_three_tangent", [], { first: tangentFirst, second: tangentSecond, third: tangentThird }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "circles");
+    point(sketch.points[row.center], [1, 1]);
+    near(row.r, 1, 1e-7);
+  });
+
+  await newSketch();
+  for (const [name, points] of [
+    ["arc_three_point", [[2, 0], [Math.SQRT2, Math.SQRT2], [0, 2]]],
+    ["arc_center_point", [[0, 0], [2, 0], [0, 10]]],
+  ]) await action(name, points, {}, (sketch, before) => {
+    const rows = additions(sketch, before, "arcs");
+    assert.equal(rows.length, 1);
+    point(rows[0][1].samples_uv[128], [Math.SQRT2, Math.SQRT2]);
+  });
+  const tangentSource = await fixtureLine([-3, 0], [0, 0]);
+  await action("arc_tangent", [[2, 2]], { source: tangentSource }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "arcs");
+    point(sketch.points[row.center], [0, 2]);
+    point(sketch.points[row.end], [2, 2]);
+  });
+  for (const [name, points, values, vertex, side] of [
+    ["polygon_inscribed", [[1, 2]], { sides: 4, radius: 3, rotation: 90 }, [1, 5], 3*Math.SQRT2],
+    ["polygon_circumscribed", [[0, 0]], { sides: 4, apothem: 2, rotation: 45 }, [2, 2], 4],
+    ["polygon_edge", [[0, 0], [2, 0]], { sides: 4 }, [0, 0], 2],
+  ]) await action(name, points, values, (sketch, before) => {
+    const rows = additions(sketch, before, "lines");
+    assert.equal(rows.length, 4);
+    point(endpoints(sketch, rows[0][0])[0], vertex);
+    rows.forEach(([id]) => near(length(sketch, id), side, 1e-7));
+  });
+  for (const [name, points] of [
+    ["slot_center_to_center", [[0, 0], [6, 0]]],
+    ["slot_overall", [[-1, 0], [7, 0]]],
+    ["slot_center_point", [[3, 0], [6, 0]]],
+  ]) await action(name, points, { width: 2 }, (sketch, before) => {
+    const rows = additions(sketch, before, "arcs");
+    assert.equal(rows.length, 2);
+    assert.equal(additions(sketch, before, "lines").length, 2);
+    const samples = rows.flatMap(([, row]) => row.samples_uv);
+    near(Math.min(...samples.map((p) => p[0])), -1, 1e-7);
+    near(Math.max(...samples.map((p) => p[0])), 7, 1e-7);
+    near(Math.max(...samples.map((p) => p[1])), 1, 1e-7);
+  });
+  for (const [name, points] of [
+    ["slot_arc_three_point", [[5, 0], [5/Math.SQRT2, 5/Math.SQRT2], [0, 5]]],
+    ["slot_arc_center", [[0, 0], [5, 0], [0, 5]]],
+  ]) await action(name, points, { width: 2 }, (sketch, before) => {
+    const rows = additions(sketch, before, "arcs");
+    assert.equal(rows.length, 4);
+    point(rows[0][1].samples_uv[0], [6, 0]);
+    const radii = rows.map(([, row]) => {
+      const a = sketch.points[row.center], b = sketch.points[row.start];
+      return Math.hypot(a[0]-b[0], a[1]-b[1]);
+    }).sort((a, b) => a-b);
+    point(radii, [1, 1, 4, 6]);
+  });
+
+  await newSketch();
+  let ellipse;
+  await action("ellipse", [[0, 0], [5, 0], [0, 3]], {}, (sketch, before) => {
+    const [[id, row]] = additions(sketch, before, "ellipses");
+    ellipse = id;
+    near(row.minor_ratio, .6, 1e-9);
+    point(row.samples_uv[64], [0, 3]);
+  });
+  await action("conic", [[-2, 0], [2, 0], [0, 4]], { rho: .7 }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "conics");
+    assert.equal(row.rho, .7);
+    point(row.samples_uv[128], [0, 2.8]);
+  });
+  for (const [name, points, kind, midpoint] of [
+    ["spline", [[0, 0], [1, 2], [2, 0]], "fit", [1, 2]],
+    ["spline_fit", [[0, 0], [1, 2], [2, 0]], "fit", [1, 2]],
+    ["spline_control", [[0, 0], [0, 2], [2, 2], [2, 0]], "control", [1, 1.5]],
+  ]) await action(name, points, name === "spline_control" ? {} : { closed: false }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "splines");
+    assert.equal(row.kind, kind);
+    point(row.samples_uv[Math.floor(row.samples_uv.length/2)], midpoint);
+  });
+  await action("text_frame", [[2, 3], [8, 6]], { text: "CAD", height: 10 }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "texts");
+    assert.equal(row.mode, "frame");
+    const samples = row.samples_uv.flat();
+    assert.ok(samples.length > 10);
+    assert.ok(samples.every(([x, y]) => x >= 2-1e-7 && x <= 8+1e-7 && y >= 3-1e-7 && y <= 6+1e-7));
+  });
+  const textPath = await fixtureLine([0, 10], [50, 10]);
+  await action("text_on_path", [], { text: "CAD", path: textPath, height: 2 }, (sketch, before) => {
+    const [[, row]] = additions(sketch, before, "texts");
+    assert.equal(row.mode, "path");
+    assert.equal(row.path, textPath);
+    near(row.height, 2, 1e-9);
+    assert.ok(row.samples_uv.flat().every(([x, y]) => x >= -1e-7 && x <= 50 && y >= 10-.1*row.height && y <= 10+row.height));
+  });
+  await action("construction_toggle", [], { ids: ellipse }, (sketch) => {
+    assert.ok(sketch.construction.includes(ellipse));
+    point(sketch.ellipses[ellipse].samples_uv[64], [0, 3]);
+  });
+  await action("centerline", [[0, -4], [8, -4]], {}, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    assert.ok(sketch.centerlines.includes(id) && sketch.construction.includes(id));
+    near(length(sketch, id), 8, 1e-9);
+  });
+
+  await newSketch();
+  for (const [i, name, values, expectedLength] of [
+    [0, "fillet", { radius: 2 }, null],
+    [1, "chamfer_equal", { distance: 2 }, Math.sqrt(8)],
+    [2, "chamfer_two_distance", { distance1: 2, distance2: 3 }, Math.sqrt(13)],
+    [3, "chamfer_distance_angle", { distance: 2, angle: 30 }, 4/Math.sqrt(3)],
+  ]) {
+    const before = plain(mesh.sketch);
+    const rectangle = await command("rectangle_two_point", [[i*20, 0], [i*20+10, 6]]);
+    const [first, second] = additions(rectangle, before, "lines").map(([id]) => id);
+    await action(name, [], { first, second, ...values }, (sketch, previous) => {
+      if (name === "fillet") {
+        const [[, row]] = additions(sketch, previous, "arcs");
+        point(row.samples_uv[0], [8, 0]);
+        point(row.samples_uv.at(-1), [10, 2]);
+      } else {
+        const rows = additions(sketch, previous, "lines");
+        assert.equal(rows.length, 1);
+        near(length(sketch, rows[0][0]), expectedLength, 1e-7);
+      }
+    });
+  }
+
+  await newSketch();
+  const transformed = await fixtureLine([0, 0], [3, 4]);
+  await action("offset", [], { ids: transformed, distance: 5 }, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    point(endpoints(sketch, id)[0], [-4, 3]);
+    near(length(sketch, id), 5, 1e-7);
+  });
+  await action("move_copy", [], { ids: transformed, translation: "3,4", rotation: 90, copy: true }, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    point(endpoints(sketch, id)[0], [3, 4]);
+    point(endpoints(sketch, id)[1], [-1, 7]);
+  });
+  await action("scale", [[0, 0]], { ids: transformed, factor: 2 }, (sketch) => point(endpoints(sketch, transformed)[1], [6, 8]));
+  const axis = await fixtureLine([0, -10], [0, 10]);
+  await action("mirror", [], { ids: transformed, axis }, (sketch, before) => {
+    const [[id]] = additions(sketch, before, "lines");
+    point(endpoints(sketch, id)[1], [-6, 8]);
+  });
+  await action("pattern_rectangular", [], { ids: transformed, nx: 2, ny: 2, dx: 10, dy: 20 }, (sketch, before) => {
+    const rows = additions(sketch, before, "lines");
+    assert.equal(rows.length, 3);
+    point(endpoints(sketch, rows.at(-1)[0])[1], [16, 28]);
+  });
+  await action("pattern_circular", [[0, 0]], { ids: transformed, count: 3, total_angle: 180 }, (sketch, before) => {
+    const rows = additions(sketch, before, "lines");
+    assert.equal(rows.length, 2);
+    point(endpoints(sketch, rows.at(-1)[0])[1], [-6, -8]);
+  });
+  const short = await fixtureLine([0, -5], [1, -5]);
+  await fixtureLine([4, -7], [4, -3]);
+  await action("extend", [], { entity_id: short, endpoint: "end" }, (sketch) => {
+    assert.ok(sketch.lines[short]);
+    point(endpoints(sketch, short)[1], [4, -5]);
+  });
+  let beforeCircle = plain(mesh.sketch);
+  const withCircle = await command("circle", [[20, 5], [22, 5]]);
+  const changedCircle = additions(withCircle, beforeCircle, "circles")[0][0];
+  await action("change_parameters", [], { entity_id: changedCircle, parameter: "radius", value: 5 }, (sketch) => near(sketch.circles[changedCircle].r, 5, 1e-9));
+
+  await newSketch([[-7, -4], [7, 4]]);
+  await command("ellipse", [[0, 0], [5, 0], [0, 3]]);
+  const originalEllipse = Object.keys(mesh.sketch.ellipses)[0];
+  await fixtureLine([-5, 0], [5, 0]);
+  let trimmedEllipse;
+  await action("trim", [[0, 3]], { entity_id: originalEllipse }, (sketch, before) => {
+    assert.equal(sketch.ellipses[originalEllipse], undefined);
+    const [[id, row]] = additions(sketch, before, "ellipses");
+    trimmedEllipse = id;
+    assert.ok(row.start && row.end);
+    point(row.samples_uv[128], [0, -3]);
+    point(sketch.points[row.start], [-5, 0]);
+    point(sketch.points[row.end], [5, 0]);
+  });
+  await renderedSelection("trimmed ellipse", "ellipses", trimmedEllipse);
+
+  await newSketch([[-22, -2], [22, 42]]);
+  await command("conic", [[-20, 0], [20, 0], [0, 40]], { rho: .75 });
+  const originalConic = Object.keys(mesh.sketch.conics)[0];
+  let brokenConic;
+  await action("break_curve", [[-40/7, 180/7]], { entity_id: originalConic }, (sketch, before) => {
+    assert.equal(sketch.conics[originalConic], undefined);
+    const rows = additions(sketch, before, "conics");
+    assert.equal(rows.length, 2);
+    brokenConic = rows[0][0];
+    near(rows[0][1].rho, 3/(3+Math.sqrt(7)), 1e-9);
+    point(rows[0][1].samples_uv.at(-1), [-40/7, 180/7]);
+    point(rows[1][1].samples_uv[0], [-40/7, 180/7]);
+  });
+  await renderedSelection("broken conic", "conics", brokenConic);
+
+  await newSketch([[-6, -4], [18, 8]]);
+  await command("ellipse", [[0, 0], [5, 0], [0, 3]]);
+  const blendEllipse = Object.keys(mesh.sketch.ellipses)[0];
+  const blendLine = await fixtureLine([12, 6], [16, 6]);
+  let blendId;
+  await action("blend_curve", [], { first: blendEllipse, second: blendLine, first_endpoint: "end", second_endpoint: "start" }, (sketch, before) => {
+    const [[id, row]] = additions(sketch, before, "splines");
+    blendId = id;
+    assert.equal(row.kind, "blend");
+    point(row.samples_uv[0], [5, 0]);
+    point(row.samples_uv.at(-1), [12, 6]);
+    const p = row.points.map((pid) => sketch.points[pid]);
+    const d = p[1].map((v, i) => 5*(v-p[0][i]));
+    const dd = p[2].map((v, i) => 20*(v-2*p[1][i]+p[0][i]));
+    point(d.map((v) => v/Math.hypot(...d)), [0, 1]);
+    near((d[0]*dd[1]-d[1]*dd[0])/Math.hypot(...d)**3, 5/9, 1e-9);
+  });
+  await renderedSelection("ellipse blend", "splines", blendId, 80);
+  assert.deepEqual([...covered].sort(), Object.keys(specs).sort());
+  console.log("Browser action coverage: " + covered.size + "/" + Object.keys(specs).length);
+  console.log("Exact-curve screenshots: " + screenshotNames.map((name) => join(evidence, name)).join(", "));
 
   // Start an independent empty sketch; create the closed slot with exact keyboard coordinates.
   await page.request.post(base + "/api/session/apply", { data: { op: "sketch", args: {
