@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import combinations
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
@@ -198,7 +198,7 @@ class DocumentError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-        self.status = 413 if code == "document_too_large" else 400
+        self.status = 413 if code in {"document_too_large", "mesh_too_large"} else 400
 
 
 def _document_backup_path(preferences_path: Path | None = None) -> Path:
@@ -713,7 +713,7 @@ class Session:
             "checksum": checksum,
         }
 
-    def _run_modeling_command(self, operation):
+    def _run_modeling_command(self, operation, *, require_saveable: bool = False):
         if self._modeling_command_depth:
             return operation()
         snapshot = {
@@ -743,10 +743,20 @@ class Session:
                 self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
+                if require_saveable:
+                    if not self.undo_stack or self.undo_stack[-1] != snapshot["definitions"]:
+                        raise DocumentError(
+                            "mesh_undo_unavailable",
+                            "mesh import exceeds the existing 8 MiB undo-history budget",
+                        )
+                    self._document_bytes()
                 self._mark_document_modified()
                 self._surface_measurement = None
                 self._measurement_cache = {}
-                return self.payload()
+                payload = self.payload()
+                if isinstance(result, dict) and "imported_mesh_id" in result:
+                    payload["imported_mesh_id"] = result["imported_mesh_id"]
+                return payload
             return result
         except Exception as exc:
             sketch_diagnostics = copy.deepcopy(getattr(exc, "sketch_diagnostics", None))
@@ -860,7 +870,15 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
+    def select(self, kind: str | None, ident: int | str | None, body_id: object = None) -> dict:
+        if kind == "mesh_body" and ident is not None:
+            if body_id is not None:
+                raise ValueError("mesh body selection does not accept a solid body_id")
+            try:
+                self.dag.select_mesh_body(ident)
+            except HistoryReplayError as exc:
+                raise ValueError(str(exc)) from exc
+            return self.payload()
         if kind in ("face", "edge") and ident is not None:
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
                 raise ValueError("face and edge selections must reference the active body")
@@ -871,6 +889,17 @@ class Session:
         else:
             self.dag.selection = None
         return self.payload()
+
+    @_session_locked
+    def import_mesh(self, data: bytes, filename: str, units: str, scale: object = 1.0) -> dict:
+        params = _hist._mesh_import.parse_mesh(data, filename, units, scale)
+
+        def insert_mesh():
+            node = self.dag.add("mesh_insert", params)
+            self.dag.selection = {"kind": "mesh_body", "id": node.id}
+            return {"imported_mesh_id": node.id}
+
+        return self._run_modeling_command(insert_mesh, require_saveable=True)
 
     @_session_locked
     def select_body(self, body_id: object) -> dict:
@@ -1817,6 +1846,12 @@ class Session:
     @_session_locked
     def mcp_snapshot(self) -> dict:
         mesh = self.dag.mesh or _hist.empty_mesh()
+        history = self.dag.to_list()
+        for node in history:
+            if node["op"] == "mesh_insert":
+                params = node["params"]
+                params["vertex_count"] = len(params.pop("vertices"))
+                params["triangle_count"] = len(params.pop("triangles"))
         assembly_snapshot = None
         if self.assembly is not None:
             joints = []
@@ -1882,7 +1917,21 @@ class Session:
                 "manifold": mesh.get("manifold", False),
                 "bbox": copy.deepcopy(mesh.get("bbox")),
             },
-            "history": self.dag.to_list(),
+            "history": history,
+            "mesh_bodies": {
+                body_id: {
+                    "id": body_id,
+                    "source_name": body["source_name"],
+                    "source_format": body["source_format"],
+                    "selected_units": body["selected_units"],
+                    "source_units": body["source_units"],
+                    "vertex_count": len(body["vertices"]),
+                    "triangle_count": len(body["triangles"]),
+                    "bbox": _hist._mesh_import._bbox(body["vertices"]),
+                    "topology_warnings": copy.deepcopy(body["topology_warnings"]),
+                }
+                for body_id, body in self.dag.mesh_bodies.items()
+            },
             "selection": copy.deepcopy(self.dag.selection),
             "work_features": {
                 "plane": copy.deepcopy(self.dag.plane),
@@ -1897,6 +1946,7 @@ class Session:
     @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
+        assembly_snapshot = self.assembly.snapshot() if self.assembly else None
         mesh["bodies"] = [
             {
                 "id": body_id,
@@ -1905,11 +1955,40 @@ class Session:
             }
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
+        mesh_bodies = {}
+        for body_id, body in self.dag.mesh_bodies.items():
+            mesh_body = copy.deepcopy(body)
+            mesh_body.update(
+                {
+                    "id": body_id,
+                    "vertex_count": len(body["vertices"]),
+                    "triangle_count": len(body["triangles"]),
+                    "bbox": _hist._mesh_import._bbox(body["vertices"]),
+                }
+            )
+            mesh_bodies[body_id] = mesh_body
+        mesh["mesh_bodies"] = mesh_bodies
         mesh["active_body_id"] = self.dag.active_body_id
-        mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
+        scene_bbox = copy.deepcopy(self.dag.scene_bbox)
+        if assembly_snapshot and assembly_snapshot.get("bbox"):
+            assembly_bbox = assembly_snapshot["bbox"]
+            if scene_bbox is None:
+                scene_bbox = copy.deepcopy(assembly_bbox)
+            else:
+                scene_bbox = {
+                    "min": [min(scene_bbox["min"][axis], assembly_bbox["min"][axis]) for axis in range(3)],
+                    "max": [max(scene_bbox["max"][axis], assembly_bbox["max"][axis]) for axis in range(3)],
+                }
+        mesh["scene_bbox"] = scene_bbox
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
-        mesh["log"] = self.dag.to_list()
-        mesh["history"] = self.dag.to_list()
+        history_payload = self.dag.to_list()
+        for node in history_payload:
+            if node["op"] == "mesh_insert":
+                params = node["params"]
+                params["vertex_count"] = len(params.pop("vertices"))
+                params["triangle_count"] = len(params.pop("triangles"))
+        mesh["log"] = history_payload
+        mesh["history"] = history_payload
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -1922,7 +2001,7 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
-        mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
+        mesh["assembly"] = assembly_snapshot
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
             "name": self.document_name,
@@ -4135,6 +4214,24 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_json", "document JSON is invalid or truncated")
         return raw
 
+    def _read_raw_mesh(self) -> bytes:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/octet-stream":
+            raise DocumentError("invalid_mesh", "mesh import requires application/octet-stream")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise DocumentError("invalid_mesh", "mesh import has an invalid content length") from exc
+        max_bytes = _hist._mesh_import.MAX_INPUT_BYTES
+        if length <= 0:
+            raise DocumentError("invalid_mesh", "mesh upload is empty")
+        if length > max_bytes:
+            raise DocumentError("mesh_too_large", "mesh upload exceeds the 8 MiB size limit")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise DocumentError("invalid_mesh", "mesh upload is truncated")
+        return raw
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
@@ -4228,6 +4325,20 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/document/recover":
                 self._json(200, SESSION.recover_document())
                 return
+            if parsed.path == "/api/mesh/import":
+                try:
+                    query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+                except ValueError as exc:
+                    raise DocumentError("invalid_mesh", "mesh import query is malformed") from exc
+                if set(query) - {"filename", "units", "scale"} or any(len(values) != 1 for values in query.values()):
+                    raise DocumentError("invalid_mesh", "mesh import requires one filename, units, and optional scale")
+                if "filename" not in query or "units" not in query:
+                    raise DocumentError("invalid_mesh", "mesh import requires filename and units")
+                filename = query["filename"][0]
+                units = query["units"][0]
+                scale = query.get("scale", ["1"])[0]
+                self._json(200, SESSION.import_mesh(self._read_raw_mesh(), filename, units, scale))
+                return
             if parsed.path == "/api/preferences":
                 try:
                     data = self._read_json(MAX_PREFERENCE_BYTES, reject_duplicate_keys=True)
@@ -4308,6 +4419,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/document/save",
             }:
                 payload["code"] = "invalid_document"
+            elif parsed.path == "/api/mesh/import":
+                payload["code"] = "invalid_mesh"
             self._json(exc.status if isinstance(exc, DocumentError) else 400, payload)
             return
         self._send(404, b"not found", "text/plain")

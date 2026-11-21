@@ -19,6 +19,7 @@ from typing import Any
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
 SKETCH_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch.py"
+MESH_IMPORT_PATH = Path(__file__).resolve().parent.parent / "phase0" / "mesh_import.py"
 
 
 def _load_sketch():
@@ -33,7 +34,20 @@ def _load_sketch():
     return mod
 
 
+def _load_mesh_import():
+    spec = importlib.util.spec_from_file_location("phase0_mesh_import", MESH_IMPORT_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {MESH_IMPORT_PATH}")
+    import sys
+
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase0_mesh_import"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 _sketch = _load_sketch()
+_mesh_import = _load_mesh_import()
 
 CREATE_OPS = (
     "box",
@@ -79,7 +93,8 @@ WORK_OPS = PLANE_OPS + (
     "point_intersect",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
-ALL_OPS += ("combine",)
+MESH_OPS = ("mesh_insert",)
+ALL_OPS += ("combine",) + MESH_OPS
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
@@ -815,6 +830,7 @@ class HistoryDAG:
         self.body = None
         self.bodies: dict[str, Any] = {}
         self.body_meshes: dict[str, dict] = {}
+        self.mesh_bodies: dict[str, dict] = {}
         self.active_body_id: str | None = None
         self.scene_bbox: dict | None = None
         self.works = WorkBook(self.safe)
@@ -941,6 +957,7 @@ class HistoryDAG:
             "body": self.body,
             "bodies": dict(self.bodies),
             "body_meshes": copy.deepcopy(self.body_meshes),
+            "mesh_bodies": copy.deepcopy(self.mesh_bodies),
             "active_body_id": self.active_body_id,
             "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
@@ -968,6 +985,7 @@ class HistoryDAG:
         self.body = snap["body"]
         self.bodies = snap["bodies"]
         self.body_meshes = snap["body_meshes"]
+        self.mesh_bodies = snap.get("mesh_bodies", {})
         self.active_body_id = snap["active_body_id"]
         self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
@@ -994,12 +1012,18 @@ class HistoryDAG:
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         pre_fillets: dict[str, Any] = {}
+        mesh_bodies: dict[str, dict] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op == "mesh_insert":
+                    if node.query is not None:
+                        raise HistoryReplayError("mesh_insert does not accept a geometric selection query")
+                    mesh_bodies[nid] = _mesh_import.validate_canonical_mesh(node.params)
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
@@ -1060,6 +1084,7 @@ class HistoryDAG:
         }
         mesh = body_meshes.get(active_body_id, empty_mesh())
         boxes = [body_mesh.get("bbox") for body_mesh in body_meshes.values() if body_mesh.get("bbox")]
+        boxes.extend(_mesh_import._bbox(value["vertices"]) for value in mesh_bodies.values())
         scene_bbox = None
         if boxes:
             scene_bbox = {
@@ -1076,6 +1101,7 @@ class HistoryDAG:
         self.point = works.point
         self._pre_fillet = pre_fillets.get(active_body_id)
         self.body_meshes = body_meshes
+        self.mesh_bodies = mesh_bodies
         self.mesh = mesh
         self.scene_bbox = scene_bbox
         self.last_error = None
@@ -1085,6 +1111,13 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         params = dict(params or {})
+        if op == "mesh_insert":
+            if query is not None:
+                raise HistoryReplayError("mesh_insert does not accept a geometric selection query")
+            try:
+                params = _mesh_import.validate_canonical_mesh(params)
+            except Exception as exc:
+                raise HistoryReplayError(f"invalid mesh_insert params: {exc}") from exc
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -1114,7 +1147,7 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            self._retain(lambda n: n.op in WORK_OPS or n.op in MESH_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
@@ -1124,7 +1157,7 @@ class HistoryDAG:
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body:
-                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
+                self._retain(lambda n: n.op in WORK_OPS or n.op in MESH_OPS or n.id == last_sketch)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -1132,7 +1165,7 @@ class HistoryDAG:
         node = HistoryNode(
             id=self._new_id(),
             op=op,
-            params=default_params(op, params),
+            params=copy.deepcopy(params) if op in MESH_OPS else default_params(op, params),
             query=copy.deepcopy(query),
             parents=[self.order[-1]] if self.order else [],
         )
@@ -1206,6 +1239,7 @@ class HistoryDAG:
         self.selection = None
         self.bodies = {}
         self.body_meshes = {}
+        self.mesh_bodies = {}
         self.active_body_id = None
         self.scene_bbox = None
         self._pre_fillets = {}
@@ -1225,6 +1259,12 @@ class HistoryDAG:
         self._pre_fillet = self._pre_fillets.get(body_id)
         self.selection = None
         return self.mesh
+
+    def select_mesh_body(self, body_id: str) -> dict:
+        if type(body_id) is not str or body_id not in self.mesh_bodies:
+            raise HistoryReplayError(f"unknown mesh body id {body_id!r}")
+        self.selection = {"kind": "mesh_body", "id": body_id}
+        return self.mesh_bodies[body_id]
 
     def current_sketch(self) -> dict | None:
         snapshot = None
