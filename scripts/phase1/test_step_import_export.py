@@ -958,15 +958,25 @@ class StepHttpTests(unittest.TestCase):
     def test_axis_point_ucs_replay_and_step_replacement_contract(self) -> None:
         self._assert_work_reference_step_contract(include_axes=True)
 
-    def _assert_work_reference_step_contract(self, include_axes=False) -> None:
+    def test_parameters_drive_work_references_and_step_replacement_contract(self) -> None:
+        self._assert_work_reference_step_contract(include_axes=True, include_parameters=True)
+
+    def _assert_work_reference_step_contract(self, include_axes=False, include_parameters=False) -> None:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+        def parameter_rows(width, lift):
+            return [{"name": name, "type": "number", "unit": "mm", "expression": str(value)}
+                    for name, value in (("width", width), ("lift", lift))]
 
         self.session.apply("box", {
             "origin": [20., 0., 0.], "length": 2., "width": 2., "height": 2.,
         })
         root_id = self.session.dag.active_body_id
+        if include_parameters:
+            self.session.parameters_action("replace", {"rows": parameter_rows(10, 3)})
         self.session.apply("plane_offset", {
-            "reference_mode": "plane", "plane_ref": "world-xy", "distance": 3.,
+            "reference_mode": "plane", "plane_ref": "world-xy",
+            "distance": "lift" if include_parameters else 3.,
         })
         plane_id = self.session.dag.order[-1]
         plane_ref = self.session.dag.plane["ref"]
@@ -989,25 +999,31 @@ class StepHttpTests(unittest.TestCase):
         profile = viewer._hist._sketch.rectangle(
             0., 0., 10., 4., plane=dict(self.session.dag.plane)
         )
+        if include_parameters:
+            viewer._hist._sketch.add_constraint(profile, "fix", a="p0", target=[0., 0.])
+            next(row for row in profile["constraints"] if row["id"] == "c_w")["expression"] = "width"
         profile["plane_ref"] = plane_ref
         self.session.apply("sketch", profile)
         sketch_id = self.session.dag.sketch_node_id()
         self.session.apply("sketch_extrude", {"distance": 2., "new_body": True})
         plate_id = self.session.dag.active_body_id
         self.session.apply("box", {
-            "origin": [1., 1., 4.], "length": 2., "width": 2., "height": 2.,
+            "origin": [1., 1., 3. if include_parameters else 4.],
+            "length": 2., "width": 2., "height": 4. if include_parameters else 2.,
             "new_body": True,
         })
         tool_id = self.session.dag.active_body_id
         original_ids = list(self.session.dag.order)
 
-        def assert_model(z, cut=False):
-            volumes = {root_id: 8., plate_id: 72. if cut else 80.}
+        def assert_model(z, cut=False, width=10.):
+            volumes = {root_id: 8., plate_id: 8. * width - (8. if cut else 0.)}
             if not cut:
-                volumes[tool_id] = 8.
+                volumes[tool_id] = 16. if include_parameters else 8.
             self._assert_cumulative_volumes(volumes)
             self.assertAlmostEqual(self.session.dag.works.resolve_plane(plane_ref)["origin"][2], z)
             lo, hi = self.session.dag.bodies[plate_id].bounding_box()
+            self.assertAlmostEqual(lo[0], 0., delta=1e-5)
+            self.assertAlmostEqual(hi[0], width, delta=1e-5)
             self.assertAlmostEqual(lo[2], z, delta=1e-5)
             self.assertAlmostEqual(hi[2], z + 2., delta=1e-5)
             self.assertEqual(self.session.dag.nodes[plate_id].params["source_sketch_id"], sketch_id)
@@ -1024,7 +1040,10 @@ class StepHttpTests(unittest.TestCase):
                 )
 
         assert_model(3.)
-        self.session.edit(plane_id, {"distance": 4.})
+        if include_parameters:
+            self.session.parameters_action("replace", {"rows": parameter_rows(10, "width / 2 - 1")})
+        else:
+            self.session.edit(plane_id, {"distance": 4.})
         assert_model(4.)
         self.session.select_body(plate_id)
         self.session.apply("combine", {
@@ -1045,14 +1064,32 @@ class StepHttpTests(unittest.TestCase):
         self.assertEqual(self.session.dag.order, cut_ids)
         assert_model(4., cut=True)
 
+        width, z = 10., 4.
+        if include_parameters:
+            self.session.select_body(root_id)
+            self.session.parameters_action("compute_all", {"rows": parameter_rows(12, "width / 2 - 1")})
+            self.assertEqual(self.session.dag.active_body_id, root_id)
+            self.assertEqual(self.session.dag.order, cut_ids)
+            assert_model(5., cut=True, width=12.)
+            self.session.undo()
+            self.assertEqual(self.session.dag.active_body_id, root_id)
+            self.assertEqual(self.session.dag.order, cut_ids)
+            assert_model(4., cut=True)
+            self.session.redo()
+            self.assertEqual(self.session.dag.active_body_id, root_id)
+            self.assertEqual(self.session.dag.order, cut_ids)
+            assert_model(5., cut=True, width=12.)
+            width, z = 12., 5.
+
+        volume = 8. * width - 8.
         expected = [
             {"shape": _box(2., 2., 2., origin=(20., 0., 0.)), "volume": 8.,
              "bbox": (20., 0., 0., 22., 2., 2.), "centroid": (21., 1., 1.)},
             {"shape": BRepAlgoAPI_Cut(
-                _box(10., 4., 2., origin=(0., 0., 4.)),
-                _box(2., 2., 2., origin=(1., 1., 4.)),
-             ).Shape(), "volume": 72., "bbox": (0., 0., 4., 10., 4., 6.),
-             "centroid": (16. / 3., 2., 5.)},
+                _box(width, 4., 2., origin=(0., 0., z)),
+                _box(2., 2., 2., origin=(1., 1., z)),
+             ).Shape(), "volume": volume, "bbox": (0., 0., z, width, 4., z + 2.),
+             "centroid": ((8. * width * width / 2. - 16.) / volume, 2., z + 1.)},
         ]
         self.session.select_body(root_id)
         saved_file = self._save_document_file("plane-model-root-selected.json")
@@ -1061,13 +1098,28 @@ class StepHttpTests(unittest.TestCase):
         reopened = json.loads(self._post_http("/api/document/import", saved_file))
         self.assertEqual(reopened["active_body_id"], root_id)
         self.assertEqual(self.session.dag.nodes[sketch_id].params["plane_ref"], plane_ref)
-        assert_model(4., cut=True)
+        assert_model(z, cut=True, width=width)
         self.assertEqual(self.session.save_document(), saved_document)
         works_before = copy.deepcopy(self.session.dag.works.as_dict())
+        parameters_before = copy.deepcopy(self.session.payload()["parameters"])
+        if include_parameters:
+            before = self.session.payload()
+            next_id = self.session.dag._next_id
+            with self.assertRaises((ValueError, RuntimeError)):
+                self.session.parameters_action("compute_all", {"rows": parameter_rows(0, "width / 2 - 1")})
+            after = self.session.payload()
+            for key in ("bodies", "history", "parameters", "sketch", "works", "assembly",
+                        "undo_redo", "document_status", "active_body_id"):
+                self.assertEqual(after[key], before[key], key)
+            self.assertEqual(self.session.dag._next_id, next_id)
+            self.assertEqual(self.session.save_document(), saved_document)
+            self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
+            assert_model(z, cut=True, width=width)
         self._assert_step_matches(self._export_step(), expected[:1])
         exported = self._export_step("all")
         self._assert_step_matches(exported, expected)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
+        self.assertEqual(self.session.payload()["parameters"], parameters_before)
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
         with self.assertRaises(HTTPError) as failure:
@@ -1076,11 +1128,13 @@ class StepHttpTests(unittest.TestCase):
         failure.exception.read()
         self.assertEqual(self.session.save_document(), saved_document)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
+        self.assertEqual(self.session.payload()["parameters"], parameters_before)
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
         self._post_http("/api/step/import", exported, "application/step")
         self.assertEqual(len(self.session.dag.order), 2)
         self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
+        self.assertEqual(self.session.payload()["parameters"], {"user": [], "model": []})
         self.assertNotIn(plane_ref, self.session.dag.works.planes)
         self.assertEqual(
             {frame["ref"] for frame in self.session.dag.works.planes.values()},
@@ -1101,6 +1155,7 @@ class StepHttpTests(unittest.TestCase):
         self._post_http("/api/document/recover")
         self.assertEqual(self.session.save_document(), saved_document)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
+        self.assertEqual(self.session.payload()["parameters"], parameters_before)
 
     def _save_step_bodies_with_cylinder_selected(self):
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder

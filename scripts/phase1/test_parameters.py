@@ -79,6 +79,15 @@ class ParameterAcceptanceTests(unittest.TestCase):
             lambda: self.session.parameters_action("model", {**edit, "unit": "s"}), "incompatible unit"
         )
 
+    def test_model_dimensions_exclude_work_reference_fields(self):
+        for field in ("", "name", "plane_ref", "axis_ref", "a_ref", "origin_ref", "reference_mode",
+                      "path_mode", "extent_mode", "topology", "index", "other_index", "origin", "offset"):
+            with self.subTest(field=field):
+                self.assertIsNone(viewer._hist.model_parameter_unit(field))
+        for field, unit in (("distance", "mm"), ("width", "mm"), ("angle_deg", "deg"), ("count", "")):
+            with self.subTest(field=field):
+                self.assertEqual(viewer._hist.model_parameter_unit(field), unit)
+
     def test_fx_param_timeline_user_parameters(self):
         self.set_rows(parameter("width", "20"), parameter("height", "width / 2"))
         self.rectangle(20, 10, "width", "height")

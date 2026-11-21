@@ -434,7 +434,7 @@ test("document failure status retranslates truncation and integrity errors", () 
   assert.equal(statusElement.innerHTML, "");
 });
 
-function parameterControls(workbench) {
+function parameterControls(workbench, { empty = false, stepError = null } = {}) {
   const byId = new Map();
   class Control {
     constructor(tag) {
@@ -467,6 +467,7 @@ function parameterControls(workbench) {
     return byId.get(id);
   };
   const submitted = [];
+  const failures = [];
   const sourceSlice = (start, end) => {
     const offset = indexSource.indexOf(start);
     const finish = indexSource.indexOf(end, offset);
@@ -479,8 +480,11 @@ function parameterControls(workbench) {
     Option: class extends Control { constructor() { super("option"); } },
     workbenchUI: workbench.ui, parameterMessages: {},
     workbenchBusy: false, cancelPressPull() {}, setWorkbenchBusy() {},
-    setStatus() {}, renderDocumentStatus() {}, surfaceFailure(error, message) { assert.fail(message); },
+    setStatus() {}, renderDocumentStatus() {}, refreshBackupMetadata: async () => {},
+    surfaceFailure(error, message) { if (stepError) failures.push(message); else assert.fail(message); },
     postRawDocument: async () => mesh,
+    postRawStep: async () => { if (stepError) throw stepError; return importedMesh; },
+    stepFileInput: control("open-step"), window: { confirm: () => true },
     submitParameters: async (body) => submitted.push(JSON.parse(JSON.stringify(body))),
   });
   vm.runInContext([
@@ -488,7 +492,8 @@ function parameterControls(workbench) {
     declaration(indexSource, "function setOptionText(element, key, params = {}) {"),
     declaration(indexSource, "function setTranslatedAttribute(element, attribute, key, params = {}) {"),
     sourceSlice("    const userParameterRows =", "    async function parameterPost("),
-    sourceSlice('    document.getElementById("open-document").addEventListener', "    documentRecoveryButton.addEventListener"),
+    declaration(indexSource, 'document.getElementById("open-document").addEventListener') + ");",
+    declaration(indexSource, 'stepFileInput.addEventListener("change"') + ");",
     sourceSlice('    document.getElementById("replay").addEventListener', '    document.getElementById("reset").addEventListener'),
     "function show(mesh) { current = mesh; renderParameters(mesh); }",
   ].join("\n"), context);
@@ -500,8 +505,11 @@ function parameterControls(workbench) {
     sketch: { node_id: "n2", text_labels: [{ template: "Saved label", position: [0, 0] }] },
     document_status: { name: "Saved", feature_count: 3 },
   };
+  const importedMesh = { parameters: { user: [], model: [] }, sketch: null,
+    document_status: { name: "Imported", feature_count: 1 } };
+  if (empty) Object.assign(mesh, importedMesh);
   context.show(mesh);
-  return { control, submitted };
+  return { control, submitted, failures, appendUser: context.appendUserParameter };
 }
 
 test("parameter panel controls and dynamic row buttons switch locale without losing drafts", () => {
@@ -555,6 +563,34 @@ test("opening the exact same document clears user, model, and label drafts befor
   assert.equal(field("sketch-text-rows", "template").value, "Saved label");
   await control("replay").listeners.click();
   assert.deepEqual(submitted, [{ action: "compute_all" }]);
+});
+
+test("Open STEP clears unapplied parameter drafts, including when the saved tables are empty", async () => {
+  for (const empty of [false, true]) {
+    const { control, submitted, appendUser } = parameterControls(loadWorkbench(), { empty });
+    appendUser({ name: "draft", expression: "24" });
+    assert.ok(control("user-parameter-rows").rows.length > 0);
+    const file = { size: 10, arrayBuffer: async () => new ArrayBuffer(10) };
+    await control("open-step").listeners.change({ target: { files: [file] } });
+    assert.equal(control("user-parameter-rows").rows.length, 0);
+    assert.equal(control("model-parameter-rows").rows.length, 0);
+    await control("replay").listeners.click();
+    assert.deepEqual(submitted, [{ action: "compute_all" }]);
+  }
+});
+
+test("failed Open STEP preserves unapplied user and model parameter drafts", async () => {
+  const { control, failures } = parameterControls(loadWorkbench(), { stepError: new Error("invalid STEP") });
+  const user = control("user-parameter-rows").querySelector('[data-field="expression"]');
+  const model = control("model-parameter-rows").querySelector('[data-field="expression"]');
+  user.value = "24";
+  model.value = "12";
+  const file = { size: 10, arrayBuffer: async () => new ArrayBuffer(10) };
+  await control("open-step").listeners.change({ target: { files: [file] } });
+  assert.deepEqual(failures, ["invalid STEP"]);
+  assert.equal(control("user-parameter-rows").querySelector('[data-field="expression"]'), user);
+  assert.equal(control("model-parameter-rows").querySelector('[data-field="expression"]'), model);
+  assert.deepEqual([user.value, model.value], ["24", "12"]);
 });
 
 test("Compute All submits staged user and model expressions together", async () => {

@@ -3145,7 +3145,7 @@
       setWorkbenchBusy(true);
       try {
         const opened = await postRawStep("/api/step/import", await file.arrayBuffer());
-        show(opened);
+        showLoadedDocument(opened);
         renderDocumentStatus(opened.document_status);
         setStatus("workbench.status_step_opened", {
           bodies: opened.document_status.feature_count,
