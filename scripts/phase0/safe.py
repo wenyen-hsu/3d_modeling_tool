@@ -515,10 +515,17 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
 
 def _unit(v: Sequence[float]) -> tuple[float, float, float]:
     x, y, z = (float(v[0]), float(v[1]), float(v[2]))
-    n = math.sqrt(x * x + y * y + z * z)
-    if n == 0:
+    if not all(math.isfinite(value) for value in (x, y, z)):
+        raise KernelAssertError("direction must be finite")
+    n = math.hypot(x, y, z)
+    if not math.isfinite(n):
+        raise KernelAssertError("direction magnitude must be finite")
+    if n < 1e-12:
         raise KernelAssertError("zero-length direction")
-    return (x / n, y / n, z / n)
+    result = (x / n, y / n, z / n)
+    if not all(math.isfinite(value) for value in result):
+        raise KernelAssertError("normalized direction must be finite")
+    return result
 
 
 def reflect_point(
@@ -1566,6 +1573,65 @@ def _dot3(a: Sequence[float], b: Sequence[float]) -> float:
     return float(a[0]) * float(b[0]) + float(a[1]) * float(b[1]) + float(a[2]) * float(b[2])
 
 
+def _finite_vec3(value: Sequence[float], label: str = "point") -> tuple[float, float, float]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence) or len(value) != 3:
+        raise KernelAssertError(f"{label} must be a finite 3-vector")
+    if any(isinstance(component, bool) for component in value):
+        raise KernelAssertError(f"{label} must be a finite 3-vector")
+    try:
+        result = tuple(float(component) for component in value)
+    except (TypeError, ValueError, OverflowError):
+        raise KernelAssertError(f"{label} must be a finite 3-vector") from None
+    if not all(math.isfinite(component) for component in result):
+        raise KernelAssertError(f"{label} must be a finite 3-vector")
+    return result
+
+
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise KernelAssertError(f"{label} must be finite")
+    result = float(value)
+    if not math.isfinite(result):
+        raise KernelAssertError(f"{label} must be finite")
+    return result
+
+
+def plane_frame(
+    origin: Sequence[float],
+    normal: Sequence[float],
+    xdir: Sequence[float],
+    name: str = "plane",
+    kind: str = "construction",
+) -> dict:
+    """Return a finite right-handed orthonormal plane frame."""
+    origin3 = _finite_vec3(origin, "plane origin")
+    normal3 = _unit(_finite_vec3(normal, "plane normal"))
+    xraw = _finite_vec3(xdir, "plane x direction")
+    projection = _dot3(normal3, xraw)
+    xorth = tuple(xraw[i] - normal3[i] * projection for i in range(3))
+    x3 = _unit(xorth)
+    y3 = _unit(_cross(normal3, x3))
+    return {
+        "name": str(name),
+        "kind": str(kind),
+        "origin": origin3,
+        "normal": normal3,
+        "xdir": x3,
+        "ydir": y3,
+    }
+
+
+def _validated_plane(plane: dict) -> dict:
+    if not isinstance(plane, dict):
+        raise KernelAssertError("work plane must be a frame")
+    normal = _finite_vec3(plane.get("normal"), "plane normal")
+    xdir = plane.get("xdir") or _arbitrary_xdir(normal)
+    return plane_frame(
+        plane.get("origin"), normal, xdir,
+        name=plane.get("name", "plane"), kind=plane.get("kind", "construction"),
+    )
+
+
 def work_plane(kind: str = "xy") -> dict:
     """World work plane. No sketch solver — just origin + normal + xdir."""
     table = {
@@ -1603,11 +1669,13 @@ def plane_from_points(
     c: Sequence[float],
     name: str = "plane-3pt",
 ) -> dict:
-    a3, b3, c3 = _vec3(a), _vec3(b), _vec3(c)
+    a3 = _finite_vec3(a, "point A")
+    b3 = _finite_vec3(b, "point B")
+    c3 = _finite_vec3(c, "point C")
     xdir = _unit((b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2]))
     ac = (c3[0] - a3[0], c3[1] - a3[1], c3[2] - a3[2])
     normal = _unit(_cross(xdir, ac))
-    return {"name": name, "kind": "points", "origin": a3, "normal": normal, "xdir": xdir}
+    return plane_frame(a3, normal, xdir, name=name, kind="points")
 
 
 def plane_from_axis_point(axis: dict, point: Sequence[float], name: str = "plane-axis") -> dict:
@@ -1621,26 +1689,186 @@ def plane_from_axis_point(axis: dict, point: Sequence[float], name: str = "plane
         normal = _arbitrary_xdir(direction)
     else:
         normal = _unit(crossed)
-    return {
-        "name": name,
-        "kind": "axis-point",
-        "origin": origin,
-        "normal": normal,
-        "xdir": direction,
-    }
+    frame = plane_frame(origin, normal, direction, name=name, kind="axis-point")
+    frame.pop("ydir")
+    return frame
 
 
 def midplane(a: Sequence[float], b: Sequence[float], name: str = "midplane") -> dict:
     a3, b3 = _vec3(a), _vec3(b)
     origin = ((a3[0] + b3[0]) / 2.0, (a3[1] + b3[1]) / 2.0, (a3[2] + b3[2]) / 2.0)
     normal = _unit((b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2]))
-    return {
-        "name": name,
-        "kind": "mid",
-        "origin": origin,
-        "normal": normal,
-        "xdir": _arbitrary_xdir(normal),
-    }
+    frame = plane_frame(origin, normal, _arbitrary_xdir(normal), name=name, kind="mid")
+    frame.pop("ydir")
+    return frame
+
+
+def plane_at_angle(plane: dict, axis: dict, angle_deg: float, name: str = "plane-angle") -> dict:
+    source = _validated_plane(plane)
+    axis_origin = _finite_vec3(axis.get("origin"), "axis origin")
+    axis_direction = _unit(_finite_vec3(axis.get("direction"), "axis direction"))
+    angle = math.radians(_finite_number(angle_deg, "angle"))
+    if abs(_dot3(source["normal"], axis_direction)) > 1e-7:
+        raise KernelAssertError("angle axis must lie in the reference plane")
+    delta = tuple(axis_origin[i] - source["origin"][i] for i in range(3))
+    if abs(_dot3(source["normal"], delta)) > 1e-7 * max(1.0, math.sqrt(_dot3(delta, delta))):
+        raise KernelAssertError("angle axis must lie in the reference plane")
+
+    def rotate(vector):
+        v = _finite_vec3(vector, "plane vector")
+        cosine, sine = math.cos(angle), math.sin(angle)
+        cross = _cross(axis_direction, v)
+        along = _dot3(axis_direction, v) * (1.0 - cosine)
+        return tuple(
+            v[i] * cosine + cross[i] * sine + axis_direction[i] * along
+            for i in range(3)
+        )
+
+    offset = tuple(source["origin"][i] - axis_origin[i] for i in range(3))
+    rotated_origin = rotate(offset)
+    origin = tuple(axis_origin[i] + rotated_origin[i] for i in range(3))
+    return plane_frame(origin, rotate(source["normal"]), rotate(source["xdir"]), name, "angle")
+
+
+def tangent_plane_on_cylinder(
+    body: Solid, face_id: int, point: Sequence[float], name: str = "plane-tangent"
+) -> dict:
+    if isinstance(face_id, bool) or not isinstance(face_id, int) or face_id < 0:
+        raise KernelAssertError("tangent plane requires a selected cylindrical face")
+    try:
+        native = _as_occt(body)
+        faces = _occt_faces(native.raw)
+    except Exception as exc:
+        raise KernelAssertError("tangent plane requires an actual OCCT face") from exc
+    if face_id >= len(faces):
+        raise KernelAssertError("tangent plane selected face is unavailable")
+
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.gp import gp_Pnt
+
+    face = faces[face_id]
+    surface = BRepAdaptor_Surface(face)
+    if surface.GetType() != GeomAbs_Cylinder:
+        raise KernelAssertError("tangent plane supports cylindrical faces only")
+    cylinder = surface.Cylinder()
+    axis = cylinder.Axis()
+    axis_origin = (axis.Location().X(), axis.Location().Y(), axis.Location().Z())
+    axis_direction = (axis.Direction().X(), axis.Direction().Y(), axis.Direction().Z())
+    point3 = _finite_vec3(point, "tangent point")
+    displacement = tuple(point3[i] - axis_origin[i] for i in range(3))
+    axial = _dot3(displacement, axis_direction)
+    radial = tuple(displacement[i] - axis_direction[i] * axial for i in range(3))
+    radial_length = math.sqrt(_dot3(radial, radial))
+    radius = float(cylinder.Radius())
+    tolerance = max(1e-6, radius * 1e-6)
+    if abs(radial_length - radius) > tolerance:
+        raise KernelAssertError("tangent point is not on the selected cylinder")
+    try:
+        vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*point3)).Vertex()
+        distance = BRepExtrema_DistShapeShape(vertex, face)
+        distance.Perform()
+    except Exception as exc:
+        raise KernelAssertError("could not validate tangent point on selected face") from exc
+    if not distance.IsDone() or float(distance.Value()) > tolerance:
+        raise KernelAssertError("tangent point lies outside the selected cylindrical face")
+    return plane_frame(point3, radial, axis_direction, name, "tangent")
+
+
+def midplane_between_planes(a: dict, b: dict, name: str = "plane-midplane") -> dict:
+    first, second = _validated_plane(a), _validated_plane(b)
+    dot = _dot3(first["normal"], second["normal"])
+    if abs(abs(dot) - 1.0) > 1e-7:
+        raise KernelAssertError("midplane references must be parallel")
+    separation = tuple(second["origin"][i] - first["origin"][i] for i in range(3))
+    distance = _dot3(separation, first["normal"])
+    origin = tuple(first["origin"][i] + first["normal"][i] * distance * 0.5 for i in range(3))
+    return plane_frame(origin, first["normal"], first["xdir"], name, "midplane")
+
+
+def perpendicular_plane(
+    plane: dict,
+    direction_uv: Sequence[float],
+    location_uv: Sequence[float],
+    name: str = "plane-perpendicular",
+) -> dict:
+    source = _validated_plane(plane)
+    direction_uv = _finite_vec3((direction_uv[0], direction_uv[1], 0.0), "in-plane direction")[:2]
+    location_uv = _finite_vec3((location_uv[0], location_uv[1], 0.0), "in-plane placement")[:2]
+    xdir = source["xdir"]
+    ydir = _unit(_cross(source["normal"], xdir))
+    line = tuple(xdir[i] * direction_uv[0] + ydir[i] * direction_uv[1] for i in range(3))
+    line = _unit(line)
+    normal = _unit(_cross(source["normal"], line))
+    origin = plane_point_uv(source, location_uv[0], location_uv[1])
+    return plane_frame(origin, normal, line, name, "perpendicular")
+
+
+def plane_through_two_lines(line_a: dict, line_b: dict, name: str = "plane-two-edges") -> dict:
+    origin_a = _finite_vec3(line_a.get("origin"), "first line origin")
+    origin_b = _finite_vec3(line_b.get("origin"), "second line origin")
+    direction_a = _unit(_finite_vec3(line_a.get("direction"), "first line direction"))
+    direction_b = _unit(_finite_vec3(line_b.get("direction"), "second line direction"))
+    crossed = _cross(direction_a, direction_b)
+    magnitude = math.sqrt(_dot3(crossed, crossed))
+    if magnitude < 1e-8:
+        raise KernelAssertError("two-edge plane requires nonparallel lines")
+    normal = tuple(value / magnitude for value in crossed)
+    between = tuple(origin_b[i] - origin_a[i] for i in range(3))
+    tolerance = 1e-7 * max(1.0, math.sqrt(_dot3(between, between)))
+    if abs(_dot3(between, normal)) > tolerance:
+        raise KernelAssertError("two-edge references are skew")
+    return plane_frame(origin_a, normal, direction_a, name, "two-edges")
+
+
+def plane_along_path(
+    start: Sequence[float],
+    *,
+    direction: Sequence[float] | None = None,
+    end: Sequence[float] | None = None,
+    extent_mode: str = "distance",
+    distance: float = 0.0,
+    fraction: float = 0.0,
+    target_point: Sequence[float] | None = None,
+    name: str = "plane-along-path",
+) -> dict:
+    origin = _finite_vec3(start, "path origin")
+    bounded = end is not None
+    if bounded:
+        endpoint = _finite_vec3(end, "path endpoint")
+        vector = tuple(endpoint[i] - origin[i] for i in range(3))
+        length = math.sqrt(_dot3(vector, vector))
+        if length < 1e-12:
+            raise KernelAssertError("path segment must have nonzero length")
+        tangent = tuple(value / length for value in vector)
+    else:
+        if direction is None:
+            raise KernelAssertError("path requires a line direction")
+        tangent = _unit(_finite_vec3(direction, "path direction"))
+        endpoint = None
+        length = None
+
+    if extent_mode == "distance":
+        station = _finite_number(distance, "path distance")
+    elif extent_mode == "fraction":
+        if not bounded:
+            raise KernelAssertError("proportional station requires a bounded line segment")
+        ratio = _finite_number(fraction, "path proportion")
+        if ratio < 0.0 or ratio > 1.0:
+            raise KernelAssertError("path proportion must be between 0 and 1")
+        station = ratio * length
+    elif extent_mode == "to_object":
+        if target_point is None:
+            raise KernelAssertError("To Object requires a target point")
+        target = _finite_vec3(target_point, "target point")
+        station = _dot3(tuple(target[i] - origin[i] for i in range(3)), tangent)
+    else:
+        raise KernelAssertError("unsupported path extent mode")
+
+    point = tuple(origin[i] + tangent[i] * station for i in range(3))
+    return plane_frame(point, tangent, _arbitrary_xdir(tangent), name, "along-path")
 
 
 def axis_from_points(a: Sequence[float], b: Sequence[float], name: str = "axis-pts") -> dict:
@@ -1720,14 +1948,16 @@ def point_axis_plane(axis: dict, plane: dict, name: str = "intersect") -> dict:
 
 
 def offset_work_plane(plane: dict, distance: float) -> dict:
-    n = _unit(plane["normal"])
+    plane = _validated_plane(plane)
+    distance = _finite_number(distance, "plane offset")
+    n = plane["normal"]
     o = plane["origin"]
     return {
         "name": f"{plane.get('name', 'plane')}-off{distance:g}",
         "kind": "offset",
         "origin": (o[0] + n[0] * distance, o[1] + n[1] * distance, o[2] + n[2] * distance),
         "normal": n,
-        "xdir": tuple(plane.get("xdir") or _arbitrary_xdir(n)),
+        "xdir": plane["xdir"],
     }
 
 
@@ -2174,6 +2404,39 @@ def pattern_circular(
         acc = boolean_union(acc, moved)
     assert_solid(acc, label="pattern_circular")
     return acc
+
+
+def planar_face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
+    if isinstance(face_id, bool) or not isinstance(face_id, int) or face_id < 0:
+        raise KernelAssertError("planar face reference is invalid")
+    native = _as_occt(body)
+    faces = _occt_faces(native.raw)
+    if face_id >= len(faces):
+        raise KernelAssertError(f"planar face {face_id} is unavailable")
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    surface = BRepAdaptor_Surface(faces[face_id])
+    if surface.GetType() != GeomAbs_Plane:
+        raise KernelAssertError("construction-plane reference requires a planar face")
+    plane = surface.Plane()
+    location = plane.Location()
+    normal = plane.Axis().Direction()
+    xdir = plane.XAxis().Direction()
+    normal_vector = (normal.X(), normal.Y(), normal.Z())
+    if faces[face_id].Orientation() == TopAbs_REVERSED:
+        normal_vector = tuple(-value for value in normal_vector)
+    base = plane_frame(
+        (location.X(), location.Y(), location.Z()),
+        normal_vector,
+        (xdir.X(), xdir.Y(), xdir.Z()),
+        name=f"face-{face_id}",
+        kind="face",
+    )
+    if distance == 0:
+        return base
+    return offset_work_plane(base, distance)
 
 
 def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:

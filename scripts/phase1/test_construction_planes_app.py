@@ -1,0 +1,1003 @@
+#!/usr/bin/env python3
+"""Browser acceptance for construction planes against an isolated app process."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import math
+import os
+import platform
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+METHODS = (
+    "plane_offset",
+    "plane_angle",
+    "plane_tangent",
+    "plane_midplane",
+    "plane_perpendicular",
+    "plane_two_edges",
+    "plane_points",
+    "plane_along_path",
+)
+SUPPORTED_LIMITS = [
+    "Tangent references cylindrical faces only; conical tangency is unsupported.",
+    "Midplane uses named parallel planes; Perpendicular uses a named plane or planar face.",
+    "Two Edges and Along Path accept straight axes/segments only; curved paths and chains are unsupported.",
+    "Two Edges use named axes or endpoint coordinates; canvas edge/vertex picking is not supported.",
+]
+SETUP_POST_PATHS = frozenset({
+    "/api/session/reset",
+    "/api/session/apply",
+    "/api/session/active-body",
+    "/api/session/select",
+})
+
+
+@dataclass(frozen=True)
+class PlaneCase:
+    name: str
+    method: str
+    fields: dict[str, Any]
+    edit_fields: dict[str, Any]
+    alternate_fields: dict[str, Any]
+    setup: str = "empty"
+
+
+PLANE_CASES = (
+    PlaneCase(
+        "offset", "plane_offset",
+        {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 2.3},
+        {"distance": 3.7}, {"distance": 4.9},
+    ),
+    PlaneCase(
+        "angle", "plane_angle",
+        {"plane_ref": "world-xy", "axis_mode": "named", "axis_ref": "world-x", "angle_deg": 41},
+        {"angle_deg": 68}, {"angle_deg": 82},
+    ),
+    PlaneCase(
+        "tangent", "plane_tangent",
+        {"point": [5, 0, 5]}, {"point": [0, 5, 5]}, {"point": [-5, 0, 5]},
+        setup="cylinder",
+    ),
+    PlaneCase(
+        "midplane", "plane_midplane",
+        {"plane_a_ref": "world-xy", "plane_b_ref": "__midplane_a"},
+        {"plane_b_ref": "__midplane_b"}, {"plane_b_ref": "__midplane_c"},
+        setup="parallel_planes",
+    ),
+    PlaneCase(
+        "perpendicular", "plane_perpendicular",
+        {"reference_mode": "plane", "plane_ref": "world-xy", "direction_u": 1.0,
+         "direction_v": 0.5, "u": 2.5, "v": 3.25},
+        {"direction_u": 0.4, "direction_v": 1.0, "u": 4.0, "v": 1.0},
+        {"direction_u": -1.0, "direction_v": 0.3, "u": -2.0, "v": 5.0},
+    ),
+    PlaneCase(
+        "two_edges", "plane_two_edges",
+        {"edge_a_mode": "points", "edge_a_start": [1, 2, 3], "edge_a_end": [11, 2, 3],
+         "edge_b_mode": "points", "edge_b_start": [1, 2, 3], "edge_b_end": [1, 12, 7]},
+        {"edge_b_end": [1, 12, 10]}, {"edge_b_end": [1, 15, 8]},
+    ),
+    PlaneCase(
+        "three_points", "plane_points",
+        {"a": [1, 2, 3], "b": [11, 2, 3], "c": [1, 12, 4]},
+        {"c": [1, 12, 7]}, {"c": [1, 15, 2]},
+    ),
+    PlaneCase(
+        "along_path", "plane_along_path",
+        {"path_mode": "segment", "start": [1, 2, 3], "end": [11, 2, 3],
+         "extent_mode": "distance", "distance": 4.3},
+        {"end": [1, 12, 6]}, {"end": [1, 12, 10]},
+    ),
+)
+
+
+def validate_base_url(raw: str, allow_reset: bool, allow_non_loopback: bool = False) -> str:
+    if not allow_reset:
+        raise ValueError("--base-url requires --allow-reset for a dedicated disposable test instance")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("--base-url must be an http(s) URL without credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("--base-url must not contain a query or fragment")
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError("--base-url port must be between 1 and 65535")
+    host = parsed.hostname.lower()
+    loopback = host == "localhost"
+    try:
+        loopback = loopback or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    if not loopback and not allow_non_loopback:
+        raise ValueError("non-loopback --base-url requires --allow-non-loopback approval")
+    return raw.rstrip("/")
+
+
+def canonical_snapshot(session: dict, document: dict) -> dict:
+    """Project stable public model state; no timestamps are currently stripped."""
+    stable_keys = (
+        "history", "works", "plane", "axis", "point", "selection", "active_body_id",
+        "scene_bbox", "bodies", "bbox", "physical", "document", "undo_redo",
+    )
+    return {
+        "document": document,
+        "session": {key: session[key] for key in stable_keys if key in session},
+    }
+
+
+def _vsub(a: list[float], b: list[float]) -> list[float]:
+    return [a[i] - b[i] for i in range(3)]
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def _cross(a: list[float], b: list[float]) -> list[float]:
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def _basis(frame: dict) -> list[list[float]]:
+    normal = [float(v) for v in frame["normal"]]
+    xdir = [float(v) for v in frame["xdir"]]
+    ydir = frame.get("ydir") or _cross(normal, xdir)
+    return [[xdir[i], float(ydir[i]), normal[i]] for i in range(3)]
+
+
+def transformed_centroid(old_frame: dict, new_frame: dict, old_centroid: list[float]) -> list[float]:
+    """Apply the rigid transform between two orthonormal plane frames."""
+    old_basis, new_basis = _basis(old_frame), _basis(new_frame)
+    old_local = [
+        _dot(_vsub(old_centroid, old_frame["origin"]), [old_basis[i][axis] for i in range(3)])
+        for axis in range(3)
+    ]
+    return [
+        float(new_frame["origin"][row])
+        + sum(new_basis[row][axis] * old_local[axis] for axis in range(3))
+        for row in range(3)
+    ]
+
+
+def assert_frame(frame: dict, tolerance: float = 1e-6) -> None:
+    vectors = [frame.get("origin"), frame.get("normal"), frame.get("xdir")]
+    if "ydir" in frame:
+        vectors.append(frame["ydir"])
+    if any(not isinstance(vector, (list, tuple)) or len(vector) != 3 for vector in vectors):
+        raise AssertionError(f"plane frame is incomplete: {frame!r}")
+    if any(not math.isfinite(float(value)) for vector in vectors for value in vector):
+        raise AssertionError(f"plane frame contains nonfinite values: {frame!r}")
+    normal = [float(v) for v in frame["normal"]]
+    xdir = [float(v) for v in frame["xdir"]]
+    ydir = [float(v) for v in (frame.get("ydir") or _cross(normal, xdir))]
+    for vector in (normal, xdir, ydir):
+        if abs(_dot(vector, vector) - 1.0) > tolerance:
+            raise AssertionError(f"plane frame vector is not unit length: {frame!r}")
+    if max(abs(_dot(normal, xdir)), abs(_dot(normal, ydir)), abs(_dot(xdir, ydir))) > tolerance:
+        raise AssertionError(f"plane frame is not orthogonal: {frame!r}")
+
+
+class ApiClient:
+    def __init__(self, base_url: str, setup_log: list[dict[str, Any]]):
+        self.base_url = base_url.rstrip("/")
+        self.setup_log = setup_log
+
+    def get(self, path: str) -> dict[str, Any]:
+        request = urllib.request.Request(self.base_url + path, method="GET")
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def setup_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if path not in SETUP_POST_PATHS:
+            raise ValueError(f"HTTP mutation is not allowed for test actions: {path}")
+        self.setup_log.append({"tier": "http-fixture-setup", "path": path, "payload": payload})
+        raw = json.dumps(payload, allow_nan=False).encode("utf-8")
+        request = urllib.request.Request(
+            self.base_url + path, data=raw,
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                result = json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                result = {"error": str(exc)}
+            raise RuntimeError(f"fixture setup {path} returned HTTP {exc.code}: {result}") from exc
+
+    def snapshot(self) -> dict[str, Any]:
+        session = self.get("/api/session")
+        document = self.get("/api/document")
+        return canonical_snapshot(session, document)
+
+    def strict_snapshot(self) -> dict[str, Any]:
+        return {"session": self.get("/api/session"), "document": self.get("/api/document")}
+
+
+def free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _git_provenance(app_root: Path) -> dict[str, Any]:
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=app_root, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain"], cwd=app_root, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip())
+        return {"revision": commit, "dirty": dirty, "verified_from_app_root": True}
+    except (OSError, subprocess.CalledProcessError):
+        return {"revision": None, "dirty": None, "verified_from_app_root": False}
+
+
+@contextmanager
+def isolated_app(args: argparse.Namespace, report: dict[str, Any]) -> Iterator[str]:
+    if args.base_url:
+        url = validate_base_url(args.base_url, args.allow_reset, args.allow_non_loopback)
+        report["target"] = {"mode": "external-disposable", "base_url": url}
+        yield url
+        return
+
+    app_root = Path(args.app_root).resolve()
+    viewer = app_root / "scripts" / "phase1" / "viewer.py"
+    if not viewer.is_file():
+        raise FileNotFoundError(f"--app-root does not contain scripts/phase1/viewer.py: {app_root}")
+    python = os.path.abspath(args.python) if os.sep in args.python else args.python
+    port = free_loopback_port()
+    url = f"http://127.0.0.1:{port}"
+    with tempfile.TemporaryDirectory(prefix="construction-plane-app-") as profile:
+        profile_path = Path(profile)
+        env = os.environ.copy()
+        env.update({
+            "HOME": str(profile_path / "home"),
+            "XDG_CONFIG_HOME": str(profile_path / "xdg-config"),
+            "APPDATA": str(profile_path / "appdata"),
+        })
+        log_path = Path(args.output_dir) / "app-server.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_file = log_path.open("w", encoding="utf-8")
+        command = [python, str(viewer), "--host", "127.0.0.1", "--port", str(port), "--no-open"]
+        process = subprocess.Popen(command, cwd=app_root, env=env, stdout=log_file, stderr=subprocess.STDOUT)
+        report["target"] = {
+            "mode": "spawned-isolated",
+            "base_url": url,
+            "app_root": str(app_root),
+            "python": python,
+            "temporary_profile": True,
+            "server_log": str(log_path),
+        }
+        try:
+            deadline = time.monotonic() + args.startup_timeout
+            last_error = None
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise RuntimeError(f"viewer exited with {process.returncode}; log: {log_path}")
+                try:
+                    request = urllib.request.Request(url + "/api/ops", method="GET")
+                    with urllib.request.urlopen(request, timeout=1) as response:
+                        if response.status == 200:
+                            break
+                except Exception as exc:
+                    last_error = str(exc)
+                time.sleep(0.1)
+            else:
+                raise TimeoutError(f"viewer did not become ready at {url}: {last_error}; log: {log_path}")
+            yield url
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            log_file.close()
+
+
+def _loc(page, selector: str):
+    return page.locator(selector)
+
+
+def _page_status(page) -> str:
+    return _loc(page, "#status-text").inner_text().strip()
+
+
+def _setup_post(api: ApiClient, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    result = api.setup_post(path, payload)
+    if result.get("ok") is False:
+        raise RuntimeError(f"fixture setup {path} failed: {result.get('error')}")
+    return result
+
+
+def _reset_case(page, api: ApiClient) -> None:
+    _setup_post(api, "/api/session/reset", {})
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#construction-plane-open-panel").wait_for(state="visible", timeout=15000)
+
+
+def _setup_parallel_planes(api: ApiClient) -> dict[str, str]:
+    refs = {}
+    for label, distance in (("a", 2.2), ("b", 9.1), ("c", 14.6)):
+        _setup_post(api, "/api/session/apply", {
+            "op": "plane_offset",
+            "args": {"reference_mode": "plane", "plane_ref": "world-xy", "distance": distance},
+        })
+        node = api.get("/api/session")["history"][-1]
+        refs[f"midplane_{label}"] = f"plane:{node['id']}"
+    return refs
+
+
+def _setup_cylinder(api: ApiClient) -> str:
+    _setup_post(api, "/api/session/apply", {
+        "op": "cylinder", "args": {"origin": [0, 0, 0], "radius": 5, "height": 10},
+    })
+    state = api.get("/api/session")
+    body_id = state["active_body_id"]
+    face_id = _cylinder_side_face(state)
+    _setup_post(api, "/api/session/select", {"kind": "face", "id": face_id, "body_id": body_id})
+    return body_id
+
+
+def _cylinder_side_face(state: dict) -> int:
+    candidates = []
+    for index, frame in enumerate(state.get("face_frames") or []):
+        centroid = frame.get("centroid", [0, 0, 0])
+        normal = frame.get("normal", [0, 0, 0])
+        if 0.5 < float(centroid[2]) < 9.5 and abs(float(normal[2])) < 0.5:
+            candidates.append((index, frame))
+    if not candidates:
+        raise AssertionError("cylinder fixture has no side-face frame")
+    return int(candidates[0][1].get("id", candidates[0][0]))
+
+
+def _fill_fields(page, fields: dict[str, Any]) -> None:
+    for key, value in fields.items():
+        if isinstance(value, (list, tuple)):
+            inputs = _loc(page, f'#construction-plane-fields [data-plane-vector="{key}"]')
+            if inputs.count() != 3:
+                raise AssertionError(f"expected three vector inputs for {key}, found {inputs.count()}")
+            for index, component in enumerate(value):
+                inputs.nth(index).fill(str(component))
+            continue
+        select = _loc(page, f'#construction-plane-fields select[data-plane-field="{key}"]')
+        if select.count():
+            select.select_option(str(value))
+            continue
+        input_field = _loc(page, f'#construction-plane-fields input[data-plane-field="{key}"]')
+        if input_field.count() != 1:
+            raise AssertionError(f"construction-plane field not found: {key}")
+        input_field.fill(str(value))
+
+
+def _open_plane_panel(page, method: str | None = None) -> None:
+    _loc(page, "#construction-plane-open-panel").click()
+    _loc(page, "#construction-plane-panel").wait_for(state="visible", timeout=10000)
+    if method is not None:
+        _loc(page, "#construction-plane-method").select_option(method)
+
+
+def _create_plane_ui(page, method: str, fields: dict[str, Any]) -> None:
+    _open_plane_panel(page, method)
+    _fill_fields(page, fields)
+    _loc(page, "#construction-plane-create").click()
+    _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
+
+
+def _select_next_plane_ui(page, plane_ref: str) -> None:
+    if _loc(page, "#construction-plane-panel").is_hidden():
+        _open_plane_panel(page)
+    _loc(page, "#construction-plane-next-select").select_option(plane_ref)
+    with page.expect_response(lambda response: response.url.endswith("/api/session/apply")) as response_info:
+        _loc(page, "#construction-plane-select-next").click()
+    if not response_info.value.ok or response_info.value.json().get("ok") is not True:
+        raise AssertionError("UI selection of next sketch plane failed")
+    _loc(page, "#construction-plane-cancel").click()
+
+
+def _edit_plane_ui(page, node_id: str, fields: dict[str, Any], rebind_face: bool = False,
+                   expect_failure: bool = False) -> None:
+    row = _loc(page, f'#history li[data-id="{node_id}"]')
+    row.locator("button.replay-one").click()
+    _loc(page, "#construction-plane-panel").wait_for(state="visible", timeout=10000)
+    _fill_fields(page, fields)
+    if rebind_face:
+        _loc(page, "#construction-plane-rebind-face").click()
+    prior_status = _page_status(page)
+    with page.expect_response(lambda response: response.url.endswith("/api/session/edit")) as response_info:
+        _loc(page, "#construction-plane-create").click()
+    response = response_info.value
+    if expect_failure:
+        if response.ok and response.json().get("ok") is not False:
+            raise AssertionError("invalid rebind unexpectedly succeeded")
+        _loc(page, "#status-text").wait_for(state="visible", timeout=10000)
+        _wait_until(lambda: bool(_page_status(page)) and _page_status(page) != prior_status)
+    else:
+        _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
+
+
+def _create_profile_and_extrude(page, api: ApiClient, plane_ref: str) -> dict[str, Any]:
+    _select_next_plane_ui(page, plane_ref)
+    _loc(page, 'button[data-op="sketch"]').click()
+    _wait_until(lambda: any(row["op"] == "sketch" for row in api.get("/api/session")["history"]))
+    _loc(page, "#sk-spline").click()
+    _wait_until(lambda: bool((api.get("/api/session").get("sketch") or {}).get("splines")))
+    _loc(page, 'button[data-op="sketch_extrude"]').click()
+    _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == "sketch_extrude")
+    state = api.get("/api/session")
+    feature = next(row for row in reversed(state["history"]) if row["op"] == "sketch_extrude")
+    sketch = next(row for row in reversed(state["history"]) if row["op"] == "sketch")
+    if feature.get("params", {}).get("source_sketch_id") != sketch["id"]:
+        raise AssertionError("sketch feature did not preserve source_sketch_id")
+    if (feature.get("params", {}).get("sketch") or {}).get("plane_ref") != plane_ref:
+        raise AssertionError("sketch feature did not preserve its named plane_ref")
+    if sketch.get("params", {}).get("plane_ref") != plane_ref:
+        raise AssertionError("sketch node is not bound to the selected plane")
+    return {"session": state, "feature": feature, "sketch": sketch}
+
+
+def _wait_until(predicate, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"condition did not become true within {timeout}s")
+
+
+def _active_measurement(session: dict) -> dict:
+    part = ((session.get("physical") or {}).get("part") or {})
+    if not part.get("available"):
+        raise AssertionError(f"active solid has no finite measurement: {part}")
+    volume = float(part["volume_mm3"])
+    centroid = [float(value) for value in part["centroid_mm"]]
+    if not math.isfinite(volume) or volume <= 0 or any(not math.isfinite(value) for value in centroid):
+        raise AssertionError(f"invalid active-solid measurement: {part}")
+    return {"volume_mm3": volume, "centroid_mm": centroid}
+
+
+def _frames_differ(old: dict, new: dict, tolerance: float = 1e-5) -> bool:
+    return any(
+        abs(float(a) - float(b)) > tolerance
+        for key in ("origin", "normal", "xdir")
+        for a, b in zip(old[key], new[key])
+    )
+
+
+def _assert_geometry_follows_plane(old_frame: dict, new_frame: dict, old_measure: dict, new_measure: dict) -> None:
+    expected = transformed_centroid(old_frame, new_frame, old_measure["centroid_mm"])
+    if any(abs(new_measure["centroid_mm"][i] - expected[i]) > 2e-4 for i in range(3)):
+        raise AssertionError(
+            f"solid centroid did not follow plane rigid transform: expected {expected}, "
+            f"got {new_measure['centroid_mm']}"
+        )
+    if not math.isclose(old_measure["volume_mm3"], new_measure["volume_mm3"], rel_tol=1e-7, abs_tol=1e-7):
+        raise AssertionError(f"plane edit changed positive solid volume: {old_measure} -> {new_measure}")
+
+
+def _save_download(page, output_dir: Path, name: str) -> Path:
+    target = output_dir / "fixtures" / f"{name}.cadworkbench.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with page.expect_download(timeout=20000) as download_info:
+        _loc(page, "#save-document").click()
+    download = download_info.value
+    download.save_as(str(target))
+    return target
+
+
+def _fixture_provenance(path: Path) -> dict[str, str]:
+    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "source": "UI Save + download"}
+
+
+def _open_download(page, fixture: Path) -> None:
+    _loc(page, "#open-document").set_input_files(str(fixture))
+
+
+def _recover_ui(page) -> None:
+    button = _loc(page, "#recover-document")
+    if button.is_disabled():
+        raise AssertionError("Recover last saved was disabled after an explicit UI save")
+    button.click()
+
+
+def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    if case.setup == "cylinder":
+        _setup_cylinder(api)
+    elif case.setup == "parallel_planes":
+        refs = _setup_parallel_planes(api)
+        case_fields = {key: refs.get(value[2:], value) if isinstance(value, str) and value.startswith("__midplane_") else value
+                       for key, value in case.fields.items()}
+        edit_fields = {key: refs.get(value[2:], value) if isinstance(value, str) and value.startswith("__midplane_") else value
+                       for key, value in case.edit_fields.items()}
+        alternate_fields = {key: refs.get(value[2:], value) if isinstance(value, str) and value.startswith("__midplane_") else value
+                            for key, value in case.alternate_fields.items()}
+        case = PlaneCase(case.name, case.method, case_fields, edit_fields, alternate_fields, case.setup)
+    page.reload(wait_until="domcontentloaded")
+
+    _create_plane_ui(page, case.method, case.fields)
+    state = api.get("/api/session")
+    plane_node = state["history"][-1]
+    if plane_node["op"] != case.method:
+        raise AssertionError(f"expected {case.method} in UI timeline, got {plane_node['op']}")
+    plane_ref = state["plane"]["ref"]
+    plane_name = state["plane"]["name"]
+    if not plane_ref or not plane_name:
+        raise AssertionError("created plane has no stable reference/name")
+    assert_frame(state["plane"])
+
+    original_feature = _create_profile_and_extrude(page, api, plane_ref)["feature"]
+    old_session = api.get("/api/session")
+    old_frame = old_session["plane"]
+    old_measure = _active_measurement(old_session)
+    _edit_plane_ui(page, plane_node["id"], case.edit_fields)
+    edited = api.get("/api/session")
+    new_frame = edited["plane"]
+    assert_frame(new_frame)
+    if new_frame["ref"] != plane_ref or new_frame["name"] != plane_name:
+        raise AssertionError("plane edit changed the stable ref or name")
+    if not _frames_differ(old_frame, new_frame):
+        raise AssertionError("plane frame did not change after editing nondefault values")
+    current_plane_node = next(row for row in edited["history"] if row["id"] == plane_node["id"])
+    feature = next(row for row in reversed(edited["history"]) if row["op"] == "sketch_extrude")
+    if (feature["id"] != original_feature["id"]
+            or feature["params"].get("source_sketch_id") != original_feature["params"].get("source_sketch_id")):
+        raise AssertionError("plane edit replaced the downstream feature or source_sketch_id")
+    if feature["params"].get("source_sketch_id") != next(
+        row["id"] for row in reversed(edited["history"]) if row["op"] == "sketch"
+    ):
+        raise AssertionError("plane edit changed the downstream source sketch binding")
+    feature_plane = (feature["params"].get("sketch") or {}).get("plane_ref")
+    sketch_plane = next(row["params"].get("plane_ref") for row in reversed(edited["history"]) if row["op"] == "sketch")
+    if feature_plane != plane_ref or sketch_plane != plane_ref:
+        raise AssertionError("plane edit changed the downstream plane_ref")
+    if case.method == "plane_tangent":
+        if current_plane_node["params"].get("body_id") != plane_node["params"].get("body_id"):
+            raise AssertionError("tangent edit changed the captured source body")
+    new_measure = _active_measurement(edited)
+    _assert_geometry_follows_plane(old_frame, new_frame, old_measure, new_measure)
+    if not any(abs(float(old_session["bbox"][end][i]) - float(edited["bbox"][end][i])) > 1e-5
+               for end in ("min", "max") for i in range(3)):
+        raise AssertionError("solid bounding box did not move/rotate after plane edit")
+
+    fixture = _save_download(page, output_dir, case.name)
+    saved_state = api.snapshot()
+    _edit_plane_ui(page, plane_node["id"], case.alternate_fields)
+    if api.snapshot() == saved_state:
+        raise AssertionError("post-save UI edit did not alter model state")
+    _open_download(page, fixture)
+    _wait_until(lambda: api.snapshot() == saved_state)
+    _edit_plane_ui(page, plane_node["id"], case.alternate_fields)
+    _recover_ui(page)
+    _wait_until(lambda: api.snapshot() == saved_state)
+    return {
+        "method": case.method,
+        "plane_node_id": plane_node["id"],
+        "plane_ref": plane_ref,
+        "stable_name": plane_name,
+        "frame_before_edit": old_frame,
+        "frame_after_edit": new_frame,
+        "volume_mm3": new_measure["volume_mm3"],
+        "centroid_before_edit_mm": old_measure["centroid_mm"],
+        "centroid_after_edit_mm": new_measure["centroid_mm"],
+        "source_sketch_id": feature["params"].get("source_sketch_id"),
+        "fixture": _fixture_provenance(fixture),
+        "bbox_before_edit": old_session["bbox"],
+        "bbox_after_edit": edited["bbox"],
+    }
+
+
+def _faces_by_z(state: dict, planar: bool) -> list[int]:
+    result = []
+    for index, frame in enumerate(state.get("face_frames") or []):
+        normal = frame.get("normal", [0, 0, 0])
+        is_planar_cap = abs(float(normal[2])) > 0.9
+        if is_planar_cap == planar:
+            result.append(int(frame.get("id", index)))
+    if not result:
+        raise AssertionError(f"fixture has no {'planar cap' if planar else 'curved side'} face")
+    return result
+
+
+def _add_union(api: ApiClient, x_offset: float = 0.0, independent: bool = False) -> str:
+    first = _setup_post(api, "/api/session/apply", {
+        "op": "cylinder", "args": {"origin": [x_offset, 0, 0], "radius": 5, "height": 10,
+                                         **({"new_body": True} if independent else {})},
+    })
+    target_id = first["active_body_id"]
+    tool_id = _setup_post(api, "/api/session/apply", {
+        "op": "cylinder", "args": {"origin": [x_offset + 6, 0, 0], "radius": 5,
+                                         "height": 10, "new_body": True},
+    })["active_body_id"]
+    _setup_post(api, "/api/session/apply", {
+        "op": "combine", "args": {"operation": "union", "target_body_id": target_id,
+                                      "tool_body_ids": [tool_id], "keep_tools": False},
+    })
+    return target_id
+
+
+def _tangent_face_for(state: dict, point: list[float]) -> int:
+    scored = []
+    for index, frame in enumerate(state.get("face_frames") or []):
+        normal = [float(value) for value in frame.get("normal", [0, 0, 0])]
+        if abs(normal[2]) > 0.5:
+            continue
+        centroid = [float(value) for value in frame["centroid"]]
+        scored.append((math.dist(centroid, point), int(frame.get("id", index))))
+    if not scored:
+        raise AssertionError(f"could not identify cylindrical face near tangent point {point}")
+    return min(scored)[1]
+
+
+def _create_face_plane(page, api: ApiClient, method: str, params: dict[str, Any]) -> tuple[str, dict]:
+    _create_plane_ui(page, method, params)
+    state = api.get("/api/session")
+    node = state["history"][-1]
+    if node["op"] != method:
+        raise AssertionError(f"expected face plane {method}, got {node['op']}")
+    return node["id"], state
+
+
+def _assert_ui_rebind_failure(page, api: ApiClient, node_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    before = api.strict_snapshot()
+    status_before = _page_status(page)
+    _edit_plane_ui(page, node_id, params, rebind_face=True, expect_failure=True)
+    after = api.strict_snapshot()
+    if after != before:
+        raise AssertionError("rejected face rebind mutated session or serialized document")
+    status_after = _page_status(page)
+    if not status_after or status_after == status_before:
+        raise AssertionError("rejected face rebind did not show a visible UI error")
+    return {"visible_error": status_after, "strict_state_and_document_equality": True}
+
+
+def _run_face_safety_case(page, api: ApiClient, method: str, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    if method == "plane_tangent":
+        captured_body = _add_union(api)
+        other_body = _add_union(api, independent=True)
+        _setup_post(api, "/api/session/active-body", {"body_id": captured_body})
+        state = api.get("/api/session")
+        first_point, second_point = [-5, 0, 5], [11, 0, 5]
+        first_face = _tangent_face_for(state, first_point)
+        second_face = _tangent_face_for(state, second_point)
+        if first_face == second_face:
+            raise AssertionError("union fixture must expose two different cylindrical faces")
+        _setup_post(api, "/api/session/select", {"kind": "face", "id": first_face, "body_id": captured_body})
+        params = {"point": first_point}
+    else:
+        captured_body = _setup_post(api, "/api/session/apply", {
+            "op": "cylinder", "args": {"origin": [0, 0, 0], "radius": 5, "height": 10},
+        })["active_body_id"]
+        other_body = _setup_post(api, "/api/session/apply", {
+            "op": "cylinder", "args": {"origin": [0, 0, 0], "radius": 5, "height": 10, "new_body": True},
+        })["active_body_id"]
+        _setup_post(api, "/api/session/active-body", {"body_id": captured_body})
+        state = api.get("/api/session")
+        caps = _faces_by_z(state, True)
+        first_face, second_face = caps[:2]
+        _setup_post(api, "/api/session/select", {"kind": "face", "id": first_face, "body_id": captured_body})
+        params = {"reference_mode": "face", "distance": 1.7} if method == "plane_offset" else {
+            "reference_mode": "face", "direction_u": 1.0, "direction_v": 0.0,
+            "u": 1.0, "v": 0.0,
+        }
+        second_point = None
+    page.reload(wait_until="domcontentloaded")
+    node_id, created = _create_face_plane(page, api, method, params)
+    captured_ref = next(row for row in created["history"] if row["id"] == node_id)["params"].get("body_id")
+    if captured_ref != captured_body:
+        raise AssertionError("face plane did not capture the selected body")
+    old_query, old_frame = created["history"][-1].get("query"), created["plane"]
+
+    _setup_post(api, "/api/session/select", {
+        "kind": "face", "id": second_face, "body_id": captured_body,
+    })
+    page.reload(wait_until="domcontentloaded")
+    edit_params = {"point": second_point} if method == "plane_tangent" else params
+    _edit_plane_ui(page, node_id, edit_params, rebind_face=True)
+    rebound = api.get("/api/session")
+    rebound_node = next(row for row in rebound["history"] if row["id"] == node_id)
+    if rebound_node.get("query") == old_query or rebound_node["params"].get("body_id") != captured_body:
+        raise AssertionError("same-solid face rebind did not update query while retaining body_id")
+    if not _frames_differ(old_frame, rebound["plane"]):
+        raise AssertionError("same-solid face rebind did not change the plane frame")
+    if created["bodies"] != rebound["bodies"]:
+        raise AssertionError("face-plane rebind changed solid geometry")
+
+    _setup_post(api, "/api/session/active-body", {"body_id": other_body})
+    other_state = api.get("/api/session")
+    other_face = _tangent_face_for(other_state, first_point) if method == "plane_tangent" else _faces_by_z(other_state, True)[0]
+    _setup_post(api, "/api/session/select", {"kind": "face", "id": other_face, "body_id": other_body})
+    page.reload(wait_until="domcontentloaded")
+    rejections = {"cross_body": _assert_ui_rebind_failure(page, api, node_id, edit_params)}
+
+    _setup_post(api, "/api/session/active-body", {"body_id": captured_body})
+    state = api.get("/api/session")
+    if method == "plane_tangent":
+        wrong_face = _faces_by_z(state, True)[0]
+        wrong_kind, wrong_id = "face", wrong_face
+    else:
+        curved_faces = _faces_by_z(state, False)
+        wrong_kind, wrong_id = "face", curved_faces[0]
+    _setup_post(api, "/api/session/select", {"kind": wrong_kind, "id": wrong_id, "body_id": captured_body})
+    page.reload(wait_until="domcontentloaded")
+    rejections["wrong_face_type"] = _assert_ui_rebind_failure(page, api, node_id, edit_params)
+
+    state = api.get("/api/session")
+    edge_frames = state.get("edge_frames") or []
+    if edge_frames:
+        _setup_post(api, "/api/session/select", {
+            "kind": "edge", "id": edge_frames[0].get("id", 0), "body_id": captured_body,
+        })
+        page.reload(wait_until="domcontentloaded")
+        rejections["edge_selection"] = _assert_ui_rebind_failure(page, api, node_id, edit_params)
+    else:
+        raise AssertionError("safety fixture exposes no edge for wrong-selection rejection")
+    return {
+        "method": method,
+        "captured_body_id": captured_body,
+        "other_body_id": other_body,
+        "query_before": old_query,
+        "query_after": rebound_node.get("query"),
+        "rejections": rejections,
+    }
+
+
+def _run_nonlatest_persistence_case(page, api: ApiClient, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    first_body = api.get("/api/session")["active_body_id"]
+    second_body = _setup_post(api, "/api/session/apply", {
+        "op": "box", "args": {"origin": [20, 0, 0], "new_body": True},
+    })["active_body_id"]
+    _setup_post(api, "/api/session/active-body", {"body_id": first_body})
+    page.reload(wait_until="domcontentloaded")
+    _create_plane_ui(page, "plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 17})
+    plane_ref = api.get("/api/session")["plane"]["ref"]
+    fixture = _save_download(page, output_dir, "nonlatest-selected-body")
+    saved = api.snapshot()
+    if saved["session"]["active_body_id"] != first_body:
+        raise AssertionError("fixture did not save the nonlatest selected body")
+    _setup_post(api, "/api/session/active-body", {"body_id": second_body})
+    _open_download(page, fixture)
+    _wait_until(lambda: api.snapshot() == saved)
+    _setup_post(api, "/api/session/active-body", {"body_id": second_body})
+    _recover_ui(page)
+    _wait_until(lambda: api.snapshot() == saved)
+    return {"first_body_id": first_body, "second_body_id": second_body, "plane_ref": plane_ref,
+            "fixture": _fixture_provenance(fixture)}
+
+
+def _screenshot_failure(page, output_dir: Path, case_name: str, result: dict[str, Any]) -> None:
+    target = output_dir / "screenshots" / f"{case_name}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        page.screenshot(path=str(target), full_page=True, timeout=10000)
+    except Exception as exc:
+        result["screenshot_error"] = str(exc)
+    else:
+        result["screenshot"] = str(target)
+
+
+def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str, Any]]:
+    scripts = (
+        "scripts/phase2/test_construction_planes.py",
+        "scripts/phase1/test_cumulative_modeling.py",
+        "scripts/phase1/test_document_recovery.py",
+        "scripts/phase0/harness.py",
+        "scripts/phase1/viewer.py",
+    )
+    commands = [[args.python, script] + (["--check"] if script.endswith("viewer.py") else []) for script in scripts]
+    commands.append(["node", "--test", "scripts/phase1/test_ui_i18n.mjs"])
+    results = []
+    for index, command in enumerate(commands):
+        log_path = output_dir / "source" / f"{index + 1}-{Path(command[-1]).stem}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            completed = subprocess.run(command, cwd=args.app_root, capture_output=True, text=True, timeout=280)
+            output = completed.stdout + completed.stderr
+            returncode = completed.returncode
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            output, returncode = str(exc), -1
+        log_path.write_text(output, encoding="utf-8")
+        tail = "\n".join(output.splitlines()[-20:])
+        results.append({"command": command, "evidence_tier": "source",
+                        "status": "passed" if returncode == 0 else "failed", "returncode": returncode,
+                        "log": str(log_path), "tail": tail})
+        print(f"SOURCE {' '.join(command)}\n{tail}\nExit code: {returncode}", flush=True)
+    return results
+
+
+def _assertion_names(case_id: str) -> list[str]:
+    if case_id.startswith("plane-"):
+        return ["UI nondefault creation", "finite orthonormal frame and named ref", "UI select next sketch",
+                "UI sketch and closed-spline profile and extrude", "stable source_sketch_id and plane_ref",
+                "changed frame and solid bbox", "centroid follows rigid old-to-new frame transform",
+                "same positive volume", "UI save/download then alter then Open", "UI alter then Recover",
+                "canonical history/geometry/work-features/active-body/selection/document equality"]
+    if case_id.startswith("safety-"):
+        return ["UI same-original-solid changed-face rebind", "query and frame changed",
+                "captured body_id and solid geometry unchanged", "visible cross-solid rejection",
+                "visible wrong-face-type rejection", "visible edge-selection rejection",
+                "strict full-session and document equality for each rejection"]
+    return ["nonlatest selected body with construction plane", "UI save/download and Open",
+            "UI Recover last saved", "canonical state and document equality including selected body and planes"]
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", help="Existing dedicated disposable app URL; default starts an isolated viewer")
+    parser.add_argument("--allow-reset", action="store_true", help="Acknowledge this app instance will be reset and saved to")
+    parser.add_argument("--allow-remote", "--allow-non-loopback", dest="allow_non_loopback", action="store_true", help="Extra approval to mutate a non-loopback --base-url")
+    parser.add_argument("--app-root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--browser-executable", help="Installed Chrome/Chromium binary; otherwise Playwright Chromium is used")
+    parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--out", "--output-dir", dest="output_dir", type=Path, default=Path.home() / "construction-plane-acceptance")
+    parser.add_argument("--revision", help="Supplied external-app revision; recorded as unverified")
+    parser.add_argument("--startup-timeout", type=float, default=30.0)
+    parser.add_argument("--source-checks", action="store_true", help="Also run existing source suites after the browser suite; record separate source-tier results")
+    args = parser.parse_args(argv)
+    if args.base_url and not args.allow_reset:
+        parser.error("--base-url requires --allow-reset; use only a dedicated disposable test instance")
+    if not args.base_url and (args.allow_reset or args.allow_non_loopback):
+        parser.error("--allow-reset/--allow-non-loopback apply only with --base-url")
+    if args.startup_timeout <= 0:
+        parser.error("--startup-timeout must be positive")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    output_dir = args.output_dir.resolve()
+    args.output_dir = output_dir
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "evidence_tier": "browser-integrated",
+        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "target": None,
+        "app_revision": (
+            {"revision": args.revision, "dirty": None, "source": "supplied-unverified"}
+            if args.base_url else _git_provenance(Path(args.app_root).resolve())
+        ),
+        "harness": {
+            "git": _git_provenance(REPO_ROOT),
+            "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "platform": platform.platform(),
+            "python": sys.version,
+        },
+        "browser": None,
+        "setup_actions": [],
+        "unsupported_cases": [
+            {"id": item, "status": "unsupported"} for item in (
+                "non-cylindrical curved/conical tangency", "curved-face perpendicular",
+                "curved-path Along Path", "canvas edge/vertex picking",
+            )
+        ],
+        "support_limits": SUPPORTED_LIMITS,
+        "fixture_provenance": {
+            "source": "scripts/phase2/test_construction_planes.py",
+            "source_sha256": hashlib.sha256((REPO_ROOT / "scripts/phase2/test_construction_planes.py").read_bytes()).hexdigest(),
+            "case_table_sha256": hashlib.sha256(json.dumps([asdict(case) for case in PLANE_CASES], sort_keys=True).encode()).hexdigest(),
+        },
+        "source_checks": [],
+        "cases": [
+            {"id": f"plane-{case.name}", "status": "not_run", "evidence": []} for case in PLANE_CASES
+        ] + [
+            {"id": f"safety-{method}", "status": "not_run", "evidence": []}
+            for method in ("plane_offset", "plane_perpendicular", "plane_tangent")
+        ] + [{"id": "persistence-nonlatest-body", "status": "not_run", "evidence": []}],
+        "limitations": [
+            "Body/face/edge fixture selections use the local HTTP API; no canvas-picking claim is made.",
+            "External app revision is not verifiable from current public API and is recorded only if supplied.",
+            "Revolve plane propagation is covered by the existing source test test_rotated_plane_sketch_extrude_and_revolve_replay, not browser UI coverage.",
+            "This runner provides browser-integrated evidence only; it does not claim native macOS evidence.",
+        ],
+    }
+    for case_result in report["cases"]:
+        case_result["evidence_tier"] = "browser-integrated"
+        case_result["assertions"] = [{"name": name, "status": "not_run"} for name in _assertion_names(case_result["id"])]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    page = None
+    exit_code = 1
+    try:
+        with isolated_app(args, report) as base_url:
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Playwright is an optional dev dependency; install requirements-dev.txt and Chromium first"
+                ) from exc
+            api = ApiClient(base_url, report["setup_actions"])
+            with sync_playwright() as playwright:
+                launch_args = {"headless": not args.headed}
+                if args.browser_executable:
+                    launch_args["executable_path"] = args.browser_executable
+                browser = playwright.chromium.launch(**launch_args)
+                report["browser"] = {
+                    "engine": "chromium",
+                    "version": browser.version,
+                    "executable": args.browser_executable or "playwright-bundled-chromium",
+                    "headed": bool(args.headed),
+                }
+                context = browser.new_context(accept_downloads=True, viewport={"width": 1440, "height": 1000})
+                page = context.new_page()
+                page.goto(base_url + "/", wait_until="domcontentloaded", timeout=30000)
+                page.locator("#construction-plane-open-panel").wait_for(state="visible", timeout=15000)
+                all_cases = (
+                    [(f"plane-{case.name}", lambda case=case: _run_plane_case(page, api, case, output_dir))
+                     for case in PLANE_CASES]
+                    + [(f"safety-{method}", lambda method=method: _run_face_safety_case(page, api, method, output_dir))
+                       for method in ("plane_offset", "plane_perpendicular", "plane_tangent")]
+                    + [("persistence-nonlatest-body", lambda: _run_nonlatest_persistence_case(page, api, output_dir))]
+                )
+                for case_id, action in all_cases:
+                    result = next(row for row in report["cases"] if row["id"] == case_id)
+                    try:
+                        result["details"] = action()
+                        result["status"] = "passed"
+                        result["evidence"] = ["browser-ui", "read-only-api-snapshot"]
+                        for assertion in result["assertions"]:
+                            assertion["status"] = "passed"
+                    except Exception as exc:
+                        result["status"] = "failed"
+                        result["failure"] = f"{type(exc).__name__}: {exc}"
+                        result["traceback"] = traceback.format_exc()
+                        _screenshot_failure(page, output_dir, case_id, result)
+                context.close()
+                browser.close()
+        exit_code = 0 if all(case["status"] == "passed" for case in report["cases"]) else 1
+        if args.source_checks:
+            report["source_checks"] = _source_checks(args, output_dir)
+            if any(check["status"] != "passed" for check in report["source_checks"]):
+                exit_code = 1
+    except Exception as exc:
+        report["runner_error"] = f"{type(exc).__name__}: {exc}"
+        report["traceback"] = traceback.format_exc()
+        if page is not None:
+            _screenshot_failure(page, output_dir, "runner-setup", report)
+    finally:
+        report["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+        report_path = output_dir / "report.json"
+        summary = {
+            "report": str(report_path),
+            "evidence_tier": report["evidence_tier"],
+            "target": report["target"],
+            "app_revision": report["app_revision"],
+            "harness": report["harness"],
+            "browser": report["browser"],
+            "cases": [{"id": row["id"], "status": row["status"]} for row in report["cases"]],
+            "unsupported_cases": report["unsupported_cases"],
+            "source_checks": [{"command": row["command"], "status": row["status"], "evidence_tier": "source"} for row in report["source_checks"]],
+            "runner_error": report.get("runner_error"),
+        }
+        report["summary"] = summary
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+        print(json.dumps(summary, indent=2))
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

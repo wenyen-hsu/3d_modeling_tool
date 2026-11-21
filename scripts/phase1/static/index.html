@@ -185,6 +185,8 @@
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel [data-sketch-field][hidden] { display: none; }
+    .workbench-panel [data-plane-condition][hidden] { display: none; }
+    .workbench-panel [hidden] { display: none; }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -412,13 +414,11 @@
       <div class="tg">
         <div class="tg-name"><span data-i18n="workbench.planes_group">Planes</span></div>
         <div class="tg-tools">
-          <button data-op="plane_xy" data-i18n-title="workbench.world_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
-          <button data-op="plane_xz" data-i18n-title="workbench.world_xz" title="World XZ"><svg><use href="#i-plane"/></svg><span>XZ</span></button>
-          <button data-op="plane_yz" data-i18n-title="workbench.world_yz" title="World YZ"><svg><use href="#i-plane"/></svg><span>YZ</span></button>
-          <button data-op="plane_offset" data-i18n-title="workbench.offset_plane" title="Offset from face / plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.offset">Offset</span></button>
-          <button data-op="plane_points" data-i18n-title="workbench.plane_three_points" title="Plane from 3 points"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.plane_3pt">3-pt</span></button>
-          <button data-op="plane_axis_point" data-i18n-title="workbench.plane_axis_point" title="Plane from axis + point"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.plane_axispt">Axis-pt</span></button>
-          <button data-op="plane_mid" data-i18n-title="workbench.midplane" title="Midplane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.mid">Mid</span></button>
+          <button id="construction-plane-open-panel" type="button" data-i18n-title="workbench.construction_plane" title="Construction plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_plane">Construction plane</span></button>
+          <button data-op="plane_xy" data-i18n-title="workbench.world_plane_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
+          <button data-op="plane_xz" data-i18n-title="workbench.world_plane_xz" title="World XZ"><svg><use href="#i-plane"/></svg><span>XZ</span></button>
+          <button data-op="plane_yz" data-i18n-title="workbench.world_plane_yz" title="World YZ"><svg><use href="#i-plane"/></svg><span>YZ</span></button>
+          <button data-op="plane_mid" data-i18n-title="workbench.legacy_point_midplane" title="Legacy point-bisector plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.legacy_point_midplane">Point bisector</span></button>
         </div>
       </div>
       <div class="tg">
@@ -456,6 +456,20 @@
       </div>
     </nav>
     <section id="logpane">
+      <section id="construction-plane-panel" class="workbench-panel" aria-labelledby="construction-plane-heading" hidden>
+        <h2 id="construction-plane-heading"><span data-i18n="workbench.construction_plane">Construction plane</span></h2>
+        <label><span data-i18n="workbench.plane_method">Method</span><select id="construction-plane-method"></select></label>
+        <div id="construction-plane-fields"></div>
+        <button id="construction-plane-rebind-face" type="button" hidden><span data-i18n="workbench.plane_rebind_face">Rebind to selected face</span></button>
+        <p class="hint"><span data-i18n="workbench.plane_reference_hint">Face references use the selected face on the captured active body.</span></p>
+        <p class="hint"><span data-i18n="workbench.plane_limitations">Limited support notes.</span></p>
+        <div class="field-row">
+          <button id="construction-plane-create" type="button"><span data-i18n="workbench.create_plane">Create plane</span></button>
+          <button id="construction-plane-cancel" type="button"><span data-i18n="workbench.construction_plane_cancel">Cancel</span></button>
+        </div>
+        <label><span data-i18n="workbench.plane_for_next_sketch">Plane for next sketch</span><select id="construction-plane-next-select"></select></label>
+        <button id="construction-plane-select-next" type="button"><span data-i18n="workbench.select_plane_for_sketch">Use plane for next sketch</span></button>
+      </section>
       <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
         <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
         <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
@@ -869,9 +883,13 @@
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
       pattern_circ: "workbench.circular_pattern", unfillet_recognized: "workbench.unfillet_recognized",
       unfillet_replay: "workbench.unfillet_replay", plane_xy: "workbench.world_xy",
-      plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.offset_plane",
-      plane_points: "workbench.plane_three_points", plane_axis_point: "workbench.plane_axis_point",
-      plane_mid: "workbench.midplane", axis_x: "workbench.world_x", axis_y: "workbench.world_y",
+      plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.plane_offset",
+      plane_angle: "workbench.plane_angle", plane_tangent: "workbench.plane_tangent",
+      plane_midplane: "workbench.plane_midplane", plane_perpendicular: "workbench.plane_perpendicular",
+      plane_two_edges: "workbench.plane_two_edges", plane_points: "workbench.plane_three_points_command",
+      plane_along_path: "workbench.plane_along_path", plane_select: "workbench.select_plane_for_sketch",
+      plane_axis_point: "workbench.plane_axis_point", plane_mid: "workbench.legacy_point_midplane",
+      axis_x: "workbench.world_x", axis_y: "workbench.world_y",
       axis_z: "workbench.world_z", axis_points: "workbench.axis_two_points", axis_planes: "workbench.axis_two_planes",
       axis_edge: "workbench.axis_from_edge", point_origin: "workbench.origin", point_xyz: "workbench.point_xyz",
       point_mid: "workbench.midpoint", point_intersect: "workbench.axis_plane",
@@ -884,6 +902,10 @@
       pin_slot: "workbench.pin_slot_short", planar: "workbench.planar_demo",
     };
     const selectionKindMessages = { face: "workbench.face", edge: "workbench.edge_kind" };
+    const constructionPlaneOperations = new Set([
+      "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
+      "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
+    ]);
     const jointTypeMessages = {
       fixed: "workbench.rigid", revolute: "workbench.revolute", prismatic: "workbench.slider",
       cylindrical: "workbench.cylindrical", pin_slot: "workbench.pin_slot", planar: "workbench.planar",
@@ -1195,9 +1217,13 @@
     let bodyFaceMeshes = [];
     let edgeLines = [];
     let planeHelper = null;
+    let selectedPlaneRef = null;
+    let constructionPlaneSize = 40;
     let workGroup = null;
     let sketchGroup = null;
     let current = null;
+    let editingConstructionPlaneId = null;
+    let constructionPlaneRebindFace = false;
     let assemblyDisplayed = false;
     const combineToolSelection = new Set();
     let sketchTool = null;
@@ -1215,13 +1241,62 @@
     window.addEventListener("resize", resize);
     resize();
 
+    function constructionPlaneVisualBounds(bbox, planes, planeSize) {
+      const min = bbox.min.slice();
+      const max = bbox.max.slice();
+      const include = (point) => {
+        for (let axis = 0; axis < 3; axis += 1) {
+          min[axis] = Math.min(min[axis], point[axis]);
+          max[axis] = Math.max(max[axis], point[axis]);
+        }
+      };
+      const magnitude = (vector) => Math.hypot(vector[0], vector[1], vector[2]);
+      const normalized = (vector) => {
+        const length = magnitude(vector);
+        return vector.map((value) => value / length);
+      };
+      Object.values(planes || {}).forEach((plane) => {
+        if (!plane || !plane.origin || !plane.normal) return;
+        const origin = plane.origin.map(Number);
+        const normal = normalized(plane.normal.map(Number));
+        const rawX = (plane.xdir || [1, 0, 0]).map(Number);
+        const projection = rawX[0] * normal[0] + rawX[1] * normal[1] + rawX[2] * normal[2];
+        const xdir = normalized(rawX.map((value, axis) => value - projection * normal[axis]));
+        const ydir = [
+          normal[1] * xdir[2] - normal[2] * xdir[1],
+          normal[2] * xdir[0] - normal[0] * xdir[2],
+          normal[0] * xdir[1] - normal[1] * xdir[0],
+        ];
+        const half = planeSize / 2;
+        for (const xSign of [-1, 1]) {
+          for (const ySign of [-1, 1]) {
+            include(origin.map((value, axis) => value + half * (xSign * xdir[axis] + ySign * ydir[axis])));
+          }
+        }
+        const labelCenter = origin.map((value, axis) => value + 0.04 * normal[axis] + planeSize * 0.34 * xdir[axis]);
+        const labelRadius = Math.hypot(planeSize * 0.52, planeSize * 0.1) / 2;
+        for (let axis = 0; axis < 3; axis += 1) {
+          const lower = labelCenter.slice();
+          const upper = labelCenter.slice();
+          lower[axis] -= labelRadius;
+          upper[axis] += labelRadius;
+          include(lower);
+          include(upper);
+        }
+      });
+      return { min, max };
+    }
+
     function fit(bbox) {
       const min = new THREE.Vector3().fromArray(bbox.min);
       const max = new THREE.Vector3().fromArray(bbox.max);
       const center = min.clone().add(max).multiplyScalar(0.5);
       const size = Math.max(max.distanceTo(min), 1);
+      const viewDirection = camera.position.clone().sub(controls.target);
+      if (viewDirection.lengthSq() < 1e-12) viewDirection.set(0.9, 0.7, 1.15);
+      viewDirection.normalize();
       controls.target.copy(center);
-      camera.position.copy(center).add(new THREE.Vector3(size * 0.9, size * 0.7, size * 1.15));
+      camera.position.copy(center).addScaledVector(viewDirection, size * Math.hypot(0.9, 0.7, 1.15));
       camera.near = size / 200;
       camera.far = size * 30;
       camera.updateProjectionMatrix();
@@ -1242,19 +1317,9 @@
         bbox.max[2] - bbox.min[2],
         8
       );
-      const geo = new THREE.PlaneGeometry(size * 1.2, size * 1.2);
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x2b8cee,
-        transparent: true,
-        opacity: 0.12,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      planeHelper = new THREE.Mesh(geo, mat);
-      const n = new THREE.Vector3().fromArray(plane.normal).normalize();
-      planeHelper.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
-      planeHelper.position.fromArray(plane.origin);
-      scene.add(planeHelper);
+      constructionPlaneSize = Math.max(size * 1.2, 40);
+      selectedPlaneRef = plane && (plane.ref || plane.name);
+      planeHelper = null;
     }
 
     function addSolid(group, positions, indices, edges, color) {
@@ -1425,6 +1490,7 @@
       paintSelection(mesh.selection);
       showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
+      syncConstructionPlanePicker(mesh);
       showSketch(mesh.sketch);
       renderSketchConstraints(mesh.sketch);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
@@ -1435,6 +1501,7 @@
           max: [Math.max(...xyz.map((p) => p[0])), Math.max(...xyz.map((p) => p[1])), Math.max(...xyz.map((p) => p[2]))],
         };
       }
+      box = constructionPlaneVisualBounds(box, mesh.works && mesh.works.planes, constructionPlaneSize);
       fit(box);
       renderSelectionReadout(mesh);
       const pl = mesh.plane;
@@ -1650,7 +1717,17 @@
     }
 
     function showWorks(works) {
-      if (workGroup) scene.remove(workGroup);
+      if (workGroup) {
+        scene.remove(workGroup);
+        workGroup.traverse((object) => {
+          if (object.geometry) object.geometry.dispose();
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          materials.filter(Boolean).forEach((material) => {
+            if (material.map) material.map.dispose();
+            material.dispose();
+          });
+        });
+      }
       workGroup = new THREE.Group();
       if (!works) {
         scene.add(workGroup);
@@ -1664,6 +1741,51 @@
         const b = o.clone().addScaledVector(d, 12);
         geo.setAttribute("position", new THREE.Float32BufferAttribute([...a.toArray(), ...b.toArray()], 3));
         workGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xc47ad0 })));
+      });
+      Object.values(works.planes || {}).forEach((plane) => {
+        const planeRef = plane.ref || plane.name;
+        const selected = planeRef === selectedPlaneRef || plane.name === selectedPlaneRef;
+        const normal = new THREE.Vector3().fromArray(plane.normal).normalize();
+        const xdir = new THREE.Vector3().fromArray(plane.xdir || [1, 0, 0]);
+        xdir.addScaledVector(normal, -xdir.dot(normal)).normalize();
+        const ydir = new THREE.Vector3().crossVectors(normal, xdir).normalize();
+        const basis = new THREE.Matrix4().makeBasis(xdir, ydir, normal);
+        const geometry = new THREE.PlaneGeometry(constructionPlaneSize, constructionPlaneSize);
+        const material = new THREE.MeshBasicMaterial({
+          color: selected ? 0x26b8ff : 0x8ca8d8,
+          transparent: true,
+          opacity: selected ? 0.2 : 0.055,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
+        const quad = new THREE.Mesh(geometry, material);
+        quad.quaternion.setFromRotationMatrix(basis);
+        quad.position.fromArray(plane.origin);
+        quad.renderOrder = selected ? 2 : 1;
+        workGroup.add(quad);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 512;
+        canvas.height = 96;
+        const context = canvas.getContext("2d");
+        context.fillStyle = selected ? "rgba(15, 95, 145, 0.9)" : "rgba(35, 42, 52, 0.78)";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = "#ffffff";
+        context.font = "32px sans-serif";
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(String(plane.name || "Plane"), canvas.width / 2, canvas.height / 2, 490);
+        const texture = new THREE.CanvasTexture(canvas);
+        const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+        label.scale.set(constructionPlaneSize * 0.52, constructionPlaneSize * 0.1, 1);
+        label.position.fromArray(plane.origin);
+        label.position.addScaledVector(normal, 0.04);
+        label.position.addScaledVector(xdir, constructionPlaneSize * 0.34);
+        label.renderOrder = selected ? 3 : 2;
+        workGroup.add(label);
       });
       Object.values(works.points || {}).forEach((pt) => {
         const mark = new THREE.Mesh(
@@ -1957,6 +2079,18 @@
           });
           q.appendChild(queryText);
           li.appendChild(q);
+        }
+        if (constructionPlaneOperations.has(node.op)) {
+          const editButton = document.createElement("button");
+          editButton.type = "button";
+          editButton.className = "replay-one";
+          const editLabel = document.createElement("span");
+          setText(editLabel, "workbench.plane_edit");
+          editButton.appendChild(editLabel);
+          editButton.addEventListener("click", () => openConstructionPlanePanel(node));
+          li.appendChild(editButton);
+          list.appendChild(li);
+          return;
         }
         if ((node.editable || []).length) {
           const fields = document.createElement("div");
@@ -2254,11 +2388,342 @@
           clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
           sketchPick = [];
         }
+        return result;
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+        return null;
       } finally {
         setWorkbenchBusy(false);
       }
+    }
+
+    function constructionPlaneRecords(kind) {
+      return Object.values((current && current.works && current.works[kind]) || {});
+    }
+
+    function constructionPlaneChoiceItems(kind) {
+      const choices = constructionPlaneRecords(kind).filter((item) => item && item.name).map((item) => ({
+        value: item.ref || item.name,
+        label: item.name,
+        name: item.name,
+      }));
+      if (!editingConstructionPlaneId) return choices;
+      const history = (current && current.history) || [];
+      const editingIndex = history.findIndex((item) => item.id === editingConstructionPlaneId);
+      const priorIds = new Set(history.slice(0, Math.max(editingIndex, 0)).map((item) => item.id));
+      const worldRefs = kind === "planes"
+        ? new Set(["world-xy", "world-xz", "world-yz"])
+        : new Set(["world-x", "world-y", "world-z"]);
+      return choices.filter((choice) => {
+        if (worldRefs.has(choice.value)) return true;
+        if (editingIndex < 0) return false;
+        const separator = choice.value.indexOf(":");
+        return separator >= 0 && priorIds.has(choice.value.slice(separator + 1));
+      });
+    }
+
+    function addConstructionPlaneSelect(root, key, labelKey, choices, selected, condition) {
+      const label = document.createElement("label");
+      if (condition) label.dataset.planeCondition = condition;
+      const title = document.createElement("span");
+      setText(title, `workbench.${labelKey}`);
+      label.appendChild(title);
+      const select = document.createElement("select");
+      select.dataset.planeField = key;
+      choices.forEach((choice) => {
+        const option = document.createElement("option");
+        option.value = choice.value;
+        if (choice.boundedOnly) option.dataset.boundedOnly = "true";
+        if (choice.labelKey) setOptionText(option, `workbench.${choice.labelKey}`);
+        else option.textContent = choice.label;
+        select.appendChild(option);
+      });
+      const match = choices.find((choice) => choice.value === selected || choice.name === selected);
+      if (match) select.value = match.value;
+      else if (!editingConstructionPlaneId && selected != null && selected !== "") {
+        const option = document.createElement("option");
+        option.value = selected;
+        option.textContent = selected;
+        select.appendChild(option);
+        select.value = selected;
+      }
+      select.addEventListener("change", updateConstructionPlaneFieldVisibility);
+      label.appendChild(select);
+      root.appendChild(label);
+    }
+
+    function addConstructionPlaneNumber(root, key, labelKey, value, condition) {
+      const label = document.createElement("label");
+      if (condition) label.dataset.planeCondition = condition;
+      const title = document.createElement("span");
+      setText(title, `workbench.${labelKey}`);
+      label.appendChild(title);
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "any";
+      input.dataset.planeField = key;
+      input.value = value == null ? "0" : String(value);
+      input.setAttribute("aria-label", workbenchUI.t(`workbench.${labelKey}`));
+      input.dataset.i18nAriaLabel = `workbench.${labelKey}`;
+      label.appendChild(input);
+      root.appendChild(label);
+    }
+
+    function addConstructionPlaneVector(root, key, labelKey, value, condition) {
+      const label = document.createElement("label");
+      if (condition) label.dataset.planeCondition = condition;
+      const title = document.createElement("span");
+      setText(title, `workbench.${labelKey}`);
+      label.appendChild(title);
+      const row = document.createElement("div");
+      row.className = "field-row";
+      [0, 1, 2].forEach((index) => {
+        const input = document.createElement("input");
+        input.type = "number";
+        input.step = "any";
+        input.dataset.planeVector = key;
+        input.dataset.vectorIndex = String(index);
+        input.placeholder = "XYZ"[index];
+      input.dataset.i18nAriaLabel = `workbench.${labelKey}`;
+      input.setAttribute("aria-label", workbenchUI.t(`workbench.${labelKey}`));
+        input.value = value && value[index] != null ? String(value[index]) : "0";
+        row.appendChild(input);
+      });
+      label.appendChild(row);
+      root.appendChild(label);
+    }
+
+    function updateConstructionPlaneFieldVisibility() {
+      const root = document.getElementById("construction-plane-fields");
+      if (!root) return;
+      root.querySelectorAll("[data-plane-condition]").forEach((field) => {
+        const [key, expected] = field.dataset.planeCondition.split("=");
+        const control = root.querySelector(`[data-plane-field="${key}"]`);
+        field.hidden = !control || control.value !== expected;
+      });
+    }
+
+    function updateConstructionPlanePathExtentOptions() {
+      const root = document.getElementById("construction-plane-fields");
+      const pathMode = root.querySelector('[data-plane-field="path_mode"]');
+      const extentMode = root.querySelector('[data-plane-field="extent_mode"]');
+      if (!pathMode || !extentMode) return;
+      const proportional = extentMode.querySelector("option[data-bounded-only]");
+      if (proportional) {
+        proportional.hidden = pathMode.value !== "segment";
+        if (proportional.hidden && extentMode.value === "fraction") extentMode.value = "distance";
+      }
+      updateConstructionPlaneFieldVisibility();
+    }
+
+    function constructionPlaneFieldActive(control) {
+      const condition = control.closest("[data-plane-condition]");
+      return !condition || !condition.hidden;
+    }
+
+    function constructionPlaneDefaults(method) {
+      const planeOptions = constructionPlaneChoiceItems("planes");
+      const axisOptions = constructionPlaneChoiceItems("axes");
+      const currentRef = (current && current.plane && (current.plane.ref || current.plane.name)) || "world-xy";
+      const firstPlane = planeOptions[0] && planeOptions[0].value || currentRef;
+      const firstAxis = axisOptions[0] && axisOptions[0].value || "world-x";
+      return {
+        plane_offset: { reference_mode: "plane", plane_ref: currentRef, distance: 2 },
+        plane_angle: { plane_ref: "world-xy", axis_mode: "named", axis_ref: "world-x", axis_a: [0, 0, 0], axis_b: [1, 0, 0], angle_deg: 30 },
+        plane_tangent: { point: [5, 0, 5] },
+        plane_midplane: { plane_a_ref: firstPlane, plane_b_ref: firstPlane },
+        plane_perpendicular: { reference_mode: "plane", plane_ref: currentRef, direction_u: 1, direction_v: 0, u: 0, v: 0 },
+        plane_two_edges: {
+          edge_a_mode: "points", edge_a_ref: firstAxis, edge_a_start: [0, 0, 0], edge_a_end: [10, 0, 0],
+          edge_b_mode: "points", edge_b_ref: firstAxis, edge_b_start: [0, 0, 0], edge_b_end: [0, 10, 0],
+        },
+        plane_points: { a: [0, 0, 0], b: [10, 0, 0], c: [0, 10, 0] },
+        plane_along_path: {
+          path_mode: "segment", axis_ref: firstAxis, start: [0, 0, 0], end: [10, 0, 0],
+          extent_mode: "distance", distance: 5, fraction: 0.5, target_point: [5, 0, 0],
+        },
+      }[method] || {};
+    }
+
+    function renderConstructionPlaneFields(params = {}) {
+      const root = document.getElementById("construction-plane-fields");
+      const method = document.getElementById("construction-plane-method").value;
+      const values = { ...constructionPlaneDefaults(method), ...(params || {}) };
+      const planes = constructionPlaneChoiceItems("planes");
+      const axes = constructionPlaneChoiceItems("axes");
+      root.replaceChildren();
+      const planeSelect = (key, label, selected) => addConstructionPlaneSelect(root, key, label, planes, selected);
+      const axisSelect = (key, label, selected, condition) => addConstructionPlaneSelect(root, key, label, axes, selected, condition);
+      const number = (key, label, fallback, condition) => addConstructionPlaneNumber(root, key, label, values[key] ?? fallback, condition);
+      const vector = (key, label, fallback, condition) => addConstructionPlaneVector(root, key, label, values[key] || fallback, condition);
+      const modeChoices = (items) => items.map(([value, labelKey]) => ({ value, labelKey }));
+      if (method === "plane_offset") {
+        addConstructionPlaneSelect(root, "reference_mode", "plane_reference_mode", modeChoices([
+          ["plane", "plane_reference_plane"], ["face", "plane_reference_face"], ["current", "plane_reference_current"],
+        ]), values.reference_mode || "plane");
+        planeSelect("plane_ref", "plane_ref", values.plane_ref || (current && current.plane && (current.plane.ref || current.plane.name)));
+        root.lastElementChild.dataset.planeCondition = "reference_mode=plane";
+        number("distance", "plane_offset_distance", 2);
+      } else if (method === "plane_angle") {
+        planeSelect("plane_ref", "plane_ref", values.plane_ref || "world-xy");
+        addConstructionPlaneSelect(root, "axis_mode", "plane_axis_mode", modeChoices([
+          ["named", "plane_axis_named"], ["endpoints", "plane_axis_endpoints"],
+        ]), values.axis_mode || "named");
+        axisSelect("axis_ref", "plane_axis_ref", values.axis_ref || "world-x", "axis_mode=named");
+        vector("axis_a", "plane_axis_a", [0, 0, 0], "axis_mode=endpoints");
+        vector("axis_b", "plane_axis_b", [1, 0, 0], "axis_mode=endpoints");
+        number("angle_deg", "plane_angle_degrees", 30);
+      } else if (method === "plane_tangent") {
+        vector("point", "plane_tangent_point", [5, 0, 5]);
+      } else if (method === "plane_midplane") {
+        planeSelect("plane_a_ref", "plane_first_ref", values.plane_a_ref);
+        planeSelect("plane_b_ref", "plane_second_ref", values.plane_b_ref);
+      } else if (method === "plane_perpendicular") {
+        addConstructionPlaneSelect(root, "reference_mode", "plane_reference_mode", modeChoices([
+          ["plane", "plane_reference_plane"], ["face", "plane_reference_face"],
+        ]), values.reference_mode || "plane");
+        planeSelect("plane_ref", "plane_ref", values.plane_ref || (current && current.plane && (current.plane.ref || current.plane.name)));
+        root.lastElementChild.dataset.planeCondition = "reference_mode=plane";
+        number("direction_u", "plane_direction_u", 1);
+        number("direction_v", "plane_direction_v", 0);
+        number("u", "plane_placement_u", 0);
+        number("v", "plane_placement_v", 0);
+      } else if (method === "plane_two_edges") {
+        ["a", "b"].forEach((which) => {
+          const prefix = `edge_${which}`;
+          addConstructionPlaneSelect(root, `${prefix}_mode`, `plane_edge_${which}_mode`, modeChoices([
+            ["axis", "plane_line_named_axis"], ["points", "plane_line_endpoints"],
+          ]), values[`${prefix}_mode`] || "points");
+          axisSelect(`${prefix}_ref`, `plane_edge_${which}_axis`, values[`${prefix}_ref`] || axes[0]?.value, `${prefix}_mode=axis`);
+          vector(`${prefix}_start`, `plane_edge_${which}_start`, which === "a" ? [0, 0, 0] : [0, 0, 0], `${prefix}_mode=points`);
+          vector(`${prefix}_end`, `plane_edge_${which}_end`, which === "a" ? [10, 0, 0] : [0, 10, 0], `${prefix}_mode=points`);
+        });
+      } else if (method === "plane_points") {
+        vector("a", "plane_point_a", [0, 0, 0]);
+        vector("b", "plane_point_b", [10, 0, 0]);
+        vector("c", "plane_point_c", [0, 10, 0]);
+      } else if (method === "plane_along_path") {
+        addConstructionPlaneSelect(root, "path_mode", "plane_path_mode", modeChoices([
+          ["segment", "plane_path_segment"], ["axis", "plane_path_axis"],
+        ]), values.path_mode || "segment");
+        axisSelect("axis_ref", "plane_axis_ref", values.axis_ref || axes[0]?.value, "path_mode=axis");
+        vector("start", "plane_path_start", [0, 0, 0], "path_mode=segment");
+        vector("end", "plane_path_end", [10, 0, 0], "path_mode=segment");
+        const extentChoices = modeChoices([
+          ["distance", "plane_extent_distance"], ["fraction", "plane_extent_fraction"], ["to_object", "plane_extent_object"],
+        ]);
+        extentChoices.find((choice) => choice.value === "fraction").boundedOnly = true;
+        addConstructionPlaneSelect(root, "extent_mode", "plane_extent_mode", extentChoices, values.extent_mode || "distance");
+        number("distance", "plane_distance", 5, "extent_mode=distance");
+        number("fraction", "plane_fraction", 0.5, "extent_mode=fraction");
+        vector("target_point", "plane_target_point", [5, 0, 0], "extent_mode=to_object");
+        root.querySelector('[data-plane-field="path_mode"]').addEventListener("change", updateConstructionPlanePathExtentOptions);
+      }
+      updateConstructionPlaneFieldVisibility();
+      updateConstructionPlanePathExtentOptions();
+    }
+
+    function constructionPlaneParams() {
+      const root = document.getElementById("construction-plane-fields");
+      const params = {};
+      for (const control of root.querySelectorAll("[data-plane-field]")) {
+        if (!constructionPlaneFieldActive(control)) continue;
+        const value = control.value;
+        if (control.tagName === "SELECT") params[control.dataset.planeField] = value;
+        else {
+          if (value.trim() === "" || !Number.isFinite(Number(value))) return null;
+          params[control.dataset.planeField] = Number(value);
+        }
+      }
+      const vectors = new Map();
+      root.querySelectorAll("[data-plane-vector]").forEach((input) => {
+        if (!constructionPlaneFieldActive(input)) return;
+        const key = input.dataset.planeVector;
+        if (!vectors.has(key)) vectors.set(key, []);
+        const values = vectors.get(key);
+        const index = Number(input.dataset.vectorIndex);
+        if (input.value.trim() === "" || !Number.isFinite(Number(input.value))) values[index] = NaN;
+        else values[index] = Number(input.value);
+      });
+      for (const [key, values] of vectors) {
+        if (values.length !== 3 || !values.every(Number.isFinite)) return null;
+        params[key] = values;
+      }
+      const method = document.getElementById("construction-plane-method").value;
+      if (["plane_offset", "plane_perpendicular"].includes(method) && params.reference_mode !== "plane") params.plane_ref = null;
+      if (method === "plane_angle" && params.axis_mode === "endpoints") params.axis_ref = null;
+      if (method === "plane_two_edges") {
+        ["a", "b"].forEach((which) => {
+          if (params[`edge_${which}_mode`] === "points") params[`edge_${which}_ref`] = null;
+        });
+      }
+      if (method === "plane_along_path" && params.path_mode === "segment") params.axis_ref = null;
+      if (method === "plane_points") {
+        params.a_ref = null;
+        params.b_ref = null;
+        params.c_ref = null;
+      }
+      return params;
+    }
+
+    function syncConstructionPlanePicker(mesh = current) {
+      const select = document.getElementById("construction-plane-next-select");
+      if (!select) return;
+      const choices = Object.values((mesh && mesh.works && mesh.works.planes) || {})
+        .filter((item) => item && item.name);
+      const selected = mesh && mesh.plane && (mesh.plane.ref || mesh.plane.name);
+      select.replaceChildren();
+      choices.forEach((plane) => {
+        const option = document.createElement("option");
+        option.value = plane.ref || plane.name;
+        option.textContent = plane.name;
+        select.appendChild(option);
+      });
+      if (selected) select.value = selected;
+    }
+
+    function openConstructionPlanePanel(node = null) {
+      const panel = document.getElementById("construction-plane-panel");
+      const method = document.getElementById("construction-plane-method");
+      editingConstructionPlaneId = node ? node.id : null;
+      constructionPlaneRebindFace = false;
+      method.disabled = Boolean(node);
+      method.value = node && constructionPlaneOperations.has(node.op) ? node.op : "plane_offset";
+      document.getElementById("construction-plane-rebind-face").hidden = !node
+        || !["plane_offset", "plane_perpendicular", "plane_tangent"].includes(node.op);
+      setText(
+        document.querySelector("#construction-plane-create span"),
+        editingConstructionPlaneId ? "workbench.update_plane" : "workbench.create_plane"
+      );
+      const values = node ? { ...(node.params || {}) } : {};
+      if (node && ["plane_offset", "plane_perpendicular"].includes(node.op) && node.query && node.query.kind === "face" && !values.plane_ref) {
+        values.reference_mode = "face";
+      }
+      renderConstructionPlaneFields(values);
+      syncConstructionPlanePicker();
+      panel.hidden = false;
+      panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function closeConstructionPlanePanel() {
+      editingConstructionPlaneId = null;
+      constructionPlaneRebindFace = false;
+      document.getElementById("construction-plane-rebind-face").hidden = true;
+      document.getElementById("construction-plane-method").disabled = false;
+      document.getElementById("construction-plane-panel").hidden = true;
+    }
+
+    async function submitConstructionPlanePanel() {
+      const params = constructionPlaneParams();
+      if (!params) {
+        setStatus("workbench.plane_input_invalid");
+        return;
+      }
+      const method = document.getElementById("construction-plane-method").value;
+      const result = editingConstructionPlaneId
+        ? await editNode(editingConstructionPlaneId, params, constructionPlaneRebindFace)
+        : await apply(method, params);
+      if (result && result.ok) closeConstructionPlanePanel();
     }
 
     async function selectBody(bodyId) {
@@ -2314,14 +2779,17 @@
       }
     }
 
-    async function editNode(id, params) {
+    async function editNode(id, params, rebindFace = false) {
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_replaying");
       try {
-        show(await post("/api/session/edit", { id, params }));
+        const result = await post("/api/session/edit", { id, params, rebind_face: rebindFace });
+        show(result);
+        return result;
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+        return null;
       } finally {
         setWorkbenchBusy(false);
       }
@@ -2702,6 +3170,41 @@
     document.querySelectorAll("button[data-op]").forEach((b) => {
       if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
     });
+    const constructionPlaneMethodOptions = [
+      ["plane_offset", "workbench.plane_offset"], ["plane_angle", "workbench.plane_angle"],
+      ["plane_tangent", "workbench.plane_tangent"], ["plane_midplane", "workbench.plane_midplane"],
+      ["plane_perpendicular", "workbench.plane_perpendicular"], ["plane_two_edges", "workbench.plane_two_edges"],
+      ["plane_points", "workbench.plane_three_points_command"], ["plane_along_path", "workbench.plane_along_path"],
+    ];
+    const constructionPlaneMethod = document.getElementById("construction-plane-method");
+    constructionPlaneMethodOptions.forEach(([value, key]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      setOptionText(option, key);
+      constructionPlaneMethod.appendChild(option);
+    });
+    constructionPlaneMethod.value = "plane_offset";
+    constructionPlaneMethod.addEventListener("change", () => {
+      renderConstructionPlaneFields(constructionPlaneDefaults(constructionPlaneMethod.value));
+    });
+    document.getElementById("construction-plane-open-panel").addEventListener("click", () => openConstructionPlanePanel());
+    document.getElementById("construction-plane-create").addEventListener("click", submitConstructionPlanePanel);
+    document.getElementById("construction-plane-cancel").addEventListener("click", closeConstructionPlanePanel);
+    document.getElementById("construction-plane-rebind-face").addEventListener("click", () => {
+      const method = document.getElementById("construction-plane-method").value;
+      if (["plane_offset", "plane_perpendicular"].includes(method)) {
+        const referenceMode = document.querySelector('#construction-plane-fields [data-plane-field="reference_mode"]');
+        if (referenceMode) referenceMode.value = "face";
+        updateConstructionPlaneFieldVisibility();
+      }
+      constructionPlaneRebindFace = true;
+      setStatus("workbench.plane_rebind_pending");
+    });
+    document.getElementById("construction-plane-select-next").addEventListener("click", () => {
+      const reference = document.getElementById("construction-plane-next-select").value;
+      if (reference) apply("plane_select", { plane_ref: reference });
+    });
+    renderConstructionPlaneFields(constructionPlaneDefaults(constructionPlaneMethod.value));
     document.getElementById("open-combine-panel").addEventListener("click", () => {
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
       document.getElementById("combine-target").focus();
