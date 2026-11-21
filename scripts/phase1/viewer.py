@@ -36,7 +36,10 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
-import selection_filters as _selection
+if __package__:
+    from . import selection_filters as _selection
+else:
+    import selection_filters as _selection
 
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"

@@ -1057,6 +1057,19 @@ class StepHttpTests(unittest.TestCase):
                 self.assertEqual(len(mesh["vertices"]), 8 if key == root_id else 10)
                 self.assertEqual([edge["id"] for edge in mesh["edge_frames"]],
                                  list(range(12 if key == root_id else 15)))
+                before_pick = self.session.save_document()
+                legacy_selection = copy.deepcopy(self.session.dag.selection)
+                vertex = viewer._selection.body_vertices(mesh)[0]
+                for kind, ident in (("body", key), ("body_face", f"{key}:body_face:0"),
+                                    ("body_edge", f"{key}:body_edge:0"),
+                                    ("body_vertex", f"{key}:{vertex['id']}")):
+                    picked = self.session.pick_selection({"kind": kind, "id": ident})["selection"]
+                    self.assertEqual((picked["kind"], picked["id"]), (kind, ident))
+                with self.assertRaises(viewer._selection.SelectionRejected):
+                    self.session.pick_selection({"kind": "body_edge", "id": f"{key}:body_edge:9999"})
+                self.assertEqual(self.session.save_document(), before_pick)
+                self.assertEqual(self.session.dag.selection, legacy_selection)
+                self.assertEqual(self.session.dag.active_body_id, root_id)
             exported = self._export_step("all")
             self._assert_step_matches(exported, expected)
             return exported

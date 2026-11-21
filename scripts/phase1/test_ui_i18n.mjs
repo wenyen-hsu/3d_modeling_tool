@@ -180,6 +180,7 @@ test("construction history Replay labels update in both directions without reren
   workbench.document.createElement = createElement;
   const context = vm.createContext({
     document: workbench.document, workbenchUI: workbench.ui, operationMessages: {},
+    filterState: { enabled_kinds: ["feature"] },
   });
   vm.runInContext([
     indexSource.match(/const constructionPlaneOperations = new Set\(\[[\s\S]*?\]\);/)[0],
