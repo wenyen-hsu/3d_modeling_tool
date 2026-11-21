@@ -26,6 +26,7 @@ import re
 import sys
 import tempfile
 import threading
+import uuid
 import webbrowser
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -357,7 +358,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
     else:
         required |= {"undo_redo", "integrity"}
         allowed |= {"undo_redo", "integrity"}
-        allowed.add("active_body_id")
+        allowed.update(("active_body_id", "link_source_id"))
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -585,6 +586,28 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
     return stacks[0], stacks[1]
 
 
+def _link_source_id(value: object) -> str:
+    if type(value) is not str or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("invalid linked source document ID")
+    return value
+
+
+def _external_reference(value: object) -> dict:
+    if (
+        type(value) is not dict
+        or set(value) != {"kind", "source_id", "revision", "body_id", "linked"}
+        or value["kind"] not in ("external", "insert", "derive")
+        or type(value["revision"]) is not str
+        or not re.fullmatch(r"[0-9a-f]{64}", value["revision"])
+        or type(value["body_id"]) is not str
+        or not value["body_id"]
+        or type(value["linked"]) is not bool
+    ):
+        raise ValueError("invalid external component reference")
+    _link_source_id(value["source_id"])
+    return copy.deepcopy(value)
+
+
 def _validate_document_shapes(document: dict) -> None:
     material_keys = {"name", "density_kg_m3"}
     history_keys = {"id", "op", "params", "query", "parents"}
@@ -604,8 +627,15 @@ def _validate_document_shapes(document: dict) -> None:
         raise DocumentError("invalid_document", "document components must be a list")
     for component in document["components"]:
         component_keys = {"id", "name", "material", "history"}
-        if type(component) is not dict or set(component) not in (component_keys, component_keys | {"body_id"}):
+        if (
+            type(component) is not dict
+            or not component_keys <= set(component) <= component_keys | {"body_id", "external"}
+        ):
             raise DocumentError("invalid_document", "component snapshot has an invalid shape")
+        if "external" in component:
+            external = _external_reference(component["external"])
+            if document["version"] != DOCUMENT_VERSION or external["body_id"] != component.get("body_id"):
+                raise ValueError("external reference must identify the captured source body")
         if "body_id" in component and type(component["body_id"]) is not str:
             raise DocumentError("invalid_document", "component body_id must be a string")
         if type(component["material"]) is not dict or set(component["material"]) != material_keys:
@@ -660,6 +690,7 @@ class Session:
         self.assembly = None
         self.document_name = "Untitled"
         self.material = dict(DEFAULT_MATERIAL)
+        self.link_source_id = None
         self.document_backup_path = Path(document_backup_path or _document_backup_path())
         self._document_integrity_state = {
             "state": "new",
@@ -802,12 +833,21 @@ class Session:
 
     @_session_locked
     def apply(self, op: str, extra: dict | None = None) -> dict:
-        return self._run_modeling_command(lambda: self._apply(op, extra))
+        base = self.dag.body.volume() if op == "texture_extrude" and self.dag.body else None
+        result = self._run_modeling_command(lambda: self._apply(op, extra))
+        if op == "texture_extrude" and base is not None and result.get("ok"):
+            total = self.dag.body.volume()
+            result["texture_extrude"] = {
+                "base_volume_mm3": base, "added_volume_mm3": total - base, "total_volume_mm3": total,
+            }
+        return result
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
+        if op == "texture_extrude" and self.assembly is not None:
+            raise HistoryReplayError("texture extrude is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":
             if self.assembly is not None:
@@ -904,6 +944,7 @@ class Session:
         self.components = {}
         self.component_bodies = {}
         self.material = dict(DEFAULT_MATERIAL)
+        self.link_source_id = None
         self._surface_measurement = None
         self._measurement_cache = {}
         self._mark_document_modified()
@@ -944,6 +985,9 @@ class Session:
             return self.payload()
         if action == "capture_component":
             return self.capture_component(data)
+        if action in ("publish_link_source", "external_component", "insert_component", "insert_derive",
+                      "refresh_link", "break_link"):
+            return self.external_component_action(action, data)
         if action == "clear":
             self.clear_assembly()
             return self.payload()
@@ -960,6 +1004,8 @@ class Session:
             raise JointError("capture at least one part before creating or driving joints")
         if action == "check_static_interference":
             return self._check_static_interference()
+        if action == "fastener_stack":
+            return self._fastener_stack(data)
         if action == "check_interference":
             return self._check_interference(data)
         if action == "drive":
@@ -1018,6 +1064,28 @@ class Session:
             self._mark_document_modified()
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
+
+    def _fastener_stack(self, data: dict) -> dict:
+        bolt = _identifier(data.get("bolt"), "fastener component ID")
+        layers = data.get("layers")
+        if type(layers) is not list or not 1 <= len(layers) <= 20:
+            raise ValueError("select between 1 and 20 stack layer components")
+        layers = [_identifier(value, "stack layer component ID") for value in layers]
+        ids = [bolt, *layers]
+        if len(ids) != len(set(ids)):
+            raise ValueError("the fastener and layers must be distinct components")
+        diameter = _finite_number(data.get("diameter_mm"), "nominal fastener diameter")
+        if diameter <= 0:
+            raise ValueError("nominal fastener diameter must be positive")
+        safe = self.dag.safe
+        bodies = {}
+        for pid in ids:
+            part = self.assembly.parts.get(pid)
+            if part is None or pid not in self.component_bodies:
+                raise ValueError(f"stack component {pid!r} does not exist")
+            bodies[pid] = safe.transform_native_solid(self.component_bodies[pid], part.xform)
+        report = safe.native_fastener_stack(bodies.pop(bolt), bodies, diameter)
+        return {**self.payload(), "fastener_stack": {"bolt": bolt, **report}}
 
     def _check_static_interference(self) -> dict:
         try:
@@ -1486,6 +1554,100 @@ class Session:
         return self.payload()
 
     @_session_locked
+    def external_component_action(self, action: str, data: dict) -> dict:
+        if action == "publish_link_source":
+            if not self.dag.bodies:
+                raise ValueError("create a solid body before publishing a link source")
+            if self.link_source_id is None:
+                self.link_source_id = uuid.uuid4().hex
+                self._mark_document_modified()
+            return self.payload()
+        if self.assembly is None:
+            raise ValueError("capture a grounded assembly component first")
+        pid = _identifier(data.get("id"), "component id")
+        existing = self.components.get(pid)
+        reference = (existing or {}).get("external")
+        proposed = copy.deepcopy(self.components)
+        if action in ("refresh_link", "break_link") and not (reference and reference["linked"]):
+            raise ValueError("select a component with an active external link")
+        if action == "break_link":
+            proposed[pid]["external"]["linked"] = False
+            self.components = proposed
+            self._mark_document_modified()
+            return self.payload()
+
+        definition = self.assembly.definition()
+        if action != "refresh_link":
+            if existing is not None:
+                raise ValueError(f"component id {pid!r} already exists")
+            if len(proposed) >= MAX_COMPONENTS:
+                raise ValueError(f"an assembly may contain at most {MAX_COMPONENTS} parts")
+            parent = data.get("parent") or definition["root"]
+            if _identifier(parent, "parent component id") not in self.components:
+                raise ValueError("parent component does not exist")
+            origin = data.get("origin")
+            if not isinstance(origin, list) or len(origin) != 3:
+                raise ValueError("placement must be a finite XYZ translation")
+            origin = [_finite_number(value, "placement coordinate") for value in origin]
+            if any(abs(value) > 1e9 for value in origin):
+                raise ValueError("placement coordinates must be within ±1e9 mm")
+            if action == "insert_derive" and not data.get("body_id"):
+                raise ValueError("select a source solid body to derive")
+            requested = data.get("body_id")
+            kind = {"external_component": "external", "insert_component": "insert",
+                    "insert_derive": "derive"}[action]
+        else:
+            requested = reference["body_id"]
+            kind = reference["kind"]
+
+        doc = data.get("source")
+        version, revision = _validate_document_envelope(doc)
+        _validate_document_shapes(doc)
+        if version != DOCUMENT_VERSION or doc.get("units") != "mm" or "link_source_id" not in doc:
+            raise ValueError("source must be a saved Workbench document with a published link ID")
+        source_id = _link_source_id(doc["link_source_id"])
+        if source_id == self.link_source_id:
+            raise ValueError("a document cannot link to itself")
+        if reference and reference["source_id"] != source_id:
+            raise ValueError("the file does not match the linked source document ID")
+        if requested is not None and (type(requested) is not str or not requested):
+            raise ValueError("select a source solid body")
+        dag = _fresh_dag(doc["history"])
+        body_id = requested if requested is not None else doc.get("active_body_id", dag.active_body_id)
+        if body_id not in dag.bodies:
+            raise ValueError(f"source solid body {body_id!r} does not exist")
+        body = dag.bodies[body_id]
+        dag.safe.validate_native_solid(body)
+        name = existing["name"] if existing else data.get("name") or pid
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise ValueError("component name must contain 1–100 characters")
+        proposed[pid] = {
+            "id": pid,
+            "name": name.strip(),
+            "material": _material(doc["material"]),
+            "history": _history_definitions(dag),
+            "body_id": body_id,
+            "external": {"kind": kind, "source_id": source_id, "revision": revision,
+                         "body_id": body_id, "linked": True},
+        }
+        if existing is None:
+            joint_id = _identifier(data.get("joint_id") or f"link_{pid}", "joint id")
+            definition["parts"].append(
+                {"id": pid, "local_from_joint": _joints.se3_to_list(_joints.pin.SE3.Identity())}
+            )
+            definition["joints"].append({
+                "id": joint_id, "kind": "fixed", "parent": parent, "child": pid, "origin": origin,
+                "axis": [0.0, 0.0, 1.0], "lower": None, "upper": None,
+                "target": 0.0, "slide": 0.0, "slide_y": 0.0,
+            })
+        bodies = {**self.component_bodies, pid: body}
+        assembly = self._build_assembly(definition, proposed, bodies)
+        self.components, self.component_bodies, self.assembly = proposed, bodies, assembly
+        self._measurement_cache = {}
+        self._mark_document_modified()
+        return self.payload()
+
+    @_session_locked
     def clear_assembly(self) -> dict:
         self.assembly = None
         self.components = {}
@@ -1513,6 +1675,8 @@ class Session:
         }
         if self._persist_active_body_selection:
             document["active_body_id"] = self.dag.active_body_id
+        if self.link_source_id is not None:
+            document["link_source_id"] = self.link_source_id
         return _encode_document_v2(document)
 
     @_session_locked
@@ -1596,6 +1760,7 @@ class Session:
     def load_document(self, document: dict, recovered: bool = False) -> dict:
         version, source_digest = _validate_document_envelope(document)
         _validate_document_shapes(document)
+        source_id = _link_source_id(document["link_source_id"]) if "link_source_id" in document else None
         if document.get("units") != "mm":
             raise DocumentError("invalid_document", "document units must be mm")
         name = document.get("name")
@@ -1648,6 +1813,10 @@ class Session:
             }
             if "body_id" in raw:
                 component["body_id"] = raw["body_id"]
+            if "external" in raw:
+                component["external"] = _external_reference(raw["external"])
+                if component["external"]["linked"] and component["external"]["source_id"] == source_id:
+                    raise ValueError("a document cannot link to itself")
             candidate_components[pid] = component
             candidate_bodies[pid] = part_dag.body
         raw_assembly = document.get("assembly")
@@ -1677,6 +1846,8 @@ class Session:
         }
         if has_active_body_id:
             normalized_document["active_body_id"] = document["active_body_id"]
+        if source_id is not None:
+            normalized_document["link_source_id"] = source_id
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
@@ -1685,6 +1856,7 @@ class Session:
         current_document, _ = _encode_document_v2(normalized_document)
 
         self.document_name = name.strip()
+        self.link_source_id = source_id
         self.material = material
         self.dag = candidate_dag
         self._persist_active_body_selection = has_active_body_id
@@ -1928,8 +2100,10 @@ class Session:
             "name": self.document_name,
             "units": "mm",
             "material": copy.deepcopy(self.material),
+            "link_source_id": self.link_source_id,
             "components": [
-                {key: copy.deepcopy(component[key]) for key in ("id", "name", "material")}
+                {key: copy.deepcopy(component[key]) for key in ("id", "name", "material", "external")
+                 if key in component}
                 for component in self.components.values()
             ],
         }

@@ -56,6 +56,7 @@ MODIFY_OPS = (
     "planar_cut",
     "translate",
     "press_pull",
+    "texture_extrude",
     "hole",
     "pattern_rect",
     "pattern_circ",
@@ -510,6 +511,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             ),
             None,
         )
+    if op == "texture_extrude":
+        if set(p) - {"body_id", "heights"}:
+            raise HistoryReplayError("texture extrude accepts only a height raster")
+        return safe.texture_extrude(body, p.get("heights")), None
     if op == "fillet":
         if body is None:
             raise HistoryReplayError("fillet needs a part")
