@@ -88,6 +88,36 @@ The index includes empty `#help-panel-host` and `#assistant-panel-host` extensio
 
 After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
 
+## Form core (script API)
+
+A "T-spline body" (form) here is an editable polygon control cage evaluated as a
+Catmull-Clark subdivision limit surface with sharp-crease rules. T-splines with
+no T-junctions correspond to uniform bicubic B-spline / Catmull-Clark surfaces;
+this is not Autodesk T-spline T-junction or local-refinement parity. Insert Point
+splits an edge and produces n-gon adjacent faces, not T-junction refinement.
+
+`scripts.phase4.tspline` is pure Python, with no OCCT dependency. Cage definitions
+contain `vertices`, `faces`, sorted `creases`, sorted `frozen`, and `finished`.
+Creation functions return a cage; `form_modify(cage, command, **params)` returns
+an independent cage or raises `TSplineError`, leaving its input unchanged.
+Selections use zero-based vertex/face indices and edges `[a, b]`. `form_finish`
+locks modification until `form_edit` reopens the cage. Frozen vertices cannot be
+moved. Interpolate can write its residual into an optional `report` dictionary.
+
+`display_mesh` uses level 2 by default, or level 1 for large cages to stay below
+approximately 60,000 triangles. `stats` uses a denser level-4 limit-projected
+mesh for area/volume estimates; open cages have `limit_volume: null`.
+`form_to_brep(cage, converter=safe.tspline_patches_to_solid)` samples level-3,
+9-by-9 limit grids and constructs a native OCCT solid with one spline face per
+cage face. Conversion currently requires a closed, all-quad cage. Triangles and
+n-gons remain editable/evaluable, but their conversion is explicitly rejected
+rather than silently changing the one-cage-face/one-B-rep-face correspondence.
+
+Match, Pull, and B-rep-face conversion take injected samplers/projectors; the
+native implementations are `safe.edge_polyline`, `safe.closest_points_on_body`,
+and `safe.face_uv_grid`. UV face sampling covers the UV bounding rectangle, not
+the trimmed face interior. No form history, HTTP endpoint, or UI is wired yet.
+
 ## Plans
 
 `docs/project-plan.md`  
