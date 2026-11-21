@@ -5,6 +5,21 @@
   const STORAGE_KEY = "cadworkbench.locale";
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
   const messages = Object.create(null);
+  const documentErrorKeys = Object.freeze({
+    invalid_json: "workbench.document_error_invalid_json",
+    duplicate_key: "workbench.document_error_invalid_json",
+    invalid_document: "workbench.document_error_invalid_json",
+    invalid_request: "workbench.document_error_invalid_json",
+    unsupported_fields: "workbench.document_error_invalid_json",
+    integrity_mismatch: "workbench.document_error_integrity",
+    invalid_integrity: "workbench.document_error_integrity",
+    invalid_version: "workbench.document_error_version",
+    unsupported_version: "workbench.document_error_version",
+    document_too_large: "workbench.document_error_too_large",
+    backup_missing: "workbench.document_error_backup_missing",
+    backup_corrupt: "workbench.document_error_backup_corrupt",
+    backup_write_failed: "workbench.document_error_backup_write",
+  });
   let currentLocale;
 
   function isPlainObject(value) {
@@ -93,6 +108,16 @@
 
   function t(key, params) {
     return translate(key, params, 0);
+  }
+
+  function documentFailureStatus(data, fallback) {
+    const errorKey = data && typeof data.code === "string" && own(documentErrorKeys, data.code)
+      ? documentErrorKeys[data.code]
+      : null;
+    const message = errorKey
+      ? { $message: errorKey, params: {} }
+      : String((data && data.error) || fallback || "Replay failed");
+    return { key: "workbench.status_error", params: { message } };
   }
 
   function currentDocument() {
@@ -215,6 +240,7 @@
     getLocale: () => currentLocale,
     setLocale,
     t,
+    documentFailureStatus,
     registerMessages,
     applyTranslations,
     getMessageKeys,
