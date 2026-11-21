@@ -5537,6 +5537,48 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, payload: dict) -> None:
         self._send(code, json.dumps(payload).encode("utf-8"), "application/json")
 
+    def _read_body(self, length: int) -> bytes:
+        if getattr(self, "_request_body", None) is None:
+            self._request_body = self.rfile.read(length)
+        return self._request_body
+
+    def _exchange_body_limit(self, route: str) -> int:
+        if not _is_loopback_address(self.server.server_address[0]) or not _is_loopback_address(self.client_address[0]):
+            raise ValueError("exchange requires a loopback-bound viewer and local requester")
+        if route in {"/api/export", "/api/canvas/calibrate"}:
+            return 64 * 1024
+        return 12 * 1024 * 1024 if route == "/api/insert/canvas" else 6 * 1024 * 1024
+
+    def _drain_request_body(self, route: str) -> None:
+        self._request_body = None
+        readers = {
+            "/api/step/import": (MAX_STEP_UPLOAD_BYTES, self._read_raw_step),
+            "/api/document/import": (MAX_DOCUMENT_BYTES, self._read_raw_document),
+            "/api/exchange/open": (SESSION.dag.safe.MAX_EXCHANGE_BYTES, self._read_raw_exchange),
+            "/api/mesh/import": (_hist._mesh_import.MAX_INPUT_BYTES, self._read_raw_mesh),
+        }
+        limit, reader = readers.get(route, (MAX_DOCUMENT_BYTES, None))
+        if route in EXCHANGE_ROUTES:
+            limit = self._exchange_body_limit(route)
+        elif route == "/api/preferences":
+            limit = MAX_PREFERENCE_BYTES
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            if reader is not None:
+                reader()
+            raise
+        if length > limit or (reader is not None and length <= 0):
+            if reader is not None:
+                reader()
+            if route in EXCHANGE_ROUTES:
+                raise ValueError(f"request must contain JSON and be at most {limit} bytes")
+            raise ValueError("locale preference request exceeds the size limit" if route == "/api/preferences"
+                             else "request exceeds the 16 MiB size limit")
+        if route in EXCHANGE_ROUTES and length <= 0:
+            raise ValueError(f"request must contain JSON and be at most {limit} bytes")
+        self._read_body(max(0, length))
+
     def _read_json(
         self,
         max_bytes: int = MAX_DOCUMENT_BYTES,
@@ -5552,7 +5594,7 @@ class Handler(BaseHTTPRequestHandler):
                 else "locale preference request exceeds the size limit"
             )
             raise ValueError(message)
-        raw = self.rfile.read(length)
+        raw = self._read_body(length)
         options = {"object_pairs_hook": _unique_json_object} if reject_duplicate_keys else {}
         return json.loads(raw.decode("utf-8") or "{}", **options)
 
@@ -5568,7 +5610,7 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_json", "document JSON is empty")
         if length > MAX_DOCUMENT_BYTES:
             raise DocumentError("document_too_large", "document exceeds the 16 MiB size limit")
-        raw = self.rfile.read(length)
+        raw = self._read_body(length)
         if len(raw) != length:
             raise DocumentError("invalid_json", "document JSON is invalid or truncated")
         return raw
@@ -5585,7 +5627,7 @@ class Handler(BaseHTTPRequestHandler):
             raise StepError("invalid_step", "STEP upload is empty")
         if length > MAX_STEP_UPLOAD_BYTES:
             raise StepError("step_too_large", "STEP upload exceeds the 8 MiB limit", 413)
-        raw = self.rfile.read(length)
+        raw = self._read_body(length)
         if len(raw) != length:
             raise StepError("invalid_step", "STEP upload is invalid or truncated")
         return raw
@@ -5599,7 +5641,7 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_request", "invalid exchange content length") from exc
         if not 0 < length <= SESSION.dag.safe.MAX_EXCHANGE_BYTES:
             raise DocumentError("invalid_exchange", "exchange file must be between 1 byte and 2 MiB")
-        raw = self.rfile.read(length)
+        raw = self._read_body(length)
         if len(raw) != length:
             raise DocumentError("invalid_exchange", "exchange upload is truncated")
         return raw
@@ -5617,7 +5659,7 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_mesh", "mesh upload is empty")
         if length > max_bytes:
             raise DocumentError("mesh_too_large", "mesh upload exceeds the 8 MiB size limit")
-        raw = self.rfile.read(length)
+        raw = self._read_body(length)
         if len(raw) != length:
             raise DocumentError("invalid_mesh", "mesh upload is truncated")
         return raw
@@ -5737,10 +5779,11 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parameter_request = parsed.path == "/api/parameters"
         data = {}
-        if parsed.path in EXCHANGE_ROUTES:
-            self._exchange_request(parsed.path)
-            return
         try:
+            self._drain_request_body(parsed.path)
+            if parsed.path in EXCHANGE_ROUTES:
+                self._exchange_request(parsed.path)
+                return
             if parsed.path == "/api/step/import":
                 self._json(200, SESSION.open_step(self._read_raw_step()))
                 return
@@ -5879,6 +5922,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
+            if parsed.path in EXCHANGE_ROUTES:
+                self._exchange_error(parsed.path, exc)
+                return
             if parsed.path.startswith("/api/selection/"):
                 reason = exc.reason if isinstance(exc, _selection.SelectionRejected) else "invalid_request"
                 self._json(400, {"ok": False, "reason": reason, "error": str(exc)})
@@ -5928,11 +5974,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _exchange_request(self, route: str) -> None:
         try:
-            if not _is_loopback_address(self.server.server_address[0]) or not _is_loopback_address(self.client_address[0]):
-                raise ValueError("exchange requires a loopback-bound viewer and local requester")
-            limit = 12 * 1024 * 1024 if route == "/api/insert/canvas" else 6 * 1024 * 1024
-            if route in {"/api/export", "/api/canvas/calibrate"}:
-                limit = 64 * 1024
+            limit = self._exchange_body_limit(route)
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > limit:
                 raise ValueError(f"request must contain JSON and be at most {limit} bytes")
@@ -5977,8 +6019,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(result.get("error") or "exchange operation failed")
             self._json(200, result)
         except Exception as exc:
-            code = "export_failed" if route == "/api/export" else "calibration_failed" if route == "/api/canvas/calibrate" else "insert_failed"
-            self._json(400, {"ok": False, "code": code, "error": str(exc) or code})
+            self._exchange_error(route, exc)
+
+    def _exchange_error(self, route: str, exc: Exception) -> None:
+        code = "export_failed" if route == "/api/export" else "calibration_failed" if route == "/api/canvas/calibrate" else "insert_failed"
+        self._json(400, {"ok": False, "code": code, "error": str(exc) or code})
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -252,7 +252,7 @@ def analysis_schemas():
     return copy.deepcopy(ANALYSIS_SCHEMAS)
 
 
-def analysis(op, params, bodies, meshes):
+def analysis(op, params, bodies, meshes, mass_properties):
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
@@ -308,12 +308,11 @@ def analysis(op, params, bodies, meshes):
             body(ident)
         return value
 
-    def mass(shape, surface=False):
+    def mass(shape, surface=False, centroid=False):
+        if not surface:
+            return mass_properties(shape, centroid=centroid)
         props = GProp_GProps()
-        if surface:
-            BRepGProp.SurfaceProperties_s(shape, props, 1e-10)
-        else:
-            BRepGProp.VolumeProperties_s(shape, props, 1e-10)
+        BRepGProp.SurfaceProperties_s(shape, props, 1e-10)
         return props
 
     def normal_props(face, u, v):
@@ -340,7 +339,7 @@ def analysis(op, params, bodies, meshes):
             densities = p["densities"]
             if type(densities) is not list or len(densities) != len(shapes):
                 raise ValueError("one positive density per body is required")
-            measures = [mass(shape) for shape in shapes]
+            measures = [mass(shape, centroid=True) for shape in shapes]
             masses = [prop.Mass()*number(density, "density", positive=True) for prop,density in zip(measures,densities)]
             total = sum(masses)
             if not math.isfinite(total) or total <= 0:

@@ -79,12 +79,17 @@ class SampleAssemblyMassTests(unittest.TestCase):
             baseline, actual = json.loads(BASELINE.read_text()), json.loads(output.read_text())
             shutil.copyfile(BASELINE, directory / "before-ab39ec0.json")
             self.assertEqual(set(actual["samples"]), set(baseline["samples"]))
+            deltas, outside_tolerance = [], []
             def compare(value, expected, path):
                 if isinstance(expected, bool) or expected is None or isinstance(expected, str):
                     self.assertEqual(value, expected, path)
                 elif isinstance(expected, (int, float)):
                     self.assertTrue(math.isfinite(value), path)
-                    self.assertAlmostEqual(value, expected, delta=1e-6 * max(1, abs(expected)), msg=path)
+                    delta = abs(value - expected)
+                    if delta:
+                        deltas.append({"path": path, "before": expected, "after": value, "absolute_delta": delta})
+                    if delta > 1e-6 * max(1, abs(expected)):
+                        outside_tolerance.append(path)
                 elif isinstance(expected, dict):
                     self.assertEqual(set(value), set(expected), path)
                     for key in expected:
@@ -97,9 +102,14 @@ class SampleAssemblyMassTests(unittest.TestCase):
             identical = sum(actual["texts"][name] == baseline["texts"][name] for name in baseline["texts"])
             comparison = {"baseline_sha": baseline["sha"], "tested_sha": actual["sha"],
                           "sample_count": len(actual["samples"]), "byte_identical": identical,
-                          "tolerance_identical": len(actual["samples"]), "passed": True}
+                          "tolerance_identical": len(actual["samples"]) if not outside_tolerance else None,
+                          "max_mass_delta_kg": max((row["absolute_delta"] for row in deltas if "mass_kg" in row["path"]), default=0.),
+                          "max_cog_delta_mm": max((row["absolute_delta"] for row in deltas if ".centroid_" in row["path"]), default=0.),
+                          "numeric_differences": deltas, "outside_tolerance": outside_tolerance,
+                          "passed": not outside_tolerance}
             (directory / "comparison.json").write_text(json.dumps(comparison, indent=2))
             print("MCP_SAMPLE_MASS " + json.dumps(comparison), flush=True)
+            self.assertEqual(outside_tolerance, [])
 
 
 if __name__ == "__main__":

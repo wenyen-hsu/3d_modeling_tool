@@ -699,6 +699,37 @@ class StepHttpTests(unittest.TestCase):
         self.session_patch.stop()
         self.temporary.cleanup()
 
+    def test_body_ignoring_routes_drain_before_dispatch(self):
+        drain_body = viewer.Handler._drain_request_body
+        for route, method in (("/api/document/recover", "recover_document"),
+                              ("/api/document/save", "save_document_to_backup")):
+            for body in (b"", b"{}", b"ignored non-JSON request body"):
+                consumed = threading.Event()
+                def drain(handler, path):
+                    drain_body(handler, path)
+                    self.assertEqual(handler._request_body, body)
+                    consumed.set()
+                def dispatch():
+                    self.assertTrue(consumed.is_set())
+                    return b'{"ok":true}' if method == "save_document_to_backup" else {"ok": True}
+                with self.subTest(route=route, body=body), \
+                        patch.object(viewer.Handler, "_drain_request_body", autospec=True, side_effect=drain), \
+                        patch.object(viewer.Handler, "_read_json", side_effect=AssertionError("route must ignore the body")), \
+                        patch.object(self.session, method, side_effect=dispatch) as action:
+                    self.assertEqual(json.loads(self._post_http(route, body)), {"ok": True})
+                    action.assert_called_once_with()
+            for length in ("not-a-length", str(viewer.MAX_DOCUMENT_BYTES + 1)):
+                with self.subTest(route=route, length=length), patch.object(self.session, method) as action:
+                    connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=15)
+                    try:
+                        connection.request("POST", route, headers={"Content-Length": length})
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 400)
+                        self.assertEqual(json.loads(response.read())["code"], "invalid_document")
+                    finally:
+                        connection.close()
+                    action.assert_not_called()
+
     def _post_http(
         self,
         path: str,

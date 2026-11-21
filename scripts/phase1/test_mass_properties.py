@@ -71,6 +71,53 @@ class DefaultMassPropertiesTests(unittest.TestCase):
     def close(self, actual, expected):
         self.assertAlmostEqual(actual, expected, delta=1e-6 * max(1, abs(expected)))
 
+    def precision_artifact(self, name, record):
+        if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
+            root = Path(__file__).resolve().parents[2]
+            record["head"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            record["dirty"] = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip())
+            checkout = json.loads((Path(artifact_dir).parent / "checkout.json").read_text())
+            self.assertEqual(record["head"], checkout["HEAD"])
+            self.assertFalse(record["dirty"])
+            directory = Path(artifact_dir) / "mass-full-gk"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / f"{name}.json").write_text(json.dumps(record, indent=2))
+
+    def threaded_fixture(self, internal=False):
+        safe = hole_thread.safe
+        spec = safe.thread_specification("M10x1.5")
+        blank = safe.cylinder((0, 0, 0), 8 if internal else 5, 10)
+        if internal:
+            blank = safe.boolean_difference(blank, safe.cylinder((0, 0, -1), spec["tap_drill"] / 2, 12))
+        surface = next(face for face in safe.tessellate(blank)["face_surfaces"]
+                       if face["kind"] == "cylinder"
+                       and abs(face["radius"] - (spec["tap_drill"] / 2 if internal else 5)) < 1e-6)
+        query = safe.cylindrical_face_query(blank, surface["id"], [surface["radius"], 0, 5])
+        threaded = safe.thread(blank, query, designation="M10x1.5", pitch=1.5,
+                               fit_class="6H" if internal else "6g", mode="modeled", hand="left",
+                               full_length=False, length=6, offset=1)
+        return safe, blank, threaded
+
+    def test_removed_window_has_real_mass_properties_after_adaptive_refinement(self):
+        safe, blank, threaded = self.threaded_fixture()
+        removed = safe.boolean_difference(blank, threaded)
+        body = safe.boolean_intersection(removed, safe.cylinder((0, 0, 1), 9, 6))
+        gk, trace = BRepGProp.VolumePropertiesGK_s, []
+        def integrate(*args):
+            error = gk(*args)
+            trace.append({"accuracy": args[2], "centroid": args[5], "error": error, "volume": args[1].Mass()})
+            return error
+        with patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate):
+            measured = safe.measure_solid(body)
+        self.assertTrue(measured["available"], measured)
+        self.assertTrue(math.isfinite(measured["volume_mm3"]))
+        self.assertGreater(measured["volume_mm3"], 0)
+        self.assertEqual(measured["volume_mm3"], body.volume())
+        self.assertTrue(any(row["error"] > safe.VOLUME_ACCURACY for row in trace))
+        self.assertTrue(any(row["accuracy"] < safe.VOLUME_ACCURACY and not row["centroid"] for row in trace))
+        self.precision_artifact("removed-window-measured", {"measurement": measured, "gk_integrations": trace,
+                                                         "scalar_refinement_taken": True})
+
     def properties(self, session, expected):
         payload = session.payload()
         measured = payload["physical"]["model"]
@@ -272,20 +319,9 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                     }, indent=2))
 
     def test_curved_mass_moments_match_full_gk_for_threads_and_asymmetric_spline(self):
-        safe = hole_thread.safe
-        spec = safe.thread_specification("M10x1.5")
         fixtures = []
         for internal in (False, True):
-            blank = safe.cylinder((0, 0, 0), 8 if internal else 5, 10)
-            if internal:
-                blank = safe.boolean_difference(blank, safe.cylinder((0, 0, -1), spec["tap_drill"] / 2, 12))
-            surface = next(face for face in safe.tessellate(blank)["face_surfaces"]
-                           if face["kind"] == "cylinder"
-                           and abs(face["radius"] - (spec["tap_drill"] / 2 if internal else 5)) < 1e-6)
-            query = safe.cylindrical_face_query(blank, surface["id"], [surface["radius"], 0, 5])
-            threaded = safe.thread(blank, query, designation="M10x1.5", pitch=1.5,
-                                   fit_class="6H" if internal else "6g", mode="modeled", hand="left",
-                                   full_length=False, length=6, offset=1)
+            safe, blank, threaded = self.threaded_fixture(internal)
             fixtures.append(("internal-thread" if internal else "external-thread", safe, threaded))
             if not internal:
                 removed = safe.boolean_difference(blank, threaded)
@@ -306,18 +342,37 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 edges = safe._brep_features().subshapes(body.raw, TopAbs_EDGE)
                 bsplines = sum(BRepAdaptor_Curve(TopoDS.Edge_s(edge)).GetType() == GeomAbs_BSplineCurve for edge in edges)
                 self.assertGreater(bsplines, 0)
-                with patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as integrate:
+                gk, gauss = BRepGProp.VolumePropertiesGK_s, BRepGProp.VolumeProperties_s
+                gk_trace, gauss_trace = [], []
+                def integrate_gk(*args):
+                    error = gk(*args)
+                    gk_trace.append({"accuracy": args[2], "centroid": args[5], "error": error,
+                                     "volume": args[1].Mass()})
+                    return error
+                def integrate_gauss(*args):
+                    error = gauss(*args)
+                    gauss_trace.append({"accuracy": args[2], "error": error, "properties": values(args[1])})
+                    return error
+                with patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate_gk), \
+                        patch.object(BRepGProp, "VolumeProperties_s", side_effect=integrate_gauss):
                     fast = safe._mass_properties(body.raw, centroid=True)
-                fallback_used = any(call.args[5] for call in integrate.call_args_list)
+                fallback_used = any(row["centroid"] for row in gk_trace)
                 reference = GProp_GProps()
-                error = BRepGProp.VolumePropertiesGK_s(body.raw, reference, safe.VOLUME_ACCURACY, False, True, True, True)
+                error = BRepGProp.VolumePropertiesGK_s(body.raw, reference, 1e-10, False, True, True, True)
                 actual, expected = values(fast), values(reference)
+                candidate = gauss_trace[-1]["properties"]
+                deltas = {"volume": abs(candidate["volume"] - expected["volume"]),
+                          "centroid": [abs(a - b) for a, b in zip(candidate["centroid"], expected["centroid"])],
+                          "inertia": [[abs(candidate["inertia"][i][j] - expected["inertia"][i][j])
+                                       for j in range(3)] for i in range(3)]}
                 record = {"fixture": name, "bspline_edges": bsplines, "full_gk_error": error,
+                          "full_gk_accuracy": 1e-10, "comparison_tolerance": safe.VOLUME_ACCURACY,
+                          "gk_integrations": gk_trace, "gauss_integrations": gauss_trace,
+                          "scalar_refinement_taken": any(row["accuracy"] < safe.VOLUME_ACCURACY
+                                                         and not row["centroid"] for row in gk_trace),
+                          "gauss_vs_full_gk_absolute_deltas": deltas,
                           "fallback_used": fallback_used, "fast": actual, "full_gk": expected}
-                if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
-                    directory = Path(artifact_dir) / "mass-full-gk"
-                    directory.mkdir(parents=True, exist_ok=True)
-                    (directory / f"{name}.json").write_text(json.dumps(record, indent=2))
+                self.precision_artifact(name, record)
                 print("FULL_GK_MASS " + json.dumps(record), flush=True)
                 self.assertGreaterEqual(error, 0)
                 self.assertLessEqual(error, safe.VOLUME_ACCURACY)
@@ -337,6 +392,47 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             with self.subTest(failure=failure), patch.object(BRepGProp, "VolumePropertiesGK_s", return_value=failure):
                 with self.assertRaises(safe.MeasurementUnavailable):
                     safe._mass_properties(body.raw, centroid=True)
+
+    def test_gk_refines_only_when_reported_error_exceeds_accuracy(self):
+        safe, body = self.curved_sweep()
+        gk = BRepGProp.VolumePropertiesGK_s
+        for errors in ([0.0], [2e-6, 0.0], [2e-6] * 4):
+            pending = iter(errors)
+            def integrate(*args):
+                gk(*args)
+                return next(pending)
+            with self.subTest(errors=errors), patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate) as call:
+                if len(errors) == 4:
+                    with self.assertRaises(safe.MeasurementUnavailable):
+                        safe._mass_properties(body.raw)
+                else:
+                    self.close(safe._mass_properties(body.raw).Mass(), 5 * math.pi ** 2)
+                self.assertEqual(len(call.call_args_list), len(errors))
+                self.assertEqual(call.call_args_list[0].args[2], safe.VOLUME_ACCURACY)
+                if len(errors) > 1:
+                    self.assertEqual(call.call_args_list[1].args[2], safe.VOLUME_ACCURACY * .01)
+                if len(errors) == 4:
+                    self.assertEqual(call.call_args_list[-1].args[2], 1e-12)
+
+    def test_native_mass_and_interference_analysis_share_the_integrator(self):
+        safe, body = self.curved_sweep()
+        volume = body.volume()
+        with patch.object(safe, "_mass_properties", wraps=safe._mass_properties) as integrate:
+            result = safe.native_analyze("center_of_mass", {"body_ids": ["curve"], "densities": [1.]},
+                                         {"curve": body}, {}, "curve")
+            self.assertEqual(result["mass_kg"], volume)
+            self.assertTrue(integrate.call_args.kwargs["centroid"])
+            self.close(result["center_mm"][0], 2 / math.pi * (10 + 1 / 40))
+        distant = safe.translate(body, (100, 0, 0))
+        with patch.object(safe, "_mass_properties", wraps=safe._mass_properties) as integrate:
+            result = safe.native_analyze("interference", {"body_ids": ["curve", "distant"]},
+                                         {"curve": body, "distant": distant}, {}, "curve")
+            self.assertEqual(result["pairwise_volume_mm3"], 0.)
+            self.assertFalse(integrate.call_args.kwargs["centroid"])
+        with patch.object(safe, "_mass_properties", side_effect=safe.MeasurementUnavailable("injected integration failure")):
+            with self.assertRaises(safe.MeasurementUnavailable):
+                safe.native_analyze("center_of_mass", {"body_ids": ["curve"], "densities": [1.]},
+                                    {"curve": body}, {}, "curve")
 
     @unittest.skipUnless(viewer._hist._load_safe().usd_brep_available(), "optional usd-brep foreign topology probe")
     def test_foreign_topology_rejected_without_warning(self):
