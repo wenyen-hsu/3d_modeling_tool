@@ -518,9 +518,7 @@ def _open_download(page, fixture: Path) -> None:
 
 def _recover_ui(page) -> None:
     button = _loc(page, "#recover-document")
-    if button.is_disabled():
-        raise AssertionError("Recover last saved was disabled after an explicit UI save")
-    button.click()
+    button.click(timeout=10000)
 
 
 def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> dict[str, Any]:

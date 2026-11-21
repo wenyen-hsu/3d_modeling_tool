@@ -7,11 +7,25 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import test_construction_planes_app as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_recovery_waits_for_actionability_and_propagates_failure(self):
+        button = Mock()
+        button.is_disabled.return_value = True
+        page = object()
+        with patch.object(runner, "_loc", return_value=button) as locate:
+            runner._recover_ui(page)
+            locate.assert_called_once_with(page, "#recover-document")
+            button.is_disabled.assert_not_called()
+            button.click.assert_called_once_with(timeout=10000)
+            button.click.side_effect = TimeoutError("control stayed disabled")
+            with self.assertRaisesRegex(TimeoutError, "control stayed disabled"):
+                runner._recover_ui(page)
+
     def test_existing_target_requires_explicit_reset_approval(self):
         with self.assertRaisesRegex(ValueError, "allow-reset"):
             runner.validate_base_url("http://127.0.0.1:8765", False)
