@@ -220,6 +220,11 @@ for _op, _en, _zh, _params in [
 ]:
     SCHEMAS[_op] = {"label": {"en": _en, "zh-TW": _zh}, "params": _params}
 SCHEMAS["remove_faces"]["result_kind"] = "sheet"
+SCHEMAS["replace_face"]["params"].update({
+    "replacement_body_id": field("string", "", "Native replacement body (empty: plane)", "原生替代本體（空白：平面）", reference="body"),
+    "replacement_face_id": FACE,
+    "replacement_keep_point": field("json", [], "Interior witness (empty: mass center)", "內部保留點（空白：質心）"),
+})
 
 
 def schemas():
@@ -1235,7 +1240,59 @@ def boundary_cell(planes):
     return solid
 
 
-def modify(op, p, shape, edges=()):
+def replace_target_face(p, shape, bodies):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Bnd import Bnd_Box
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_IN, TopAbs_REVERSED, TopAbs_SOLID
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    target = bodies.get(p["replacement_body_id"])
+    if target is None or target.backend != "occt" or target.kind == "curve":
+        raise ValueError("replacement requires a retained native face")
+    replacement = face_by_id(target.raw, p["replacement_face_id"])
+    source = face_by_id(shape, p["face_id"])
+    surface = BRepAdaptor_Surface(source)
+    if surface.GetType() != GeomAbs_Plane:
+        raise ValueError("target-face replacement currently requires a planar source face")
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, props)
+    witness = gp_Pnt(*vector(p["replacement_keep_point"], "interior witness")) if p["replacement_keep_point"] else props.CentreOfMass()
+    if BRepClass3d_SolidClassifier(shape, witness, 1e-8).State() != TopAbs_IN:
+        raise ValueError("replacement witness must be strictly inside the original solid")
+    plane = surface.Plane()
+    normal = gp_Vec(plane.Axis().Direction())
+    if source.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(replacement, bounds, False, False)
+    values = bounds.Get()
+    reach = max(gp_Vec(plane.Location(), gp_Pnt(x,y,z)).Dot(normal)
+                for x in (values[0],values[3]) for y in (values[1],values[4]) for z in (values[2],values[5]))
+    reach = max(0,reach) + max(1,math.dist(values[:3],values[3:]))
+    extended = boolean(shape, BRepPrimAPI_MakePrism(source, normal.Multiplied(reach)).Shape(), "union")
+    args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    args.Append(extended); tools.Append(replacement)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(args); splitter.SetTools(tools); splitter.Build()
+    if not splitter.IsDone():
+        raise ValueError("replacement face split failed")
+    cells = subshapes(splitter.Shape(), TopAbs_SOLID)
+    chosen = [cell for cell in cells if BRepClass3d_SolidClassifier(cell, witness, 1e-8).State() == TopAbs_IN]
+    if len(cells) < 2 or len(chosen) != 1:
+        raise ValueError("replacement face must separate a unique solid cell containing the witness")
+    validate_shape(chosen[0])
+    return chosen[0]
+
+
+def modify(op, p, shape, edges=(), bodies=None):
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Section, BRepAlgoAPI_Splitter
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
@@ -1258,6 +1315,8 @@ def modify(op, p, shape, edges=()):
     if op == "silhouette_split":
         return silhouette_parts(p, shape)
     if op == "replace_face":
+        if p.get("replacement_body_id"):
+            return replace_target_face(p, shape, bodies or {})
         face = face_by_id(shape, p["face_id"])
         surface = BRepAdaptor_Surface(face)
         if surface.GetType() != GeomAbs_Plane:

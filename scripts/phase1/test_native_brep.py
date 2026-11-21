@@ -824,6 +824,21 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("surface_sweep", {"path_points": [[0,0,0],[0,0,0]], "profile_points": [[0,0,0],[1,0,0]]}))
         self.roundtrip()
 
+    def test_widen_replace_face_cylindrical_target(self):
+        target = self.create("cylinder", radius=6, height=10)
+        self.create("align", target_normal=[1,0,0], target_origin=[0,0,0])
+        host = self.create("box", origin=[0,-2,0], length=10, width=4, height=5, new_body=True)
+        params = {"body_id": host, "face_id": self.face_at(host,5), "replacement_body_id": target, "replacement_face_id": 0}
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_body_id": "STALE"}))
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_keep_point": [100,100,100]}))
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_face_id": 99}))
+        self.create("replace_face", **params)
+        self.volume(10*(2*math.sqrt(32)+36*math.asin(1/3)))
+        self.bbox([0,-2,0],[10,2,6])
+        self.assertTrue(any(BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder
+                            for face in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_FACE)))
+        self.roundtrip()
+
     def test_widen_surface_loft_open_and_polygon(self):
         self.open_create("surface_loft", sections=[{"points": [[0,0,0],[10,0,0]]}, {"points": [[0,0,10],[10,0,10]]}])
         self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 100)

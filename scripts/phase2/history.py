@@ -472,7 +472,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if (op in NATIVE_MODIFY_OPS + ("fillet", "chamfer")
             or op == "shell" and p.get("open_top")
             or op == "press_pull" and "face_id" in p):
-        return safe.native_modify(op, p, body, resolved), body.copy() if op == "fillet" else pre_fillet
+        return safe.native_modify(op, p, body, resolved, bodies), body.copy() if op == "fillet" else pre_fillet
     if op in NATIVE_CREATE_OPS or op in ("box", "cylinder", "revolve"):
         if op == "project_to_surface" and "project_points" in resolved:
             p = {**p, "points": resolved["project_points"]}
@@ -1272,7 +1272,7 @@ class HistoryDAG:
         if node_id not in self.nodes:
             raise HistoryReplayError("unknown feature to delete")
         index = self.order.index(node_id)
-        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id", "guide_body_id")
+        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id", "guide_body_id", "replacement_body_id")
         for ident in self.order[index + 1:]:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]
