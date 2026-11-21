@@ -441,6 +441,146 @@ class SolidCombineTests(unittest.TestCase):
         self.assertEqual(reopened.save_document(), document)
         self.assertEqual(reopened.dag.nodes[tool_id].op, "cylinder")
 
+    def test_active_body_selection_roundtrips_after_intersection_and_undo_redo(self) -> None:
+        target_id = add_box(self.session, size=(10.0, 8.0, 6.0), new_body=False)
+        tool_id = add_box(self.session, (6.0, 1.0, 1.0), (6.0, 6.0, 4.0))
+        combine(self.session, "intersection", target_id, [tool_id], keep_tools=True)
+        target_part = self.session.payload()["physical"]["part"]
+        self.assertAlmostEqual(target_part["volume_mm3"], 96.0, places=6)
+        self.assertEqual(target_part["centroid_mm"], [8.0, 4.0, 3.0])
+
+        default_document = self.session.save_document()
+        self.assertNotIn("active_body_id", default_document)
+        opened = Session()
+        opened.load_document(copy.deepcopy(default_document))
+        history_before = copy.deepcopy(opened.dag.to_list())
+        undo_before = copy.deepcopy(opened.undo_stack)
+        redo_before = copy.deepcopy(opened.redo_stack)
+
+        selected = opened.select_body(tool_id)
+        self.assertEqual(opened.dag.to_list(), history_before)
+        self.assertEqual(opened.undo_stack, undo_before)
+        self.assertEqual(opened.redo_stack, redo_before)
+        self.assertEqual(selected["document_status"]["state"], "modified")
+        self.assertEqual(selected["active_body_id"], tool_id)
+        tool_part = selected["physical"]["part"]
+        self.assertAlmostEqual(tool_part["volume_mm3"], 144.0, places=6)
+        self.assertEqual(tool_part["centroid_mm"], [9.0, 4.0, 3.0])
+
+        saved_document = opened.save_document()
+        self.assertEqual(saved_document["active_body_id"], tool_id)
+        self.assertEqual(saved_document["integrity"]["digest"], _document_content_digest(saved_document))
+        opened.select_body(target_id)
+        self.assertEqual(opened.dag.active_body_id, target_id)
+
+        restored = Session()
+        payload = restored.load_document(copy.deepcopy(saved_document))
+        self.assertEqual(payload["active_body_id"], tool_id)
+        self.assertEqual(set(restored.dag.bodies), {target_id, tool_id})
+        restored.undo()
+        self.assertEqual(restored.dag.active_body_id, tool_id)
+        self.assertEqual(set(restored.dag.bodies), {target_id, tool_id})
+        restored.redo()
+        self.assertEqual(restored.dag.active_body_id, tool_id)
+        self.assertAlmostEqual(restored.payload()["physical"]["part"]["volume_mm3"], 144.0, places=6)
+
+    def test_active_body_selection_roundtrips_with_multiple_retained_bodies(self) -> None:
+        target_id = add_box(self.session, size=(10.0, 8.0, 6.0), new_body=False)
+        tool_id = add_box(self.session, (6.0, 1.0, 1.0), (6.0, 6.0, 4.0))
+        other_tool_id = add_box(self.session, (30.0, 0.0, 0.0), (2.0, 2.0, 2.0))
+        combine(self.session, "intersection", target_id, [tool_id, other_tool_id], keep_tools=True)
+        self.assertEqual(set(self.session.dag.bodies), {target_id, tool_id, other_tool_id})
+
+        self.session.select_body(other_tool_id)
+        document = self.session.save_document()
+        reopened = Session()
+        payload = reopened.load_document(copy.deepcopy(document))
+        self.assertEqual(payload["active_body_id"], other_tool_id)
+        self.assertEqual(set(reopened.dag.bodies), {target_id, tool_id, other_tool_id})
+        part = payload["physical"]["part"]
+        self.assertAlmostEqual(part["volume_mm3"], 8.0, places=6)
+        for actual, expected in zip(part["centroid_mm"], [31.0, 1.0, 1.0]):
+            self.assertAlmostEqual(actual, expected, places=6)
+
+    def test_active_body_selection_field_preserves_legacy_and_empty_documents(self) -> None:
+        single = Session()
+        single_document = single.save_document()
+        self.assertNotIn("active_body_id", single_document)
+        single_reopened = Session()
+        single_reopened.load_document(copy.deepcopy(single_document))
+        self.assertEqual(single_reopened.dag.active_body_id, single.dag.active_body_id)
+        self.assertNotIn("active_body_id", single_reopened.save_document())
+
+        target_id = add_box(self.session, size=(10.0, 8.0, 6.0), new_body=False)
+        tool_id = add_box(self.session, (6.0, 1.0, 1.0), (6.0, 6.0, 4.0))
+        combine(self.session, "intersection", target_id, [tool_id], keep_tools=True)
+        old_v2_document = self.session.save_document()
+        self.assertNotIn("active_body_id", old_v2_document)
+        old_v2_reopened = Session()
+        old_v2_reopened.load_document(copy.deepcopy(old_v2_document))
+        self.assertEqual(old_v2_reopened.dag.active_body_id, target_id)
+        self.assertNotIn("active_body_id", old_v2_reopened.save_document())
+        self.assertEqual(
+            old_v2_reopened.save_document()["integrity"]["digest"],
+            old_v2_document["integrity"]["digest"],
+        )
+
+        legacy_v1 = copy.deepcopy(single_document)
+        legacy_v1["version"] = 1
+        legacy_v1.pop("integrity")
+        legacy_digest = _document_content_digest(legacy_v1)
+        legacy_reopened = Session()
+        payload = legacy_reopened.load_document(legacy_v1)
+        self.assertEqual(legacy_reopened.dag.active_body_id, single.dag.active_body_id)
+        self.assertNotIn("active_body_id", legacy_reopened.save_document())
+        self.assertEqual(payload["document_status"]["checksum"], legacy_digest)
+
+        empty_document = copy.deepcopy(single_document)
+        empty_document["history"] = []
+        empty_document["undo_redo"] = {"version": 1, "undo": [], "redo": []}
+        empty_document["integrity"]["digest"] = _document_content_digest(empty_document)
+        empty_reopened = Session()
+        empty_payload = empty_reopened.load_document(empty_document)
+        self.assertIsNone(empty_payload["active_body_id"])
+        self.assertNotIn("active_body_id", empty_reopened.save_document())
+
+        explicit_empty_document = copy.deepcopy(empty_document)
+        explicit_empty_document["active_body_id"] = None
+        explicit_empty_document["integrity"]["digest"] = _document_content_digest(explicit_empty_document)
+        explicit_empty = Session()
+        explicit_empty.load_document(explicit_empty_document)
+        self.assertIsNone(explicit_empty.dag.active_body_id)
+        self.assertIsNone(explicit_empty.save_document()["active_body_id"])
+
+    def test_active_body_selection_field_rejects_invalid_values_atomically(self) -> None:
+        target_id = add_box(self.session, size=(10.0, 8.0, 6.0), new_body=False)
+        tool_id = add_box(self.session, (6.0, 1.0, 1.0), (6.0, 6.0, 4.0))
+        combine(self.session, "intersection", target_id, [tool_id], keep_tools=True)
+        self.session.select_body(tool_id)
+        valid_document = self.session.save_document()
+        reopened = Session()
+        reopened.load_document(copy.deepcopy(valid_document))
+        before_document = reopened.save_document()
+        before_status = copy.deepcopy(reopened.payload()["document_status"])
+
+        stale_digest = copy.deepcopy(valid_document)
+        stale_digest["active_body_id"] = target_id
+        with self.assertRaises(DocumentError) as caught:
+            reopened.load_document(stale_digest)
+        self.assertEqual(caught.exception.code, "integrity_mismatch")
+        self.assertEqual(reopened.save_document(), before_document)
+
+        for body_id in ("missing-body", True, 3, [], {}, None):
+            with self.subTest(body_id=body_id):
+                invalid = copy.deepcopy(valid_document)
+                invalid["active_body_id"] = body_id
+                invalid["integrity"]["digest"] = _document_content_digest(invalid)
+                with self.assertRaises(DocumentError) as caught:
+                    reopened.load_document(invalid)
+                self.assertEqual(caught.exception.code, "invalid_document")
+                self.assertEqual(reopened.save_document(), before_document)
+                self.assertEqual(reopened.payload()["document_status"], before_status)
+
 
 if __name__ == "__main__":
     unittest.main()
