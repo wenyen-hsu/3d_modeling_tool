@@ -74,7 +74,8 @@ test("save downloads server response bytes and import posts raw file bytes", () 
   assert.match(html, /#docbar \.backup-scope[\s\S]*?width: 18px/);
   assert.match(html, /new Blob\(\[responseBytes\]/);
   assert.match(html, /postRawDocument\("\/api\/document\/import", await file\.arrayBuffer\(\)\)/);
-  assert.doesNotMatch(html, /JSON\.parse\(await file\.text\(\)\)/);
+  const documentOpenHandler = html.match(/    document\.getElementById\("open-document"\)\.addEventListener\("change", async \(event\) => \{[\s\S]*?\n    \}\);/)[0];
+  assert.doesNotMatch(documentOpenHandler, /JSON\.parse\(await file\.text\(\)\)/);
   assert.doesNotMatch(html, /JSON\.stringify\(documentData, null, 2\)/);
 });
 

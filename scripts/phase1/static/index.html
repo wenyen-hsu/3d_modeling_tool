@@ -1121,6 +1121,15 @@
         </form>
         <div id="thread-error" class="readout error" role="alert" aria-live="assertive"></div>
       </section>
+      <section class="workbench-panel" aria-labelledby="texture-extrude-heading">
+        <h2 id="texture-extrude-heading" data-i18n="workbench.texture_extrude">Texture Extrude</h2>
+        <p class="hint" data-i18n="workbench.texture_hint">Extrude +Z on the active rectangular box. Use a PNG (2–16 pixels per side; top row maps to low Y), or enter a JSON grid of heights in mm.</p>
+        <label><span data-i18n="workbench.texture_png">Height PNG</span> <input id="texture-file" type="file" accept="image/png" /></label>
+        <label><span data-i18n="workbench.texture_scale">White height (mm)</span> <input id="texture-height" type="number" value="4" min="0.001" max="10000" step="any" /></label>
+        <label><span data-i18n="workbench.texture_grid">Height grid (mm)</span> <textarea id="texture-grid" rows="2">[[1,2],[3,4]]</textarea></label>
+        <button id="texture-apply" type="button" data-i18n="workbench.texture_extrude">Texture Extrude</button>
+        <div id="texture-result" class="readout" role="status"></div>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.assembly_editor" aria-label="Assembly editor">
         <h2><span data-i18n="workbench.assembly_editor">Assembly · kinematic only</span></h2>
         <label><span data-i18n="workbench.component_id">Component ID</span><input id="component-id" value="part_1" maxlength="64" /></label>
@@ -1159,6 +1168,40 @@
         <button id="clear-assembly" type="button"><span data-i18n="workbench.clear_assembly">Clear assembly (keep part)</span></button>
         <div id="assembly-physical" class="readout"><span id="assembly-physical-text" data-i18n="workbench.no_assembly">No assembly</span></div>
         <div class="hint"><span data-i18n="workbench.kinematic_hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</span></div>
+      </section>
+      <section class="workbench-panel" aria-labelledby="external-component-heading">
+        <h2 id="external-component-heading" data-i18n="workbench.external_component">External Component</h2>
+        <p class="hint" data-i18n="workbench.source_hint">Publish an ID in the source model, then save it. In the destination, ground a root part and choose the saved source. Re-select an updated source file to refresh an active link.</p>
+        <button id="link-publish" type="button" data-i18n="workbench.publish_source">Publish source ID</button>
+        <div id="link-identity" class="readout"></div>
+        <label><span data-i18n="workbench.link_file">Saved source model</span> <input id="link-file" type="file" accept=".json,application/json" /></label>
+        <label><span data-i18n="workbench.link_body">Source body ID (required for Derive)</span> <input id="link-body" list="link-source-bodies" /><datalist id="link-source-bodies"></datalist></label>
+        <label><span data-i18n="workbench.component_id">Component ID</span> <input id="link-component" /></label>
+        <label><span data-i18n="workbench.link_parent">Parent component (blank = root)</span> <input id="link-parent" /></label>
+        <div class="field-row">
+          <label>X <input id="link-x" type="number" step="any" value="0" /></label>
+          <label>Y <input id="link-y" type="number" step="any" value="0" /></label>
+          <label>Z <input id="link-z" type="number" step="any" value="0" /></label>
+        </div>
+        <div class="field-row">
+          <button id="link-external" type="button" data-i18n="workbench.external_component">External Component</button>
+          <button id="link-insert" type="button" data-i18n="workbench.insert_component">Insert Component</button>
+          <button id="link-derive" type="button" data-i18n="workbench.insert_derive">Insert Derive</button>
+        </div>
+        <div class="field-row">
+          <button id="link-refresh" type="button" data-i18n="workbench.refresh_link">Refresh link</button>
+          <button id="link-break" type="button" data-i18n="workbench.break_link">Break link</button>
+        </div>
+        <div id="link-result" class="readout" role="status"></div>
+        <ul id="link-components"></ul>
+      </section>
+      <section class="workbench-panel" aria-labelledby="fastener-stack-heading">
+        <h2 id="fastener-stack-heading" data-i18n="workbench.fastener_stack">Fastener Stack Analysis</h2>
+        <label><span data-i18n="workbench.fastener_shank">Fastener shank component</span> <select id="stack-bolt"></select></label>
+        <label><span data-i18n="workbench.fastener_layers">Stack layers (select all)</span> <select id="stack-layers" multiple size="4"></select></label>
+        <label><span data-i18n="workbench.fastener_diameter">Nominal diameter (mm)</span> <input id="stack-diameter" type="number" step="any" value="6" /></label>
+        <button id="stack-check" type="button" data-i18n="workbench.fastener_stack">Fastener Stack Analysis</button>
+        <div id="stack-result" class="readout" role="status"></div>
       </section>
       <div id="help-panel-host"></div>
       <div id="assistant-panel-host"></div>
@@ -2994,6 +3037,7 @@
         point: pt.name || "—",
       });
       renderHistory(mesh.history || mesh.log || []);
+      renderLinkAndStackPanels(mesh);
       updateHistoryButtons(mesh);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
@@ -6119,6 +6163,154 @@
         } }));
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+      }
+    });
+
+    const field = (id) => document.getElementById(id);
+    const fieldNumber = (id) => field(id).value === "" ? null : Number(field(id).value);
+    const decimal = (value) => Number(value.toFixed(6));
+
+    function renderLinkAndStackPanels(mesh) {
+      const doc = mesh.document || {};
+      field("link-identity").textContent = doc.link_source_id || "—";
+      const components = doc.components || [];
+      field("link-components").replaceChildren(...components.filter((part) => part.external).map((part) => {
+        const item = document.createElement("li");
+        const ref = part.external;
+        const pose = mesh.assembly?.parts?.find((row) => row.id === part.id);
+        const bbox = pose?.bbox;
+        const span = bbox ? ` · X: ${decimal(bbox.min[0])}…${decimal(bbox.max[0])} mm` : "";
+        item.textContent = `${part.id}: ${workbenchUI.t("workbench." + (ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
+        return item;
+      }));
+      for (const id of ["stack-bolt", "stack-layers"]) {
+        const select = field(id);
+        const selected = new Set(Array.from(select.selectedOptions, (option) => option.value));
+        select.replaceChildren(...components.map((part) => new Option(part.id, part.id, false, selected.has(part.id))));
+      }
+      field("stack-result").textContent = "";
+      field("link-result").textContent = "";
+      field("texture-result").textContent = "";
+    }
+
+    function showPanelResult(id, message) {
+      field(id).textContent = message;
+    }
+
+    async function readLinkSource() {
+      const file = field("link-file").files[0];
+      if (!file) return null;
+      if (file.size > 16 * 1024 * 1024) throw new Error(workbenchUI.t("workbench.link_file_error"));
+      return JSON.parse(await file.text());
+    }
+
+    field("link-file").addEventListener("change", async () => {
+      field("link-source-bodies").replaceChildren();
+      field("link-body").value = "";
+      try {
+        const source = await readLinkSource();
+        const nodes = (Array.isArray(source?.history) ? source.history : []);
+        field("link-source-bodies").replaceChildren(...nodes.slice(0, 1000).map((node) => new Option(node.op, node.id)));
+      } catch (err) {
+        showPanelResult("link-result", err.message);
+      }
+    });
+
+    for (const [button, action] of Object.entries({
+      "link-publish": "publish_link_source", "link-external": "external_component",
+      "link-insert": "insert_component", "link-derive": "insert_derive",
+      "link-refresh": "refresh_link", "link-break": "break_link",
+    })) {
+      field(button).addEventListener("click", async () => {
+        if (workbenchBusy) return;
+        setWorkbenchBusy(true);
+        try {
+          const source = ["publish_link_source", "break_link"].includes(action) ? null : await readLinkSource();
+          if (!source && !["publish_link_source", "break_link"].includes(action)) {
+            throw new Error(workbenchUI.t("workbench.choose_link_source"));
+          }
+          show(await post("/api/assembly", {
+            action, source, id: field("link-component").value,
+            body_id: field("link-body").value || null, parent: field("link-parent").value,
+            origin: ["link-x", "link-y", "link-z"].map(fieldNumber),
+          }));
+          showPanelResult("link-result", workbenchUI.t("workbench.link_updated"));
+        } catch (err) {
+          showPanelResult("link-result", err.message);
+        } finally {
+          setWorkbenchBusy(false);
+        }
+      });
+    }
+
+    field("stack-check").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
+      try {
+        const result = await post("/api/assembly", {
+          action: "fastener_stack", bolt: field("stack-bolt").value,
+          layers: Array.from(field("stack-layers").selectedOptions, (option) => option.value),
+          diameter_mm: fieldNumber("stack-diameter"),
+        });
+        const report = result.fastener_stack;
+        const summary = workbenchUI.t("workbench.stack_summary", {
+          thickness: decimal(report.thickness_mm), exposed: decimal(report.exposed_mm),
+          diameter: decimal(report.nominal_diameter_mm),
+        });
+        showPanelResult("stack-result", summary + " · " + report.layers.map(
+          (layer) => `${layer.id}: ${decimal(layer.thickness_mm)} mm`
+        ).join(" · "));
+      } catch (err) {
+        showPanelResult("stack-result", err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    });
+
+    async function textureRaster() {
+      const file = field("texture-file").files[0];
+      if (!file) return JSON.parse(field("texture-grid").value);
+      const limit = fieldNumber("texture-height");
+      const header = new DataView(await file.slice(0, 24).arrayBuffer());
+      const valid = header.byteLength === 24 && header.getUint32(0) === 0x89504e47
+        && header.getUint32(4) === 0x0d0a1a0a && header.getUint32(12) === 0x49484452;
+      if (!valid || file.size > 65536 || [16, 20].some((i) => header.getUint32(i) < 2 || header.getUint32(i) > 16)
+        || !(limit >= 0.001 && limit <= 10000)) throw new Error(workbenchUI.t("workbench.texture_png_error"));
+      const bitmap = await createImageBitmap(file, { colorSpaceConversion: "none" });
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        return Array.from({ length: bitmap.height }, (_, y) => Array.from({ length: bitmap.width }, (_, x) => {
+          const i = (y * bitmap.width + x) * 4;
+          if (pixels[i + 3] !== 255) throw new Error(workbenchUI.t("workbench.texture_png_error"));
+          const value = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
+          return 0.001 + (limit - 0.001) * Math.min(1, value);
+        }));
+      } finally {
+        bitmap.close();
+      }
+    }
+
+    field("texture-apply").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
+      try {
+        const heights = await textureRaster();
+        const result = await post("/api/session/apply", { op: "texture_extrude", args: { heights } });
+        show(result);
+        const volume = result.texture_extrude;
+        showPanelResult("texture-result", workbenchUI.t("workbench.texture_summary", {
+          base: decimal(volume.base_volume_mm3), added: decimal(volume.added_volume_mm3),
+          total: decimal(volume.total_volume_mm3),
+        }));
+      } catch (err) {
+        showPanelResult("texture-result", err.message);
+      } finally {
+        setWorkbenchBusy(false);
       }
     });
 
