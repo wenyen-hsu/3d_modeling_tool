@@ -518,7 +518,7 @@ def form_to_brep(cage, *, converter, tolerance=1e-6):
     c = validate(cage)
     _fail(all(len(u) == 2 for u in _edges(c["faces"]).values()), "conversion: open form cannot become a solid")
     _positive(tolerance, "tolerance")
-    return _call("conversion", converter, limit_grids(c), closed=True, tolerance=tolerance)
+    return _call("conversion", converter, limit_grids(c, level=4), closed=True, tolerance=tolerance)
 
 
 def _call(label, function, *args, **kwargs):
