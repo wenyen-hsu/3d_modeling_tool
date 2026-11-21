@@ -649,6 +649,21 @@ DEMO_BOXES = {
 }
 
 
+def _mesh_measurement_payload(body: dict) -> dict:
+    measured = _hist._mesh_operations.measure_mesh(body)
+    return {
+        "volume": abs(measured["signed_volume"]) if measured["watertight"] and measured["consistently_oriented"] else None,
+        "signed_volume": measured["signed_volume"],
+        "area": measured["area"],
+        "free_edges": measured["free_edge_count"],
+        "watertight": measured["watertight"],
+        "orientable": measured["orientable"],
+        "components": len(measured["connected_components"]),
+        "face_groups": copy.deepcopy(body.get("face_groups", [])),
+        "measurements": measured,
+    }
+
+
 class Session:
     def __init__(self, document_backup_path: Path | None = None):
         self.lock = threading.RLock()
@@ -724,6 +739,8 @@ class Session:
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
+            "validated_document_digest": self._validated_document_digest,
+            "persist_active_body_selection": self._persist_active_body_selection,
         }
         self._modeling_command_depth = 1
         try:
@@ -756,6 +773,8 @@ class Session:
                 payload = self.payload()
                 if isinstance(result, dict) and "imported_mesh_id" in result:
                     payload["imported_mesh_id"] = result["imported_mesh_id"]
+                if isinstance(result, dict) and "mesh_operation_result" in result:
+                    payload["mesh_operation_result"] = result["mesh_operation_result"]
                 return payload
             return result
         except Exception as exc:
@@ -778,6 +797,8 @@ class Session:
         self._surface_measurement = snapshot["surface_measurement"]
         self._measurement_cache = snapshot["measurement_cache"]
         self._document_integrity_state = snapshot["document_integrity_state"]
+        self._validated_document_digest = snapshot["validated_document_digest"]
+        self._persist_active_body_selection = snapshot["persist_active_body_selection"]
         if error is not None:
             self.dag.last_error = error
 
@@ -815,6 +836,8 @@ class Session:
         return self._run_modeling_command(lambda: self._apply(op, extra))
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
+        if op in _hist.MESH_PROCESSING_OPS:
+            raise HistoryReplayError("use mesh_operation for mesh-processing commands")
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
@@ -861,7 +884,10 @@ class Session:
 
     @_session_locked
     def edit(self, node_id: str, params: dict) -> dict:
-        return self._run_modeling_command(lambda: self._edit(node_id, params))
+        node = self.dag.nodes.get(node_id)
+        return self._run_modeling_command(
+            lambda: self._edit(node_id, params), require_saveable=node is not None and node.op in _hist.MESH_OPS
+        )
 
     def _edit(self, node_id: str, params: dict) -> dict:
         self.dag.edit(node_id, params)
@@ -900,6 +926,29 @@ class Session:
             return {"imported_mesh_id": node.id}
 
         return self._run_modeling_command(insert_mesh, require_saveable=True)
+
+    @_session_locked
+    def mesh_operation(self, command: str, params: dict) -> dict:
+        if type(command) is not str:
+            raise HistoryReplayError("mesh command must be a string")
+        op = command if command.startswith("mesh_") else f"mesh_{command}"
+        params = _hist.validate_mesh_operation_params(op, params)
+
+        def process_mesh():
+            node = self.dag.add(op, params)
+            outcome = copy.deepcopy(self.dag.mesh_operation_results[node.id])
+            selected_id = (outcome["mesh_body_ids"] or [params["target_mesh_id"]])[0]
+            self.dag.select_mesh_body(selected_id)
+            if op == "mesh_convert":
+                self._persist_active_body_selection = True
+            return {"mesh_operation_result": {"node_id": node.id, **outcome}}
+
+        previous_error = self.dag.last_error
+        try:
+            return self._run_modeling_command(process_mesh, require_saveable=True)
+        except Exception:
+            self.dag.last_error = previous_error
+            raise
 
     @_session_locked
     def select_body(self, body_id: object) -> dict:
@@ -1929,6 +1978,7 @@ class Session:
                     "triangle_count": len(body["triangles"]),
                     "bbox": _hist._mesh_import._bbox(body["vertices"]),
                     "topology_warnings": copy.deepcopy(body["topology_warnings"]),
+                    **_mesh_measurement_payload(body),
                 }
                 for body_id, body in self.dag.mesh_bodies.items()
             },
@@ -1964,6 +2014,7 @@ class Session:
                     "vertex_count": len(body["vertices"]),
                     "triangle_count": len(body["triangles"]),
                     "bbox": _hist._mesh_import._bbox(body["vertices"]),
+                    **_mesh_measurement_payload(body),
                 }
             )
             mesh_bodies[body_id] = mesh_body
@@ -4357,7 +4408,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"locale": locale})
                 return
-            data = self._read_json(reject_duplicate_keys=parsed.path == "/api/document/open")
+            data = self._read_json(reject_duplicate_keys=parsed.path in ("/api/document/open", "/api/mesh/operation"))
+            if parsed.path == "/api/mesh/operation":
+                if type(data) is not dict or set(data) != {"command", "params"}:
+                    raise HistoryReplayError("mesh operation requires command and params")
+                self._json(200, SESSION.mesh_operation(data["command"], data["params"]))
+                return
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))
                 return
@@ -4410,6 +4466,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
         except Exception as exc:
             payload = SESSION.fail_payload(exc)
+            if parsed.path == "/api/mesh/operation":
+                payload["code"] = "invalid_mesh_operation"
+                self._json(400, payload)
+                return
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif parsed.path in {
