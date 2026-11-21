@@ -17,6 +17,19 @@ const indexSource = readFileSync(
   "utf8"
 );
 
+test("construction commands and parameter dialogs resolve in both locales", () => {
+  const { ui } = loadWorkbench();
+  const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale);
+    for (const command of commands) {
+      assert.ok(indexSource.includes(`data-op="${command}"`));
+      assert.notEqual(ui.t(`construction.${command}`), `construction.${command}`);
+    }
+    assert.notEqual(ui.t("construction.inputs"), "construction.inputs");
+  }
+});
+
 function element(tagName, attributes = {}, value = "") {
   const attrs = new Map(Object.entries(attributes));
   return {
@@ -147,6 +160,43 @@ function loadWorkbench({
     selector, model, camera, events, elements, requests, listeners,
   };
 }
+
+test("construction history Replay labels update in both directions without rerendering", () => {
+  const workbench = loadWorkbench();
+  const createElement = (tagName) => {
+    const node = element(tagName.toUpperCase());
+    node.children = [];
+    node.dataset = {};
+    node.appendChild = (child) => node.children.push(child);
+    node.addEventListener = () => {};
+    workbench.elements.push(node);
+    return node;
+  };
+  const history = createElement("ol");
+  const getElementById = workbench.document.getElementById;
+  workbench.document.getElementById = (id) => id === "history" ? history : getElementById(id);
+  workbench.document.createElement = createElement;
+  const context = vm.createContext({
+    document: workbench.document, workbenchUI: workbench.ui, operationMessages: {},
+  });
+  vm.runInContext([
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function renderHistory(nodes) {"),
+    "globalThis.render = renderHistory;",
+  ].join("\n"), context);
+  const commands = ["axis_normal", "axis_analytic", "axis_points", "axis_planes", "axis_edge", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];
+  context.render(commands.map((op, index) => ({ id: `n${index}`, op, editable: ["name"], params: { name: op } })));
+  const labels = history.children.map((item) => item.children[1].children[0]);
+  assert.equal(labels.length, commands.length);
+  for (const locale of ["en", "zh-TW", "en"]) {
+    workbench.ui.setLocale(locale);
+    for (const label of labels) {
+      assert.equal(label.tagName, "SPAN");
+      assert.equal(label.getAttribute("data-i18n"), "workbench.replay");
+      assert.equal(label.textContent, locale === "en" ? "Replay" : "重播");
+    }
+  }
+});
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
   const { ui } = loadWorkbench();

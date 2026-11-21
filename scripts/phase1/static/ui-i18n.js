@@ -749,6 +749,21 @@
     },
   });
 
+  registerMessages("construction", {
+    en: {
+      axis_normal: "Axis perpendicular to face", axis_analytic: "Axis through cylinder / cone / torus",
+      point_vertex: "Point at vertex", point_edges: "Point through two edges", point_planes: "Point through three planes",
+      point_center: "Center of circle / sphere / torus", point_edge_plane: "Point at edge and plane", point_path: "Point along path", ucs: "User coordinate system",
+      inputs: "Construction parameters (JSON). Topology indices are zero-based; plane references accept names or origin/normal objects.",
+    },
+    "zh-TW": {
+      axis_normal: "垂直於面的軸", axis_analytic: "穿過圓柱／圓錐／環面的軸",
+      point_vertex: "頂點建構點", point_edges: "兩邊交點", point_planes: "三平面交點",
+      point_center: "圓／球／環面中心", point_edge_plane: "邊與平面交點", point_path: "沿路徑距離建構點", ucs: "使用者座標系統",
+      inputs: "建構參數（JSON）。拓撲索引從 0 開始；平面參考可使用名稱或 origin/normal 物件。",
+    },
+  });
+
   currentLocale = initialLocale();
   applyTranslations();
 })(window);

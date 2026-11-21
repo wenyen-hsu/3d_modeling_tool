@@ -1089,6 +1089,15 @@ def sphere(radius=5.0, center=(0.0, 0.0, 0.0)) -> Solid:
     return out
 
 
+def torus(center=(0.0, 0.0, 0.0), major_radius=5.0, minor_radius=1.0) -> Solid:
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    out = Solid("occt", BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(*center), gp_Dir(0, 0, 1)), major_radius, minor_radius).Shape())
+    assert_solid(out, label="torus")
+    return out
+
+
 def _occt_primitive_or_convert(body: Solid) -> Solid:
     """Native OCCT box/cylinder when bbox+topology match; else face rebuild."""
     if body.backend == "occt":
@@ -1887,7 +1896,6 @@ def axis_from_planes(plane_a: dict, plane_b: dict, name: str = "axis-pln") -> di
     direction = _cross(n1, n2)
     if math.sqrt(_dot3(direction, direction)) < 1e-9:
         raise KernelAssertError("axis_from_planes: planes are parallel")
-    direction = _unit(direction)
     d1 = _dot3(n1, plane_a["origin"])
     d2 = _dot3(n2, plane_b["origin"])
     c1 = _cross(n2, direction)
@@ -1898,24 +1906,154 @@ def axis_from_planes(plane_a: dict, plane_b: dict, name: str = "axis-pln") -> di
         (d1 * c1[1] + d2 * c2[1]) / denom,
         (d1 * c1[2] + d2 * c2[2]) / denom,
     )
-    return {"name": name, "kind": "planes", "origin": origin, "direction": direction}
+    return {"name": name, "kind": "planes", "origin": origin, "direction": _unit(direction)}
 
 
 def axis_from_edge(body: Solid, edge_id: int, name: str = "axis-edge") -> dict:
-    frames = tessellate(body)["edge_frames"]
-    if edge_id < 0 or edge_id >= len(frames):
-        raise KernelAssertError(f"axis_from_edge: edge {edge_id} out of range")
-    frame = frames[edge_id]
-    start = frame.get("start") or frame["mid"]
-    direction = frame.get("direction")
-    if direction is None:
-        raise KernelAssertError("axis_from_edge: edge has no direction")
-    return {
-        "name": name,
-        "kind": "edge",
-        "origin": _vec3(start),
-        "direction": _unit(direction),
-    }
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GeomAbs import GeomAbs_Line
+
+    curve = BRepAdaptor_Curve(_construction_topology(body, "edge", edge_id))
+    if curve.GetType() != GeomAbs_Line:
+        raise KernelAssertError("axis_from_edge: expected a linear edge")
+    start = tuple(curve.Value(curve.FirstParameter()).Coord())
+    end = tuple(curve.Value(curve.LastParameter()).Coord())
+    return dict(axis_from_points(start, end, name), kind="edge", start=start, end=end)
+
+
+def _construction_topology(body: Solid, kind: str, index: int):
+    from OCP import TopAbs
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    src = _as_occt(body)
+    if kind == "edge":
+        items = _unique_edge_polylines(src.raw, 0.1)[1]
+    else:
+        items = []
+        exp = TopExp_Explorer(src.raw, getattr(TopAbs, "TopAbs_" + kind.upper()))
+        while exp.More():
+            item = getattr(TopoDS, kind.capitalize() + "_s")(exp.Current())
+            if not any(item.IsSame(other) for other in items):
+                items.append(item)
+            exp.Next()
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(items):
+        raise KernelAssertError(f"{kind} {index!r} does not exist")
+    return items[index]
+
+
+def axis_perpendicular_face(body: Solid, face_id: int, name: str = "axis-normal") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    face = _construction_topology(body, "face", face_id)
+    surface = BRepAdaptor_Surface(face)
+    if surface.GetType() != GeomAbs_Plane:
+        raise KernelAssertError("expected a planar face")
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    direction = surface.Plane().Axis().Direction()
+    if face.Orientation() == TopAbs_REVERSED:
+        direction.Reverse()
+    return dict(name=name, kind="normal", origin=tuple(props.CentreOfMass().Coord()), direction=tuple(direction.Coord()))
+
+
+def axis_analytic(body: Solid, face_id: int, name: str = "axis-analytic") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP import GeomAbs
+
+    surface = BRepAdaptor_Surface(_construction_topology(body, "face", face_id))
+    for kind in ("Cylinder", "Cone", "Torus"):
+        if surface.GetType() == getattr(GeomAbs, "GeomAbs_" + kind):
+            axis = getattr(surface, kind)().Axis()
+            return dict(name=name, kind="analytic", origin=tuple(axis.Location().Coord()), direction=tuple(axis.Direction().Coord()))
+    raise KernelAssertError("expected cylinder, cone or torus")
+
+
+def point_at_vertex(body: Solid, vertex_id: int, name: str = "vertex") -> dict:
+    from OCP.BRep import BRep_Tool
+
+    return work_point(BRep_Tool.Pnt_s(_construction_topology(body, "vertex", vertex_id)).Coord(), name)
+
+
+def point_two_edges(body: Solid, edge_a: int, edge_b: int, name: str = "edge-intersection") -> dict:
+    a, b = axis_from_edge(body, edge_a), axis_from_edge(body, edge_b)
+    normal = _cross(a["direction"], b["direction"])
+    if _dot3(normal, normal) < 1e-18:
+        raise KernelAssertError("edges have no unique intersection")
+    plane = dict(origin=b["origin"], normal=_cross(b["direction"], normal))
+    point = point_axis_plane(a, plane, name)
+    delta = tuple(point["origin"][i] - b["origin"][i] for i in range(3))
+    residual = _cross(delta, b["direction"])
+    if _dot3(residual, residual) > 1e-12:
+        raise KernelAssertError("edges are skew")
+    return point
+
+
+def point_three_planes(a: dict, b: dict, c: dict, name: str = "three-planes") -> dict:
+    point = point_axis_plane(axis_from_planes(a, b), c, name)
+    for plane in (a, b, c):
+        delta = tuple(point["origin"][i] - plane["origin"][i] for i in range(3))
+        if abs(_dot3(delta, _unit(plane["normal"]))) > 1e-6:
+            raise KernelAssertError("plane intersection residual exceeds tolerance")
+    return point
+
+
+def point_analytic_center(body: Solid, topology: str, index: int, name: str = "center") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP import GeomAbs
+
+    item = _construction_topology(body, topology, index)
+    if topology == "edge":
+        curve = BRepAdaptor_Curve(item)
+        if curve.GetType() == GeomAbs.GeomAbs_Circle:
+            return work_point(curve.Circle().Location().Coord(), name)
+    elif topology == "face":
+        surface = BRepAdaptor_Surface(item)
+        for kind in ("Sphere", "Torus"):
+            if surface.GetType() == getattr(GeomAbs, "GeomAbs_" + kind):
+                return work_point(getattr(surface, kind)().Location().Coord(), name)
+    raise KernelAssertError("selected topology has no supported unique center")
+
+
+def point_edge_plane(body: Solid, edge_id: int, plane: dict, name: str = "edge-plane") -> dict:
+    return point_axis_plane(axis_from_edge(body, edge_id), plane, name)
+
+
+def point_along_path(body: Solid, edge_id: int, distance: float, name: str = "path-point") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    curve = BRepAdaptor_Curve(_construction_topology(body, "edge", edge_id))
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(curve, first, last)
+    distance = float(distance)
+    if not math.isfinite(distance) or length <= 1e-9 or not 0 <= distance <= length:
+        raise KernelAssertError("distance is outside path")
+    if distance == 0:
+        parameter = first
+    elif distance == length:
+        parameter = last
+    else:
+        solver = GCPnts_AbscissaPoint(curve, distance, first)
+        if not solver.IsDone():
+            raise KernelAssertError("path distance solution failed")
+        parameter = solver.Parameter()
+    return dict(work_point(curve.Value(parameter).Coord(), name), parameter=distance / length)
+
+
+def user_coordinate_system(origin=(0, 0, 0), x=(1, 0, 0), y=(0, 1, 0), name="ucs") -> dict:
+    xdir = _unit(x)
+    zdir = _unit(_cross(xdir, y))
+    ydir = _unit(_cross(zdir, xdir))
+    return dict(name=name, kind="ucs", origin=_vec3(origin), xdir=xdir, ydir=ydir, zdir=zdir)
+
+
+def ucs_to_world(ucs: dict, point: Sequence[float]) -> tuple:
+    return tuple(ucs["origin"][i] + sum(ucs[key][i] * point[j] for j, key in enumerate(("xdir", "ydir", "zdir"))) for i in range(3))
 
 
 def point_midpoint(a: Sequence[float], b: Sequence[float], name: str = "midpoint") -> dict:
