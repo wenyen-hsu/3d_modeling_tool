@@ -84,6 +84,8 @@ Open **Timeline → Parameters**. Add named numeric values or equations, such as
 
 Use **Apply** to commit individual table edits or **Compute All** to commit staged user and model parameter edits together and replay the complete timeline. A failed calculation keeps the last valid geometry and parameters. Assembly component captures remain independent snapshots; Compute All re-evaluates their relationships without replacing the captures. Parameter edits participate in Undo/Redo and native document Save/Open.
 
+In **Parameters → Configurations**, start from **Default** and enter the desired user and text parameter expressions without clicking **Apply**. Enter a unique configuration ID and click **Add Configuration** to save the table as a named snapshot. This leaves the current model and Default values unchanged. Choose a configuration from **Active configuration** to replay the same timeline with its saved values, or choose **Default** to restore the original table. Named snapshots are read-only; creation and switching support Undo/Redo, and both the snapshots and active choice are saved with the document.
+
 Text parameters are literal strings. With a sketch present, add a sketch label with a template such as `Part: ${PART_CODE}` and a position in the sketch plane. Labels don't change profiles or solids. **Import/Export CSV** exchanges user and text definitions using UTF-8 columns `name,type,unit,expression`. Import updates matching names only when their types and units agree, and rejects duplicate names in a file.
 
 ## Workbench localization and optional UI modules
