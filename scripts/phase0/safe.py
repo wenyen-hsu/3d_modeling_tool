@@ -2637,6 +2637,19 @@ def _sketch_profile_edges(sk):
     return edges
 
 
+def sketch_arc_polylines(sk, plane):
+    if not sk.get("arcs"):
+        return {}
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+
+    result = {}
+    for ident, edge in _sketch_profile_edges({"points": sk["points"], "arcs": sk["arcs"]}):
+        curve = BRepAdaptor_Curve(edge)
+        result[ident] = [plane_point_uv(plane, *curve.Value(curve.FirstParameter() +
+            (curve.LastParameter()-curve.FirstParameter())*i/32).Coord()[:2]) for i in range(33)]
+    return result
+
+
 def sketch_regions(sk):
     """Return atomic native planar faces with source-boundary fingerprints."""
     from OCP.BRep import BRep_Tool

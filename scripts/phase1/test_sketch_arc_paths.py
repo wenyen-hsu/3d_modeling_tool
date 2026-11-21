@@ -37,9 +37,9 @@ class SketchArcPathTests(unittest.TestCase):
         self.assertEqual({key: arc[key] for key in references}, references)
         self.vector(arc['circle'], [0, 0, 6])
         before = session.save_document()
-        rejected = session.sketch_action('update_arc', {'id': aid, 'mode': 'center_start_end',
-            'points': [[0, 0], [0, 0], [-6, 0]]})
-        self.assertFalse(rejected['ok'])
+        with self.assertRaisesRegex(sketch.SolverError, 'arc radius and sweep must be nonzero'):
+            session.sketch_action('update_arc', {'id': aid, 'mode': 'center_start_end',
+                'points': [[0, 0], [0, 0], [-6, 0]]})
         self.assertEqual(session.save_document(), before)
         session.sketch_action('line', {'a': [-6, 0], 'b': [6, 0]})
         regions = session.payload()['sketch']['regions']
