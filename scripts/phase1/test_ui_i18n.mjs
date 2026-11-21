@@ -114,6 +114,25 @@ test("sketch sidebar status interpolates the translated state and DOF", () => {
   assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_redundancy_ids"/);
 });
 
+test("sketch node changes reset constraint and parameter drafts", () => {
+  const showStart = indexSource.indexOf("function show(mesh) {");
+  const showEnd = indexSource.indexOf("\n    function ", showStart + 1);
+  const showSource = indexSource.slice(showStart, showEnd);
+  assert.match(showSource, /clearSketchConstraintEditor\(\{ clearEntities: true, clearParameters: true \}\)/);
+  assert.match(showSource, /sketchPick = \[\];/);
+
+  const clearStart = indexSource.indexOf("function clearSketchConstraintEditor");
+  const clearEnd = indexSource.indexOf("\n    function fieldValue", clearStart);
+  const clearSource = indexSource.slice(clearStart, clearEnd);
+  for (const field of [
+    '"sketch-constraint-kind"', '"sketch-dimension-value"', '"sketch-axis-line"',
+    '"sketch-tangent-mode"', '"sketch-line-side"', '"sketch-endpoint"',
+    '"sketch-other-endpoint"', '"sketch-parameter-name"', '"sketch-parameter-expression"',
+  ]) assert.match(clearSource, new RegExp(`getElementById\\(${field}\\)`));
+  assert.match(clearSource, /if \(clearParameters\)/);
+  assert.match(indexSource, /sketch-new-constraint[\s\S]*clearSketchConstraintEditor\(\{ clearEntities: true \}\)/);
+});
+
 test("substitution, English fallback, and key fallback are safe", () => {
   const state = loadWorkbench();
   const { ui } = state;
