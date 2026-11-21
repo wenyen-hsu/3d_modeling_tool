@@ -574,6 +574,9 @@ def to_system(sk: dict) -> ConstraintSystem:
     for sid, spline in (sk.get("splines") or {}).items():
         sys_.add_spline(sid, spline.get("points") or [], closed=spline.get("closed", False))
         sys_.splines[sid]["kind"] = spline.get("kind", "fit")
+        for key in ("degree", "knots", "multiplicities"):
+            if key in spline:
+                sys_.splines[sid][key] = copy.deepcopy(spline[key])
     for con in sk["constraints"]:
         payload = copy.deepcopy({k: v for k, v in con.items() if k != "kind"})
         tangent_pair = _line_circle_pair(con, sys_.lines, sys_.circles) if con["kind"] == "tangent" else None
@@ -751,10 +754,12 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
                 for t in (i / 128 for i in range(129))]
     if sp.get("kind") == "control":
         from scipy.interpolate import BSpline
-        degree = min(3, len(ctrl)-1)
-        knots = [0.] * (degree+1) + [i/(len(ctrl)-degree) for i in range(1, len(ctrl)-degree)] + [1.] * (degree+1)
+        degree = sp.get("degree", min(3, len(ctrl)-1))
+        knots = ([k for k, n in zip(sp["knots"], sp["multiplicities"]) for _ in range(n)] if "knots" in sp else
+                 [0.] * (degree+1) + [i/(len(ctrl)-degree) for i in range(1, len(ctrl)-degree)] + [1.] * (degree+1))
         curve = BSpline(knots, ctrl, degree)
-        return [curve(i/128).tolist() for i in range(129)]
+        lower, upper = knots[degree], knots[-degree-1]
+        return [curve(lower+(upper-lower)*i/128).tolist() for i in range(129)]
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
 
 

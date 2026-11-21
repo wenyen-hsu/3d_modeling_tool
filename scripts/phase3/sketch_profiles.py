@@ -15,6 +15,9 @@ from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
 from OCP.GC import GC_MakeArcOfCircle, GC_MakeArcOfEllipse, GC_MakeSegment
 from OCP.Geom import Geom_BSplineCurve
+from OCP.Geom2d import Geom2d_TrimmedCurve
+from OCP.Geom2dAPI import Geom2dAPI_InterCurveCurve, Geom2dAPI_ProjectPointOnCurve
+from OCP.GeomAPI import GeomAPI
 from OCP.NCollection import NCollection_Utf8String
 from OCP.StdPrs import StdPrs_BRepFont, StdPrs_BRepTextBuilder
 from OCP.TColgp import TColgp_Array1OfPnt
@@ -22,7 +25,7 @@ from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
 from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED, TopAbs_WIRE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Elips, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Elips, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Trsf, gp_Vec, gp_Vec2d
 
 TOLERANCE = 1e-7
 
@@ -43,7 +46,9 @@ def bspline(poles, degree, knots, multiplicities, weights=None):
     return Geom_BSplineCurve(*args)
 
 
-def spline_curve(points, kind="fit", closed=False):
+def spline_curve(points, kind="fit", closed=False, parameters=None):
+    if parameters and "knots" in parameters:
+        return bspline(points, parameters["degree"], parameters["knots"], parameters["multiplicities"])
     count = len(points)
     if kind in ("bezier", "blend"):
         return bspline(points, count-1, [0., 1.], [count, count])
@@ -107,8 +112,94 @@ def entity_edge(sketch, collection, row, plane):
         curve = bspline([p(row[k]) for k in ("start", "apex", "end")], 2,
                         [0., 1.], [3, 3], [1., weight, 1.])
     else:
-        curve = spline_curve([p(pid) for pid in row["points"]], row.get("kind", "fit"), row.get("closed", False))
+        curve = spline_curve([p(pid) for pid in row["points"]], row.get("kind", "fit"), row.get("closed", False), row)
     return BRepBuilderAPI_MakeEdge(curve).Edge()
+
+
+def curve_geometry(sketch, eid):
+    collection = next((key for key in ("lines", "circles", "arcs", "ellipses", "conics", "splines")
+                       if eid in sketch.get(key, {})), None)
+    if collection is None:
+        raise ValueError(f"unsupported curve {eid}")
+    plane = {"origin": (0., 0., 0.), "normal": (0., 0., 1.), "xdir": (1., 0., 0.)}
+    edge = entity_edge(sketch, collection, sketch[collection][eid], plane)
+    adaptor = BRepAdaptor_Curve(edge)
+    return BRep_Tool.Curve_s(edge, 0., 0.), adaptor.FirstParameter(), adaptor.LastParameter()
+
+
+def _curve2d(sketch, eid, extend=False):
+    curve, lower, upper = curve_geometry(sketch, eid)
+    curve = GeomAPI.To2d_s(curve, gp_Pln(gp_Pnt(0., 0., 0.), gp_Dir(0., 0., 1.)))
+    return curve if extend else Geom2d_TrimmedCurve(curve, lower, upper)
+
+
+def intersections(sketch, first, second, extend_first=False):
+    a, b = _curve2d(sketch, first, extend_first), _curve2d(sketch, second)
+    inter = Geom2dAPI_InterCurveCurve(a, b, 1e-12)
+    if inter.NbSegments():
+        raise ValueError("overlapping curves do not have isolated intersections")
+    result = []
+    for i in range(1, inter.NbPoints()+1):
+        p = inter.Point(i)
+        value = [p.X(), p.Y()]
+        if not any(math.dist(value, other) < 1e-11 for other in result):
+            result.append(value)
+    return result
+
+
+def parameter(sketch, eid, point):
+    curve = _curve2d(sketch, eid)
+    projection = Geom2dAPI_ProjectPointOnCurve(gp_Pnt2d(*point), curve)
+    if not projection.NbPoints():
+        raise ValueError("cannot project pick onto curve")
+    lower, upper = curve.FirstParameter(), curve.LastParameter()
+    t = projection.LowerDistanceParameter()
+    for _ in range(12):
+        p, d, dd = gp_Pnt2d(), gp_Vec2d(), gp_Vec2d()
+        curve.D2(t, p, d, dd)
+        delta = gp_Vec2d(gp_Pnt2d(*point), p)
+        derivative = d.Dot(d)+delta.Dot(dd)
+        if abs(derivative) < 1e-20:
+            break
+        next_t = max(lower, min(upper, t-delta.Dot(d)/derivative))
+        if abs(next_t-t) < 1e-14:
+            t = next_t
+            break
+        t = next_t
+    return (t-lower)/(upper-lower)
+
+
+def curve_point(sketch, eid, parameter):
+    curve, lower, upper = curve_geometry(sketch, eid)
+    if curve.IsClosed() and not curve.IsPeriodic():
+        parameter %= 1.
+    p = curve.Value(lower+(upper-lower)*parameter)
+    return [p.X(), p.Y()]
+
+
+def differential(sketch, eid, endpoint):
+    curve, lower, upper = curve_geometry(sketch, eid)
+    p, d, dd = gp_Pnt(), gp_Vec(), gp_Vec()
+    curve.D2(lower if endpoint == "start" else upper, p, d, dd)
+    speed = math.hypot(d.X(), d.Y())
+    if speed < 1e-12:
+        raise ValueError("curve endpoint tangent is degenerate")
+    return [p.X(), p.Y()], [d.X()/speed, d.Y()/speed], (d.X()*dd.Y()-d.Y()*dd.X())/speed**3
+
+
+def segment(sketch, eid, lower, upper):
+    curve, first, last = curve_geometry(sketch, eid)
+    curve = curve.Copy()
+    if (lower < 0 or upper > 1) and curve.IsClosed() and not curve.IsPeriodic():
+        curve.SetPeriodic()
+    curve.Segment(first+(last-first)*lower, first+(last-first)*upper, 1e-14)
+    points = [[curve.Pole(i).X(), curve.Pole(i).Y()] for i in range(1, curve.NbPoles()+1)]
+    if eid in sketch.get("conics", {}):
+        weight = curve.Weight(2)/math.sqrt(curve.Weight(1)*curve.Weight(3))
+        return {"points": points, "rho": weight/(1+weight)}
+    return {"points": points, "degree": curve.Degree(),
+            "knots": [curve.Knot(i) for i in range(1, curve.NbKnots()+1)],
+            "multiplicities": [curve.Multiplicity(i) for i in range(1, curve.NbKnots()+1)]}
 
 
 def _wires(edges):

@@ -31,6 +31,16 @@ SolverError = s.SolverError
 EPS = 1e-9
 
 
+def _profiles():
+    name = "phase3_sketch_profiles"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("sketch_profiles.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
 def transactional(fn):
     @functools.wraps(fn)
     def wrapped(sk, *args, **kwargs):
@@ -455,6 +465,8 @@ def sample_entity_uv(sk, eid, samples=256):
                  for k in (0, 1)] for t in (i/samples for i in range(samples+1))]
     if eid in sk.get("ellipses", {}):
         e = sk["ellipses"][eid]
+        if "start" in e:
+            return [_profiles().curve_point(sk, eid, i/samples) for i in range(samples+1)]
         c, a = xy(sk, e["center"]), xy(sk, e["major"])
         u = sub(a, c)
         v = mul(normal(u), e["minor_ratio"])
@@ -596,6 +608,8 @@ def _parameter(sk, eid, p):
         a, b = line_points(sk, eid)
         v = sub(b, a)
         return dot(sub(p, a), v)/dot(v, v)
+    if eid in {**sk["ellipses"], **sk["conics"], **sk["splines"]}:
+        return _profiles().parameter(sk, eid, p)
     c, _ = _circle_data(sk, eid)
     angle = math.atan2(p[1]-c[1], p[0]-c[0])
     if eid in sk["circles"]:
@@ -612,6 +626,8 @@ def _curve_point(sk, eid, t):
     if eid in sk["lines"]:
         a, b = line_points(sk, eid)
         return add(a, mul(sub(b, a), t))
+    if eid in {**sk["ellipses"], **sk["conics"], **sk["splines"]}:
+        return _profiles().curve_point(sk, eid, t)
     center, radius = _circle_data(sk, eid)
     if eid in sk["circles"]:
         angle = t*2*math.pi
@@ -625,64 +641,7 @@ def _curve_point(sk, eid, t):
 
 
 def _intersections(sk, first, second, extend_first=False):
-    if second not in {**sk["lines"], **sk["circles"], **sk["arcs"]}:
-        points = sample_entity_uv(sk, second)
-        candidates = []
-        for a, b in zip(points, points[1:]):
-            v = sub(b, a)
-            if dot(v, v) < EPS*EPS:
-                continue
-            if first in sk["lines"]:
-                c, d = line_points(sk, first)
-                u = sub(d, c)
-                if abs(cross(u, v)) < EPS:
-                    continue
-                p = intersection(c, u, a, v)
-                segment_t = dot(sub(p, a), v)/dot(v, v)
-                if -EPS <= segment_t <= 1+EPS:
-                    candidates.append(p)
-            else:
-                center, radius = _circle_data(sk, first)
-                delta = sub(a, center)
-                aa, bb, cc = dot(v, v), 2*dot(v, delta), dot(delta, delta)-radius*radius
-                disc = bb*bb-4*aa*cc
-                if disc >= 0:
-                    for sign in (-1, 1):
-                        t = (-bb+sign*math.sqrt(disc))/(2*aa)
-                        if -EPS <= t <= 1+EPS:
-                            candidates.append(add(a, mul(v, t)))
-        return [p for p in candidates if extend_first or -EPS <= _parameter(sk, first, p) <= 1+EPS]
-    first_line, second_line = first in sk["lines"], second in sk["lines"]
-    if first_line and second_line:
-        a, b = line_points(sk, first)
-        c, d = line_points(sk, second)
-        if abs(cross(sub(b, a), sub(d, c))) < EPS:
-            return []
-        candidates = [intersection(a, sub(b, a), c, sub(d, c))]
-    elif first_line or second_line:
-        lid, cid = (first, second) if first_line else (second, first)
-        a, b = line_points(sk, lid)
-        center, radius = _circle_data(sk, cid)
-        v, delta = sub(b, a), sub(a, center)
-        aa, bb, cc = dot(v, v), 2*dot(v, delta), dot(delta, delta)-radius*radius
-        disc = bb*bb-4*aa*cc
-        if disc < -EPS:
-            return []
-        candidates = [add(a, mul(v, (-bb+sign*math.sqrt(max(0., disc)))/(2*aa))) for sign in (-1, 1)]
-    else:
-        a, ra = _circle_data(sk, first)
-        b, rb = _circle_data(sk, second)
-        distance = math.dist(a, b)
-        if distance < EPS or distance > ra+rb+EPS or distance < abs(ra-rb)-EPS:
-            return []
-        u = unit(sub(b, a))
-        along = (ra*ra-rb*rb+distance*distance)/(2*distance)
-        height = math.sqrt(max(0., ra*ra-along*along))
-        base = add(a, mul(u, along))
-        candidates = [add(base, mul(normal(u), sign*height)) for sign in (-1, 1)]
-    return [p for p in candidates
-            if (extend_first or -1e-7 <= _parameter(sk, first, p) <= 1+1e-7)
-            and -1e-7 <= _parameter(sk, second, p) <= 1+1e-7]
+    return _profiles().intersections(sk, first, second, extend_first)
 
 
 def _all_intersections(sk, eid, extend=False):
@@ -691,24 +650,36 @@ def _all_intersections(sk, eid, extend=False):
         for other in sk[collection]:
             if other != eid:
                 points.extend(_intersections(sk, eid, other, extend))
-    return sorted(set(round(_parameter(sk, eid, p), 10) for p in points))
+    values = sorted(_parameter(sk, eid, p) for p in points)
+    return [t for i, t in enumerate(values) if i == 0 or t-values[i-1] > 1e-12]
 
 
 def _piece(sk, eid, lower, upper):
     start, end = _curve_point(sk, eid, lower), _curve_point(sk, eid, upper)
     def shared_point(p):
-        return next((pid for pid, value in sk["points"].items() if math.dist(p, value) < 1e-8), None) or point(sk, p)
+        return next((pid for pid, value in sk["points"].items() if math.dist(p, value) < 1e-11), None) or point(sk, p)
     start, end = shared_point(start), shared_point(end)
     if eid in sk["lines"]:
         return _line(sk, start, end)
+    if eid in sk["ellipses"]:
+        row = copy.deepcopy(sk["ellipses"][eid])
+        row.update(start=start, end=end, ccw=row.get("ccw", True))
+        return entity(sk, "ellipses", row, "e")
+    if eid in sk["conics"] or eid in sk["splines"]:
+        data = _profiles().segment(sk, eid, lower, upper)
+        controls = data.pop("points")
+        ids = [start]+[point(sk, p) for p in controls[1:-1]]+[end]
+        if eid in sk["conics"]:
+            return entity(sk, "conics", dict(start=ids[0], apex=ids[1], end=ids[2], **data), "q")
+        return entity(sk, "splines", dict(points=ids, kind="control", closed=False, samples=128, **data), "s")
     center, _ = _circle_data(sk, eid)
     return _arc(sk, center, start, end, sk["arcs"][eid]["ccw"] if eid in sk["arcs"] else True)
 
 
 @transactional
 def break_curve(sk, eid, at=None):
-    if eid not in sk["lines"] and eid not in sk["arcs"]:
-        raise SolverError("break requires a line or arc")
+    if eid not in {**sk["lines"], **sk["arcs"], **sk["ellipses"], **sk["conics"], **sk["splines"]}:
+        raise SolverError("break requires a line, arc, ellipse, conic or spline")
     cuts = [_parameter(sk, eid, xy(sk, at))] if at is not None else _all_intersections(sk, eid)
     cuts = sorted(set(t for t in cuts if EPS < t < 1-EPS))
     if not cuts:
@@ -725,9 +696,10 @@ def break_curve(sk, eid, at=None):
 def trim(sk, eid, pick):
     t = _parameter(sk, eid, xy(sk, pick))
     cuts = _all_intersections(sk, eid)
-    if eid in sk["circles"]:
+    if (eid in sk["circles"] or eid in sk["ellipses"] and "start" not in sk["ellipses"][eid]
+            or eid in sk["splines"] and sk["splines"][eid].get("closed")):
         if len(cuts) < 2:
-            raise SolverError("circle trim needs two intersections")
+            raise SolverError("closed curve trim needs two intersections")
         lower = max((c for c in cuts if c < t), default=cuts[-1]-1)
         upper = min((c for c in cuts if c > t), default=cuts[0]+1)
         result = [_piece(sk, eid, upper, lower+1)]
@@ -763,9 +735,9 @@ def _refs(sk, eid):
     if eid in sk["lines"]:
         return list(sk["lines"][eid])
     for key, fields in (("circles", ("center",)), ("arcs", ("center", "start", "end")),
-                        ("ellipses", ("center", "major")), ("conics", ("start", "apex", "end"))):
+                        ("ellipses", ("center", "major", "start", "end")), ("conics", ("start", "apex", "end"))):
         if eid in sk[key]:
-            return [sk[key][eid][field] for field in fields]
+            return [sk[key][eid][field] for field in fields if field in sk[key][eid]]
     if eid in sk["splines"]:
         return sk["splines"][eid]["points"]
     if eid in sk["texts"]:
@@ -809,6 +781,8 @@ def _transform(sk, ids, transform, copy_entities=False, scale_factor=1., reflect
             sk["circles"][eid]["r"] *= abs(scale_factor)
         if reflected and eid in sk["arcs"]:
             sk["arcs"][eid]["ccw"] = not sk["arcs"][eid]["ccw"]
+        if reflected and eid in sk["ellipses"] and "start" in sk["ellipses"][eid]:
+            sk["ellipses"][eid]["ccw"] = not sk["ellipses"][eid].get("ccw", True)
         if eid in sk["texts"]:
             row = sk["texts"][eid]
             row["outlines_uv"] = [[transform(p) for p in loop] for loop in row["outlines_uv"]]
@@ -1059,31 +1033,7 @@ def change_parameters(sk, eid, **params):
 def _differential(sk, eid, endpoint):
     if endpoint not in ("start", "end"):
         raise SolverError("endpoint must be start or end")
-    t = 0 if endpoint == "start" else 1
-    if eid in sk["lines"]:
-        a, b = line_points(sk, eid)
-        return (a if t == 0 else b), unit(sub(b, a)), 0.
-    if eid in sk["arcs"] or eid in sk["circles"]:
-        c, radius = _circle_data(sk, eid)
-        p = _curve_point(sk, eid, t)
-        direction = 1 if eid in sk["circles"] or sk["arcs"][eid]["ccw"] else -1
-        return p, mul(normal(unit(sub(p, c))), direction), direction/radius
-    if eid in sk["splines"]:
-        row = sk["splines"][eid]
-        pts = [xy(sk, p) for p in row["points"]]
-        if row.get("kind", "fit") in ("fit", "control"):
-            system = s.to_system(sk)
-            _, index = system._var_index()
-            p, tangent, curvature = system._spline_kinematics(eid, endpoint, system._pack(), index)
-            return p, unit(tangent), curvature
-        if row.get("kind") in ("blend", "bezier"):
-            n = len(pts)-1
-            p = pts[0] if t == 0 else pts[-1]
-            d = mul(sub(pts[1], pts[0]) if t == 0 else sub(pts[-1], pts[-2]), n)
-            dd = mul(add(sub(pts[2], mul(pts[1], 2)), pts[0]) if t == 0 else
-                     add(sub(pts[-1], mul(pts[-2], 2)), pts[-3]), n*(n-1))
-            return p, unit(d), cross(d, dd)/math.hypot(*d)**3
-    raise SolverError("unsupported blend source")
+    return _profiles().differential(sk, eid, endpoint)
 
 
 @transactional
@@ -1217,6 +1167,19 @@ def validate_entities(sk):
             positive(math.dist(xy(sk, row["center"]), xy(sk, row["major"])), "major radius")
             if not 0 < row["minor_ratio"] <= 1:
                 raise SolverError("ellipse minor_ratio must be in (0, 1]")
+            if "start" in row or "end" in row:
+                center, major = xy(sk, row["center"]), xy(sk, row["major"])
+                axis = sub(major, center)
+                radius = math.hypot(*axis)
+                u = unit(axis)
+                for key in ("start", "end"):
+                    v = sub(xy(sk, row[key]), center)
+                    residual = (dot(v, u)/radius)**2+(dot(v, normal(u))/(radius*row["minor_ratio"]))**2-1
+                    if abs(residual) > 1e-7:
+                        raise SolverError("elliptical arc endpoint is not on the ellipse")
+                if not isinstance(row.get("ccw", True), bool):
+                    raise SolverError("elliptical arc ccw must be boolean")
+                positive(math.dist(xy(sk, row["start"]), xy(sk, row["end"])), "elliptical arc chord")
         for row in sk.get("conics", {}).values():
             if not 0 < row["rho"] < 1:
                 raise SolverError("conic rho must be between zero and one")
@@ -1228,6 +1191,16 @@ def validate_entities(sk):
                 raise SolverError("unknown spline kind")
             if row.get("kind") == "blend" and len(row["points"]) != 6:
                 raise SolverError("blend requires six quintic control points")
+            if "knots" in row:
+                knots, mults, degree = row["knots"], row["multiplicities"], row["degree"]
+                if (row.get("kind") != "control" or type(degree) is not int or not 1 <= degree <= 25
+                        or len(knots) < 2 or len(knots) != len(mults)
+                        or any(not math.isfinite(k) for k in knots)
+                        or any(b <= a for a, b in zip(knots, knots[1:]))
+                        or any(type(n) is not int or not 1 <= n <= degree+1 for n in mults)
+                        or sum(mults) != len(row["points"])+degree+1
+                        or mults[0] != degree+1 or mults[-1] != degree+1):
+                    raise SolverError("invalid exact spline knots")
         for row in sk.get("texts", {}).values():
             positive(row["height"], "text height")
             if not isinstance(row["text"], str) or not row["text"].strip():

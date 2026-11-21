@@ -203,9 +203,12 @@ class ConstraintSystem:
             t = 0. if endpoint == "start" else 1.
             if kind == "control":
                 from scipy.interpolate import BSpline
-                degree = min(3, len(points)-1)
-                knots = [0.]*(degree+1) + [i/(len(points)-degree) for i in range(1, len(points)-degree)] + [1.]*(degree+1)
+                degree = spline.get("degree", min(3, len(points)-1))
+                knots = ([k for k, n in zip(spline["knots"], spline["multiplicities"]) for _ in range(n)]
+                         if "knots" in spline else
+                         [0.]*(degree+1) + [i/(len(points)-degree) for i in range(1, len(points)-degree)] + [1.]*(degree+1))
                 curve = BSpline(knots, points, degree)
+                t = knots[degree] if endpoint == "start" else knots[-degree-1]
                 pos = curve(t)
                 vx, vy = curve(t, nu=1)
                 ax, ay = curve(t, nu=2) if degree >= 2 else (0., 0.)
