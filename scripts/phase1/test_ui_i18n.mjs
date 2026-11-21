@@ -258,6 +258,81 @@ test("Sketch Regions heading, hint and specific contour errors translate live an
   assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ op: 'sketch_extrude', args: { region_ids: ['region-1'], result_mode: 'separate', distance: 4 } }]);
 });
 
+test("structured server rejections translate in active panels, timeline edits and status", async () => {
+  const state = loadWorkbench();
+  function dom(tag) {
+    const node = element(tag.toUpperCase());
+    node.dataset = {};
+    node.children = [];
+    node.appendChild = (child) => node.children.push(child);
+    node.addEventListener = () => {};
+    Object.defineProperty(node, 'innerHTML', { set() { node.children = []; } });
+    state.elements.push(node);
+    return node;
+  }
+  const ids = new Map(['history', 'solid-pattern-panel', 'profile-panel', 'sketch-pattern-panel'].map((id) => [id, dom('div')]));
+  for (const id of ['solid-pattern-error', 'profile-error', 'skpat-error']) ids.set(id, dom('span'));
+  const status = dom('span');
+  const row = { id: 'pattern', op: 'pattern_feature', params: { count: 2 }, editable: ['count'] };
+  const payload = { ok: false, positions: [], history: [row], code: 'feature_pattern_rejected', sketch_diagnostics: { conflict_constraint_ids: ['unrelated'] },
+    error: 'feature pattern instance 3 (fillet): edge fingerprint is missing, ambiguous, or stale',
+    params: { instance: 3, feature_type: 'fillet', reason_code: 'edge_fingerprint_stale', operation: 'pattern_feature', node_id: 'pattern', edit_node_id: 'pattern' } };
+  const failures = new Map();
+  let reject = true;
+  const context = vm.createContext({ workbenchUI: state.ui, modelingFailures: failures, current: { history: [row] }, statusText: status,
+    operationMessages: { pattern_feature: 'workbench.feature_pattern' }, parameterMessages: { count: 'workbench.count' }, historyParameterDefaults: {},
+    document: { getElementById(id) { return ids.get(id); }, createElement: dom },
+    cancelPressPull() {}, setWorkbenchBusy() {}, operationLabel: (op) => op,
+    post: async () => {
+      if (!reject) return { ok: true, history: [row] };
+      const error = new Error(payload.error); error.payload = payload; throw error;
+    },
+    show(data) { context.current = data; context.renderHistory(data.history); },
+  });
+  vm.runInContext(['function setText(element, key, params = {}) {', 'function setTranslatedAttribute(element, attribute, key, params = {}) {',
+    'function setStatus(key, params = {}) {', 'function fieldValue(node, key) {', 'function renderHistory(nodes) {',
+    'function clearModelingFailures() {', 'function renderModelingFailure(data) {', 'function surfaceFailure(data, fallback) {', 'async function apply(op, args) {',
+    'async function editNode(id, params) {'].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+  await vm.runInContext("editNode('pattern', {count: 4})", context);
+  for (const locale of ['zh-TW', 'en', 'zh-TW']) {
+    state.ui.setLocale(locale);
+    const panel = ids.get('solid-pattern-error').textContent;
+    const timeline = ids.get('history').children[0].children.find((child) => child.className === 'error modeling-error').textContent;
+    assert.equal(timeline, panel);
+    assert.ok(status.textContent.includes(panel));
+    assert.match(panel, /3/);
+    assert.ok(panel.includes(locale === 'zh-TW' ? '圓角' : 'Fillet'));
+    assert.ok(panel.includes(locale === 'zh-TW' ? '邊線指紋遺失、不明確或已失效' : 'edge fingerprint is missing, ambiguous, or stale'));
+    assert.ok(!panel.includes('[object Object]'));
+  }
+  for (const [code, operation, reason, target] of [
+    ['construction_pattern_rejected', 'pattern_construction', 'invalid_count', 'solid-pattern-error'],
+    ['sketch_region_rejected', 'sketch_extrude', 'invalid_region_selection', 'profile-error'],
+    ['sketch_pattern_rejected', 'sketch_pattern', 'invalid_direction', 'skpat-error'],
+  ]) {
+    Object.assign(payload, { code, params: { operation, reason_code: reason } });
+    await vm.runInContext(`apply('${operation}', {})`, context);
+    const expected = state.ui.modelingFailureMessage(payload);
+    for (const locale of ['en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      assert.equal(ids.get(target).textContent, state.ui.t(expected.key, expected.params));
+      assert.ok(status.textContent.includes(ids.get(target).textContent));
+    }
+    assert.equal(failures.size, 0);
+  }
+  assert.equal(state.ui.modelingFailureMessage({ code: 'unknown' }), null);
+  assert.equal(state.ui.modelingFailureMessage({ code: {} }), null);
+  const fallback = state.ui.documentFailureStatus({ error: 'Legacy English diagnostic' });
+  assert.ok(state.ui.t(fallback.key, fallback.params).includes('Legacy English diagnostic'));
+  const generic = state.ui.modelingFailureMessage({ code: 'feature_pattern_rejected', params: null });
+  assert.ok(!state.ui.t(generic.key, generic.params).includes('undefined'));
+  reject = false;
+  await vm.runInContext("editNode('pattern', {count: 2})", context);
+  assert.equal(failures.size, 0);
+  for (const id of ['solid-pattern-error', 'profile-error', 'skpat-error']) assert.equal(ids.get(id).textContent, '');
+  assert.ok(!ids.get('history').children[0].children.some((child) => child.className === 'error modeling-error'));
+});
+
 test("feature panel filters eligible same-body seeds and switches layouts with translated options", () => {
   const state = loadWorkbench();
   const selectors = new Map();

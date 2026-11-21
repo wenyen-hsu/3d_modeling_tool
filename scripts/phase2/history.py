@@ -1306,12 +1306,15 @@ class HistoryDAG:
                     replay_active = body_id
                 elif target_id in bodies:
                     bodies[target_id] = result
-            except HistoryReplayError:
-                raise
             except Exception as exc:
-                raise HistoryReplayError(
-                    _exc_text(exc, f"replay failed at {node.op} ({nid})")
-                ) from exc
+                details = self.safe.modeling_error_details(exc, node.op)
+                if isinstance(exc, HistoryReplayError) and not details:
+                    raise
+                error = HistoryReplayError(_exc_text(exc, f"replay failed at {node.op} ({nid})"))
+                if details:
+                    error.code = details["code"]
+                    error.params = {**details["params"], "node_id": nid}
+                raise error from exc
         active_body_id = requested_active if requested_active in bodies else replay_active
         body_meshes = {
             body_id: self.safe.tessellate(body)

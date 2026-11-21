@@ -2131,6 +2131,7 @@ class Session:
         payload = self.payload()
         payload["ok"] = False
         payload["error"] = str(exc)
+        payload.update(self.dag.safe.modeling_error_details(exc, None))
         return payload
 
 
@@ -4250,6 +4251,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        data = {}
         try:
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
@@ -4333,6 +4335,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
         except Exception as exc:
             payload = SESSION.fail_payload(exc)
+            data = data if isinstance(data, dict) else {}
+            operation = None
+            if parsed.path == "/api/session/apply":
+                operation = data.get("op")
+            elif parsed.path == "/api/session/edit":
+                node = SESSION.dag.nodes.get(str(data.get("id") or ""))
+                operation = node.op if node else None
+            elif parsed.path == "/api/sketch" and data.get("action") in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+                operation = "sketch_pattern"
+            details = SESSION.dag.safe.modeling_error_details(exc, operation)
+            if details:
+                payload.update(details)
+                if parsed.path == "/api/session/edit":
+                    payload["params"]["edit_node_id"] = str(data.get("id") or "")
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif parsed.path in {

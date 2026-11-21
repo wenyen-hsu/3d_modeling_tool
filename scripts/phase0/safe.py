@@ -36,6 +36,33 @@ class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
 
 
+def modeling_error_details(exc, operation):
+    codes = {"pattern_feature": "feature_pattern_rejected", "pattern_construction": "construction_pattern_rejected",
+             "sketch_extrude": "sketch_region_rejected", "sketch_revolve": "sketch_region_rejected",
+             "sketch_profile": "sketch_region_rejected", "sketch_pattern": "sketch_pattern_rejected"}
+    cause, seen = exc, set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if getattr(cause, "code", None) in codes.values():
+            return {"code": cause.code, "params": dict(cause.params)}
+        if cause.__cause__ is None:
+            break
+        cause = cause.__cause__
+    if not isinstance(operation, str) or operation not in codes:
+        return {}
+    text = str(cause).lower()
+    reason = "invalid_geometry"
+    for phrase, value in (("edge fingerprint", "edge_fingerprint_stale"), ("open contour", "open_profile"),
+            ("no closed profile", "no_closed_regions"), ("region", "invalid_region_selection"),
+            ("compute", "invalid_compute"), ("count", "invalid_count"), ("finite", "invalid_number"),
+            ("axis", "invalid_direction"), ("direction", "invalid_direction"),
+            ("path", "stale_path"), ("reference", "invalid_reference"), ("seed", "invalid_reference")):
+        if phrase in text:
+            reason = value
+            break
+    return {"code": codes[operation], "params": {"operation": operation, "reason_code": reason}}
+
+
 def usd_brep_available() -> bool:
     try:
         import usd_brep as sm
@@ -1796,7 +1823,8 @@ def sketch_region_summary(sk):
         return {"regions": [{key: row[key] for key in ("id", "area", "centroid_uv", "fingerprint", "default_selected")}
                             for row in sketch_regions(sk)], "region_error": None}
     except Exception as exc:
-        return {"regions": [], "region_error": str(exc)}
+        details = modeling_error_details(exc, "sketch_profile")
+        return {"regions": [], "region_error": str(exc), "region_error_code": details["code"], "region_error_params": details["params"]}
 
 
 def sweep_sketch_regions(regions, *, region_ids=None, plane=None, distance=4, direction=None,
@@ -2446,7 +2474,11 @@ def pattern_feature(body, seed, params, curve=None):
             else:
                 result = apply_feature_tool(result, _transform_solid(seed["tool"], transform), seed.get("operation", original.get("operation")))
         except Exception as exc:
-            raise KernelAssertError(f"feature pattern instance {instance} ({op}): {exc}") from exc
+            error = KernelAssertError(f"feature pattern instance {instance} ({op}): {exc}")
+            details = modeling_error_details(exc, "pattern_feature")
+            error.code = details["code"]
+            error.params = {**details["params"], "instance": instance, "feature_type": op}
+            raise error from exc
     return result
 
 

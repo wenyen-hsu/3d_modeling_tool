@@ -2223,6 +2223,7 @@
       return params;
     }
 
+    const modelingFailures = new Map();
     function renderHistory(nodes) {
       const list = document.getElementById("history");
       list.innerHTML = "";
@@ -2369,6 +2370,14 @@
             fields.appendChild(regions);
           }
           li.appendChild(fields);
+        }
+        const failure = modelingFailures.get(node.id);
+        if (failure) {
+          const error = document.createElement("span");
+          error.className = "error modeling-error";
+          error.setAttribute("role", "alert");
+          setText(error, failure.key, failure.params);
+          li.appendChild(error);
         }
         list.appendChild(li);
       });
@@ -2521,10 +2530,32 @@
       }
     }
 
+    function clearModelingFailures() {
+      modelingFailures.clear();
+      for (const id of ["solid-pattern-error", "profile-error", "skpat-error"]) {
+        const error = document.getElementById(id);
+        if (error?.getAttribute("data-i18n")?.split(".")[1]?.startsWith("modeling_")) setText(error, "");
+      }
+    }
+    function renderModelingFailure(data) {
+      const message = workbenchUI.modelingFailureMessage(data);
+      if (!message) return;
+      const nodeId = data.params?.edit_node_id || data.params?.node_id;
+      if (nodeId) {
+        modelingFailures.set(nodeId, message);
+        renderHistory(current?.history || current?.log || []);
+      }
+      const panelId = data.code === "sketch_region_rejected" ? "profile" : data.code === "sketch_pattern_rejected" ? "sketch-pattern" : "solid-pattern";
+      const panel = document.getElementById(`${panelId}-panel`);
+      const error = document.getElementById(panelId === "sketch-pattern" ? "skpat-error" : `${panelId}-error`);
+      if (panel && !panel.hidden) setText(error, message.key, message.params);
+      return message;
+    }
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
+      const modeling = renderModelingFailure(data);
       const rejected = data && data.sketch_diagnostics && data.sketch_diagnostics.conflict_constraint_ids;
-      if (rejected && rejected.length) {
+      if (!modeling && rejected && rejected.length) {
         setStatus("workbench.status_sketch_rejected", { ids: rejected.join(", ") });
         return;
       }
@@ -2591,6 +2622,7 @@
     }
 
     async function apply(op, args) {
+      clearModelingFailures();
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
@@ -2934,6 +2966,7 @@
     }
 
     async function editNode(id, params) {
+      clearModelingFailures();
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_replaying");
@@ -3385,6 +3418,11 @@
         return true;
       }
       if (!sketch.region_error) return false;
+      const structured = workbenchUI.modelingFailureMessage({ code: sketch.region_error_code, params: sketch.region_error_params });
+      if (structured) {
+        setText(error, structured.key, structured.params);
+        return true;
+      }
       const key = {
         "sketch has an open contour or zero-area profile": "workbench.profile_open_contour",
         "sketch has no closed profile regions": "workbench.profile_no_closed_regions",
@@ -3494,7 +3532,10 @@
         show(result);
         if (result.ok) sketchPatternPanel.hidden = true;
         else setText(skpat("error"), result.error);
-      } catch (error) { setText(skpat("error"), error.message); }
+      } catch (error) {
+        if (error.payload) surfaceFailure(error.payload, error.message);
+        else setText(skpat("error"), error.message);
+      }
       finally { setWorkbenchBusy(false); }
     });
     window.addEventListener("workbench:languagechange", () => {
