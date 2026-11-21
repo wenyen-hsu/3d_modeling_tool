@@ -226,6 +226,7 @@ SCHEMAS["replace_face"]["params"].update({
     "replacement_face_id": FACE,
     "replacement_keep_point": field("json", [], "Interior witness (empty: mass center)", "內部保留點（空白：質心）"),
 })
+SCHEMAS["draft_parting_line"]["params"]["parting_points"] = field("json", [], "Closed 3D parting polyline (empty: plane)", "閉合三維分模折線（空白：平面）")
 
 
 def schemas():
@@ -1698,11 +1699,63 @@ def open_remove_faces(p, shape):
     return sewing.SewedShape()
 
 
+def polyline_parting_draft(p, shape):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Vec
+
+    points = [vector(point,"parting point") for point in p["parting_points"]]
+    if len(points)<4 or math.dist(points[0],points[-1])>1e-8:
+        raise ValueError("parting polyline must be explicitly closed")
+    segments = [list(pair) for pair in zip(points,points[1:])]
+    patch = filling_patch({"edges":segments,"boundary_curve_ids":[]}, {})
+    args,tools=TopTools_ListOfShape(),TopTools_ListOfShape()
+    args.Append(shape);tools.Append(patch)
+    split=BRepAlgoAPI_Splitter();split.SetArguments(args);split.SetTools(tools);split.Build()
+    halves=subshapes(split.Shape(),TopAbs_SOLID)
+    if not split.IsDone() or len(halves)!=2:
+        raise ValueError("parting loop must separate two solid cells")
+    axis=gp_Vec(gp_Dir(*vector(p["plane_normal"],"pull direction")))
+    drafted=[]
+    for half in halves:
+        builder=BRepOffsetAPI_DraftAngle(half)
+        count=0
+        for raw in subshapes(half, TopAbs_FACE):
+            face=TopoDS.Face_s(raw);surface=BRepAdaptor_Surface(face)
+            if surface.GetType()!=GeomAbs_Plane:continue
+            plane=surface.Plane();normal=gp_Vec(plane.Axis().Direction())
+            if abs(normal.Dot(axis))>1e-7:continue
+            matching=[(a,b) for a,b in segments if plane.Distance(gp_Pnt(*a))<1e-7 and plane.Distance(gp_Pnt(*b))<1e-7]
+            if len(matching)!=1:raise ValueError("each planar side requires one unambiguous parting segment")
+            a,b=matching[0];edge=gp_Vec(gp_Pnt(*a),gp_Pnt(*b))
+            neutral=edge.Crossed(normal)
+            if abs(neutral.Dot(axis))<1e-9:raise ValueError("parting segment cannot be parallel to pull direction")
+            props=GProp_GProps();BRepGProp.SurfaceProperties_s(face,props)
+            sign=1 if gp_Vec(gp_Pnt(*a),props.CentreOfMass()).Dot(neutral)/neutral.Dot(axis)>0 else -1
+            builder.Add(face,gp_Dir(axis.Multiplied(sign)),-math.radians(p["angle_deg"]),gp_Pln(gp_Pnt(*a),gp_Dir(neutral)))
+            if not builder.AddDone():raise ValueError("OCCT rejected per-face nonplanar parting draft")
+            count+=1
+        if count!=len(segments):raise ValueError("nonplanar parting currently requires planar prismatic side faces")
+        builder.Build()
+        if not builder.IsDone():raise ValueError("OCCT failed to rebuild the parting-drafted cell")
+        validate_shape(builder.Shape());drafted.append(builder.Shape())
+    return boolean(drafted[0],drafted[1],"union")
+
+
 def parting_draft(p, shape):
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 
+    if p.get("parting_points"):
+        return polyline_parting_draft(p,shape)
     halves = modify("split_body", p, shape)
     if len(halves) != 2:
         raise ValueError("parting line must intersect the drafted side faces")

@@ -784,6 +784,22 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
 
+    def test_advanced_nonplanar_parting_draft(self):
+        self.create("box")
+        points=[[0,0,3],[10,0,4],[10,10,7],[0,10,5],[0,0,3]]
+        self.rejected(lambda:self.session.apply("draft_parting_line",{"parting_points":points[:-1]}))
+        self.create("draft_parting_line",parting_points=points,angle_deg=5)
+        measured=[]
+        for raw in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE):
+            s=BRepAdaptor_Surface(TopoDS.Face_s(raw))
+            if s.GetType()==GeomAbs_Plane:
+                angle=math.degrees(math.asin(abs(s.Plane().Axis().Direction().Z())))
+                if angle<45:measured.append(angle)
+        self.assertEqual(len(measured),8)
+        for angle in measured:self.close(angle,5)
+        self.assertGreater(self.session.dag.body.volume(),1000)
+        self.roundtrip()
+
     def test_advanced_loft_non_cylindrical_continuity(self):
         from OCP.BRepLProp import BRepLProp_SLProps
 
