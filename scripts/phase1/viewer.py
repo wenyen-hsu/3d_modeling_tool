@@ -914,45 +914,44 @@ class Session:
             return self._check_interference(data)
         if action == "drive":
             jid = data.get("joint")
-            if jid is None:
+            if not isinstance(jid, str) or not jid:
                 raise JointError("select a joint to drive")
-            joint = self.assembly.joints[jid]
+            joint = self.assembly.joints.get(jid)
+            if joint is None:
+                raise JointError(f"unknown joint {jid!r}")
             if joint.kind == "prismatic":
                 start, end = data.get("start", 0.0), data.get("end", 5.0)
             elif joint.kind == "spherical":
-                if data.get("axis"):
+                if "axis" in data:
                     start = data.get("start", 0.0)
                     end = data.get("end", 90.0)
+                elif "start" not in data and "end" not in data:
+                    start, end = [0.0, 0.0, 0.0], [30.0, 45.0, 60.0]
                 else:
-                    start = data.get("start") or [0.0, 0.0, 0.0]
-                    end = data.get("end") or [30.0, 45.0, 60.0]
+                    start, end = data.get("start", 0.0), data.get("end", 90.0)
             else:
                 start, end = data.get("start", 0.0), data.get("end", 90.0)
-            drive_options = {"axis": data["axis"]} if data.get("axis") else {}
+            drive_options = {"axis": data["axis"]} if "axis" in data else {}
             steps = data.get("steps", 8)
             self.assembly.drive(jid, start, end, steps, **drive_options)
             self._mark_document_modified()
             return self.payload()
         if action == "set_q":
-            slide = data.get("slide")
-            slide_y = data.get("slide_y")
-            jid = str(data.get("joint") or "")
+            allowed = {"action", "joint", "value", "slide", "slide_y", "rx", "ry", "rz", "rpy"}
+            unsupported = set(data) - allowed
+            if unsupported:
+                raise JointError(
+                    f"unsupported set_q argument(s): {', '.join(sorted(unsupported))}"
+                )
+            coordinate_names = {"value", "slide", "slide_y", "rx", "ry", "rz", "rpy"}
+            if any(data[name] is None for name in coordinate_names if name in data):
+                raise JointError("set_q coordinates must not be null")
+            jid = data.get("joint") or ""
             kwargs: dict = {}
-            if slide is not None:
-                kwargs["slide"] = slide
-            if slide_y is not None:
-                kwargs["slide_y"] = slide_y
-            if data.get("rpy") is not None:
-                kwargs["rpy"] = data["rpy"]
-            if data.get("rx") is not None:
-                kwargs["rx"] = data["rx"]
-            if data.get("ry") is not None:
-                kwargs["ry"] = data["ry"]
-            if data.get("rz") is not None:
-                kwargs["rz"] = data["rz"]
-            value = data.get("value")
-            if value is None and not kwargs:
-                value = 0.0
+            for name in coordinate_names - {"value"}:
+                if name in data:
+                    kwargs[name] = data[name]
+            value = data["value"] if "value" in data else None
             self.assembly.set_q(jid, value, **kwargs)
             self._mark_document_modified()
             return self.payload()
@@ -1344,12 +1343,12 @@ class Session:
                     raise ValueError(f"joint {jid!r} target is below its lower limit")
                 if joint.upper is not None and target > joint.upper:
                     raise ValueError(f"joint {jid!r} target is above its upper limit")
-                assembly.set_q(
-                    jid,
-                    target,
-                    slide=slide,
-                    slide_y=slide_y,
-                )
+                if joint.kind in ("cylindrical", "pin_slot"):
+                    assembly.set_q(jid, target, slide=slide)
+                elif joint.kind == "planar":
+                    assembly.set_q(jid, target, slide=slide, slide_y=slide_y)
+                else:
+                    assembly.set_q(jid, target)
         return assembly
 
     @_session_locked

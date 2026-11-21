@@ -29,6 +29,34 @@ function element(tagName, attributes = {}, value = "") {
   };
 }
 
+function declaration(source, prefix) {
+  const start = source.indexOf(prefix);
+  assert.notEqual(start, -1, `${prefix} exists`);
+  const open = prefix.startsWith("function ")
+    ? start + prefix.lastIndexOf("{")
+    : source.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    if (source[index] === "}") depth -= 1;
+    if (depth === 0) return source.slice(start, index + 1);
+  }
+  throw new Error(`unterminated declaration: ${prefix}`);
+}
+
+function jointAuthoringHintRenderer(workbench) {
+  const source = [
+    `${declaration(indexSource, "const jointControlSpecs = ")};`,
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function renderJointAuthoringLimitHint() {"),
+    "globalThis.specs = jointControlSpecs;",
+    "globalThis.render = renderJointAuthoringLimitHint;",
+  ].join("\n");
+  const context = vm.createContext({ document: workbench.document, workbenchUI: workbench.ui });
+  vm.runInContext(source, context);
+  return { render: context.render, specs: JSON.parse(JSON.stringify(context.specs)) };
+}
+
 function loadWorkbench({
   language = "en",
   storedLocale,
@@ -39,10 +67,26 @@ function loadWorkbench({
   const translated = element("SPAN", { "data-i18n": "workbench.save_document" });
   const attributed = element("BUTTON", { "data-i18n-title": "workbench.new_sketch" });
   const untouched = element("INPUT", {}, "unsaved value");
+  const jointPose = element("INPUT", { "data-i18n-aria-label": "workbench.coordinate_angle" }, "23.75");
+  const authoringHint = element("SPAN");
+  const jointKind = element("SELECT", {}, "fixed");
+  const driveJoint = element("SELECT", {}, "joint_1");
+  const driveAxis = element("SELECT", {}, "slide_y");
+  const driveStart = element("INPUT", {}, "-3.75");
+  const driveEnd = element("INPUT", {}, "4.5");
   const selector = element("SELECT");
   const model = { name: "Untitled", dimensions: [1, 2, 3] };
   const camera = { position: [4, 5, 6], target: [0, 0, 0] };
-  const elements = [translated, attributed, untouched, selector];
+  const elements = [
+    translated, attributed, untouched, jointPose, authoringHint, jointKind,
+    driveJoint, driveAxis, driveStart, driveEnd, selector,
+  ];
+  const byId = new Map([
+    ["joint-authoring-limit-hint", authoringHint], ["joint-kind", jointKind],
+    ["drive-joint", driveJoint], ["drive-axis", driveAxis],
+    ["drive-start", driveStart], ["drive-end", driveEnd],
+  ]);
+  let persistedLocale = storedLocale || null;
   const events = [];
   const requests = [];
   const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
@@ -52,7 +96,7 @@ function loadWorkbench({
       getAttribute(name) { return htmlAttributes.has(name) ? htmlAttributes.get(name) : null; },
       setAttribute(name, value) { htmlAttributes.set(name, String(value)); },
     },
-    getElementById(id) { return id === "workbench-locale" ? selector : null; },
+    getElementById(id) { return id === "workbench-locale" ? selector : byId.get(id) || null; },
     querySelectorAll(selectorText) {
       const match = /^\[([^\]]+)\]$/.exec(selectorText);
       return match ? elements.filter((item) => item.hasAttribute(match[1])) : [];
@@ -76,12 +120,19 @@ function loadWorkbench({
     Object.defineProperty(window, "localStorage", { get() { throw new Error("storage disabled"); } });
   } else {
     window.localStorage = {
-      getItem(key) { return key === "cadworkbench.locale" ? storedLocale || null : null; },
-      setItem(key, value) { this.last = [key, value]; },
+      getItem(key) { return key === "cadworkbench.locale" ? persistedLocale : null; },
+      setItem(key, value) {
+        if (key === "cadworkbench.locale") persistedLocale = value;
+        this.last = [key, value];
+      },
     };
   }
   vm.runInNewContext(moduleSource, { window });
-  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests };
+  return {
+    ui: window.WorkbenchUI, window, document, translated, attributed, untouched, jointPose,
+    authoringHint, jointKind, driveJoint, driveAxis, driveStart, driveEnd,
+    selector, model, camera, events, elements, requests,
+  };
 }
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
@@ -98,6 +149,17 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("language changes relabel typed joint coordinates without replacing their values", () => {
+  const workbench = loadWorkbench();
+  workbench.jointPose.value = "31.25";
+  workbench.ui.setLocale("zh-TW");
+  assert.equal(workbench.jointPose.value, "31.25");
+  assert.equal(
+    workbench.jointPose.getAttribute("aria-label"),
+    workbench.ui.t("workbench.coordinate_angle", {}, "workbench")
+  );
 });
 
 test("substitution, English fallback, and key fallback are safe", () => {
@@ -220,6 +282,67 @@ test("server locale bootstrap wins over stale origin storage", () => {
   assert.equal(state.ui.getLocale(), "zh-TW");
   assert.equal(state.document.documentElement.lang, "zh-TW");
   assert.equal(state.selector.value, "zh-TW");
+});
+
+test("AS-002 authoring limits follow persisted locale through startup, recovery, and reload", () => {
+  assert.match(indexSource, /<span id="joint-authoring-limit-hint" class="hint"><\/span>/);
+  const directions = [["zh-TW", "en"], ["en", "zh-TW"]];
+  for (const [initialLocale, otherLocale] of directions) {
+    const workbench = loadWorkbench({
+      language: "en-US",
+      storedLocale: otherLocale,
+      serverLocale: initialLocale,
+    });
+    const renderer = jointAuthoringHintRenderer(workbench);
+    assert.equal(workbench.ui.getLocale(), initialLocale);
+
+    const controlValues = () => ({
+      pose: workbench.jointPose.value,
+      driveJoint: workbench.driveJoint.value,
+      coordinate: workbench.driveAxis.value,
+      start: workbench.driveStart.value,
+      end: workbench.driveEnd.value,
+    });
+    const valuesBefore = controlValues();
+    for (const [kind, spec] of Object.entries(renderer.specs)) {
+      workbench.jointKind.value = kind;
+      renderer.render();
+      assert.equal(workbench.authoringHint.getAttribute("data-i18n"), spec.limits);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+      workbench.ui.setLocale(otherLocale);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+      assert.equal(controlValues().pose, valuesBefore.pose);
+      assert.equal(controlValues().driveJoint, valuesBefore.driveJoint);
+      assert.equal(controlValues().coordinate, valuesBefore.coordinate);
+      assert.equal(controlValues().start, valuesBefore.start);
+      assert.equal(controlValues().end, valuesBefore.end);
+      workbench.ui.setLocale(initialLocale);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+    }
+
+    workbench.jointKind.value = "fixed";
+    renderer.render();
+    workbench.ui.setLocale(otherLocale);
+    workbench.jointKind.value = "fixed";
+    renderer.render();
+    assert.equal(workbench.authoringHint.textContent, workbench.ui.t("workbench.joint_limits_fixed"));
+
+    const reloaded = loadWorkbench({
+      language: "en-US",
+      storedLocale: workbench.window.localStorage.getItem("cadworkbench.locale"),
+    });
+    const reloadRenderer = jointAuthoringHintRenderer(reloaded);
+    reloadRenderer.render();
+    assert.equal(reloaded.ui.getLocale(), otherLocale);
+    assert.equal(reloaded.authoringHint.textContent, reloaded.ui.t("workbench.joint_limits_fixed"));
+    reloaded.ui.setLocale(initialLocale);
+    assert.equal(reloaded.authoringHint.textContent, reloaded.ui.t("workbench.joint_limits_fixed"));
+    assert.equal(reloaded.jointPose.value, "23.75");
+    assert.equal(reloaded.driveJoint.value, "joint_1");
+    assert.equal(reloaded.driveAxis.value, "slide_y");
+    assert.equal(reloaded.driveStart.value, "-3.75");
+    assert.equal(reloaded.driveEnd.value, "4.5");
+  }
 });
 
 test("navigator default and disabled storage do not block locale changes", () => {

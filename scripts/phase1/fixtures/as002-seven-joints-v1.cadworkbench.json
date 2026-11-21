@@ -1,0 +1,629 @@
+{
+  "format": "3d-modeling-tool-workbench",
+  "version": 1,
+  "name": "AS-002 seven-joint fixture",
+  "units": "mm",
+  "material": {
+    "name": "Steel",
+    "density_kg_m3": 7850.0
+  },
+  "history": [
+    {
+      "id": "root_box",
+      "op": "box",
+      "params": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "length": 4,
+        "width": 3,
+        "height": 2
+      },
+      "query": null,
+      "parents": []
+    }
+  ],
+  "components": [
+    {
+      "id": "root",
+      "name": "Root",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "root_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 4,
+            "width": 3,
+            "height": 2
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "fixed_child",
+      "name": "Fixed Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "fixed_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 3,
+            "width": 2,
+            "height": 1
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "revolute_child",
+      "name": "Revolute Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "revolute_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 5,
+            "width": 3,
+            "height": 2
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "slider_child",
+      "name": "Slider Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "slider_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 2,
+            "width": 5,
+            "height": 3
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "cylindrical_child",
+      "name": "Cylindrical Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "cylindrical_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 6,
+            "width": 3,
+            "height": 2
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "pin_slot_child",
+      "name": "Pin Slot Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "pin_slot_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 7,
+            "width": 4,
+            "height": 2
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "planar_child",
+      "name": "Planar Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "planar_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 4,
+            "width": 6,
+            "height": 3
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    },
+    {
+      "id": "ball_child",
+      "name": "Ball Child",
+      "material": {
+        "name": "Steel",
+        "density_kg_m3": 7850.0
+      },
+      "history": [
+        {
+          "id": "ball_child_box",
+          "op": "box",
+          "params": {
+            "origin": [
+              0,
+              0,
+              0
+            ],
+            "length": 5,
+            "width": 2,
+            "height": 4
+          },
+          "query": null,
+          "parents": []
+        }
+      ]
+    }
+  ],
+  "assembly": {
+    "name": "AS-002 seven-joint fixture",
+    "root": "root",
+    "parts": [
+      {
+        "id": "root",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "fixed_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "revolute_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "slider_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "cylindrical_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "pin_slot_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "planar_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "id": "ball_child",
+        "local_from_joint": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      }
+    ],
+    "joints": [
+      {
+        "id": "rigid",
+        "kind": "fixed",
+        "parent": "root",
+        "child": "fixed_child",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -5,
+        "upper": 5,
+        "target": 0.0,
+        "slide": 0.0,
+        "slide_y": 0.0
+      },
+      {
+        "id": "revolute",
+        "kind": "revolute",
+        "parent": "root",
+        "child": "revolute_child",
+        "origin": [
+          20,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -90,
+        "upper": 90,
+        "target": 90.0,
+        "slide": 0.0,
+        "slide_y": 0.0
+      },
+      {
+        "id": "slider",
+        "kind": "prismatic",
+        "parent": "root",
+        "child": "slider_child",
+        "origin": [
+          40,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -2,
+        "upper": 2,
+        "target": 1.0,
+        "slide": 0.0,
+        "slide_y": 0.0
+      },
+      {
+        "id": "cylindrical",
+        "kind": "cylindrical",
+        "parent": "root",
+        "child": "cylindrical_child",
+        "origin": [
+          60,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -90,
+        "upper": 90,
+        "target": 90.0,
+        "slide": 3.0,
+        "slide_y": 0.0
+      },
+      {
+        "id": "pin_slot",
+        "kind": "pin_slot",
+        "parent": "root",
+        "child": "pin_slot_child",
+        "origin": [
+          80,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -90,
+        "upper": 90,
+        "target": 90.0,
+        "slide": 4.0,
+        "slide_y": 0.0
+      },
+      {
+        "id": "planar",
+        "kind": "planar",
+        "parent": "root",
+        "child": "planar_child",
+        "origin": [
+          100,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -90,
+        "upper": 90,
+        "target": 90.0,
+        "slide": 2.0,
+        "slide_y": -1.0
+      },
+      {
+        "id": "ball",
+        "kind": "spherical",
+        "parent": "root",
+        "child": "ball_child",
+        "origin": [
+          120,
+          0,
+          0
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "lower": -15,
+        "upper": 15,
+        "target": [
+          90.0,
+          90.0,
+          90.0
+        ],
+        "slide": 0.0,
+        "slide_y": 0.0
+      }
+    ]
+  }
+}
