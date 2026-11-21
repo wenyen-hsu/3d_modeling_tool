@@ -115,6 +115,7 @@ test("sketch pattern buttons recompute availability after opening or creating a 
     const unrelated = { disabled: true, closest() { return null; } };
     const field = { value: "", closest() { return { setAttribute() {} }; } };
     const select = { value: "", replaceChildren() {}, appendChild() {} };
+    const exchangeBusy = [];
     const context = {
       current: initial, workbenchBusy: false, busyButtonStates: new Map(), backupAvailable: false,
       documentRecoveryButton: {}, documentFileInput: field, sketchPatternPanel: { hidden: true },
@@ -126,6 +127,7 @@ test("sketch pattern buttons recompute availability after opening or creating a 
       skpat() { return select; }, Option: function () {}, localized() {}, sketchPatternLabels: {},
       renderBodies() {}, updateJointControlDisabledState() {}, updateHistoryButtons() {}, renderPressPullPanel() {},
       renderHolePanel() {}, renderThreadPanel() {},
+      exchangeUI: { setBusy(value) { exchangeBusy.push(value); } },
     };
     vm.createContext(context);
     vm.runInContext(indexSource.slice(busyStart, busyEnd) + indexSource.slice(patternsStart, patternsEnd), context);
@@ -133,10 +135,12 @@ test("sketch pattern buttons recompute availability after opening or creating a 
     context.renderSketchPatterns(context.current);
     assertDisabled(true);
     context.setWorkbenchBusy(true);
+    assert.equal(exchangeBusy.at(-1), true);
     context.current = { sketch: { patterns: {} } };
     context.renderSketchPatterns(context.current);
     assertDisabled(true);
     context.setWorkbenchBusy(false);
+    assert.equal(exchangeBusy.at(-1), false);
     assertDisabled(false);
     assert.equal(unrelated.disabled, true);
 
