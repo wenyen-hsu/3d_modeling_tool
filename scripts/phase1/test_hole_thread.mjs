@@ -252,3 +252,64 @@ console.log("PASS planar Thread pick requires cylindrical face in EN/zh-TW and d
 console.log("PASS metric coarse/fine and UNC/UNF series, sizes, tapped payloads and repeat in EN/zh-TW");
 console.log("PASS Hole/Thread panel and timeline series labels are strings with the real localized() helper in EN/zh-TW");
 console.log("PASS cylindrical Hole pick requires planar face in EN/zh-TW and disables Apply");
+
+const setTextFunction = indexSource.match(/    function setText\(element, key, params = \{\}\) \{[\s\S]*?\n    \}/)[0];
+const translationSource = readFileSync(new URL("./static/ui-i18n.js", import.meta.url), "utf8");
+for (const feature of ["hole", "thread"]) {
+  const validSelection = feature === "hole" ? planarSelection : threadSelection;
+  const wrongSelection = feature === "hole" ? threadSelection : planarSelection;
+  const scenarios = [
+    { selection: null, key: feature === "hole" ? "workbench.feature_pick_planar" : "workbench.feature_pick_cylinder" },
+    { selection: wrongSelection, key: feature === "hole" ? "workbench.hole_requires_planar_face" : "workbench.thread_requires_cylindrical_face" },
+    { selection: validSelection, key: "workbench.feature_selected_face", params: { id: validSelection.id } },
+    { selection: { ...validSelection, point: null }, key: "workbench.feature_no_face_hit" },
+    { selection: validSelection, assembly: true, key: "workbench.feature_assembly_unsupported" },
+    { selection: validSelection, selecting: true, key: "workbench.press_pull_selecting_face" },
+  ];
+  for (const scenario of scenarios) {
+    for (const start of ["en", "zh-TW"]) {
+      const tag = indexSource.match(new RegExp(`<([a-z]+)\\b[^>]*\\bid="${feature}-face-readout"[^>]*>`, "i"))[1];
+      const attributes = new Map();
+      const readout = { tagName: tag.toUpperCase(), textContent: "",
+        setAttribute: (key, value) => attributes.set(key, String(value)),
+        getAttribute: (key) => attributes.get(key) || null };
+      const elements = {};
+      const document = {
+        querySelectorAll: (selector) => attributes.has(selector.slice(1, -1)) ? [readout] : [],
+        getElementById: (id) => id === "workbench-locale" ? null : (elements[id] ||= { value: "tapped", checked: false }),
+      };
+      const window = { document };
+      runInNewContext(translationSource, { window });
+      const ui = window.WorkbenchUI;
+      ui.setLocale(start);
+      const apply = {};
+      const context = {
+        document, workbenchUI: ui, current: { selection: scenario.selection, active_body_id: "body-a",
+          face_surfaces: [null, null, planar, null, cylinder] },
+        assemblyDisplayed: !!scenario.assembly, featureSelectionInFlight: !!scenario.selecting,
+        featureOperationInFlight: false, workbenchBusy: false, holeThreadTools: tools,
+        holePanel: {}, threadPanel: {}, holeFaceReadout: readout, threadFaceReadout: readout,
+        holeApplyButton: apply, threadApplyButton: apply, threadRepeatButton: {},
+        holePending: true, threadPending: true, threadRepeatAvailable: true,
+        holeFormValues: () => holeValues, threadFormValues: () => threadValues,
+        holeError: null, threadError: null, holeErrorReadout: {}, threadErrorReadout: {},
+        renderThreadCallout: () => {},
+      };
+      const panel = feature === "hole" ? holePanelFunction : panelFunction;
+      runInNewContext(`${setTextFunction}\n${panel}\nrender${feature === "hole" ? "Hole" : "Thread"}Panel();`, context);
+      assert.equal(attributes.get("data-i18n"), scenario.key);
+      const params = scenario.params || {};
+      assert.equal(readout.textContent, ui.t(scenario.key, params));
+      const before = readout.textContent;
+      const selection = JSON.stringify(context.current.selection);
+      const disabled = apply.disabled;
+      ui.setLocale(start === "en" ? "zh-TW" : "en");
+      assert.equal(readout.textContent, ui.t(scenario.key, params));
+      assert.notEqual(readout.textContent, before);
+      assert.equal(attributes.get("data-i18n"), scenario.key);
+      assert.equal(JSON.stringify(context.current.selection), selection);
+      assert.equal(apply.disabled, disabled);
+    }
+  }
+}
+console.log("PASS existing Hole/Thread guidance re-translates EN→zh-TW and zh-TW→EN without repick, preserving keys, selection and Apply state");

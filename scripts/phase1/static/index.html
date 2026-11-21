@@ -545,7 +545,7 @@
       </section>
       <section id="hole-panel" class="workbench-panel" aria-labelledby="hole-heading" hidden>
         <h2 id="hole-heading"><span data-i18n="workbench.hole_panel_title">Hole</span></h2>
-        <div id="hole-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_planar">Select a planar face and click its actual location.</span></div>
+        <div class="readout" role="status" aria-live="polite"><span id="hole-face-readout" data-i18n="workbench.feature_pick_planar">Select a planar face and click its actual location.</span></div>
         <form id="hole-form" novalidate>
           <label><span data-i18n="workbench.hole_diameter">Diameter (mm)</span><input id="hole-diameter" type="number" step="any" value="4" /></label>
           <label><span data-i18n="workbench.hole_depth">Depth (mm)</span><input id="hole-depth" type="number" step="any" value="10" /></label>
@@ -591,7 +591,7 @@
       </section>
       <section id="thread-panel" class="workbench-panel" aria-labelledby="thread-heading" hidden>
         <h2 id="thread-heading"><span data-i18n="workbench.thread_panel_title">Thread</span></h2>
-        <div id="thread-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_cylinder">Select a tap-drill bore or nominal major-diameter external cylinder (M6: 6 mm).</span></div>
+        <div class="readout" role="status" aria-live="polite"><span id="thread-face-readout" data-i18n="workbench.feature_pick_cylinder">Select a tap-drill bore or nominal major-diameter external cylinder (M6: 6 mm).</span></div>
         <form id="thread-form" novalidate>
           <label><span data-i18n="workbench.thread_standard">Standard</span><select id="thread-standard"><option value="ISO metric coarse v1">ISO metric coarse v1</option></select></label>
           <label><span data-i18n="workbench.thread_designation">Designation</span><select id="thread-designation">
