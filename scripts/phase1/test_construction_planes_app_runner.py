@@ -76,6 +76,7 @@ class RunnerTests(unittest.TestCase):
                          {(f"ui_{shape}", method) for shape in ("cone", "sphere", "loft")
                           for method in ("plane_tangent", "plane_perpendicular")})
         self.assertEqual(set(runner.PICKED_METHODS), {"plane_points", "plane_two_edges", "plane_angle", "plane_along_path"})
+        self.assertEqual(set(runner.PATH_CASES), {"curved-edge", "two-edge-chain", "sketch-spline"})
 
     def test_fixture_digest(self):
         with tempfile.TemporaryDirectory() as folder:

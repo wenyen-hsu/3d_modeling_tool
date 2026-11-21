@@ -1193,6 +1193,7 @@
     let vertexPoints = null;
     let constructionPickSlot = null;
     let constructionPickedRefs = {};
+    let constructionPathEdges = [];
     let planeHelper = null;
     let selectedPlaneRef = null;
     let constructionPlaneSize = 40;
@@ -2509,19 +2510,33 @@
       if (!hit) return true;
       const id = kind === "vertex" ? hit.index : hit.object.userData.edgeId;
       const frames = kind === "vertex" ? current.vertices : current.edge_frames;
-      if (kind === "edge" && !frames[id].is_straight) {
+      const alongPath = document.getElementById("construction-plane-method").value === "plane_along_path";
+      if (alongPath && constructionPathEdges.some((ref) => ref.body_id !== current.active_body_id || ref.query.index === id)) {
+        setStatus("workbench.plane_path_pick_invalid");
+        return true;
+      }
+      if (kind === "edge" && !alongPath && !frames[id].is_straight) {
         setStatus("workbench.plane_pick_straight_only");
         return true;
       }
       if (!await selectFromPointer({ kind, id })) return true;
-      const points = kind === "vertex" ? [frames[id].position] : [frames[id].start, frames[id].end];
+      const points = kind === "vertex" ? [frames[id].position] : frames[id].reference_points;
       const relative = points.map((point) => point.map((value, i) => {
-        const low = current.bbox.min[i], span = current.bbox.max[i] - low;
+        const bounds = current.reference_bbox || current.bbox;
+        const low = bounds.min[i], span = bounds.max[i] - low;
         return span ? (value - low) / span : 0;
       }));
       constructionPickedRefs[slot] = { body_id: current.active_body_id,
-        query: { kind, near: frames[id].position || frames[id].mid, index: id, count: frames.length, relative } };
+        query: { kind, near: frames[id].position || frames[id].mid, index: id, count: frames.length, bounds: "exact", relative } };
       const button = document.querySelector(`[data-construction-pick="${slot}"]`);
+      if (alongPath) {
+        constructionPathEdges.push(constructionPickedRefs[slot]);
+        delete constructionPickedRefs[slot];
+        setText(button, "workbench.plane_path_picked", { id, count: constructionPathEdges.length });
+        document.querySelector('[data-plane-field="path_mode"]').value = "edges";
+        updateConstructionPlanePathExtentOptions();
+        return true;
+      }
       setText(button, "workbench.plane_pick_filled", { slot, id });
       const buttons = [...document.querySelectorAll("[data-construction-pick]")];
       const next = buttons[buttons.indexOf(button) + 1];
@@ -2553,7 +2568,7 @@
       if (!pathMode || !extentMode) return;
       const proportional = extentMode.querySelector("option[data-bounded-only]");
       if (proportional) {
-        proportional.hidden = pathMode.value !== "segment";
+        proportional.hidden = pathMode.value === "axis";
         if (proportional.hidden && extentMode.value === "fraction") extentMode.value = "distance";
       }
       updateConstructionPlaneFieldVisibility();
@@ -2593,6 +2608,8 @@
       const method = document.getElementById("construction-plane-method").value;
       const values = { ...constructionPlaneDefaults(method), ...(params || {}) };
       constructionPickedRefs = structuredClone(values.picked_refs || {});
+      constructionPathEdges = structuredClone(values.path_edges || (constructionPickedRefs.path ? [constructionPickedRefs.path] : []));
+      delete constructionPickedRefs.path;
       armConstructionReference(null, null);
       const planes = constructionPlaneChoiceItems("planes");
       const axes = constructionPlaneChoiceItems("axes");
@@ -2654,8 +2671,22 @@
         vector("c", "plane_point_c", [0, 10, 0]);
       } else if (method === "plane_along_path") {
         addConstructionPlaneSelect(root, "path_mode", "plane_path_mode", modeChoices([
-          ["segment", "plane_path_segment"], ["axis", "plane_path_axis"],
-        ]), values.path_mode || "segment");
+          ["segment", "plane_path_segment"], ["axis", "plane_path_axis"], ["edges", "plane_path_edges"], ["sketch", "plane_path_sketch"],
+        ]), constructionPathEdges.length ? "edges" : values.sketch_path ? "sketch" : values.path_mode || "segment");
+        const sourceSketches = ((current && current.history) || []).filter((node, index, history) => node.op === "sketch" &&
+          (!editingConstructionPlaneId || index < history.findIndex((n) => n.id === editingConstructionPlaneId)));
+        addConstructionPlaneSelect(root, "path_sketch_id", "plane_path_sketch", sourceSketches.map((node) => ({ value: node.id, label: node.id })),
+          values.sketch_path?.sketch_id || sourceSketches.at(-1)?.id, "path_mode=sketch");
+        const entities = document.createElement("label");
+        entities.dataset.planeCondition = "path_mode=sketch";
+        const entityTitle = document.createElement("span");
+        setText(entityTitle, "workbench.plane_path_entities");
+        const entityInput = document.createElement("input");
+        entityInput.type = "text";
+        entityInput.dataset.planeField = "path_entity_ids";
+        entityInput.value = (values.sketch_path?.entity_ids || []).join(", ");
+        entities.append(entityTitle, entityInput);
+        root.appendChild(entities);
         axisSelect("axis_ref", "plane_axis_ref", values.axis_ref || axes[0]?.value, "path_mode=axis");
         vector("start", "plane_path_start", [0, 0, 0], "path_mode=segment");
         vector("end", "plane_path_end", [10, 0, 0], "path_mode=segment");
@@ -2699,15 +2730,22 @@
           button.dataset.pickKind = kind;
           const ref = constructionPickedRefs[slot];
           setText(button, ref ? "workbench.plane_pick_filled" : "workbench.plane_pick_slot", { slot, id: ref?.query?.index });
+          if (method === "plane_along_path" && constructionPathEdges.length) {
+            setText(button, "workbench.plane_path_picked", { id: constructionPathEdges.at(-1).query.index, count: constructionPathEdges.length });
+          }
           button.addEventListener("click", () => armConstructionReference(slot, kind));
           root.appendChild(button);
         });
         const clear = document.createElement("button");
         clear.type = "button";
+        clear.id = "construction-plane-clear-picks";
         setText(clear, "workbench.plane_clear_picks");
         clear.addEventListener("click", () => {
           constructionPickedRefs = {};
+          constructionPathEdges = [];
           armConstructionReference(null, null);
+          const pathMode = root.querySelector('[data-plane-field="path_mode"]');
+          if (pathMode) { pathMode.value = "segment"; updateConstructionPlanePathExtentOptions(); }
           root.querySelectorAll("[data-construction-pick]").forEach((button) => setText(button, "workbench.plane_pick_slot", { slot: button.dataset.constructionPick }));
         });
         root.appendChild(clear);
@@ -2723,7 +2761,7 @@
       for (const control of root.querySelectorAll("[data-plane-field]")) {
         if (!constructionPlaneFieldActive(control)) continue;
         const value = control.value;
-        if (control.tagName === "SELECT") params[control.dataset.planeField] = value;
+        if (control.tagName === "SELECT" || control.type === "text") params[control.dataset.planeField] = value;
         else {
           if (value.trim() === "" || !Number.isFinite(Number(value))) return null;
           params[control.dataset.planeField] = Number(value);
@@ -2754,6 +2792,13 @@
         });
       }
       if (method === "plane_along_path" && params.path_mode === "segment") params.axis_ref = null;
+      if (method === "plane_along_path") { params.path_edges = null; params.sketch_path = null; }
+      if (method === "plane_along_path" && params.path_mode === "edges") params.path_edges = structuredClone(constructionPathEdges);
+      if (method === "plane_along_path" && params.path_mode === "sketch") {
+        params.sketch_path = { sketch_id: params.path_sketch_id, entity_ids: (params.path_entity_ids || "").split(/[\s,]+/).filter(Boolean) };
+      }
+      delete params.path_sketch_id;
+      delete params.path_entity_ids;
       if (method === "plane_points") {
         params.a_ref = null;
         params.b_ref = null;

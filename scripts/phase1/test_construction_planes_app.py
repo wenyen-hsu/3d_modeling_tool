@@ -40,8 +40,8 @@ METHODS = (
 SUPPORTED_LIMITS = [
     "Face points must lie on a smooth trimmed surface; poles, apices and ambiguous normals are rejected.",
     "Midplane uses named parallel planes; legacy Perpendicular face placement remains planar-only.",
-    "Two Edges and Along Path accept straight axes/segments only; curved paths and chains are unsupported.",
-    "Construction slots capture model vertices or straight edges through real canvas clicks; curved path semantics remain unsupported.",
+    "Angle and Two Edges require straight edges; Along Path supports ordered same-body curved edge chains and sketch paths.",
+    "Sketch splines interpolate Catmull–Rom samples as BSplines; corners use the outgoing tangent and target ties reject.",
 ]
 SETUP_POST_PATHS = frozenset({
     "/api/session/reset",
@@ -741,6 +741,7 @@ def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> 
 
 
 PICKED_METHODS = ("plane_points", "plane_two_edges", "plane_angle", "plane_along_path")
+PATH_CASES = ("curved-edge", "two-edge-chain", "sketch-spline")
 
 
 def _edit_box_ui(page, body_id: str, length: float) -> None:
@@ -813,7 +814,7 @@ def _run_picked_case(page, api: ApiClient, method: str, output_dir: Path) -> dic
     _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
     state = api.get("/api/session")
     node, plane_ref = state["history"][-1], state["plane"]["ref"]
-    refs = node["params"]["picked_refs"]
+    refs = {"path": node["params"]["path_edges"][0]} if method == "plane_along_path" else node["params"]["picked_refs"]
     if {slot: ref["query"]["index"] for slot, ref in refs.items()} != expected or any(ref["body_id"] != body_id for ref in refs.values()):
         raise AssertionError("canvas-picked body-bound queries were not persisted")
     assert_frame(state["plane"])
@@ -827,7 +828,8 @@ def _run_picked_case(page, api: ApiClient, method: str, output_dir: Path) -> dic
     feature = next(row for row in after["history"] if row["id"] == original_feature["id"])
     plane_node = next(row for row in after["history"] if row["id"] == node["id"])
     if (feature["params"]["source_sketch_id"] != original_feature["params"]["source_sketch_id"]
-            or feature["params"]["sketch"]["plane_ref"] != plane_ref or plane_node["params"]["picked_refs"] != refs):
+            or feature["params"]["sketch"]["plane_ref"] != plane_ref
+            or ({"path": plane_node["params"]["path_edges"][0]} if method == "plane_along_path" else plane_node["params"]["picked_refs"]) != refs):
         raise AssertionError("upstream edit changed reference or sketch identities")
     fixture = _save_download(page, output_dir, f"picked-{method}")
     saved = api.snapshot()
@@ -840,6 +842,102 @@ def _run_picked_case(page, api: ApiClient, method: str, output_dir: Path) -> dic
     return {"picked_refs": refs, "curved_edge_capture_rejected": method == "plane_angle",
             "fixture": _fixture_provenance(fixture), "screenshot": str(screenshot),
             "plane_ref": plane_ref, "frame_before": before["plane"], "frame_after": after["plane"]}
+
+
+def _run_path_case(page, api: ApiClient, case: str, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    op = "revolve" if case == "curved-edge" else "box"
+    _loc(page, f'button[data-op="{op}"]').click()
+    _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == op)
+    page.reload(wait_until="networkidle")
+    state = api.get("/api/session")
+    source_id = state["active_body_id"]
+    if case == "sketch-spline":
+        _create_plane_ui(page, "plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 17})
+        state = api.get("/api/session")
+        source_id = state["history"][-1]["id"]
+        _select_next_plane_ui(page, state["plane"]["ref"])
+        _loc(page, 'button[data-op="sketch"]').click()
+        _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == "sketch")
+        _loc(page, "#sk-spline").click()
+        _wait_until(lambda: bool((api.get("/api/session").get("sketch") or {}).get("splines")))
+        sketch = next(row for row in reversed(api.get("/api/session")["history"]) if row["op"] == "sketch")
+        _create_plane_ui(page, "plane_along_path", {"path_mode": "sketch", "path_sketch_id": sketch["id"],
+            "path_entity_ids": next(iter(sketch["params"]["splines"])), "extent_mode": "fraction", "fraction": .21})
+    else:
+        _open_plane_panel(page, "plane_along_path")
+        _fill_fields(page, {"extent_mode": "fraction", "fraction": .21})
+        button = _loc(page, '[data-construction-pick="path"]')
+        button.click()
+        rect = _loc(page, "#view canvas").bounding_box()
+        if case == "curved-edge":
+            candidates = [(f, edge[i:i+3]) for f, edge in zip(state["edge_frames"], state["edges"])
+                          if not f["is_straight"] for i in range(0, len(edge), 3)]
+            targets = [max(candidates, key=lambda item: _dot(item[1], [.9, .7, 1.15]))]
+        else:
+            targets = [(next(f for f in state["edge_frames"] if all(abs((f["start"][i]+f["end"][i])/2-p[i]) < 1e-6 for i in range(3))), p)
+                       for p in ([10, 5, 10], [5, 0, 10])]
+        for frame, point in targets:
+            page.mouse.click(*_default_view_pixel(state, point, rect))
+            _wait_until(lambda: f"#{frame['id']} " in button.inner_text())
+        screenshot = output_dir / "screenshots" / f"path-{case}-picked.png"
+        screenshot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot), full_page=True)
+        _loc(page, "#construction-plane-create").click()
+        _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
+    state = api.get("/api/session")
+    plane_id, plane_ref = state["history"][-1]["id"], state["plane"]["ref"]
+    binding = {key: state["history"][-1]["params"].get(key) for key in ("path_edges", "sketch_path")}
+    _loc(page, f'#history li[data-id="{plane_id}"] button.replay-one').click()
+    _loc(page, "#construction-plane-panel").wait_for(state="visible", timeout=10000)
+    screenshot = output_dir / "screenshots" / f"path-{case}-panel.png"
+    screenshot.parent.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(screenshot), full_page=True)
+    _loc(page, "#construction-plane-clear-picks").click()
+    if _loc(page, '[data-plane-field="path_mode"]').input_value() != "segment":
+        raise AssertionError("clearing path references did not restore typed-segment mode")
+    _loc(page, "#construction-plane-cancel").click()
+    original = _create_profile_and_extrude(page, api, plane_ref)["feature"]
+    before = api.get("/api/session")
+    def assert_recomputed(previous):
+        after = api.get("/api/session")
+        if not _frames_differ(previous["plane"], after["plane"]) or previous["bbox"] == after["bbox"]:
+            raise AssertionError("live path edit did not change frame and solid")
+        assert_frame(after["plane"])
+        _assert_geometry_follows_plane(previous["plane"], after["plane"], _active_measurement(previous), _active_measurement(after))
+        feature = next(row for row in after["history"] if row["id"] == original["id"])
+        path_node = next(row for row in after["history"] if row["id"] == plane_id)
+        if {key: path_node["params"].get(key) for key in binding} != binding:
+            raise AssertionError("path edits changed the captured source references")
+        if feature["params"]["source_sketch_id"] != original["params"]["source_sketch_id"] or feature["params"]["sketch"]["plane_ref"] != plane_ref:
+            raise AssertionError("path edits changed downstream sketch identity")
+        return after
+    _edit_plane_ui(page, plane_id, {"fraction": .63})
+    changed = assert_recomputed(before)
+    if case == "sketch-spline":
+        _edit_plane_ui(page, source_id, {"distance": 27})
+    else:
+        field = "outer" if case == "curved-edge" else "length"
+        row = _loc(page, f'#history li[data-id="{source_id}"]')
+        row.locator(f'input[data-field="{field}"]').fill("7" if case == "curved-edge" else "17")
+        with page.expect_response(lambda response: response.url.endswith("/api/session/edit")) as response:
+            row.locator("button.replay-one").click()
+        if not response.value.ok or response.value.json().get("ok") is not True:
+            raise AssertionError("upstream path source edit failed")
+    after = assert_recomputed(changed)
+    _edit_plane_ui(page, plane_id, {"extent_mode": "distance", "distance": after["plane"]["path_length"]*.41})
+    final = assert_recomputed(after)
+    fixture = _save_download(page, output_dir, f"path-{case}")
+    saved = api.snapshot()
+    _edit_plane_ui(page, plane_id, {"distance": final["plane"]["path_length"]*.52})
+    _open_download(page, fixture)
+    _wait_until(lambda: api.snapshot() == saved)
+    _edit_plane_ui(page, plane_id, {"distance": final["plane"]["path_length"]*.71})
+    _recover_ui(page)
+    _wait_until(lambda: api.snapshot() == saved)
+    return {"plane_ref": plane_ref, "source_id": source_id, "frame_before": before["plane"], "frame_after": final["plane"],
+            "binding": binding, "screenshot": str(screenshot), "fixture": _fixture_provenance(fixture),
+            "source": "UI sketch spline" if case == "sketch-spline" else "real canvas model-edge clicks"}
 
 
 def _faces_by_z(state: dict, planar: bool) -> list[int]:
@@ -1063,6 +1161,10 @@ def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str,
 
 
 def _assertion_names(case_id: str) -> list[str]:
+    if case_id.startswith("path-"):
+        return ["UI path source creation and capture", "UI downstream sketch/extrude", "fraction and arc-length edits recompute",
+                "upstream source edit recomputes", "stable sketch and plane references", "rigid centroid transform and unchanged positive volume",
+                "UI Save/Open/Recover canonical equality"]
     if case_id.startswith("picked-"):
         return ["UI box fixture", "real canvas edge/vertex clicks and auto-advance", "body-bound queries persisted",
                 "UI downstream sketch/extrude", "UI upstream dimension edit recomputes plane/sketch/solid",
@@ -1127,11 +1229,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "browser": None,
         "setup_actions": [],
-        "unsupported_cases": [
-            {"id": item, "status": "unsupported"} for item in (
-                "curved-path Along Path",
-            )
-        ],
+        "unsupported_cases": [],
         "support_limits": SUPPORTED_LIMITS,
         "fixture_provenance": {
             "source": "scripts/phase2/test_construction_planes.py",
@@ -1145,7 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
             {"id": f"safety-{method}", "status": "not_run", "evidence": []}
             for method in ("plane_offset", "plane_perpendicular", "plane_tangent")
         ] + [{"id": "persistence-nonlatest-body", "status": "not_run", "evidence": []}]
-          + [{"id": f"picked-{method}", "status": "not_run", "evidence": []} for method in PICKED_METHODS],
+          + [{"id": f"picked-{method}", "status": "not_run", "evidence": []} for method in PICKED_METHODS]
+          + [{"id": f"path-{case}", "status": "not_run", "evidence": []} for case in PATH_CASES],
         "limitations": [
             "Legacy safety selections use HTTP. Curved face and picked-reference cases use real canvas clicks targeted from read-only mesh snapshots.",
             "External app revision is not verifiable from current public API and is recorded only if supplied.",
@@ -1190,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
                        for method in ("plane_offset", "plane_perpendicular", "plane_tangent")]
                     + [("persistence-nonlatest-body", lambda: _run_nonlatest_persistence_case(page, api, output_dir))]
                     + [(f"picked-{method}", lambda method=method: _run_picked_case(page, api, method, output_dir)) for method in PICKED_METHODS]
+                    + [(f"path-{case}", lambda case=case: _run_path_case(page, api, case, output_dir)) for case in PATH_CASES]
                 )
                 for case_id, action in all_cases:
                     result = next(row for row in report["cases"] if row["id"] == case_id)

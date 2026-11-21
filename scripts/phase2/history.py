@@ -354,9 +354,10 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     return None
 
 
-def _relative_reference(mesh: dict, kind: str, frame: dict) -> list:
-    low, high = mesh["bbox"]["min"], mesh["bbox"]["max"]
-    points = [frame["position"]] if kind == "vertex" else [frame["start"], frame["end"]]
+def _relative_reference(mesh: dict, kind: str, frame: dict, samples=True, exact=True) -> list:
+    bounds = mesh.get("reference_bbox", mesh["bbox"]) if exact else mesh["bbox"]
+    low, high = bounds["min"], bounds["max"]
+    points = [frame["position"]] if kind == "vertex" else (frame.get("reference_points") if samples else None) or [frame["start"], frame["end"]]
     return [[(point[i]-low[i])/(high[i]-low[i]) if high[i] != low[i] else 0.0 for i in range(3)] for point in points]
 
 
@@ -367,7 +368,7 @@ def picked_query_from_selection(selection: dict, mesh: dict) -> dict:
         raise HistoryReplayError("picked reference requires an available edge or vertex")
     frames = mesh["vertices" if kind == "vertex" else "edge_frames"]
     index = int(selection["id"])
-    return {**query, "index": index, "count": len(frames), "relative": _relative_reference(mesh, kind, frames[index])}
+    return {**query, "index": index, "count": len(frames), "bounds": "exact", "relative": _relative_reference(mesh, kind, frames[index])}
 
 
 def resolve_query(mesh: dict, query: dict | None) -> dict:
@@ -384,14 +385,14 @@ def resolve_query(mesh: dict, query: dict | None) -> dict:
         if type(index) is not int or type(query.get("count")) is not int or query["count"] != len(frames) or not 0 <= index < len(frames):
             raise HistoryReplayError("picked reference topology changed or is unavailable; pick the reference again")
         relative = query.get("relative")
-        if kind not in ("vertex", "edge") or not isinstance(relative, list) or len(relative) != (1 if kind == "vertex" else 2):
+        if kind not in ("vertex", "edge") or not isinstance(relative, list) or len(relative) not in ((1,) if kind == "vertex" else (2, 5)):
             raise HistoryReplayError("picked reference requires a normalized geometric query")
         if any(not isinstance(point, (list, tuple)) or len(point) != 3 or
                any(type(value) not in (int, float) or not math.isfinite(value) for value in point) for point in relative):
             raise HistoryReplayError("picked reference coordinates must be finite")
         matches = []
         for frame in frames:
-            points = _relative_reference(mesh, kind, frame)
+            points = _relative_reference(mesh, kind, frame, samples=len(relative) == 5, exact=query.get("bounds") == "exact")
             if min(max(_dist(a, b) for a, b in zip(points, target)) for target in (relative, relative[::-1])) <= 1e-7:
                 matches.append(frame)
         if len(matches) != 1:
@@ -891,6 +892,12 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         works.put_plane(_identified_plane(result, node, result["name"]))
         return body, pre_fillet
     if op == "plane_along_path":
+        if resolved.get("path_edges") is not None:
+            result = safe.plane_on_wire(resolved["path_edges"], extent_mode=p.get("extent_mode", "distance"),
+                distance=p.get("distance", 5), fraction=p.get("fraction", .5), target_point=p.get("target_point"),
+                name=f"plane-along-path-{node.id}")
+            works.put_plane(_identified_plane(result, node, result["name"]))
+            return body, pre_fillet
         path_mode = p.get("path_mode", "segment")
         if path_mode == "axis":
             axis = works.resolve_axis(_named_reference(p.get("axis_ref"), "path axis"))
@@ -1131,6 +1138,8 @@ class HistoryDAG:
         dependent_indexes = []
         for nid in kept:
             node = self.nodes[nid]
+            if node.params.get("path_edges") or node.params.get("sketch_path"):
+                dependent_indexes.append(self.order.index(nid))
             if node.params.get("picked_refs"):
                 dependent_indexes.append(self.order.index(nid))
                 referenced.update(ref.get("body_id") for ref in node.params["picked_refs"].values() if isinstance(ref, dict) and isinstance(ref.get("body_id"), str))
@@ -1298,6 +1307,7 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
+        sketches = {}
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
@@ -1339,8 +1349,56 @@ class HistoryDAG:
                         raise HistoryReplayError("picked reference requires a captured geometric query")
                     source = bodies[ref["body_id"]]
                     match = resolve_query(self.safe.tessellate(source), query)
-                    picked[slot] = match["point"] if query["kind"] == "vertex" else self.safe.straight_edge_endpoints(source, match["edge_ids"][0])
+                    if node.op == "plane_along_path":
+                        resolved["path_edges"] = self.safe.model_path_edges(source, match["edge_ids"])
+                    else:
+                        picked[slot] = match["point"] if query["kind"] == "vertex" else self.safe.straight_edge_endpoints(source, match["edge_ids"][0])
                 resolved["picked_refs"] = picked
+                if node.params.get("path_edges") is not None or node.params.get("sketch_path") is not None or (node.op == "plane_along_path" and node.params.get("path_mode") in ("edges", "sketch")):
+                    if node.op != "plane_along_path" or "path_edges" in resolved or (node.params.get("path_edges") is not None and node.params.get("sketch_path") is not None):
+                        raise HistoryReplayError("conflicting path sources")
+                    if node.params.get("path_edges") is not None or node.params.get("path_mode") == "edges":
+                        refs = node.params.get("path_edges")
+                        if not isinstance(refs, list) or not refs:
+                            raise HistoryReplayError("path requires ordered edge references")
+                        ids, source_id = [], None
+                        for ref in refs:
+                            if not isinstance(ref, dict) or not isinstance(ref.get("body_id"), str) or ref["body_id"] not in bodies:
+                                raise HistoryReplayError("path source body is unavailable")
+                            if source_id is not None and source_id != ref["body_id"]:
+                                raise HistoryReplayError("path edges must belong to the same body")
+                            source_id = ref["body_id"]
+                            query = ref.get("query")
+                            if not isinstance(query, dict) or query.get("kind") != "edge" or "index" not in query:
+                                raise HistoryReplayError("path requires captured edge queries")
+                            ids.extend(resolve_query(self.safe.tessellate(bodies[source_id]), query)["edge_ids"])
+                        resolved["path_edges"] = self.safe.model_path_edges(bodies[source_id], ids)
+                    else:
+                        ref = node.params.get("sketch_path")
+                        if not isinstance(ref, dict) or not isinstance(ref.get("sketch_id"), str) or ref["sketch_id"] not in sketches:
+                            raise HistoryReplayError("path source sketch is unavailable")
+                        sk = sketches[ref["sketch_id"]]
+                        ids = ref.get("entity_ids")
+                        if not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+                            raise HistoryReplayError("sketch path needs distinct ordered entity IDs")
+                        frame = sk["plane"]
+                        def world(uv):
+                            ydir = frame.get("ydir") or self.safe._cross(frame["normal"], frame["xdir"])
+                            return [frame["origin"][i] + uv[0]*frame["xdir"][i] + uv[1]*ydir[i] for i in range(3)]
+                        entities = []
+                        for ident in ids:
+                            if ident in sk["lines"]:
+                                entities.append({"kind": "line", "points": [world(sk["points"][p]) for p in sk["lines"][ident]]})
+                            elif ident in sk["splines"]:
+                                entities.append({"kind": "spline", "points": [world(uv) for uv in _sketch.sample_spline_uv(sk, ident)],
+                                                 "closed": sk["splines"][ident].get("closed", False)})
+                            elif ident in sk["circles"]:
+                                circle = sk["circles"][ident]
+                                entities.append({"kind": "circle", "center": world(sk["points"][circle["center"]]),
+                                                 "normal": frame["normal"], "xdir": frame["xdir"], "radius": circle["r"]})
+                            else:
+                                raise HistoryReplayError("sketch path entity is unavailable or unsupported")
+                        resolved["path_edges"] = self.safe.sketch_path_edges(entities)
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1349,6 +1407,9 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "sketch":
+                    sketches[nid] = _sketch_doc(node.params, works.plane)
+                    sketches[nid]["plane"] = copy.deepcopy(works.plane)
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()

@@ -1692,6 +1692,184 @@ def plane_along_path(
     return plane_frame(point, tangent, _arbitrary_xdir(tangent), name, "along-path")
 
 
+def model_path_edges(body: Solid, edge_ids: Sequence[int]) -> list:
+    _, edges = _unique_edge_polylines(_as_occt(body).raw, .2)
+    if not edge_ids or any(type(i) is not int or not 0 <= i < len(edges) for i in edge_ids):
+        raise KernelAssertError("path edge is unavailable")
+    return [edges[i] for i in edge_ids]
+
+
+def sketch_path_edges(entities: Sequence[dict]) -> list:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.GeomAPI import GeomAPI_Interpolate
+    from OCP.TColgp import TColgp_HArray1OfPnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    edges = []
+    for entity in entities:
+        kind = entity["kind"]
+        if kind == "circle":
+            radius = _finite_number(entity["radius"], "path circle radius")
+            if radius <= 0:
+                raise KernelAssertError("path circle radius must be positive")
+            axis = gp_Ax2(gp_Pnt(*entity["center"]), gp_Dir(*entity["normal"]), gp_Dir(*entity["xdir"]))
+            edge = BRepBuilderAPI_MakeEdge(gp_Circ(axis, radius)).Edge()
+        elif kind in ("line", "spline"):
+            points = [_finite_vec3(p, "path point") for p in entity["points"]]
+            if kind == "line":
+                if len(points) != 2 or math.dist(*points) <= 1e-7:
+                    raise KernelAssertError("path line must have distinct endpoints")
+                edge = BRepBuilderAPI_MakeEdge(gp_Pnt(*points[0]), gp_Pnt(*points[1])).Edge()
+            else:
+                closed = bool(entity.get("closed"))
+                if closed and math.dist(points[0], points[-1]) <= 1e-7:
+                    points.pop()
+                if len(points) < 2 or any(math.dist(a, b) <= 1e-9 for a, b in zip(points, points[1:])):
+                    raise KernelAssertError("path spline needs distinct samples")
+                array = TColgp_HArray1OfPnt(1, len(points))
+                for i, point in enumerate(points, 1):
+                    array.SetValue(i, gp_Pnt(*point))
+                interpolation = GeomAPI_Interpolate(array, closed, 1e-7)
+                interpolation.Perform()
+                if not interpolation.IsDone():
+                    raise KernelAssertError("path spline interpolation failed")
+                edge = BRepBuilderAPI_MakeEdge(interpolation.Curve()).Edge()
+        else:
+            raise KernelAssertError("unsupported sketch path entity")
+        edges.append(edge)
+    return edges
+
+
+def plane_on_wire(edges: Sequence, *, extent_mode="fraction", distance=0.0, fraction=.5, target_point=None,
+                  name="plane-along-path") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_CompCurve
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+    from OCP.GeomAbs import GeomAbs_Circle
+    from OCP.TopAbs import TopAbs_FORWARD, TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    tolerance = 1e-7
+    edges = [TopoDS.Edge_s(edge) for edge in edges]
+    if not edges or any(a.IsSame(b) for i, a in enumerate(edges) for b in edges[i+1:]):
+        raise KernelAssertError("path requires distinct ordered edges")
+    curves = [BRepAdaptor_Curve(edge) for edge in edges]
+    ends = [[tuple(curve.Value(u).Coord()) for u in (curve.FirstParameter(), curve.LastParameter())] for curve in curves]
+    clusters = []
+    for point in [p for pair in ends for p in pair]:
+        cluster = next((c for c in clusters if math.dist(c[0], point) <= tolerance), None)
+        if cluster is None:
+            clusters.append([point, 1])
+        else:
+            cluster[1] += 1
+    if any(c[1] > 2 for c in clusters):
+        raise KernelAssertError("path chain has a branch or repeated junction")
+    orientations = None
+    for first_reverse in (False, True):
+        candidate = [first_reverse]
+        tail = ends[0][0 if first_reverse else 1]
+        for pair in ends[1:]:
+            if math.dist(tail, pair[0]) <= tolerance:
+                candidate.append(False)
+                tail = pair[1]
+            elif math.dist(tail, pair[1]) <= tolerance:
+                candidate.append(True)
+                tail = pair[0]
+            else:
+                break
+        if len(candidate) == len(edges):
+            orientations = candidate
+            break
+    if orientations is None:
+        raise KernelAssertError("path chain is disconnected or out of order")
+    wire = BRepBuilderAPI_MakeWire()
+    for edge, reverse in zip(edges, orientations):
+        wire.Add(TopoDS.Edge_s(edge.Oriented(TopAbs_REVERSED if reverse else TopAbs_FORWARD)))
+    if not wire.IsDone():
+        raise KernelAssertError("path wire could not be connected")
+    lengths = [GCPnts_AbscissaPoint.Length_s(c, tolerance) for c in curves]
+    total = sum(lengths)
+    if total <= tolerance or any(length <= tolerance for length in lengths):
+        raise KernelAssertError("path length must be positive")
+    composite = BRepAdaptor_CompCurve(wire.Wire())
+    if abs(GCPnts_AbscissaPoint.Length_s(composite, tolerance)-total) > tolerance * max(1, total):
+        raise KernelAssertError("path wire length is inconsistent")
+    closed = math.dist(ends[0][1 if orientations[0] else 0], ends[-1][0 if orientations[-1] else 1]) <= tolerance
+    if extent_mode == "fraction":
+        ratio = _finite_number(fraction, "path fraction")
+        if not 0 <= ratio <= 1:
+            raise KernelAssertError("path fraction must be between 0 and 1")
+        station = ratio * total
+    elif extent_mode == "distance":
+        station = _finite_number(distance, "path distance")
+    elif extent_mode == "to_object":
+        target = gp_Pnt(*_finite_vec3(target_point, "path target"))
+        candidates = []
+        ambiguous_distances = []
+        prefix = 0.0
+        for curve, length, reverse in zip(curves, lengths, orientations):
+            lo, hi = curve.FirstParameter(), curve.LastParameter()
+            if curve.GetType() == GeomAbs_Circle:
+                axis = curve.Circle().Axis()
+                vector = gp_Vec(axis.Location(), target)
+                along = vector.Dot(gp_Vec(axis.Direction()))
+                if vector.SquareMagnitude() - along*along <= tolerance*tolerance:
+                    ambiguous_distances.append(target.Distance(curve.Value(lo)))
+            geometry = curve.Curve().Curve().Transformed(curve.Trsf())
+            projection = GeomAPI_ProjectPointOnCurve(target, geometry, lo, hi)
+            parameters = [lo, hi] + [projection.Parameter(i) for i in range(1, projection.NbPoints()+1)]
+            for u in parameters:
+                abscissa = GCPnts_AbscissaPoint.Length_s(curve, lo, u, tolerance)
+                s = prefix + (length-abscissa if reverse else abscissa)
+                if closed and abs(s-total) <= tolerance:
+                    s = 0.0
+                candidates.append((target.Distance(curve.Value(u)), s))
+            prefix += length
+        nearest = min(d for d, _ in candidates)
+        if any(abs(d-nearest) <= tolerance for d in ambiguous_distances):
+            raise KernelAssertError("path target has tied nearest projections")
+        stations = []
+        for d, s in candidates:
+            if abs(d-nearest) <= tolerance and not any(abs(s-other) <= tolerance for other in stations):
+                stations.append(s)
+        if len(stations) != 1:
+            raise KernelAssertError("path target has tied nearest projections")
+        station = stations[0]
+    else:
+        raise KernelAssertError("unsupported path extent mode")
+    if not 0 <= station <= total:
+        raise KernelAssertError("path distance must be within [0, length]")
+    remaining = station
+    if closed and station == total:
+        remaining = 0.0
+    index = 0
+    while index < len(curves)-1 and remaining >= lengths[index]-1e-9:
+        remaining -= lengths[index]
+        index += 1
+    curve, length, reverse = curves[index], lengths[index], orientations[index]
+    abscissa = length-remaining if reverse else remaining
+    lo, hi = curve.FirstParameter(), curve.LastParameter()
+    if abs(abscissa) <= 1e-9:
+        u = lo
+    elif abs(abscissa-length) <= 1e-9:
+        u = hi
+    else:
+        solver = GCPnts_AbscissaPoint(curve, abscissa, lo)
+        if not solver.IsDone():
+            raise KernelAssertError("path station could not be evaluated")
+        u = solver.Parameter()
+    point, derivative = gp_Pnt(), gp_Vec()
+    curve.D1(u, point, derivative)
+    tangent = _unit(tuple((-1 if reverse else 1)*v for v in derivative.Coord()))
+    reference = (1, 0, 0) if abs(tangent[2]) > .999 else (0, 0, 1)
+    xdir = _unit(tuple(reference[i]-_dot3(reference, tangent)*tangent[i] for i in range(3)))
+    result = plane_frame(point.Coord(), tangent, xdir, name, "along-path")
+    result.update(path_length=total, station=station)
+    return result
+
+
 def axis_from_points(a: Sequence[float], b: Sequence[float], name: str = "axis-pts") -> dict:
     a3, b3 = _vec3(a), _vec3(b)
     return {
@@ -2335,6 +2513,8 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
             # fall through with face rebuild relaxed only for display via retry.
             src = _as_occt(body)
     from OCP.BRep import BRep_Tool
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.Bnd import Bnd_Box
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.GeomAbs import GeomAbs_Line
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -2397,6 +2577,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
             direction = list(_unit((end[0] - start[0], end[1] - start[1], end[2] - start[2])))
         except KernelAssertError:
             direction = [0.0, 0.0, 1.0]
+        curve = BRepAdaptor_Curve(_raw[i])
         edge_frames.append(
             {
                 "id": i,
@@ -2405,11 +2586,17 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
                 "end": list(end),
                 "direction": direction,
                 "npoints": len(pts) // 3,
-                "is_straight": BRepAdaptor_Curve(_raw[i]).GetType() == GeomAbs_Line,
+                "is_straight": curve.GetType() == GeomAbs_Line,
+                "reference_points": [list(curve.Value(curve.FirstParameter() + ratio *
+                    (curve.LastParameter()-curve.FirstParameter())).Coord())
+                    for ratio in (0, .25, .5, .75, 1)],
             }
         )
 
     lo, hi = body.bounding_box(True)
+    reference_bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(src.raw, reference_bounds, False, False)
+    exact_bounds = reference_bounds.Get()
     return {
         "positions": positions,
         "indices": indices,
@@ -2418,6 +2605,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "face_frames": face_frames,
         "edge_frames": edge_frames,
         "vertices": model_vertices(src),
+        "reference_bbox": {"min": list(exact_bounds[:3]), "max": list(exact_bounds[3:])},
         "volume": body.volume(),
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),
