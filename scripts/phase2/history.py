@@ -719,11 +719,18 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if p.get("plane_ref"):
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
+        if any("mode" in row for row in sk.get("projected", {}).values()):
+            if p.get("plane_ref"):
+                sk["plane"] = copy.deepcopy(plane)
+                node.params["plane"] = copy.deepcopy(plane)
+            _sketch._tools()._projection().refresh(sk, resolved["projection_context"], _sketch)
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        keys = ("points", "lines", "circles", "splines", "projected", "constraints", "parameters")
-        node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
+        keys = (*_sketch.ENTITY_COLLECTIONS, "construction", "centerlines", "tool_parameters", "constraints", "parameters")
+        optional = {"arcs", "ellipses", "conics", "texts", "construction", "centerlines", "tool_parameters"}
+        node.params.update({k: copy.deepcopy(sk[k]) for k in keys
+                            if k in sk and (k not in optional or k in p or sk[k])})
         node.params["_solved"] = {
             k: copy.deepcopy(solved.get(k)) for k in (
                 "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
@@ -737,7 +744,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op in ("sketch_extrude", "sketch_revolve"):
         if p.get("plane_ref"):
             plane = works.resolve_plane(p["plane_ref"])
-        sk = _sketch_doc(p.get("sketch") or p, plane)
+        source = resolved.get("projection_context", {}).get("sketches", {}).get(p.get("source_sketch_id"))
+        sk = _sketch_doc(source or p.get("sketch") or p, plane)
+        if source and any("mode" in row for row in source.get("projected", {}).values()):
+            node.params["sketch"] = copy.deepcopy(sk)
         sk.setdefault("splines", {})
         sk.setdefault("projected", {})
         if p.get("plane_ref"):
@@ -745,14 +755,16 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        pts = _sketch.closed_loop_uv(sk)
         used = sk.get("plane") or plane
+        exact = safe.occt_available()
+        profile = sk if exact else _sketch.closed_loop_uv(sk)
         if op == "sketch_extrude":
             direction = None
             if p.get("axis_ref"):
                 direction = works.resolve_axis(p["axis_ref"])["direction"]
             return (
-                safe.extrude_contour(pts, float(p.get("distance", 4.0)), used, direction=direction),
+                safe.extrude_contour(
+                    profile, float(p.get("distance", 4.0)), used, direction=direction),
                 None,
             )
         axis_origin = axis_dir = None
@@ -762,7 +774,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif used is None or used.get("kind") == "xy":
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(pts, used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        return safe.revolve_contour(
+            profile, used, axis_origin=axis_origin, axis_dir=axis_dir), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
@@ -837,6 +850,12 @@ class HistoryDAG:
         referenced = set()
         for nid in kept:
             node = self.nodes[nid]
+            for projection in node.params.get("projected", {}).values():
+                if projection.get("linked"):
+                    for source in projection.get("sources", []):
+                        for key in ("body_id", "sketch_id"):
+                            if isinstance(source.get(key), str):
+                                referenced.add(source[key])
             if node.op == "combine" and isinstance(node.params, dict):
                 target = node.params.get("target_body_id")
                 tools = node.params.get("tool_body_ids")
@@ -996,6 +1015,7 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
+        sketches = {}
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
@@ -1021,6 +1041,7 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                resolved["projection_context"] = {"safe": self.safe, "bodies": bodies, "sketches": sketches, "works": works}
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1029,6 +1050,8 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "sketch":
+                    sketches[nid] = copy.deepcopy(node.params)
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
@@ -1106,14 +1129,7 @@ class HistoryDAG:
             node.op == "combine" or node.params.get("new_body") is True
             for node in self.nodes.values()
         )
-        if op == "sketch":
-            # Keep the solid + work features so Project Edges can see the part.
-            # Drop prior sketches / sketch features only.
-            if not multibody_mode:
-                self._retain(
-                    lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
-                )
-        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
+        if op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
             self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None

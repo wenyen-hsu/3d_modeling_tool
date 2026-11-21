@@ -16,6 +16,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 SOLVER_PATH = Path(__file__).resolve().parent / "solver.py"
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
@@ -70,7 +71,7 @@ DIMENSION_KINDS = {
     "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"
 }
 PARAMETER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "projected")
+ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "projected", "arcs", "ellipses", "conics", "texts")
 MAX_EXPRESSION_EVALUATION_NODES = 4096
 
 
@@ -82,6 +83,13 @@ def empty_sketch(plane: dict | None = None) -> dict:
         "circles": {},
         "splines": {},
         "projected": {},
+        "arcs": {},
+        "ellipses": {},
+        "conics": {},
+        "texts": {},
+        "construction": [],
+        "centerlines": [],
+        "tool_parameters": {},
         "constraints": [],
         "parameters": {},
         "_next": 1,
@@ -246,55 +254,20 @@ def project_edges(
     *,
     safe=None,
 ) -> list[str]:
-    """Project body edge polylines onto the sketch plane as sketch lines / chains.
-
-    Returns ids of created projected entities (and the lines they own).
-    """
-    sk.setdefault("projected", {})
-    sk.setdefault("lines", {})
-    plane = plane or sk.get("plane")
-    if plane is None:
-        raise SolverError("project_edges needs a sketch plane")
+    """Project native edges without a history source; HTTP requests add replay links."""
+    candidate = copy.deepcopy(sk)
+    candidate["plane"] = plane or candidate.get("plane")
     safe = safe or _load_safe()
-    mesh = safe.tessellate(body)
-    frames = mesh.get("edge_frames") or []
-    edges = mesh.get("edges") or []
-    if edge_ids is None:
-        edge_ids = list(range(min(4, len(frames))))
-    created: list[str] = []
-    for eid in edge_ids:
-        eid = int(eid)
-        if eid < 0 or eid >= len(edges):
-            raise SolverError(f"project_edges: edge {eid} out of range")
-        poly = edges[eid]
-        # edges are flat xyz triples
-        pts3 = [(poly[i], poly[i + 1], poly[i + 2]) for i in range(0, len(poly), 3)]
-        if len(pts3) < 2:
-            continue
-        # Decimate to endpoints + mid for short edges; keep denser for long.
-        if len(pts3) > 8:
-            step = max(1, len(pts3) // 6)
-            keep = pts3[::step]
-            if keep[-1] != pts3[-1]:
-                keep.append(pts3[-1])
-            pts3 = keep
-        uv_pts = [_world_to_uv(plane, p) for p in pts3]
-        line_ids: list[str] = []
-        prev = add_point(sk, uv_pts[0][0], uv_pts[0][1])
-        for uv in uv_pts[1:]:
-            if math.hypot(uv[0] - sk["points"][prev][0], uv[1] - sk["points"][prev][1]) <= 1e-10:
-                continue
-            nxt = add_point(sk, uv[0], uv[1])
-            lid = add_line(sk, prev, nxt)
-            line_ids.append(lid)
-            prev = nxt
-        pid = _nid(sk, "proj")
-        sk["projected"][pid] = {
-            "edge_id": eid,
-            "lines": line_ids,
-            "source": "body-edge",
-        }
-        created.append(pid)
+    ids = list(range(min(4, len(safe.tessellate(body)["edges"])))) if edge_ids is None else edge_ids
+    projection = _tools()._projection()
+    created = [projection.request(candidate, "project", [{"kind": "edge", "id": eid, "body_id": "body"}],
+                                  sys.modules[__name__], linked=False) for eid in ids]
+    projection.refresh(candidate, {"safe": safe, "bodies": {"body": body}, "sketches": {}, "works": SimpleNamespace()}, sys.modules[__name__])
+    solved = solve(candidate)
+    if not solved.get("ok"):
+        raise SolverError(solved.get("diagnosis"))
+    sk.clear()
+    sk.update(candidate)
     return created
 
 
@@ -544,6 +517,11 @@ def add_constraint(sk: dict, kind: str, **kwargs) -> dict:
 
 
 def to_system(sk: dict) -> ConstraintSystem:
+    for key in ENTITY_COLLECTIONS:
+        sk.setdefault(key, {})
+    sk.setdefault("construction", [])
+    sk.setdefault("centerlines", [])
+    _tools().validate_entities(sk)
     _validate_entity_ids(sk)
     _validate_parameters(sk)
     sys_ = ConstraintSystem()
@@ -553,8 +531,18 @@ def to_system(sk: dict) -> ConstraintSystem:
         sys_.add_line(lid, ends[0], ends[1])
     for cid, circ in sk["circles"].items():
         sys_.add_circle(cid, circ["center"], circ["r"])
+    for aid, arc in sk["arcs"].items():
+        center = sk["points"][arc["center"]]
+        start = sk["points"][arc["start"]]
+        sys_.add_circle(aid, arc["center"], math.dist(center, start))
+        for endpoint in ("start", "end"):
+            sys_.add_constraint("coincident", a=arc[endpoint], b=aid, id=f"{aid}:{endpoint}")
     for sid, spline in (sk.get("splines") or {}).items():
         sys_.add_spline(sid, spline.get("points") or [], closed=spline.get("closed", False))
+        sys_.splines[sid]["kind"] = spline.get("kind", "fit")
+        for key in ("degree", "knots", "multiplicities", "weights"):
+            if key in spline:
+                sys_.splines[sid][key] = copy.deepcopy(spline[key])
     for con in sk["constraints"]:
         payload = copy.deepcopy({k: v for k, v in con.items() if k != "kind"})
         tangent_pair = _line_circle_pair(con, sys_.lines, sys_.circles) if con["kind"] == "tangent" else None
@@ -725,11 +713,28 @@ def _catmull_rom(pts: list[list[float]], samples: int, closed: bool) -> list[lis
 def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
     sp = sk["splines"][sid]
     ctrl = [list(sk["points"][pid]) for pid in sp["points"]]
+    if sp.get("kind") in ("bezier", "blend"):
+        degree = len(ctrl) - 1
+        return [[sum(math.comb(degree, j) * (1-t)**(degree-j) * t**j * p[axis]
+                     for j, p in enumerate(ctrl)) for axis in (0, 1)]
+                for t in (i / 128 for i in range(129))]
+    if sp.get("kind") == "control":
+        from scipy.interpolate import BSpline
+        degree = sp.get("degree", min(3, len(ctrl)-1))
+        knots = ([k for k, n in zip(sp["knots"], sp["multiplicities"]) for _ in range(n)] if "knots" in sp else
+                 [0.] * (degree+1) + [i/(len(ctrl)-degree) for i in range(1, len(ctrl)-degree)] + [1.] * (degree+1))
+        weights = sp.get("weights", [1.] * len(ctrl))
+        curve = BSpline(knots, [[p[axis]*w for axis in (0, 1)] for p, w in zip(ctrl, weights)], degree)
+        denominator = BSpline(knots, weights, degree)
+        lower, upper = knots[degree], knots[-degree-1]
+        return [(curve(t)/denominator(t)).tolist() for t in (lower+(upper-lower)*i/128 for i in range(129))]
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
 
 
 def closed_loop_uv(sk: dict) -> list[list[float]]:
     """Walk a closed polyline from shared line endpoints, closed spline, or circle."""
+    if sk.get("arcs") or sk.get("ellipses") or sk.get("construction"):
+        return _tools().profile_uv(sk)
     sk.setdefault("splines", {})
     # Prefer a closed spline when present.
     for sid, sp in sk["splines"].items():
@@ -835,6 +840,12 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
             "samples_uv": sample_spline_uv(sk, sid),
         }
     return {
+        **{key: {eid: {**copy.deepcopy(entity), "samples_uv": sample_entity_uv(sk, eid)}
+                  for eid, entity in (sk.get(key) or {}).items()}
+           for key in ("arcs", "ellipses", "conics", "texts")},
+        "construction": list(sk.get("construction", [])),
+        "centerlines": list(sk.get("centerlines", [])),
+        "tool_parameters": copy.deepcopy(sk.get("tool_parameters", {})),
         "plane": copy.deepcopy(sk.get("plane")),
         "points": copy.deepcopy(sk["points"]),
         "lines": copy.deepcopy(sk["lines"]),
@@ -857,3 +868,18 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
         "failure_type": solved.get("failure_type"),
         "parameters": copy.deepcopy(sk.get("parameters") or {}),
     }
+
+
+def _tools():
+    name = "phase3_sketch_tools"
+    if name not in sys.modules:
+        path = Path(__file__).with_name("sketch_tools.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+def sample_entity_uv(sk: dict, entity_id: str):
+    return _tools().sample_entity_uv(sk, entity_id)

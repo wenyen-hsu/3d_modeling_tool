@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import tempfile
 from pathlib import Path
@@ -59,6 +60,29 @@ def require_kernel():
     return sm
 
 
+def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GeomAbs import GeomAbs_BezierCurve, GeomAbs_BSplineCurve
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    props = GProp_GProps()
+    edges = TopExp_Explorer(shape, TopAbs_EDGE)
+    while edges.More():
+        kind = BRepAdaptor_Curve(TopoDS.Edge_s(edges.Current())).GetType()
+        if kind in (GeomAbs_BezierCurve, GeomAbs_BSplineCurve):
+            error = BRepGProp.VolumePropertiesGK_s(shape, props, relative_accuracy, False, True, centroid)
+            if error < 0 or not math.isfinite(error):
+                raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+            return props
+        edges.Next()
+    BRepGProp.VolumeProperties_s(shape, props)
+    return props
+
+
 class Solid:
     """Backend-neutral solid with manifold/volume asserts."""
 
@@ -85,12 +109,7 @@ class Solid:
             import usd_brep as sm
 
             return float(sm.compute_volume(self.raw, relative_accuracy))
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-
-        props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.raw, props)
-        return float(props.Mass())
+        return float(_mass_properties(self.raw, relative_accuracy).Mass())
 
     def bounding_box(self, tight: bool = True):
         if self.backend == "usd-brep":
@@ -493,14 +512,10 @@ def measure_solid(body: Solid) -> dict:
             "reason": "OCCT is required for trustworthy B-Rep mass properties",
         }
     try:
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-
         occt_body = _as_occt(body)
         if not occt_body.is_manifold_solid():
             raise MeasurementUnavailable("B-Rep is not a valid manifold solid")
-        props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(occt_body.raw, props)
+        props = _mass_properties(occt_body.raw, centroid=True)
         volume = float(props.Mass())
         center = props.CentreOfMass()
         centroid = [float(center.X()), float(center.Y()), float(center.Z())]
@@ -1605,13 +1620,80 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     return out
 
 
+def _sketch_profile_faces(sketch: dict, plane: dict):
+    plane = dict(plane, xdir=plane.get("xdir") or _arbitrary_xdir(plane["normal"]))
+    path = Path(__file__).resolve().parent.parent / "phase3" / "sketch_profiles.py"
+    spec = importlib.util.spec_from_file_location("sketch_profiles", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.profile_faces(sketch, plane)
+    except (ValueError, RuntimeError) as exc:
+        raise KernelAssertError(f"exact sketch profile: {exc}") from exc
+
+
+def _profile_solid(faces, operation, label):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    shapes = [operation(face) for face in faces]
+    if len(shapes) == 1:
+        raw = shapes[0]
+    else:
+        builder = BRep_Builder()
+        raw = TopoDS_Compound()
+        builder.MakeCompound(raw)
+        for shape in shapes:
+            builder.Add(raw, shape)
+    out = Solid("occt", raw).to_usd_brep()
+    assert_solid(out, label=label)
+    return out
+
+
+def extrude_sketch(sketch: dict, distance: float = 4.0, plane: dict | None = None,
+                   direction: Sequence[float] | None = None) -> Solid:
+    """Extrude exact closed sketch regions, preserving curves and inner wires."""
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Vec
+
+    plane = plane or sketch.get("plane") or work_plane("xy")
+    vector = gp_Vec(*(direction if direction is not None else plane["normal"]))
+    if vector.Magnitude() == 0 or not math.isfinite(distance) or distance == 0:
+        raise KernelAssertError("extrude_sketch: invalid distance or direction")
+    vector.Normalize()
+    vector.Scale(float(distance))
+    return _profile_solid(_sketch_profile_faces(sketch, plane),
+                          lambda face: BRepPrimAPI_MakePrism(face, vector).Shape(), "extrude_sketch")
+
+
+def revolve_sketch(sketch: dict, plane: dict | None = None, angle_deg: float = 360.,
+                   axis_origin: Sequence[float] | None = None,
+                   axis_dir: Sequence[float] | None = None) -> Solid:
+    """Revolve exact closed sketch regions about a world-space axis."""
+    _require_occt()
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+
+    plane = plane or sketch.get("plane") or work_plane("xz")
+    origin = tuple(axis_origin if axis_origin is not None else plane["origin"])
+    direction = tuple(axis_dir if axis_dir is not None else
+                      _unit(_cross(plane.get("xdir") or _arbitrary_xdir(plane["normal"]), plane["normal"])))
+    axis = gp_Ax1(gp_Pnt(*origin), gp_Dir(*direction))
+    return _profile_solid(_sketch_profile_faces(sketch, plane),
+                          lambda face: BRepPrimAPI_MakeRevol(face, axis, math.radians(angle_deg)).Shape(),
+                          "revolve_sketch")
+
+
 def extrude_contour(
-    points_uv: Sequence[Sequence[float]] | None = None,
+    points_uv: Sequence[Sequence[float]] | dict | None = None,
     distance: float = 4.0,
     plane: dict | None = None,
     direction: Sequence[float] | None = None,
 ) -> Solid:
-    """Unconstrained closed polygon on a work plane, then extrude. No 2D solver."""
+    """Extrude a polygon or exact sketch regions on a work plane. No 2D solver."""
+    if isinstance(points_uv, dict):
+        return extrude_sketch(points_uv, distance, plane, direction)
     plane = plane or work_plane("xy")
     if points_uv is None:
         points_uv = ((0, 0), (8, 0), (8, 3), (3, 3), (3, 8), (0, 8))
@@ -1640,13 +1722,15 @@ def extrude_contour(
 
 
 def revolve_contour(
-    points_uv: Sequence[Sequence[float]] | None = None,
+    points_uv: Sequence[Sequence[float]] | dict | None = None,
     plane: dict | None = None,
     angle_deg: float = 360.0,
     axis_origin: Sequence[float] | None = None,
     axis_dir: Sequence[float] | None = None,
 ) -> Solid:
     """Revolve a closed sketch contour about an axis. Curves come from Phase 3."""
+    if isinstance(points_uv, dict):
+        return revolve_sketch(points_uv, plane, angle_deg, axis_origin, axis_dir)
     plane = plane or work_plane("xz")
     if points_uv is None:
         points_uv = ((0.0, 0.0), (2.0, 0.0), (2.0, 10.0), (0.0, 10.0))

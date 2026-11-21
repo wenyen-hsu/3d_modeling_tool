@@ -124,6 +124,24 @@
     #toolbar button:hover { background: var(--btn); border-color: var(--hair); }
     #toolbar button.active { background: #20364c; border-color: var(--accent); color: #d6ecff; }
     #toolbar button:disabled { opacity: 0.45; cursor: wait; }
+    .sketch-menu { position: relative; }
+    .sketch-menu summary { cursor: pointer; padding: 7px; }
+    .sketch-flyout { position: fixed; z-index: 30; min-width: 210px;
+      max-height: 65vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--hair); box-shadow: 0 4px 16px #0008; }
+    .sketch-submenu { display: grid; padding: 0 6px 6px 16px; }
+    #toolbar .sketch-submenu button { display: block; text-align: left; padding: 6px; font-size: 11px; }
+    #sketch-tool-panel { position: absolute; z-index: 10; top: 10px; right: 10px; width: 245px;
+      max-height: calc(100% - 20px); overflow-y: auto; padding: 10px; background: var(--panel);
+      border: 1px solid var(--hair); box-shadow: 0 4px 16px #0008; }
+    #view { position: relative; }
+    #sketch-tool-panel h3 { margin: 0 0 6px; }
+    #sketch-tool-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 8px 0; }
+    #sketch-tool-fields label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    #sketch-tool-fields input, #sketch-tool-fields select, #sketch-tool-points { width: 100%; min-width: 0; }
+    #sketch-tool-points { resize: vertical; }
+    #sketch-tool-progress { color: var(--muted); margin: 5px 0; }
+    #sketch-tool-error { color: var(--warn); }
+    #sketch-tool-panel[hidden] { display: none; }
     #logpane {
       background: var(--panel);
       border-right: 1px solid var(--line);
@@ -342,10 +360,85 @@
         <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
-          <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
-          <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
-          <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
-          <button id="sk-open-spline" type="button" data-i18n-title="workbench.open_spline" title="Open spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.open_spline_short">Open spline</span></button>
+          <details class="sketch-menu"><summary data-i18n="workbench.sketch_create">sketch_create</summary><div class="sketch-flyout">
+            <details><summary data-i18n="workbench.sketch_lines">sketch_lines</summary><div class="sketch-submenu">
+              <button id="sk-line" type="button" data-sketch-tool="line" data-i18n="workbench.tool_line" data-i18n-title="workbench.hint_line">line</button>
+              <button type="button" data-sketch-tool="midpoint_line" data-i18n="workbench.tool_midpoint_line" data-i18n-title="workbench.hint_midpoint_line">midpoint_line</button>
+              <button type="button" data-sketch-tool="sketch_point" data-i18n="workbench.tool_sketch_point" data-i18n-title="workbench.hint_sketch_point">sketch_point</button>
+              <button type="button" data-sketch-tool="centerline" data-i18n="workbench.tool_centerline" data-i18n-title="workbench.hint_centerline">centerline</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_rectangles">sketch_rectangles</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="rectangle_two_point" data-i18n="workbench.tool_rectangle_two_point" data-i18n-title="workbench.hint_rectangle_two_point">rectangle_two_point</button>
+              <button type="button" data-sketch-tool="rectangle_three_point" data-i18n="workbench.tool_rectangle_three_point" data-i18n-title="workbench.hint_rectangle_three_point">rectangle_three_point</button>
+              <button type="button" data-sketch-tool="rectangle_center" data-i18n="workbench.tool_rectangle_center" data-i18n-title="workbench.hint_rectangle_center">rectangle_center</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_circles">sketch_circles</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="circle_center_diameter" data-i18n="workbench.tool_circle_center_diameter" data-i18n-title="workbench.hint_circle_center_diameter">circle_center_diameter</button>
+              <button type="button" data-sketch-tool="circle_two_point" data-i18n="workbench.tool_circle_two_point" data-i18n-title="workbench.hint_circle_two_point">circle_two_point</button>
+              <button type="button" data-sketch-tool="circle_three_point" data-i18n="workbench.tool_circle_three_point" data-i18n-title="workbench.hint_circle_three_point">circle_three_point</button>
+              <button type="button" data-sketch-tool="circle_two_tangent" data-i18n="workbench.tool_circle_two_tangent" data-i18n-title="workbench.hint_circle_two_tangent">circle_two_tangent</button>
+              <button type="button" data-sketch-tool="circle_three_tangent" data-i18n="workbench.tool_circle_three_tangent" data-i18n-title="workbench.hint_circle_three_tangent">circle_three_tangent</button>
+              <button id="sk-circle" type="button" data-sketch-tool="circle" data-i18n="workbench.tool_circle" data-i18n-title="workbench.hint_circle">circle</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_arcs">sketch_arcs</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="arc_three_point" data-i18n="workbench.tool_arc_three_point" data-i18n-title="workbench.hint_arc_three_point">arc_three_point</button>
+              <button type="button" data-sketch-tool="arc_center_point" data-i18n="workbench.tool_arc_center_point" data-i18n-title="workbench.hint_arc_center_point">arc_center_point</button>
+              <button type="button" data-sketch-tool="arc_tangent" data-i18n="workbench.tool_arc_tangent" data-i18n-title="workbench.hint_arc_tangent">arc_tangent</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_polygons">sketch_polygons</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="polygon_inscribed" data-i18n="workbench.tool_polygon_inscribed" data-i18n-title="workbench.hint_polygon_inscribed">polygon_inscribed</button>
+              <button type="button" data-sketch-tool="polygon_circumscribed" data-i18n="workbench.tool_polygon_circumscribed" data-i18n-title="workbench.hint_polygon_circumscribed">polygon_circumscribed</button>
+              <button type="button" data-sketch-tool="polygon_edge" data-i18n="workbench.tool_polygon_edge" data-i18n-title="workbench.hint_polygon_edge">polygon_edge</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_slots">sketch_slots</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="slot_center_to_center" data-i18n="workbench.tool_slot_center_to_center" data-i18n-title="workbench.hint_slot_center_to_center">slot_center_to_center</button>
+              <button type="button" data-sketch-tool="slot_overall" data-i18n="workbench.tool_slot_overall" data-i18n-title="workbench.hint_slot_overall">slot_overall</button>
+              <button type="button" data-sketch-tool="slot_center_point" data-i18n="workbench.tool_slot_center_point" data-i18n-title="workbench.hint_slot_center_point">slot_center_point</button>
+              <button type="button" data-sketch-tool="slot_arc_three_point" data-i18n="workbench.tool_slot_arc_three_point" data-i18n-title="workbench.hint_slot_arc_three_point">slot_arc_three_point</button>
+              <button type="button" data-sketch-tool="slot_arc_center" data-i18n="workbench.tool_slot_arc_center" data-i18n-title="workbench.hint_slot_arc_center">slot_arc_center</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_curves">sketch_curves</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="ellipse" data-i18n="workbench.tool_ellipse" data-i18n-title="workbench.hint_ellipse">ellipse</button>
+              <button type="button" data-sketch-tool="conic" data-i18n="workbench.tool_conic" data-i18n-title="workbench.hint_conic">conic</button>
+              <button type="button" data-sketch-tool="spline_control" data-i18n="workbench.tool_spline_control" data-i18n-title="workbench.hint_spline_control">spline_control</button>
+              <button id="sk-open-spline" type="button" data-sketch-tool="spline_fit" data-i18n="workbench.tool_spline_fit" data-i18n-title="workbench.hint_spline_fit">spline_fit</button>
+              <button id="sk-spline" type="button" data-sketch-tool="spline" data-i18n="workbench.tool_spline" data-i18n-title="workbench.hint_spline">spline</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_text">sketch_text</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="text_frame" data-i18n="workbench.tool_text_frame" data-i18n-title="workbench.hint_text_frame">text_frame</button>
+              <button type="button" data-sketch-tool="text_on_path" data-i18n="workbench.tool_text_on_path" data-i18n-title="workbench.hint_text_on_path">text_on_path</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_repeat">sketch_repeat</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="mirror" data-i18n="workbench.tool_mirror" data-i18n-title="workbench.hint_mirror">mirror</button>
+              <button type="button" data-sketch-tool="pattern_rectangular" data-i18n="workbench.tool_pattern_rectangular" data-i18n-title="workbench.hint_pattern_rectangular">pattern_rectangular</button>
+              <button type="button" data-sketch-tool="pattern_circular" data-i18n="workbench.tool_pattern_circular" data-i18n-title="workbench.hint_pattern_circular">pattern_circular</button>
+              <button type="button" data-sketch-tool="construction_toggle" data-i18n="workbench.tool_construction_toggle" data-i18n-title="workbench.hint_construction_toggle">construction_toggle</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_references">Project / Intersect</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="project" data-i18n="workbench.tool_project" data-i18n-title="workbench.hint_project">Project</button>
+              <button type="button" data-sketch-tool="intersect" data-i18n="workbench.tool_intersect" data-i18n-title="workbench.hint_intersect">Intersect</button>
+            </div></details>
+          </div></details>
+          <details class="sketch-menu"><summary data-i18n="workbench.sketch_modify">sketch_modify</summary><div class="sketch-flyout">
+            <details><summary data-i18n="workbench.sketch_cut">sketch_cut</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="trim" data-i18n="workbench.tool_trim" data-i18n-title="workbench.hint_trim">trim</button>
+              <button type="button" data-sketch-tool="extend" data-i18n="workbench.tool_extend" data-i18n-title="workbench.hint_extend">extend</button>
+              <button type="button" data-sketch-tool="break_curve" data-i18n="workbench.tool_break_curve" data-i18n-title="workbench.hint_break_curve">break_curve</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_corners">sketch_corners</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="fillet" data-i18n="workbench.tool_fillet" data-i18n-title="workbench.hint_fillet">fillet</button>
+              <button type="button" data-sketch-tool="chamfer_equal" data-i18n="workbench.tool_chamfer_equal" data-i18n-title="workbench.hint_chamfer_equal">chamfer_equal</button>
+              <button type="button" data-sketch-tool="chamfer_two_distance" data-i18n="workbench.tool_chamfer_two_distance" data-i18n-title="workbench.hint_chamfer_two_distance">chamfer_two_distance</button>
+              <button type="button" data-sketch-tool="chamfer_distance_angle" data-i18n="workbench.tool_chamfer_distance_angle" data-i18n-title="workbench.hint_chamfer_distance_angle">chamfer_distance_angle</button>
+            </div></details>
+            <details><summary data-i18n="workbench.sketch_transform">sketch_transform</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="offset" data-i18n="workbench.tool_offset" data-i18n-title="workbench.hint_offset">offset</button>
+              <button type="button" data-sketch-tool="move_copy" data-i18n="workbench.tool_move_copy" data-i18n-title="workbench.hint_move_copy">move_copy</button>
+              <button type="button" data-sketch-tool="scale" data-i18n="workbench.tool_scale" data-i18n-title="workbench.hint_scale">scale</button>
+              <button type="button" data-sketch-tool="change_parameters" data-i18n="workbench.tool_change_parameters" data-i18n-title="workbench.hint_change_parameters">change_parameters</button>
+              <button type="button" data-sketch-tool="blend_curve" data-i18n="workbench.tool_blend_curve" data-i18n-title="workbench.hint_blend_curve">blend_curve</button>
+            </div></details>
+          </div></details>
           <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
           <button data-constrain="coincident" data-i18n-title="workbench.coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span data-i18n="workbench.coinc_short">Coinc.</span></button>
           <button data-constrain="horizontal" data-i18n-title="workbench.horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span data-i18n="workbench.horizontal_short">Horiz</span></button>
@@ -597,7 +690,21 @@
       <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
       <ol id="history"></ol>
     </section>
-    <div id="view"></div>
+    <div id="view">
+      <section id="sketch-tool-panel" hidden aria-labelledby="sketch-tool-title">
+        <h3 id="sketch-tool-title"></h3>
+        <div id="sketch-tool-hint"></div>
+        <div id="sketch-tool-fields"></div>
+        <label id="sketch-tool-points-label"><span data-i18n="workbench.sketch_precision_points">UV points (JSON, mm)</span>
+          <textarea id="sketch-tool-points" rows="2" placeholder="[[0,0],[10,0]]"></textarea>
+        </label>
+        <div id="sketch-tool-progress" aria-live="polite"></div>
+        <div id="sketch-tool-error" role="alert"></div>
+        <button id="sketch-tool-apply" type="button" data-i18n="workbench.sketch_tool_apply">Apply tool</button>
+        <button id="sketch-tool-clear" type="button" data-i18n="workbench.sketch_tool_clear">Clear points</button>
+        <button id="sketch-tool-cancel" type="button" data-i18n="workbench.sketch_tool_cancel">Select / Esc</button>
+      </section>
+    </div>
     <footer id="statusbar">
       <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
       <div id="document-status" aria-live="polite"><span id="document-status-text"></span></div>
@@ -607,6 +714,7 @@
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
   <script src="/static/body-combine.js"></script>
+  <script src="/static/sketch-tools.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -884,6 +992,8 @@
     const entityKindMessages = {
       point: "workbench.sketch_entity_point", line: "workbench.sketch_entity_line",
       circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline",
+      arc: "workbench.sketch_entity_arc", ellipse: "workbench.sketch_entity_ellipse",
+      conic: "workbench.sketch_entity_conic", text: "workbench.sketch_entity_text",
     };
 
     function operationLabel(operation) {
@@ -1648,22 +1758,54 @@
     }
 
     function showSketch(sketch) {
-      if (sketchGroup) scene.remove(sketchGroup);
+      if (sketchGroup) {
+        scene.remove(sketchGroup);
+        sketchGroup.traverse((child) => {
+          if (child.geometry) child.geometry.dispose();
+          if (child.material) child.material.dispose();
+        });
+      }
       sketchGroup = new THREE.Group();
       if (!sketch) {
         scene.add(sketchGroup);
         return;
       }
       const pts3 = sketch.points3 || {};
+      const construction = new Set(sketch.construction || []);
+      const centerlines = new Set(sketch.centerlines || []);
+      function addSketchCurve(id, samples, kind, color) {
+        if (samples.length < 2) return;
+        let vertices = samples;
+        let Curve = THREE.Line;
+        let material = new THREE.LineBasicMaterial({ color });
+        if (centerlines.has(id)) {
+          vertices = [];
+          const a = new THREE.Vector3().fromArray(samples[0]);
+          const b = new THREE.Vector3().fromArray(samples[samples.length - 1]);
+          const length = a.distanceTo(b);
+          const pattern = [3, 0.6, 0.3, 0.6];
+          for (let distance = 0, i = 0; distance < length; i++) {
+            const next = Math.min(distance + pattern[i % 4], length);
+            if (i % 2 === 0) vertices.push(a.clone().lerp(b, distance / length).toArray(), a.clone().lerp(b, next / length).toArray());
+            distance = next;
+          }
+          Curve = THREE.LineSegments;
+        } else if (construction.has(id)) {
+          material.dispose();
+          material = new THREE.LineDashedMaterial({ color, dashSize: 0.8, gapSize: 0.45 });
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices.flat(), 3));
+        const curve = new Curve(geometry, material);
+        if (construction.has(id) && !centerlines.has(id)) curve.computeLineDistances();
+        curve.userData.sketchId = id;
+        curve.userData.sketchKind = kind;
+        sketchGroup.add(curve);
+      }
       Object.entries(sketch.lines || {}).forEach(([lid, ends]) => {
         const a = pts3[ends[0]], b = pts3[ends[1]];
         if (!a || !b) return;
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute([...a, ...b], 3));
-        const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xf0c040 }));
-        line.userData.sketchId = lid;
-        line.userData.sketchKind = "line";
-        sketchGroup.add(line);
+        addSketchCurve(lid, [a, b], "line", 0xf0c040);
       });
       const plane = sketch.plane || (current && current.plane);
       (sketch.circles3 || []).forEach((circ) => {
@@ -1677,12 +1819,9 @@
           const p = c.clone().add(x.clone().multiplyScalar(Math.cos(a) * circ.r)).add(y.clone().multiplyScalar(Math.sin(a) * circ.r));
           pts.push(p.x, p.y, p.z);
         }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        const curve = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 }));
-        curve.userData.sketchId = circ.id;
-        curve.userData.sketchKind = "circle";
-        sketchGroup.add(curve);
+        const samples = [];
+        for (let i = 0; i < pts.length; i += 3) samples.push(pts.slice(i, i + 3));
+        addSketchCurve(circ.id, samples, "circle", 0x7ad0c0);
       });
       Object.entries(pts3).forEach(([pid, xyz]) => {
         const mark = new THREE.Mesh(
@@ -1695,14 +1834,15 @@
         sketchGroup.add(mark);
       });
       Object.entries(sketch.splines || {}).forEach(([sid, spline]) => {
-        const samples = spline.samples3 || [];
-        if (samples.length < 2) return;
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flatMap((point) => point), 3));
-        const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9bd37b }));
-        curve.userData.sketchId = sid;
-        curve.userData.sketchKind = "spline";
-        sketchGroup.add(curve);
+        const colors = { fit: 0x9bd37b, control: 0xb99aed, bezier: 0xe7a1d4, blend: 0xe7a1d4 };
+        addSketchCurve(sid, spline.samples3 || [], "spline", colors[spline.kind || "fit"] || colors.fit);
+      });
+      [["arcs", "arc", 0x7ad0c0], ["ellipses", "ellipse", 0xc4a5ef], ["conics", "conic", 0xeb9c7a], ["texts", "text", 0xe8dbaa]].forEach(([collection, kind, color]) => {
+        Object.entries(sketch[collection] || {}).forEach(([id, entity]) => {
+          const samples = entity.samples3 || [];
+          const loops = kind === "text" ? samples : [samples];
+          loops.forEach((loop) => addSketchCurve(id, loop, kind, color));
+        });
       });
       scene.add(sketchGroup);
     }
@@ -1739,6 +1879,10 @@
         ...Object.keys(sketch.lines || {}).map((id) => [id, "line"]),
         ...Object.keys(sketch.circles || {}).map((id) => [id, "circle"]),
         ...Object.keys(sketch.splines || {}).map((id) => [id, "spline"]),
+        ...Object.keys(sketch.arcs || {}).map((id) => [id, "arc"]),
+        ...Object.keys(sketch.ellipses || {}).map((id) => [id, "ellipse"]),
+        ...Object.keys(sketch.conics || {}).map((id) => [id, "conic"]),
+        ...Object.keys(sketch.texts || {}).map((id) => [id, "text"]),
       ];
       if (entityList) {
         if (!entities.length) entityList.textContent = workbenchUI.t("workbench.sketch_no_entities");
@@ -1756,6 +1900,7 @@
             const ids = input.value.split(/[\s,]+/).filter(Boolean);
             if (!ids.includes(id)) ids.push(id);
             input.value = ids.join(", ");
+            prefillSketchToolEntities();
             updateSketchConstraintFields();
             input.focus();
           });
@@ -2693,29 +2838,182 @@
         setWorkbenchBusy(false);
       }
     }
-    document.getElementById("sk-line").addEventListener("click", () => {
-      sketchTool = "line"; sketchPending = [];
-      setStatus("workbench.status_sketch_line");
-    });
-    document.getElementById("sk-circle").addEventListener("click", () => {
-      sketchTool = "circle"; sketchPending = [];
-      setStatus("workbench.status_sketch_circle");
-    });
-    document.getElementById("sk-open-spline").addEventListener("click", () => {
-      sketchTool = "spline"; sketchPending = [];
-      setStatus("workbench.status_open_spline");
-    });
-    document.getElementById("sk-spline").addEventListener("click", async () => {
-      await sketchPost({
-        action: "spline",
-        closed: true,
-        points: [[0, 2], [3, 0], [6, 2], [3, 4]],
+    const sketchTools = window.SketchTools;
+    const toolPanel = document.getElementById("sketch-tool-panel");
+    const toolFields = document.getElementById("sketch-tool-fields");
+    const toolPoints = document.getElementById("sketch-tool-points");
+    const toolError = document.getElementById("sketch-tool-error");
+    const sketchPreview = new THREE.Group();
+    scene.add(sketchPreview);
+
+    function sketchToolMessage(kind, name) {
+      return ["workbench", kind + "_" + name].join(".");
+    }
+
+    function clearSketchToolError() {
+      toolError.removeAttribute("data-i18n");
+      toolError.removeAttribute("data-i18n-params");
+      toolError.textContent = "";
+    }
+
+    function sketchToolValues() {
+      return Object.fromEntries(Array.from(toolFields.querySelectorAll("[data-sketch-param]"), (input) =>
+        [input.dataset.sketchParam, input.type === "checkbox" ? input.checked : input.value]));
+    }
+
+    function prefillSketchToolEntities() {
+      if (!sketchTool) return;
+      const ids = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean);
+      let index = 0;
+      for (const name of sketchTools.specs[sketchTool][2] || []) {
+        const input = toolFields.querySelector('[data-sketch-param="' + name + '"]');
+        if (name === "ids") {
+          const needsAxis = sketchTool === "mirror";
+          input.value = (needsAxis ? ids.slice(0, -1) : ids).join(", ");
+          index = Math.max(ids.length - 1, 0);
+        } else input.value = ids[index++] || "";
+      }
+    }
+
+    function updateSketchToolPreview() {
+      sketchPreview.children.slice().forEach((child) => {
+        sketchPreview.remove(child);
+        child.geometry.dispose();
+        child.material.dispose();
       });
-      setStatus("workbench.status_spline_added");
+      const plane = current && ((current.sketch && current.sketch.plane) || current.plane);
+      if (plane && sketchPending.length) {
+        const x = new THREE.Vector3().fromArray(plane.xdir).normalize();
+        const y = new THREE.Vector3().crossVectors(new THREE.Vector3().fromArray(plane.normal), x).normalize();
+        const world = sketchPending.map(([u, v]) => new THREE.Vector3().fromArray(plane.origin).addScaledVector(x, u).addScaledVector(y, v));
+        const preview = new THREE.Points(new THREE.BufferGeometry().setFromPoints(world), new THREE.PointsMaterial({ color: 0xffffff, size: 7, sizeAttenuation: false, depthTest: false }));
+        sketchPreview.add(preview);
+      }
+      if (sketchTool) {
+        const expected = sketchTools.pointCount(sketchTool, sketchToolValues());
+        setText(document.getElementById("sketch-tool-progress"), "workbench.sketch_tool_progress", { count: sketchPending.length, total: expected });
+      }
+    }
+
+    function clearSketchTool() {
+      sketchTool = null;
+      sketchPending = [];
+      toolPanel.hidden = true;
+      document.querySelectorAll("[data-sketch-tool]").forEach((b) => b.classList.remove("active"));
+      updateSketchToolPreview();
+    }
+
+    document.querySelectorAll("[data-sketch-tool]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (workbenchBusy) return;
+        cancelPressPull(false);
+        clearSketchTool();
+        sketchTool = button.dataset.sketchTool;
+        const spec = sketchTools.specs[sketchTool];
+        button.classList.add("active");
+        document.querySelectorAll(".sketch-menu details, .sketch-menu").forEach((menu) => { menu.open = false; });
+        setText(document.getElementById("sketch-tool-title"), sketchToolMessage("tool", sketchTool));
+        setText(document.getElementById("sketch-tool-hint"), sketchToolMessage("hint", sketchTool));
+        setStatus(sketchToolMessage("hint", sketchTool));
+        toolFields.replaceChildren();
+        for (const name of [...(spec[1] || []), ...(spec[2] || [])]) {
+          const [type, value, min, step, max] = sketchTools.fields[name] || ["text", ""];
+          const label = document.createElement("label");
+          const caption = document.createElement("span");
+          setText(caption, sketchToolMessage("sketch_field", name));
+          const input = document.createElement(type === "select" ? "select" : "input");
+          input.dataset.sketchParam = name;
+          input.setAttribute("data-i18n-aria-label", sketchToolMessage("sketch_field", name));
+          input.setAttribute("aria-label", workbenchUI.t(sketchToolMessage("sketch_field", name)));
+          if (type === "select") {
+            min.forEach((choice) => {
+              const option = document.createElement("option");
+              option.value = choice;
+              setText(option, sketchToolMessage("sketch_field", choice));
+              input.appendChild(option);
+            });
+          } else {
+            input.type = ["number", "checkbox"].includes(type) ? type : "text";
+            if (type === "number") {
+              input.step = step || "any";
+              if (min !== undefined) input.min = min;
+              if (max !== undefined) input.max = max;
+            }
+          }
+          input.value = value;
+          input.checked = type === "checkbox" && value;
+          if (sketchTool === "spline" && name === "closed") input.checked = true;
+          label.append(caption, input);
+          toolFields.appendChild(label);
+        }
+        toolPanel.hidden = false;
+        toolPoints.value = "";
+        clearSketchToolError();
+        document.getElementById("sketch-tool-points-label").hidden = !spec[0].length;
+        if (sketchTool === "project" || sketchTool === "intersect") {
+          const selection = current.selection;
+          const kind = selection && ["face", "edge", "vertex"].includes(selection.kind) ? selection.kind : "body";
+          const source = { kind: sketchTool === "intersect" && kind !== "face" ? "body" : kind };
+          if (current.active_body_id) source.body_id = current.active_body_id;
+          if (source.kind !== "body") source.id = selection.id;
+          toolFields.querySelector('[data-sketch-param="sources"]').value = JSON.stringify([source]);
+        }
+        prefillSketchToolEntities();
+        updateSketchToolPreview();
+      });
     });
+    document.querySelectorAll(".sketch-menu").forEach((menu) => {
+      menu.addEventListener("toggle", () => {
+        if (!menu.open) return;
+        document.querySelectorAll(".sketch-menu").forEach((other) => { if (other !== menu) other.open = false; });
+        const rect = menu.getBoundingClientRect();
+        const flyout = menu.querySelector(".sketch-flyout");
+        flyout.style.top = rect.bottom + "px";
+        flyout.style.left = Math.max(0, Math.min(rect.left, window.innerWidth - 240)) + "px";
+        flyout.style.maxHeight = Math.max(100, window.innerHeight - rect.bottom - 15) + "px";
+      });
+    });
+
+    async function applySketchTool() {
+      if (!sketchTool || workbenchBusy) return;
+      const action = sketchTool;
+      clearSketchToolError();
+      try {
+        const points = toolPoints.value.trim() ? JSON.parse(toolPoints.value) : sketchPending;
+        if (!Array.isArray(points)) throw new Error("workbench.sketch_invalid_points");
+        const command = sketchTools.buildCommand(sketchTool, points, sketchToolValues());
+        if (await sketchPost(command) && sketchTool === action) {
+          sketchPending = [];
+          toolPoints.value = "";
+          updateSketchToolPreview();
+          setStatus(sketchToolMessage("hint", sketchTool));
+        }
+      } catch (err) {
+        const key = err.message.startsWith("workbench.") ? err.message : "workbench.sketch_invalid_points";
+        setText(toolError, key);
+        setStatus(key);
+      }
+    }
+    document.getElementById("sketch-tool-apply").addEventListener("click", applySketchTool);
+    document.getElementById("sketch-tool-clear").addEventListener("click", () => {
+      sketchPending = [];
+      toolPoints.value = "";
+      clearSketchToolError();
+      updateSketchToolPreview();
+    });
+    document.getElementById("sketch-tool-cancel").addEventListener("click", clearSketchTool);
+    function localizeSketchTools() {
+      document.querySelectorAll(".sketch-menu [data-i18n], #sketch-tool-panel [data-i18n]").forEach((element) => {
+        element.textContent = workbenchUI.t(element.getAttribute("data-i18n"), JSON.parse(element.getAttribute("data-i18n-params") || "{}"));
+      });
+    }
+    window.addEventListener("workbench:languagechange", localizeSketchTools);
+    localizeSketchTools();
+    toolFields.addEventListener("input", updateSketchToolPreview);
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") clearSketchTool(); });
+    document.getElementById("sketch-entity-ids").addEventListener("input", prefillSketchToolEntities);
     document.getElementById("sk-project").addEventListener("click", async () => {
-      await sketchPost({ action: "project", edge_ids: [0, 1, 2, 3] });
-      setStatus("workbench.status_projected");
+      document.querySelector('[data-sketch-tool="project"]').click();
     });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));
@@ -2732,8 +3030,16 @@
           clearSketchConstraintEditor({ clearEntities: true });
           sketchPick = [];
         }
+        return result.ok;
       }
-      catch (err) { surfaceFailure(err.payload, err.message); }
+      catch (err) {
+        surfaceFailure(err.payload, err.message);
+        if (sketchTool) {
+          clearSketchToolError();
+          toolError.textContent = err.message;
+        }
+        return false;
+      }
       finally { setWorkbenchBusy(false); }
     }
 
@@ -2955,25 +3261,13 @@
         }
       }
       if (dragged) return;
-      if (sketchTool && plane) {
+      if (sketchTool && sketchTools.specs[sketchTool][0].length && plane) {
         const uv = planeUV(ev, plane);
         if (uv) {
           sketchPending.push(uv);
-          if (sketchTool === "line" && sketchPending.length >= 2) {
-            await sketchPost({ action: "line", a: sketchPending[0], b: sketchPending[1] });
-            sketchPending = [];
-          } else if (sketchTool === "circle" && sketchPending.length >= 2) {
-            const a = sketchPending[0], b = sketchPending[1];
-            await sketchPost({
-              action: "circle",
-              center: a,
-              radius: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1,
-            });
-            sketchPending = [];
-          } else if (sketchTool === "spline" && sketchPending.length >= 4) {
-            await sketchPost({ action: "spline", points: sketchPending.slice(0, 4), closed: false });
-            sketchPending = [];
-          }
+          toolPoints.value = JSON.stringify(sketchPending);
+          updateSketchToolPreview();
+          if (sketchPending.length >= sketchTools.pointCount(sketchTool, sketchToolValues())) await applySketchTool();
           return;
         }
       }
@@ -2986,6 +3280,7 @@
         if (skHit) {
           sketchPick.push(skHit.object.userData.sketchId);
           document.getElementById("sketch-entity-ids").value = sketchPick.join(", ");
+          prefillSketchToolEntities();
           setStatus("workbench.status_sketch_pick", { entities: sketchPick.join(", ") });
           return;
         }
