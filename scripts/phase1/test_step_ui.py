@@ -44,6 +44,17 @@ class StepUiTests(unittest.TestCase):
         self.assertRegex(self.messages, r"step_replace_confirm:.*取代整份目前文件")
         self.assertRegex(self.messages, r"(?i)status_step_exported:.*assembly components and poses were excluded")
 
+    def test_open_limitations_panel_is_bounded_and_wraps_outside_docbar_flow(self) -> None:
+        self.assertIn("#docbar .step-info { flex: 0 0 auto; }", self.html)
+        self.assertRegex(
+            self.html,
+            r"#docbar \.step-info\[open\] > p\s*\{[^}]*position:\s*fixed;"
+            r"[^}]*width:\s*min\(36rem, calc\(100vw - 20px\)\);"
+            r"[^}]*max-height:\s*calc\(100vh - 46px\);"
+            r"[^}]*overflow:\s*auto;[^}]*white-space:\s*normal;"
+            r"[^}]*overflow-wrap:\s*anywhere;",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
