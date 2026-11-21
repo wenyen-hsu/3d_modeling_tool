@@ -11,6 +11,8 @@ Sketch is a replay node, so the viewer list may be labeled 時間軸.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import importlib.util
 import re
@@ -47,6 +49,7 @@ CREATE_OPS = (
     "mirror",
     "sketch_extrude",
     "sketch_revolve",
+    "import_step",
 )
 SKETCH_OPS = ("sketch",)
 MODIFY_OPS = (
@@ -446,6 +449,15 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     op = node.op
     p = node.params
     plane = works.plane
+    if op == "import_step":
+        if type(p) is not dict or set(p) != {"brep", "units", "new_body"}:
+            raise HistoryReplayError("import_step requires only brep, units, and new_body")
+        if p["units"] != "mm" or p["new_body"] is not True:
+            raise HistoryReplayError("import_step requires mm units and a separate new body")
+        try:
+            return safe.deserialize_native_brep(p["brep"], p["units"]), None
+        except Exception as exc:
+            raise HistoryReplayError(f"import_step BRep is invalid: {exc}") from exc
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
@@ -893,6 +905,8 @@ class HistoryDAG:
         nodes: dict[str, HistoryNode] = {}
         order: list[str] = []
         latest_sketch_id = None
+        embedded_brep_bytes = 0
+        embedded_brep_count = 0
         for index, row in enumerate(definitions):
             if not isinstance(row, dict):
                 raise HistoryReplayError(f"history node {index} must be an object")
@@ -906,6 +920,37 @@ class HistoryDAG:
             params, query, parents = row.get("params"), row.get("query"), row.get("parents")
             if not isinstance(params, dict):
                 raise HistoryReplayError(f"history node {nid!r} params must be an object")
+            if op == "import_step":
+                embedded_brep_count += 1
+                if embedded_brep_count > self.safe.MAX_STEP_SOLIDS:
+                    raise HistoryReplayError(
+                        f"import_step history exceeds the {self.safe.MAX_STEP_SOLIDS}-solid limit"
+                    )
+                if set(params) != {"brep", "units", "new_body"}:
+                    raise HistoryReplayError(
+                        "import_step requires only brep, units, and new_body"
+                    )
+                if type(params.get("brep")) is not str:
+                    raise HistoryReplayError("import_step BRep payload must be a base64 string")
+                if params.get("units") != "mm" or params.get("new_body") is not True:
+                    raise HistoryReplayError(
+                        "import_step requires mm units and a separate new body"
+                    )
+                try:
+                    raw_brep = base64.b64decode(params["brep"].encode("ascii"), validate=True)
+                except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+                    raise HistoryReplayError(
+                        "import_step BRep payload must be valid base64"
+                    ) from exc
+                if not raw_brep or len(raw_brep) > self.safe.MAX_EMBEDDED_BREP_BYTES:
+                    raise HistoryReplayError(
+                        "import_step BRep exceeds the 5 MiB per-body limit"
+                    )
+                embedded_brep_bytes += len(raw_brep)
+                if embedded_brep_bytes > self.safe.MAX_EMBEDDED_BREP_BYTES:
+                    raise HistoryReplayError(
+                        "import_step embedded BReps exceed the 5 MiB total limit"
+                    )
             self._validate_source_sketch_reference(nid, op, params, latest_sketch_id)
             if query is not None and not isinstance(query, dict):
                 raise HistoryReplayError(f"history node {nid!r} query must be an object or null")

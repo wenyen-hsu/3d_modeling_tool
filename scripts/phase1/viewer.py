@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import combinations
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
@@ -147,6 +147,7 @@ DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
 LEGACY_DOCUMENT_VERSION = 1
 DOCUMENT_VERSION = 2
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+MAX_STEP_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_UNDO_REDO_DEPTH = 50
 MAX_UNDO_REDO_BYTES = 8 * 1024 * 1024
 MAX_COMPONENTS = 100
@@ -199,6 +200,13 @@ class DocumentError(ValueError):
         super().__init__(message)
         self.code = code
         self.status = 413 if code == "document_too_large" else 400
+
+
+class StepError(ValueError):
+    def __init__(self, code: str, message: str, status: int = 400):
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
 def _document_backup_path(preferences_path: Path | None = None) -> Path:
@@ -1591,6 +1599,72 @@ class Session:
             raise DocumentError("backup_corrupt", "the last-saved backup is invalid and was not recovered") from exc
         except Exception as exc:
             raise DocumentError("backup_corrupt", "the last-saved backup is invalid and was not recovered") from exc
+
+    @_session_locked
+    def open_step(self, raw_step: bytes) -> dict:
+        safe = self.dag.safe
+        try:
+            breps = safe.import_step_breps(raw_step)
+            history = []
+            for index, brep in enumerate(breps, start=1):
+                node_id = f"n{index}"
+                history.append(
+                    {
+                        "id": node_id,
+                        "op": "import_step",
+                        "params": {"brep": brep, "units": "mm", "new_body": True},
+                        "query": None,
+                        "parents": [] if index == 1 else [f"n{index - 1}"],
+                    }
+                )
+            document, _ = _encode_document_v2(
+                {
+                    "format": DOCUMENT_FORMAT,
+                    "name": "Imported STEP",
+                    "units": "mm",
+                    "material": dict(DEFAULT_MATERIAL),
+                    "history": history,
+                    "components": [],
+                    "assembly": None,
+                    "undo_redo": {"version": 1, "undo": [], "redo": []},
+                }
+            )
+            self.load_document(document)
+            self._mark_document_modified()
+            return self.payload()
+        except StepError:
+            raise
+        except safe.StepImportError as exc:
+            message = str(exc)
+            too_large = "limit" in message or "exceed" in message
+            raise StepError(
+                "step_too_large" if too_large else "invalid_step",
+                message,
+                413 if too_large else 400,
+            ) from exc
+        except DocumentError as exc:
+            too_large = exc.code == "document_too_large"
+            raise StepError(
+                "step_too_large" if too_large else "invalid_step",
+                str(exc),
+                413 if too_large else 400,
+            ) from exc
+        except Exception as exc:
+            raise StepError("invalid_step", f"STEP import failed: {exc}") from exc
+
+    @_session_locked
+    def export_step(self, scope: str = "active") -> bytes:
+        if scope not in ("active", "all"):
+            raise StepError("invalid_step_scope", "STEP export scope must be active or all")
+        if scope == "active":
+            active = self.dag.bodies.get(self.dag.active_body_id)
+            bodies = [active] if active is not None else []
+        else:
+            bodies = list(self.dag.bodies.values())
+        try:
+            return self.dag.safe.export_step_bytes(bodies)
+        except self.dag.safe.StepExportError as exc:
+            raise StepError("step_export_failed", str(exc)) from exc
 
     @_session_locked
     def load_document(self, document: dict, recovered: bool = False) -> dict:
@@ -3174,6 +3248,8 @@ def check_demos() -> int:
         "pattern_rect",
         "pattern_circ",
     ):
+        if op == "import_step":
+            continue
         session = Session()
         if op in MODIFY_OPS:
             session.apply("box")
@@ -4135,6 +4211,23 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_json", "document JSON is invalid or truncated")
         return raw
 
+    def _read_raw_step(self) -> bytes:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type not in ("application/step", "model/step"):
+            raise StepError("invalid_step_request", "STEP import requires application/step")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise StepError("invalid_step_request", "STEP import has an invalid content length") from exc
+        if length <= 0:
+            raise StepError("invalid_step", "STEP upload is empty")
+        if length > MAX_STEP_UPLOAD_BYTES:
+            raise StepError("step_too_large", "STEP upload exceeds the 8 MiB limit", 413)
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise StepError("invalid_step", "STEP upload is invalid or truncated")
+        return raw
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
@@ -4172,6 +4265,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/session":
             self._json(200, SESSION.payload())
+            return
+        if parsed.path == "/api/step/export":
+            try:
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                if set(query) - {"scope"} or len(query.get("scope", [])) > 1:
+                    raise StepError("invalid_step_scope", "STEP export accepts one scope parameter")
+                scope = query.get("scope", ["active"])[0]
+                data = SESSION.export_step(scope)
+                filename = re.sub(r"[^A-Za-z0-9._-]+", "_", SESSION.document_name).strip("._")[:80]
+                filename = filename or "model"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/step")
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}.step"')
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as exc:
+                code = exc.code if isinstance(exc, StepError) else "step_export_failed"
+                status = exc.status if isinstance(exc, StepError) else 400
+                self._json(status, {"ok": False, "code": code, "error": str(exc)})
             return
         if self.path == "/api/mcp/snapshot":
             server_address = self.server.server_address[0]
@@ -4217,6 +4331,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path == "/api/step/import":
+                self._json(200, SESSION.open_step(self._read_raw_step()))
+                return
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
                 self._send(200, body, "application/json; charset=utf-8")
@@ -4301,6 +4418,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = SESSION.fail_payload(exc)
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
+            elif isinstance(exc, StepError):
+                payload["code"] = exc.code
             elif parsed.path in {
                 "/api/document/import",
                 "/api/document/open",
@@ -4308,7 +4427,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/document/save",
             }:
                 payload["code"] = "invalid_document"
-            self._json(exc.status if isinstance(exc, DocumentError) else 400, payload)
+            status = exc.status if isinstance(exc, (DocumentError, StepError)) else 400
+            self._json(status, payload)
             return
         self._send(404, b"not found", "text/plain")
 
