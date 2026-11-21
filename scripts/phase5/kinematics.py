@@ -796,6 +796,204 @@ class Assembly:
             "q": self.q.tolist(), "usd": self.stage.GetRootLayer().ExportToString(),
         }
 
+    def definition(self):
+        return {"name": self.name, **{
+            key: copy.deepcopy(getattr(self, key)) for key in (
+                "components", "origins", "joints", "groups", "links", "constraints", "contacts")
+        }}
+
+    def dof_summary(self):
+        ranks = {}
+        for jid, joint in self.joints.items():
+            if joint["suppressed"]:
+                ranks[jid] = 6
+            elif joint["locked"] or self.components[joint["child"]]["grounded"]:
+                ranks[jid] = 0
+            else:
+                base = se3(self._motion(joint))
+                columns = []
+                for key in joint["coordinates"]:
+                    trial = copy.deepcopy(joint)
+                    trial["coordinates"][key] += 1e-4
+                    columns.append(pin.log6(base.inverse() * se3(self._motion(trial))).vector / 1e-4)
+                ranks[jid] = int(np.linalg.matrix_rank(np.column_stack(columns), tol=1e-7)) if columns else 0
+        return {"joints": ranks, "total": int(self.model.nv) - len(self.links) - sum(
+            relation["rank"] for relation in self.constraints.values()
+            if relation["rank"] < 6 and not self.components[relation["child"]]["grounded"]
+        )}
+
+    @classmethod
+    def from_definition(cls, definition, bodies):
+        """Validate persisted declarative state and rebuild FK on a new kernel."""
+        def shape(value, keys, label):
+            if type(value) is not dict or set(value) != set(keys.split()):
+                raise JointError(f"invalid {label} fields")
+
+        shape(definition, "name components origins joints groups links constraints contacts", "assembly")
+        name = definition["name"]
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise JointError("invalid assembly name")
+        caps = {"components": 100, "origins": 600, "joints": 200,
+                "groups": 100, "links": 200, "constraints": 100}
+        for key, cap in caps.items():
+            if type(definition[key]) is not dict or len(definition[key]) > cap:
+                raise JointError(f"invalid {key} collection")
+            for ident in definition[key]:
+                if key == "origins":
+                    if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,65}", ident):
+                        raise JointError("invalid joint origin identifier")
+                else:
+                    identifier(ident)
+        if set(definition["components"]) != set(bodies):
+            raise JointError("component sources do not match the assembly")
+        candidate = cls(name)
+        for cid, part in definition["components"].items():
+            shape(part, "pose grounded", "component")
+            if type(part["grounded"]) is not bool:
+                raise JointError("invalid grounding flag")
+            legacy._safe.validate_native_solid(bodies[cid])
+            candidate.components[cid] = {"pose": matrix(part["pose"]).tolist(), "grounded": part["grounded"]}
+        candidate.bodies = dict(bodies)
+        for oid, origin in definition["origins"].items():
+            shape(origin, "component frame", "origin")
+            candidate._component(origin["component"])
+            candidate.origins[oid] = {"component": origin["component"], "frame": matrix(origin["frame"]).tolist()}
+        coordinate_sets = {
+            "fixed": (), "revolute": ("angle",), "prismatic": ("distance",),
+            "cylindrical": ("angle", "slide"), "pin_slot": ("angle", "slide"),
+            "planar": ("slide_x", "slide_y", "angle"), "spherical": ("rx", "ry", "rz"),
+        }
+        for jid, joint in definition["joints"].items():
+            shape(joint, "kind parent child parent_origin child_origin coordinates limits locked suppressed", "joint")
+            if not isinstance(joint["kind"], str) or joint["kind"] not in coordinate_sets:
+                raise JointError("invalid joint type")
+            if joint["parent"] == joint["child"]:
+                raise JointError("self joint")
+            candidate._origin(joint["parent_origin"], joint["parent"])
+            candidate._origin(joint["child_origin"], joint["child"])
+            if type(joint["locked"]) is not bool or type(joint["suppressed"]) is not bool or (joint["locked"] and joint["suppressed"]):
+                raise JointError("invalid joint flags")
+            shape(joint["coordinates"], " ".join(coordinate_sets[joint["kind"]]), "coordinates")
+            if type(joint["limits"]) is not dict or set(joint["limits"]) - set(joint["coordinates"]):
+                raise JointError("invalid coordinate limits")
+            for key, bounds in joint["limits"].items():
+                if type(bounds) is not list or len(bounds) != 2:
+                    raise JointError("invalid interval")
+                lo, hi = [number(value, "limit") for value in bounds]
+                if lo > hi:
+                    raise JointError("reversed limits")
+            for value in joint["coordinates"].values():
+                number(value, "coordinate")
+            if joint["coordinates"]:
+                candidate._validate_coordinates(joint, joint["coordinates"])
+            candidate.joints[jid] = copy.deepcopy(joint)
+        active_children = [j["child"] for j in candidate.joints.values() if not j["suppressed"]]
+        if len(active_children) != len(set(active_children)):
+            raise JointError("multiple active parent joints")
+        for rid, relation in definition["constraints"].items():
+            shape(relation, "parent child relations rank", "component constraint")
+            candidate._component(relation["parent"])
+            candidate._component(relation["child"])
+            if any(other["child"] == relation["child"] for other in candidate.constraints.values()):
+                raise JointError("child already has component constraints")
+            if relation["parent"] == relation["child"] or type(relation["relations"]) is not list or not 1 <= len(relation["relations"]) <= 32:
+                raise JointError("invalid component relations")
+            rows = relation["relations"]
+            for row in rows:
+                shape(row, "kind parent_frame child_frame distance", "plane/axis relation")
+                if row["kind"] not in ("plane", "axis"):
+                    raise JointError("invalid relation kind")
+                matrix(row["parent_frame"])
+                matrix(row["child_frame"])
+                number(row["distance"])
+                if row["kind"] == "axis" and row["distance"] != 0:
+                    raise JointError("axis relation cannot have distance")
+            relative = np.linalg.inv(matrix(candidate.components[relation["parent"]]["pose"])) @ matrix(candidate.components[relation["child"]]["pose"])
+            if np.max(np.abs(candidate._relation_residual(relative, rows))) > 1e-9:
+                raise JointError("stored pose violates component constraints")
+            _, rank = candidate._solve_relations(relative, rows)
+            if type(relation["rank"]) is not int or relation["rank"] != rank:
+                raise JointError("incorrect stored constraint rank")
+            if rank == 6:
+                rigid = candidate.joints.get(rid + "_rigid")
+                if not rigid or rigid["kind"] != "fixed" or rigid["suppressed"] or (rigid["parent"], rigid["child"]) != (relation["parent"], relation["child"]):
+                    raise JointError("fully constrained relation requires its rigid joint")
+            elif candidate._incoming(relation["child"]):
+                raise JointError("partial constraints require a free child")
+            candidate.constraints[rid] = copy.deepcopy(relation)
+        grouped = set()
+        for gid, group in definition["groups"].items():
+            shape(group, "members leader joints member_count", "rigid group")
+            members = group["members"]
+            if (type(members) is not list or len(members) < 2 or any(type(cid) is not str for cid in members)
+                    or len(set(members)) != len(members) or grouped.intersection(members)
+                    or type(group["member_count"]) is not int or group["member_count"] != len(members)
+                    or group["leader"] not in members or type(group["joints"]) is not list):
+                raise JointError("invalid rigid group members")
+            for cid in members:
+                candidate._component(cid)
+            children = []
+            for jid in group["joints"]:
+                joint = candidate._joint(jid)
+                if joint["kind"] != "fixed" or joint["suppressed"] or joint["parent"] != group["leader"]:
+                    raise JointError("invalid rigid group joint")
+                children.append(joint["child"])
+            if sorted(children) != sorted(set(members) - {group["leader"]}):
+                raise JointError("rigid group hierarchy does not match members")
+            grouped.update(members)
+            candidate.groups[gid] = copy.deepcopy(group)
+        remaining = copy.deepcopy(definition["links"])
+        while remaining:
+            progressed = False
+            for lid, link in list(remaining.items()):
+                shape(link, "source target ratio offset source_coordinate target_coordinate", "motion link")
+                a, b = candidate._joint(link["source"], True), candidate._joint(link["target"], True)
+                for key, j in (("source_coordinate", a), ("target_coordinate", b)):
+                    if not isinstance(link[key], str) or link[key] not in j["coordinates"]:
+                        raise JointError("invalid linked coordinate")
+                ratio, offset = number(link["ratio"]), number(link["offset"])
+                expected = a["coordinates"][link["source_coordinate"]] * ratio + offset
+                if abs(b["coordinates"][link["target_coordinate"]] - expected) > 1e-9:
+                    raise JointError("stored motion link targets conflict")
+                if any(other["target"] == link["source"] for other in remaining.values()):
+                    continue
+                if any(other["target"] == link["target"] for other in candidate.links.values()):
+                    raise JointError("multiple motion link sources")
+                candidate.links[lid] = link
+                del remaining[lid]
+                progressed = True
+            if not progressed:
+                raise JointError("cyclic motion links")
+        pairs = definition["contacts"]
+        if type(pairs) is not list or len(pairs) > 1000:
+            raise JointError("invalid contact pairs")
+        for pair in pairs:
+            if type(pair) is not list or len(pair) != 2 or pair[0] == pair[1]:
+                raise JointError("invalid contact pair")
+            for cid in pair:
+                candidate._component(cid)
+            if pair != sorted(pair) or pair in candidate.contacts:
+                raise JointError("contact pairs must be canonical and unique")
+            candidate.contacts.append(list(pair))
+        before = copy.deepcopy(candidate.components)
+        candidate._rebuild()
+        for cid, part in before.items():
+            if not np.allclose(part["pose"], candidate.components[cid]["pose"], atol=1e-9, rtol=0):
+                raise JointError("stored world pose is inconsistent with assembly FK")
+            candidate.components[cid]["pose"] = part["pose"]
+        for joint in candidate.joints.values():
+            if candidate.components[joint["child"]]["grounded"] and not joint["suppressed"]:
+                if not candidate.components[joint["parent"]]["grounded"] or any(joint["coordinates"].values()):
+                    raise JointError("grounded child conflicts with joint")
+                a = matrix(candidate.components[joint["parent"]]["pose"]) @ candidate._origin(joint["parent_origin"], joint["parent"])
+                b = matrix(candidate.components[joint["child"]]["pose"]) @ candidate._origin(joint["child_origin"], joint["child"])
+                if not np.allclose(a[:3, 3], b[:3, 3], atol=1e-8, rtol=0) or (joint["kind"] != "spherical" and not np.allclose(a, b, atol=1e-8, rtol=0)):
+                    raise JointError("grounded origins conflict")
+        if candidate.contacts and candidate._contact_geometry()[1] > 1e-9:
+            raise JointError("stored contact set is penetrating")
+        candidate._author_usd()
+        return candidate
+
     def _author_usd(self):
         stage = Usd.Stage.CreateInMemory()
         world = UsdGeom.Xform.Define(stage, "/World")

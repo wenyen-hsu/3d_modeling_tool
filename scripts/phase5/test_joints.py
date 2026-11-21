@@ -470,11 +470,11 @@ class JointDocumentAndAPITests(unittest.TestCase):
             self.assertEqual(self._state(session), before_invalid)
 
         saved = session.save_document()
-        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["version"], 3)
         self.assertEqual(saved["integrity"]["algorithm"], "sha256")
         self.assertEqual(self.backup_path.read_bytes(), original_backup)
         exported = session.save_document_to_backup()
-        self.assertEqual(json.loads(exported)["version"], 2)
+        self.assertEqual(json.loads(exported)["version"], 3)
         v2_backup = self.backup_path.read_bytes()
         reopened = viewer.Session(document_backup_path=self.backup_path)
         reopened_payload = reopened.load_document(saved)

@@ -2,7 +2,7 @@
 """CAD-chrome viewport plus Phase 5 open-chain joint drive.
 
 Solids only via scripts/phase0/safe.py. Joints are UsdPhysics prims +
-Pinocchio FK (not PhysX, not contact, not FEA). No raw usd-brep, no
+Pinocchio FK (not PhysX or FEA), with native geometric contact stopping. No raw usd-brep, no
 lying unfillet API.
 
 Chrome: document strip, grouped toolbar, left 時間軸, center 3D view,
@@ -40,6 +40,7 @@ HISTORY_PATH = HERE.parent / "phase2" / "history.py"
 SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
 SOLVER_PATH = HERE.parent / "phase3" / "solver.py"
 JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
+KINEMATICS_PATH = HERE.parent / "phase5" / "kinematics.py"
 STATIC = HERE / "static"
 
 
@@ -127,7 +128,7 @@ def _press_pull_face_query(mesh, selection, explicit_query):
 
 def _forbid_raw_kernel(*paths: Path) -> None:
     if not paths:
-        paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH, JOINTS_PATH)
+        paths = (Path(__file__), HISTORY_PATH, SKETCH_PATH, SOLVER_PATH, JOINTS_PATH, KINEMATICS_PATH)
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -141,11 +142,12 @@ def _forbid_raw_kernel(*paths: Path) -> None:
 
 
 _joints = _load_module("phase5_joints", JOINTS_PATH)
+_kinematics = _load_module("phase5_kinematics", KINEMATICS_PATH)
 JointError = _joints.JointError
 
 DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
 LEGACY_DOCUMENT_VERSION = 1
-DOCUMENT_VERSION = 2
+DOCUMENT_VERSION = 3
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_UNDO_REDO_DEPTH = 50
 MAX_UNDO_REDO_BYTES = 8 * 1024 * 1024
@@ -313,7 +315,7 @@ def _document_content_digest(document: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _encode_document_v2(document: dict) -> tuple[dict, bytes]:
+def _encode_document(document: dict) -> tuple[dict, bytes]:
     document = copy.deepcopy(document)
     undo_redo_size = len(
         json.dumps(document.get("undo_redo"), allow_nan=False, separators=(",", ":")).encode("utf-8")
@@ -348,7 +350,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
     version = document.get("version")
     if type(version) is not int:
         raise DocumentError("invalid_version", "document version must be an integer")
-    if version not in (LEGACY_DOCUMENT_VERSION, DOCUMENT_VERSION):
+    if version not in (LEGACY_DOCUMENT_VERSION, 2, DOCUMENT_VERSION):
         raise DocumentError("unsupported_version", f"unsupported document version {version!r}")
     required = {"format", "version", "name", "units", "material", "history", "components", "assembly"}
     allowed = required.copy()
@@ -358,6 +360,8 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
         required |= {"undo_redo", "integrity"}
         allowed |= {"undo_redo", "integrity"}
         allowed.add("active_body_id")
+    if version == DOCUMENT_VERSION:
+        allowed.add("kinematics")
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -658,6 +662,8 @@ class Session:
         self._modeling_command_depth = 0
         self.dag.reset()
         self.assembly = None
+        self.kinematics = None
+        self.kinematic_components: dict[str, dict] = {}
         self.document_name = "Untitled"
         self.material = dict(DEFAULT_MATERIAL)
         self.document_backup_path = Path(document_backup_path or _document_backup_path())
@@ -901,6 +907,8 @@ class Session:
         self.redo_stack = []
         self._persist_active_body_selection = False
         self.assembly = None
+        self.kinematics = None
+        self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
         self.material = dict(DEFAULT_MATERIAL)
@@ -937,6 +945,8 @@ class Session:
     @_session_locked
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
+        if action.startswith("kin_"):
+            return self._kinematics_action(action[4:], data)
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
             self._set_demo_components(action)
@@ -1018,6 +1028,149 @@ class Session:
             self._mark_document_modified()
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
+
+    def _kinematic_definition(self) -> dict:
+        return {
+            "sources": copy.deepcopy(list(self.kinematic_components.values())),
+            "assembly": self.kinematics.definition(),
+        }
+
+    def _kinematics_payload(self) -> dict | None:
+        if self.kinematics is None:
+            return None
+        state = self.kinematics.snapshot()
+        state["dof"] = self.kinematics.dof_summary()
+        state["sources"] = [
+            {key: copy.deepcopy(source[key]) for key in ("id", "name", "material")}
+            for source in self.kinematic_components.values()
+        ]
+        return state
+
+    def _build_kinematics(self, raw):
+        if raw is None:
+            return None, {}
+        if type(raw) is not dict or set(raw) != {"sources", "assembly"}:
+            raise ValueError("invalid kinematics definition")
+        _validate_document_shapes({
+            "material": DEFAULT_MATERIAL, "history": [],
+            "components": raw["sources"], "assembly": None,
+        })
+        components, bodies = {}, {}
+        for source in raw["sources"]:
+            cid = _kinematics.identifier(source["id"])
+            if cid in components:
+                raise ValueError("duplicate kinematic component source")
+            name = source["name"]
+            if type(name) is not str or not name.strip() or name != name.strip() or len(name) > 100:
+                raise ValueError("component name must contain 1–100 characters")
+            material = _material(source["material"])
+            part = _fresh_dag(source["history"], source.get("body_id"))
+            _kinematics.legacy._safe.validate_native_solid(part.body)
+            components[cid] = {"id": cid, "name": name, "material": material,
+                               "history": _history_definitions(part)}
+            if "body_id" in source:
+                components[cid]["body_id"] = source["body_id"]
+            bodies[cid] = part.body
+        assembly = _kinematics.Assembly.from_definition(raw["assembly"], bodies)
+        return assembly, components
+
+    def _kinematics_action(self, action: str, data: dict) -> dict:
+        """The kin_ namespace coexists with legacy demos/capture/drive."""
+        arguments = {key: value for key, value in data.items() if key != "action"}
+        _finite_tree(arguments)
+        methods = {
+            "ground", "add_origin", "delete_origin", "delete_component", "add_joint",
+            "as_built", "constrain_components", "rigid_group", "move_group", "move_component",
+            "drive", "animate", "edit_joint", "lock_joint", "suppress_joint", "add_motion_link",
+            "add_contact_set", "measure_dof", "contact_distances", "set_coordinates",
+        }
+        if action not in methods | {"add_component", "unground"}:
+            raise ValueError(f"unknown kinematics action {action!r}")
+        proposed = copy.copy(self)
+        proposed.kinematics = self.kinematics._candidate() if self.kinematics else _kinematics.Assembly()
+        proposed.kinematic_components = copy.deepcopy(self.kinematic_components)
+        proposed._measurement_cache = dict(self._measurement_cache)
+        if action == "add_component":
+            if set(arguments) - {"cid", "name", "body_id", "pose", "grounded", "material"}:
+                raise ValueError("unsupported component capture fields")
+            cid = _kinematics.identifier(arguments.get("cid"))
+            name = arguments.get("name", cid)
+            if type(name) is not str or not name.strip() or len(name) > 100:
+                raise ValueError("component name must contain 1–100 characters")
+            material = _material(arguments.get("material", self.material))
+            body_id = arguments.get("body_id", self.dag.active_body_id)
+            if type(body_id) is not str or body_id not in self.dag.bodies:
+                raise ValueError("capture requires an existing modeled body")
+            source = _fresh_dag(_history_definitions(self.dag), body_id)
+            result = proposed.kinematics.add_component(
+                cid, source.body, arguments.get("pose"), arguments.get("grounded", False)
+            )
+            proposed.kinematic_components[cid] = {
+                "id": cid, "name": name.strip(), "material": material,
+                "history": _history_definitions(source), "body_id": body_id,
+            }
+        else:
+            if action == "unground":
+                if set(arguments) != {"cid"}:
+                    raise ValueError("unground requires a component id")
+                action, arguments = "ground", {**arguments, "grounded": False}
+            if action == "set_coordinates":
+                if set(arguments) != {"jid", "coordinates"} or type(arguments["coordinates"]) is not dict:
+                    raise ValueError("set_coordinates requires jid and a coordinates object")
+                result = proposed.kinematics.set_coordinates(arguments["jid"], **arguments["coordinates"])
+            else:
+                try:
+                    result = getattr(proposed.kinematics, action)(**arguments)
+                except TypeError as exc:
+                    raise ValueError(f"invalid {action} arguments: {exc}") from exc
+            if action == "delete_component":
+                del proposed.kinematic_components[arguments["cid"]]
+        for key, cap in (("components", MAX_COMPONENTS), ("joints", MAX_ASSEMBLY_JOINTS),
+                         ("origins", 600), ("groups", 100), ("links", 200),
+                         ("constraints", 100), ("contacts", 1000)):
+            if len(getattr(proposed.kinematics, key)) > cap:
+                raise ValueError(f"too many assembly {key}")
+        if action in {"measure_dof", "contact_distances"}:
+            _finite_tree(result)
+            return {**self.payload(), "result": result}
+        document, _ = proposed._document_bytes()
+        proposed._set_document_integrity_state(
+            "modified", self._document_integrity_state.get("source_version"), None
+        )
+        proposed._validated_document_digest = document["integrity"]["digest"]
+        payload = proposed.payload()
+        payload["frames" if action in {"drive", "animate"} else "result"] = result
+        self.kinematics = proposed.kinematics
+        self.kinematic_components = proposed.kinematic_components
+        self._document_integrity_state = proposed._document_integrity_state
+        self._validated_document_digest = proposed._validated_document_digest
+        return payload
+
+    @_session_locked
+    def document_signature(self) -> dict:
+        def digest(value):
+            encoded = json.dumps(_canonical_json_value(value), sort_keys=True, allow_nan=False,
+                                 separators=(",", ":")).encode("utf-8")
+            return hashlib.sha256(encoded).hexdigest()
+
+        meshes = self.dag.body_meshes
+        geometry = {"model": meshes,
+                    "legacy": self.assembly.snapshot() if self.assembly else None,
+                    "kinematics": self.kinematics.snapshot() if self.kinematics else None}
+        topology = {bid: {key: mesh.get(key) for key in (
+            "indices", "tri_face_ids", "face_frames", "edge_frames", "faces", "edges", "manifold"
+        )} for bid, mesh in meshes.items()}
+        document, _ = self._document_bytes()
+        return {
+            "geometry": digest(geometry), "topology": digest(topology),
+            "parameters": digest(document["history"]),
+            "hierarchy": digest({key: document.get(key) for key in ("components", "assembly", "kinematics")}),
+            "selection": digest({"active_body_id": self.dag.active_body_id, "selection": self.dag.selection}),
+            "document": document["integrity"]["digest"],
+            "integrity_state": digest(self._document_integrity_state),
+            "backup_bytes_sha256": hashlib.sha256(self._read_backup_bytes()).hexdigest()
+                if self.document_backup_path.exists() else None,
+        }
 
     def _check_static_interference(self) -> dict:
         try:
@@ -1488,6 +1641,8 @@ class Session:
     @_session_locked
     def clear_assembly(self) -> dict:
         self.assembly = None
+        self.kinematics = None
+        self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
         self._measurement_cache = {}
@@ -1513,7 +1668,9 @@ class Session:
         }
         if self._persist_active_body_selection:
             document["active_body_id"] = self.dag.active_body_id
-        return _encode_document_v2(document)
+        if self.kinematics is not None:
+            document["kinematics"] = self._kinematic_definition()
+        return _encode_document(document)
 
     @_session_locked
     def save_document(self) -> dict:
@@ -1659,6 +1816,9 @@ class Session:
             candidate_assembly = self._build_assembly(
                 raw_assembly, candidate_components, candidate_bodies
             )
+        candidate_kinematics, candidate_kinematic_components = self._build_kinematics(
+            document.get("kinematics")
+        )
 
         normalized_document = {
             "format": DOCUMENT_FORMAT,
@@ -1677,35 +1837,47 @@ class Session:
         }
         if has_active_body_id:
             normalized_document["active_body_id"] = document["active_body_id"]
+        if "kinematics" in document:
+            if candidate_kinematics is None:
+                raise DocumentError("invalid_document", "kinematics must be an object")
+            normalized_document["kinematics"] = {
+                "sources": list(candidate_kinematic_components.values()),
+                "assembly": candidate_kinematics.definition(),
+            }
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
                 "document contains persisted fields that cannot be preserved by this version",
             )
-        current_document, _ = _encode_document_v2(normalized_document)
+        current_document, _ = _encode_document(normalized_document)
 
-        self.document_name = name.strip()
-        self.material = material
-        self.dag = candidate_dag
-        self._persist_active_body_selection = has_active_body_id
-        self.undo_stack = undo_stack
-        self.redo_stack = redo_stack
-        self.components = candidate_components
-        self.component_bodies = candidate_bodies
-        self.assembly = candidate_assembly
-        self._surface_measurement = None
-        self._measurement_cache = {}
-        self._validated_document_digest = current_document["integrity"]["digest"]
+        proposed = copy.copy(self)
+        proposed.document_name = name.strip()
+        proposed.material = material
+        proposed.dag = candidate_dag
+        proposed._persist_active_body_selection = has_active_body_id
+        proposed.undo_stack = undo_stack
+        proposed.redo_stack = redo_stack
+        proposed.components = candidate_components
+        proposed.component_bodies = candidate_bodies
+        proposed.assembly = candidate_assembly
+        proposed.kinematics = candidate_kinematics
+        proposed.kinematic_components = candidate_kinematic_components
+        proposed._surface_measurement = None
+        proposed._measurement_cache = {}
+        proposed._validated_document_digest = current_document["integrity"]["digest"]
         if recovered:
             state = "recovered"
-        elif version == LEGACY_DOCUMENT_VERSION:
+        elif version < DOCUMENT_VERSION:
             state = "migrated"
         else:
             state = "verified"
-        self._set_document_integrity_state(
+        proposed._set_document_integrity_state(
             state, version, current_document["integrity"]["digest"]
         )
-        return self.payload()
+        payload = proposed.payload()
+        self.__dict__.update(proposed.__dict__)
+        return payload
 
     def _measure_part(self, body, material: dict) -> dict:
         measurement = self._measure_body(body)
@@ -1923,6 +2095,7 @@ class Session:
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
+        mesh["kinematics"] = self._kinematics_payload()
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
             "name": self.document_name,

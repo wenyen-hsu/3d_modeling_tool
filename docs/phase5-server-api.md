@@ -1,0 +1,75 @@
+# Assembly server API (document v3)
+
+`Session.kinematics` is the transactional native-OCCT kernel. It coexists with
+the legacy `Session.assembly` adapter: existing demo, `capture_component`, drive,
+and interference actions retain their previous contracts. New captures use
+`kin_add_component`; they retain a replayable snapshot of a modeled body's
+history and its native solid, independent of subsequent modeling edits.
+`clear` and session reset clear both assemblies without changing the other
+operation's semantics. There is no browser UI for this API yet.
+
+Send JSON to `POST /api/assembly` with `action` and the fields below. Identifiers
+are strings; transforms are row-major 4×4 right-handed rigid matrices, with
+translation in column 4, in millimeters. Origin frames are component-local.
+
+| Action | Fields |
+| --- | --- |
+| `kin_add_component` | `cid`, optional `name`, `body_id` (defaults to active modeled body), `pose` (identity), `grounded` (false), `material` |
+| `kin_delete_component` | `cid` (must be unused by relationships) |
+| `kin_ground` / `kin_unground` | `cid`; ground optionally accepts `grounded` |
+| `kin_add_origin` | `oid`, `cid`, optional `point`, `z`, `x` |
+| `kin_delete_origin` | `oid` (must be unused) |
+| `kin_add_joint` | `jid`, `kind`, `parent`, `child`, `parent_origin`, `child_origin` |
+| `kin_as_built` | `jid`, `kind`, `parent`, `child`, `world_origin` (world matrix or existing origin ID) |
+| `kin_constrain_components` | `rid`, `parent`, `child`, `relations` |
+| `kin_rigid_group` | `gid`, `members`; overlapping groups merge |
+| `kin_move_group` | `gid`, `translation` (three numbers) |
+| `kin_move_component` | `cid`, `pose` (free component only) |
+| `kin_set_coordinates` | `jid`, `coordinates` (nonempty coordinate/value object) |
+| `kin_drive` / `kin_animate` | `jid`, `coordinate`, `start`, `end`, optional `steps`, `restore` |
+| `kin_edit_joint` | `jid`, `limits` (coordinate → `[min,max]`) |
+| `kin_lock_joint` | `jid`, optional `locked` (true; false unlocks) |
+| `kin_suppress_joint` | `jid`, optional `suppressed` (true; false unsuppresses) |
+| `kin_add_motion_link` | `lid`, `source`, `target`, `ratio`, optional `offset`, `source_coordinate`, `target_coordinate` |
+| `kin_add_contact_set` | `pairs` (nonempty list of two-component ID lists) |
+| `kin_contact_distances` | no fields; requires a contact set |
+| `kin_measure_dof` | `parent`, `child`, optional positive `translation` (10 mm), `angle` (10°) |
+
+Joint kind aliases: `rigid`/`fixed`, `revolute`, `slider`/`prismatic`,
+`cylindrical`, `pin-slot`/`pin_slot`, `planar`, `ball`/`spherical`.
+Coordinates: revolute `angle`; slider `distance`; cylindrical and pin-slot
+`angle,slide`; planar `slide_x,slide_y,angle`; ball `rx,ry,rz`. Rotations use
+degrees. Limits reject explicit out-of-range requests, never clamp them.
+
+Relations are objects with `kind` (`plane` or `axis`), `parent_frame`,
+`child_frame` (local matrices or origin IDs), and optional plane `distance`.
+The result is the solved constraint rank. As-Built preserves both world poses.
+Contact sets automatically enable geometric stopping for move, group move,
+coordinate set, drive, and animation; no contact force or dynamics is computed.
+
+Responses include the usual session payload and `result`, or `frames` for
+drive/animate. Drive defaults to `restore=false`; animate defaults to true.
+`steps` is the number of intervals (1–100), returning up to `steps + 1`
+samples including both endpoints, or stopping early on contact.
+`GET /api/session` exposes the separate `kinematics` state, including component
+world `pose` matrices, local source meshes, origins, joints, limits, flags,
+groups, links, constraints, contact pairs, and a DOF summary. `kin_measure_dof`
+returns the independent numerical six-twist oracle in `result`; it is read-only.
+Rejected actions return HTTP 400 without committing any candidate state.
+
+## Persistence and rejection signatures
+
+All saves are v3. The optional top-level `kinematics` block contains `sources`
+(component source histories/body IDs/materials) and `assembly` (declarative
+kernel state). It is omitted when no new assembly exists, preserving semantic
+SHA-256 for v1/v2 migrations. The integrity digest covers this entire block.
+Open, import, and recovery replay native source solids, validate the full
+relationship graph/frames/limits/poses, rebuild FK and USD, and generate the
+candidate payload before replacing live state. Saved world matrices are
+validated to 1e-9. Opening/importing never rewrites the explicitly saved backup.
+
+`Session.document_signature()` returns SHA-256 signatures of geometry,
+topology, history parameters, assembly hierarchy, selection, complete document
+content, integrity status, and the literal last-saved backup bytes. The HTTP
+F7 tests compare these before/after every row's invalid case, including real
+backup-file bytes rather than only the semantic document digest.

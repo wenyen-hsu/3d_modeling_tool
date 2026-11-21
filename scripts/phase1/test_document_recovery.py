@@ -74,7 +74,7 @@ class DocumentRecoveryTests(unittest.TestCase):
         )
 
         migrated = self.session.save_document()
-        self.assertEqual(migrated["version"], 2)
+        self.assertEqual(migrated["version"], 3)
         self.assertEqual(migrated["integrity"]["algorithm"], "sha256")
         self.assertEqual(migrated["integrity"]["digest"], source_digest)
         self.assertEqual(migrated["history"], legacy["history"])
@@ -86,7 +86,7 @@ class DocumentRecoveryTests(unittest.TestCase):
             with self.assertRaises(DocumentError) as caught:
                 _parse_document_bytes(truncated_path.read_bytes())
             self.assertEqual(caught.exception.code, "invalid_json")
-            rewritten_path = Path(temporary) / "rewritten-v2.json"
+            rewritten_path = Path(temporary) / "rewritten-v3.json"
             rewritten_path.write_text(
                 json.dumps(migrated, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
                 encoding="utf-8",
@@ -103,7 +103,7 @@ class DocumentRecoveryTests(unittest.TestCase):
         self.assertAlmostEqual(reopened_volume, 24.0, places=6)
         self.assertEqual(reopened.dag.mesh["bbox"], bbox)
         print(
-            f"ACCEPTANCE v2 rewrite/reopen 100/100 checksum={source_digest} "
+            f"ACCEPTANCE v3 rewrite/reopen 100/100 checksum={source_digest} "
             f"volume_mm3={reopened_volume!r} bbox={reopened.dag.mesh['bbox']}",
             flush=True,
         )
@@ -147,7 +147,7 @@ class DocumentRecoveryTests(unittest.TestCase):
         boolean_version["version"] = True
         invalid_cases.append((boolean_version, "invalid_version"))
         future_version = copy.deepcopy(baseline)
-        future_version["version"] = 3
+        future_version["version"] = viewer.DOCUMENT_VERSION + 1
         invalid_cases.append((future_version, "unsupported_version"))
         missing_v2_history = copy.deepcopy(baseline)
         missing_v2_history.pop("undo_redo")
