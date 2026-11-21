@@ -88,6 +88,10 @@ In **Parameters → Configurations**, start from **Default** and enter the desir
 
 To edit named configurations, open **Configuration parameter columns** and choose an existing numeric user parameter shared by the variants, or choose a timeline feature and one of its scalar parameters. Enter the expression for each variant and click **Apply column**. A blank feature cell inherits the timeline's default expression. A column edit only commits if all affected configurations can replay. Creation, switching, and column edits support Undo/Redo, and the configuration values and active choice are saved with the document.
 
+In **Configuration aspects**, select a named configuration and save its suppressed features, hidden bodies, asset IDs and custom properties. Suppression replays eligible modifiers and explicit new-body features; it rejects an edit if the resulting timeline cannot replay. Hiding a body leaves its geometry intact. A material supplies the density used in the active part's mass readout; a solid-color appearance changes the part view. Sheet-metal and plastic rules are saved and resolved as data only: they do not generate bends, flat patterns, or plastic features. Captured assembly components are unchanged.
+
+In **Theme Tables**, save variants under a reusable table ID and assign them with a map such as `{"Finish":"AL"}`. A variant can supply `material_id`, `appearance_id`, `rule_id` and `properties`. Direct configuration values override theme values; competing assignments from separate tables are rejected. Assets, theme assignments and properties are local to the document; they round-trip through Save/Open and participate in Undo/Redo.
+
 Text parameters are literal strings. With a sketch present, add a sketch label with a template such as `Part: ${PART_CODE}` and a position in the sketch plane. Labels don't change profiles or solids. **Import/Export CSV** exchanges user and text definitions using UTF-8 columns `name,type,unit,expression`. Import updates matching names only when their types and units agree, and rejects duplicate names in a file.
 
 ## Workbench localization and optional UI modules
