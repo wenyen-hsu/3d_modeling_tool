@@ -268,6 +268,10 @@
     .body-list button.active { border-color: var(--accent); color: var(--text); background: #243140; }
     .mesh-body-list button { white-space: normal; overflow-wrap: anywhere; }
     #mesh-import-status { min-height: 1.3em; }
+    #mesh-tools-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    #mesh-tools-panel select[multiple] { min-height: 70px; }
+    #mesh-tools-panel input[type=checkbox] { width: auto; justify-self: start; }
+    #mesh-operation-status { min-height: 1.3em; }
     .body-tools label { display: flex; grid-template-columns: none; align-items: center; gap: 5px; }
     .body-tools input, .keep-tools input { width: auto; }
     .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
@@ -782,6 +786,20 @@
         <div class="readout"><span id="part-inertia-text"></span></div>
         <div class="readout"><span id="model-physical-text"></span></div>
         <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
+      </section>
+      <section id="mesh-tools-panel" class="workbench-panel" data-i18n-aria-label="workbench.mesh_tools_title" aria-label="Mesh tools">
+        <h2><span data-i18n="workbench.mesh_tools_title">Mesh tools</span></h2>
+        <div id="mesh-tools-target" class="readout" aria-live="polite"><span data-i18n="workbench.mesh_select_hint">Select a mesh body to enable tools.</span></div>
+        <form id="mesh-operation-form">
+          <fieldset id="mesh-tools-fields" disabled>
+            <label><span data-i18n="workbench.mesh_command">Command</span><select id="mesh-command"></select></label>
+            <div class="hint"><span data-i18n="workbench.mesh_input_hint">Coordinates are in mm: x,y,z. Point triples: x,y,z; x,y,z; x,y,z. IDs: t0,t1 or v0,v1. Multi-select lists support Ctrl / Cmd-click.</span></div>
+            <div class="hint"><span data-i18n="workbench.mesh_operation_hint">Combine consumes tool meshes. Convert uses Prismatic and keeps its source mesh. Face groups are tinted in the viewport.</span></div>
+            <div id="mesh-command-fields"></div>
+            <button id="mesh-operation-apply" type="submit"><span data-i18n="workbench.mesh_apply">Apply mesh command</span></button>
+          </fieldset>
+        </form>
+        <div id="mesh-operation-status" class="readout" role="status" aria-live="polite"></div>
       </section>
       <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
         <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
@@ -1671,6 +1689,7 @@
         renderSketchPatterns(current);
         if (typeof renderArcTools === "function") renderArcTools(current);
       }
+      if (current) renderMeshTools(current);
       document.getElementById("document-name").disabled = workbenchBusy;
       const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
         .find((item) => item.id === document.getElementById("drive-joint").value);
@@ -1687,6 +1706,16 @@
       sketch: "workbench.sketch", sketch3d: "workbench.sk3d_title", sketch_extrude: "workbench.extrude_sketch",
       insert_svg: "workbench.exchange_insert_svg", insert_dxf: "workbench.exchange_insert_dxf",
       insert_canvas: "workbench.exchange_insert_canvas", calibrate_canvas: "workbench.exchange_calibrate",
+      mesh_combine: "workbench.mesh_op_combine", mesh_convert: "workbench.mesh_op_convert",
+      mesh_delete_faces: "workbench.mesh_op_delete_faces", mesh_direct_edit: "workbench.mesh_op_direct_edit",
+      mesh_erase_fill: "workbench.mesh_op_erase_fill", mesh_align: "workbench.mesh_op_align",
+      mesh_move_copy: "workbench.mesh_op_move_copy", mesh_plane_cut: "workbench.mesh_op_plane_cut",
+      mesh_reduce: "workbench.mesh_op_reduce", mesh_remesh: "workbench.mesh_op_remesh",
+      mesh_reverse_normals: "workbench.mesh_op_reverse_normals", mesh_scale: "workbench.mesh_op_scale",
+      mesh_separate: "workbench.mesh_op_separate", mesh_shell: "workbench.mesh_op_shell",
+      mesh_smooth: "workbench.mesh_op_smooth", mesh_generate_face_groups: "workbench.mesh_op_generate_face_groups",
+      mesh_create_face_group: "workbench.mesh_op_create_face_group", mesh_combine_face_groups: "workbench.mesh_op_combine_face_groups",
+      mesh_repair: "workbench.mesh_op_repair",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       import_solid: "workbench.imported_solid",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
@@ -2026,12 +2055,14 @@
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
     window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
     window.addEventListener("workbench:languagechange", renderMeshImportStatus);
+    window.addEventListener("workbench:languagechange", renderMeshOperationStatus);
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
     window.addEventListener("workbench:languagechange", refreshJointReadoutsOnLocaleChange);
     window.addEventListener("workbench:languagechange", () => {
       if (current) {
         renderBodies(current);
         renderMeshBodies(current);
+        renderMeshTools(current);
       }
     });
     window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);
@@ -2395,14 +2426,34 @@
     }
 
     function addImportedMesh(group, body, selected) {
-      const geo = new THREE.BufferGeometry();
+      let geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(body.vertices.flat(), 3));
       geo.setIndex(body.triangles.flat());
       geo.computeVertexNormals();
+      const faceGroups = Object.entries(body.face_groups || {}).map(([id, members]) => ({
+        id, triangles: members.map((index) => `t${index}`),
+      }));
+      if (faceGroups.length) {
+        const indexed = geo;
+        geo = indexed.toNonIndexed();
+        indexed.dispose();
+        const colors = new Float32Array(body.triangles.length * 9);
+        const baseColor = new THREE.Color(selected ? 0xffc857 : 0x79b8c2);
+        for (let vertex = 0; vertex < body.triangles.length * 3; vertex++) baseColor.toArray(colors, vertex * 3);
+        faceGroups.forEach((faceGroup, groupIndex) => {
+          const color = new THREE.Color().setHSL((groupIndex * 0.618034) % 1, 0.48, 0.6);
+          faceGroup.triangles.forEach((triangleId) => {
+            const offset = Number(triangleId.slice(1)) * 9;
+            for (let vertex = 0; vertex < 3; vertex++) color.toArray(colors, offset + vertex * 3);
+          });
+        });
+        geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      }
       const rendered = new THREE.Mesh(
         geo,
         new THREE.MeshStandardMaterial({
-          color: selected ? 0xffc857 : 0x79b8c2,
+          color: faceGroups.length ? 0xffffff : selected ? 0xffc857 : 0x79b8c2,
+          vertexColors: faceGroups.length > 0,
           emissive: selected ? 0x553600 : 0x000000,
           metalness: 0.04,
           roughness: 0.62,
@@ -2426,6 +2477,9 @@
         }
         if (warning.code === "degenerate_triangles") {
           return workbenchUI.t("workbench.mesh_degenerate_warning", { count: warning.count });
+        }
+        if (warning.code === "inconsistent_orientation") {
+          return workbenchUI.t("workbench.mesh_orientation_warning", { count: warning.count });
         }
         return warning.code;
       }).join("; ") || workbenchUI.t("workbench.mesh_no_warnings");
@@ -2451,6 +2505,14 @@
             source: body.source_units,
           }),
           warnings: meshWarnings(body),
+          measurements: localized("workbench.mesh_measurements", {
+            volume: body.volume == null ? localized("workbench.mesh_open_volume") : localized("workbench.mesh_volume", { value: Number(body.volume).toFixed(3) }),
+            area: Number(body.area || 0).toFixed(3),
+            edges: body.free_edges,
+            watertight: localized(body.watertight ? "workbench.mesh_closed" : "workbench.mesh_not_closed"),
+            components: body.components,
+            groups: Object.keys(body.face_groups || {}).length,
+          }),
         });
         entry.addEventListener("click", () => selectMeshBody(body.id));
         list.appendChild(entry);
@@ -2461,6 +2523,199 @@
         list.appendChild(empty);
       }
     }
+
+    const meshToolCommands = {
+      mesh_combine: [
+        { name: "operation", type: "choice", value: "join", options: ["join", "cut", "intersect"] },
+        { name: "tool_mesh_ids", type: "tools" },
+      ],
+      mesh_convert: [],
+      mesh_delete_faces: [{ name: "triangle_ids", type: "ids", value: "t2,t3" }],
+      mesh_direct_edit: [{ name: "vertex_id", value: "v6" }, { name: "position", type: "vector", value: "10,10,12" }],
+      mesh_erase_fill: [{ name: "boundary_loop", type: "loop" }],
+      mesh_align: [
+        { name: "source_points", type: "points", value: "0,0,0; 10,0,0; 0,10,0" },
+        { name: "target_points", type: "points", value: "100,0,0; 100,10,0; 90,0,0" },
+      ],
+      mesh_move_copy: [{ name: "offset", type: "vector", value: "20,0,0" }, { name: "copy", type: "checkbox", value: false }],
+      mesh_plane_cut: [
+        { name: "point", type: "vector", value: "0,0,5" }, { name: "normal", type: "vector", value: "0,0,1" },
+        { name: "keep", type: "choice", value: "both", options: ["both", "positive", "negative"] },
+        { name: "cap", type: "checkbox", value: true },
+      ],
+      mesh_reduce: [{ name: "target_triangle_count", type: "integer", value: 4 }],
+      mesh_remesh: [{ name: "max_edge_length", type: "number", value: 2 }],
+      mesh_reverse_normals: [{ name: "triangle_ids", type: "ids", optional: true }],
+      mesh_scale: [{ name: "factor", type: "number", value: 0.5 }, { name: "center", type: "vector", value: "0,0,0" }],
+      mesh_separate: [],
+      mesh_shell: [
+        { name: "thickness", type: "number", value: 1 }, { name: "open_group", type: "group", optional: true },
+        { name: "triangle_ids", type: "ids", optional: true },
+      ],
+      mesh_smooth: [
+        { name: "rate", type: "number", value: 0.4 }, { name: "iterations", type: "integer", value: 3 },
+        { name: "fixed_vertices", type: "ids", optional: true },
+      ],
+      mesh_generate_face_groups: [
+        { name: "angle_tolerance_degrees", type: "number", value: 1 },
+        { name: "merge_inconsistent_normals", type: "checkbox", value: false },
+      ],
+      mesh_create_face_group: [{ name: "triangle_ids", type: "ids", value: "t0,t1" }, { name: "group_id", value: "custom" }],
+      mesh_combine_face_groups: [{ name: "group_ids", type: "groups" }, { name: "group_id", value: "combined" }],
+      mesh_repair: [
+        { name: "tolerance", type: "number", value: 0 }, { name: "merge_vertices", type: "checkbox", value: true },
+        { name: "remove_degenerate", type: "checkbox", value: true }, { name: "fill_holes", type: "checkbox", value: true },
+      ],
+    };
+    let meshOperationStatus = null;
+
+    function selectedMeshBody(mesh) {
+      return mesh && mesh.selection && mesh.selection.kind === "mesh_body"
+        ? (mesh.mesh_bodies || {})[mesh.selection.id] : null;
+    }
+
+    function renderMeshOperationStatus() {
+      if (!meshOperationStatus) return;
+      const status = document.getElementById("mesh-operation-status");
+      setText(status, meshOperationStatus.$message, meshOperationStatus.params);
+      status.classList.toggle("error", meshOperationStatus.$message === "workbench.mesh_operation_failed");
+    }
+
+    function setMeshOperationStatus(key, params = {}) {
+      meshOperationStatus = localized(key, params);
+      renderMeshOperationStatus();
+    }
+
+    function renderMeshTools(mesh) {
+      const body = selectedMeshBody(mesh);
+      const select = document.getElementById("mesh-command");
+      const command = select.value || "mesh_combine";
+      select.replaceChildren();
+      Object.keys(meshToolCommands).forEach((op) => {
+        const option = document.createElement("option");
+        option.value = op;
+        setOptionText(option, operationMessages[op]);
+        select.appendChild(option);
+      });
+      select.value = command;
+      document.getElementById("mesh-tools-fields").disabled = !body || workbenchBusy;
+      setText(document.getElementById("mesh-tools-target"), body ? "workbench.mesh_tools_target" : "workbench.mesh_select_hint",
+        body ? { name: body.source_name, id: body.id } : {});
+      const fields = document.getElementById("mesh-command-fields");
+      const previous = {};
+      if (fields.dataset.command === command && fields.dataset.meshId === (body ? body.id : "")) {
+        fields.querySelectorAll("[data-mesh-param]").forEach((input) => {
+          previous[input.dataset.meshParam] = input.multiple ? Array.from(input.selectedOptions, (o) => o.value)
+            : input.type === "checkbox" ? input.checked : input.value;
+        });
+      }
+      fields.replaceChildren();
+      fields.dataset.command = command;
+      fields.dataset.meshId = body ? body.id : "";
+      meshToolCommands[command].forEach((field) => {
+        const label = document.createElement("label");
+        const title = document.createElement("span");
+        setText(title, `workbench.mesh_param_${field.name}`);
+        label.appendChild(title);
+        const picker = ["choice", "tools", "group", "groups", "loop"].includes(field.type);
+        const input = document.createElement(picker ? "select" : "input");
+        input.id = `mesh-param-${field.name}`;
+        input.dataset.meshParam = field.name;
+        input.multiple = field.type === "tools" || field.type === "groups";
+        if (picker) {
+          let choices = [];
+          if (field.type === "choice") choices = field.options.map((value) => [value, localized(`workbench.mesh_choice_${value}`)]);
+          if (field.type === "tools") choices = Object.values(mesh.mesh_bodies || {}).filter((tool) => !body || tool.id !== body.id)
+            .map((tool) => [tool.id, `${tool.source_name} · ${tool.id}`]);
+          if (field.type === "group" || field.type === "groups") choices = Object.entries((body && body.face_groups) || {})
+            .map(([id, members]) => [id, `${id} (${members.length})`]);
+          if (field.type === "loop") choices = ((body && body.measurements && body.measurements.boundary_loops) || [])
+            .map((loop) => [JSON.stringify(loop), loop.join(", ")]);
+          if (field.optional || !choices.length) choices.unshift(["", localized("workbench.mesh_none")]);
+          choices.forEach(([value, text]) => {
+            const option = document.createElement("option");
+            option.value = value;
+            if (typeof text === "string") option.textContent = text;
+            else setOptionText(option, text.$message, text.params);
+            input.appendChild(option);
+          });
+        } else {
+          input.type = field.type === "checkbox" ? "checkbox" : ["number", "integer"].includes(field.type) ? "number" : "text";
+          if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
+        }
+        input.required = !field.optional && field.type !== "checkbox";
+        const value = Object.prototype.hasOwnProperty.call(previous, field.name) ? previous[field.name] : field.value;
+        if (input.multiple) Array.from(input.options).forEach((option) => { option.selected = (value || []).includes(option.value); });
+        else if (field.type === "checkbox") input.checked = !!value;
+        else if (value !== undefined) input.value = String(value);
+        label.appendChild(input);
+        fields.appendChild(label);
+      });
+    }
+
+    function meshInputError(field) {
+      const params = { field: localized(`workbench.mesh_param_${field.name}`) };
+      const error = new Error(workbenchUI.t("workbench.mesh_invalid_input", params));
+      error.messageDescriptor = localized("workbench.mesh_invalid_input", params);
+      return error;
+    }
+
+    function readMeshOperationParams(command, body) {
+      const params = { target_mesh_id: body.id };
+      meshToolCommands[command].forEach((field) => {
+        const input = document.getElementById(`mesh-param-${field.name}`);
+        const raw = input.value.trim();
+        if (field.optional && !raw) return;
+        let value = raw;
+        if (input.multiple) value = Array.from(input.selectedOptions, (option) => option.value).filter(Boolean);
+        else if (field.type === "checkbox") value = input.checked;
+        else if (["number", "integer"].includes(field.type)) {
+          value = Number(raw);
+          if (!raw || !Number.isFinite(value) || field.type === "integer" && !Number.isInteger(value)) throw meshInputError(field);
+        } else if (field.type === "ids") value = raw.split(/[\s,]+/).filter(Boolean);
+        else if (field.type === "loop") {
+          if (!raw) throw meshInputError(field);
+          value = JSON.parse(raw);
+        } else if (field.type === "vector" || field.type === "points") {
+          const vector = (text) => {
+            const parts = text.trim().split(/[\s,]+/);
+            const numbers = parts.map(Number);
+            if (parts.length !== 3 || parts.some((p) => !p) || numbers.some((n) => !Number.isFinite(n))) throw meshInputError(field);
+            return numbers;
+          };
+          value = field.type === "vector" ? vector(raw) : raw.split(";").map(vector);
+          if (field.type === "points" && value.length !== 3) throw meshInputError(field);
+        }
+        if (value === "" || Array.isArray(value) && !value.length) throw meshInputError(field);
+        params[field.name] = value;
+      });
+      return params;
+    }
+
+    async function applyMeshOperation(event) {
+      event.preventDefault();
+      const body = selectedMeshBody(current);
+      if (!body || workbenchBusy) return;
+      const command = document.getElementById("mesh-command").value;
+      try {
+        const params = readMeshOperationParams(command, body);
+        setMeshOperationStatus("workbench.mesh_operation_running", { command: operationLabel(command) });
+        setWorkbenchBusy(true);
+        const payload = await post("/api/mesh/operation", { command, params });
+        show(payload);
+        const result = payload.mesh_operation_result || {};
+        setMeshOperationStatus(result.no_change ? "workbench.mesh_operation_no_change" : "workbench.mesh_operation_done",
+          { command: operationLabel(command) });
+      } catch (err) {
+        if (err.payload) show(err.payload);
+        setMeshOperationStatus("workbench.mesh_operation_failed", { command: operationLabel(command), reason: err.messageDescriptor || err.message });
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    document.getElementById("mesh-command").addEventListener("change", () => renderMeshTools(current));
+    document.getElementById("mesh-operation-form").addEventListener("submit", applyMeshOperation);
 
     function renderBodies(mesh) {
       const bodies = mesh.bodies || [];
@@ -2616,6 +2871,7 @@
       renderBodies(mesh);
       renderSolidPatternActiveBody(mesh);
       renderMeshBodies(mesh);
+      renderMeshTools(mesh);
       renderDocumentStatus(mesh.document_status);
       clearPartGroup();
       partGroup = new THREE.Group();
