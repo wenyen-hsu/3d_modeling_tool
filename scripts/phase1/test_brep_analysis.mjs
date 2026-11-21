@@ -53,6 +53,7 @@ test("analysis submits read-only request and invalidates layers even while clear
   assert.equal(ui.requests[0].op, "measure");
   assert.match(ui.results.textContent, /"distance_mm": 10/);
   assert.equal(ui.events.at(-1).detail.length, 1);
+  assert.ok(ui.nodes.some((node) => node.tagName === "SPAN" && node.textContent === "analysisSchema.op.measure"));
   ui.clear.disabled = true;
   ui.listeners.get("native-analysis:invalidate")();
   assert.equal(ui.events.at(-1).detail.length, 0);

@@ -4,8 +4,8 @@
     const host = document.getElementById("native-analysis-panel");
     const ui = window.WorkbenchUI;
     ui.registerMessages("nativeAnalysis", {
-      en: { title: "Inspect & measure (read-only)", run: "Analyze", clear: "Clear overlays", selection: "Use selection", ready: "No document changes", failed: "Analysis failed: {reason}" },
-      "zh-TW": { title: "檢查與量測（唯讀）", run: "分析", clear: "清除疊圖", selection: "使用選取", ready: "不變更文件", failed: "分析失敗：{reason}" },
+      en: { title: "Inspect & measure (read-only)", run: "Analyze", clear: "Clear overlays", selection: "Use selection", ready: "No document changes", failed: "Analysis failed: {reason}", environment: "Environment", isocurve: "Isocurves", zebra: "Zebra", comb: "Curvature comb", map: "Curvature map", draft: "Draft angles", accessibility: "Accessibility", minimum_radius: "Minimum radius" },
+      "zh-TW": { title: "檢查與量測（唯讀）", run: "分析", clear: "清除疊圖", selection: "使用選取", ready: "不變更文件", failed: "分析失敗：{reason}", environment: "環境反射", isocurve: "等參線", zebra: "斑馬紋", comb: "曲率梳", map: "曲率圖", draft: "拔模角度", accessibility: "可達性", minimum_radius: "最小半徑" },
     });
     const t = (key, args) => ui.t(`nativeAnalysis.${key}`, args);
     const element = (tag) => document.createElement(tag);
@@ -31,6 +31,7 @@
       title.textContent = t("title"); run.textContent = t("run"); clear.textContent = t("clear");
       for (const option of picker.options) option.textContent = ui.t(`analysisSchema.op.${option.value}`);
       for (const [name, field] of inputs) field.label.textContent = ui.t(`analysisSchema.${picker.value}.${name}`);
+      for (const layer of cached.values()) layer.label.textContent = layer.result.mode ? t(layer.result.mode) : ui.t(`analysisSchema.op.${layer.result.analysis}`);
     };
     function buildFields() {
       fields.replaceChildren(); inputs.clear();
@@ -75,11 +76,13 @@
         const key = `${result.analysis}:${result.mode || "result"}`;
         let layer = cached.get(key);
         if (!layer) {
-          const label = element("label"), toggle = element("input"); toggle.type = "checkbox"; toggle.checked = true;
-          label.append(toggle, document.createTextNode(key)); layers.append(label);
-          toggle.addEventListener("change", render); layer = { toggle }; cached.set(key, layer);
+          const label = element("label"), toggle = element("input"), text = element("span"); toggle.type = "checkbox"; toggle.checked = true;
+          label.style.display = "flex"; label.style.gap = "6px"; label.style.overflowWrap = "anywhere";
+          toggle.style.width = "auto"; toggle.style.flex = "0 0 auto";
+          label.append(toggle, text); layers.append(label);
+          toggle.addEventListener("change", render); layer = { toggle, label: text }; cached.set(key, layer);
         }
-        layer.result = result; layer.toggle.checked = true;
+        layer.result = result; layer.toggle.checked = true; localize();
         const { scalar_maps, samples, polylines, loops, ...summary } = result;
         results.textContent = JSON.stringify({ ...summary, ...(scalar_maps && { scalar_maps: scalar_maps.map(({ vertex_indices, values, rgb, ...rest }) => ({ ...rest, vertices: vertex_indices.length, minimum: Math.min(...values), maximum: Math.max(...values) })) }), ...(samples && { samples }), ...(polylines && { isocurve_count: polylines.length }), ...(loops && { section_loops: loops.length }) }, null, 2);
         status.textContent = t("ready"); render();

@@ -154,6 +154,15 @@ def main():
                         assert len(result["polylines"]) == 16
                     assert canvas_hashes[f"11-{mode}"] != canvas_hashes[previous], "overlay did not change rendered viewport"
                     previous = f"11-{mode}"
+                zebra = page.locator("#native-analysis-panel label").filter(has=page.get_by_text("Zebra", exact=True)).locator('input[type="checkbox"]')
+                before = state()
+                zebra.uncheck()
+                screenshot("11-zebra-off", before)
+                assert canvas_hashes["11-zebra-off"] == canvas_hashes["11-isocurve"], "mode toggles are not independent"
+                zebra.check()
+                screenshot("11-zebra-on", before)
+                assert canvas_hashes["11-zebra-on"] == canvas_hashes["11-zebra"]
+                assert state() == before
                 for mode in ("comb", "map"):
                     result = analyze(f"12-curvature-{mode}", "curvature_comb_map", {"mode": mode})
                     values = [sample["curvature_per_mm"] for sample in result["samples"]] if mode == "comb" else result["scalar_maps"][0]["values"]
