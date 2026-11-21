@@ -1956,7 +1956,9 @@
         if ((node.editable || []).length) {
           if (["axis_normal", "axis_analytic", "axis_points", "axis_planes", "axis_edge", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"].includes(node.op)) {
             const replay = document.createElement("button");
-            setText(replay, "workbench.replay");
+            const replayText = document.createElement("span");
+            setText(replayText, "workbench.replay");
+            replay.appendChild(replayText);
             replay.addEventListener("click", () => {
               const input = window.prompt(workbenchUI.t("construction.inputs"), JSON.stringify(node.params));
               if (input === null) return;
