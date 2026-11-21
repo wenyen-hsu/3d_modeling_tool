@@ -180,6 +180,52 @@ class PortableRestoreTests(unittest.TestCase):
             server.server_close()
             worker.join()
 
+    def test_ui_save_after_edit_and_undo_cold_open_under_four_seconds(self):
+        source = viewer.Session(document_backup_path=Path(self.directory.name) / "ui-save.json")
+        source.load_document(self.saved)
+        node = source.dag.order[-1]
+        source.edit(node, {"length": 5})
+        source.undo()
+        source.redo()
+        self.assertGreaterEqual(len(source.undo_stack), 24)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with patch.object(viewer, "SESSION", source):
+                with urlopen(Request(f"http://127.0.0.1:{server.server_port}/api/document/save", data=b"{}"), timeout=30) as response:
+                    saved = response.read()
+            self.assertIn("replay_artifact", json.loads(saved))
+            with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}), patch.object(viewer, "SESSION", viewer.Session()), patch.object(viewer._hist, "run_node", side_effect=AssertionError("UI-saved Open replayed")):
+                start = time.perf_counter()
+                with urlopen(Request(f"http://127.0.0.1:{server.server_port}/api/document/import", data=saved, headers={"Content-Type": "application/json"}), timeout=20) as response:
+                    result = json.loads(response.read())
+                elapsed = time.perf_counter() - start
+                self.assertTrue(result["ok"])
+                self.assertLess(elapsed, 4)
+                self.assert_geometry(viewer.SESSION.dag, source.dag)
+                print(f"UI SAVE AFTER EDIT/UNDO/REDO COLD HTTP OPEN {elapsed:.6f}s (<4s)", flush=True)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join()
+
+    def test_parallel_mesh_failure_falls_back_before_cache_store(self):
+        document = copy.deepcopy(self.saved)
+        artifact = document["replay_artifact"]
+        state = json.loads(gzip.decompress(base64.b64decode(artifact["data"])))
+        next(iter(state["body_meshes"].values()))["positions"][0] += 1
+        artifact["data"] = base64.b64encode(gzip.compress(json.dumps(state).encode())).decode()
+        artifact["sha256"] = hashlib.sha256(artifact["data"].encode()).hexdigest()
+        source = viewer.Session()
+        with patch.object(viewer._hist, "run_node", wraps=viewer._hist.run_node) as run:
+            source.load_document(document)
+        self.assertGreater(run.call_count, 0)
+        self.assert_geometry(source.dag, self.source.dag)
+        with patch.object(viewer._hist, "run_node", side_effect=AssertionError("cache miss after fallback")):
+            source.load_document(self.legacy)
+        self.assert_geometry(source.dag, self.source.dag)
+
 
 if __name__ == "__main__":
     unittest.main()

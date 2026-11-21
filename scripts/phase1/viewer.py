@@ -58,6 +58,7 @@ def _load_history():
 
 
 _hist = _load_history()
+_replay_validation = _load_module("replay_validation", HERE / "replay_validation.py")
 CREATE_OPS = _hist.CREATE_OPS
 MODIFY_OPS = _hist.MODIFY_OPS
 PLANE_OPS = _hist.PLANE_OPS
@@ -541,7 +542,7 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
 
 def _fresh_dag(definitions: list[dict], body_id: str | None = None, *, replay_artifact=None) -> HistoryDAG:
     dag = HistoryDAG()
-    dag.load_definitions(definitions, use_cache=True, replay_artifact=replay_artifact)
+    _replay_validation.load_definitions(dag, definitions, replay_artifact=replay_artifact)
     if body_id is not None:
         if type(body_id) is not str or body_id not in dag.bodies:
             raise HistoryReplayError(f"component references missing body id {body_id!r}")
