@@ -255,6 +255,8 @@ def analysis(op, params, bodies, meshes):
     from OCP.TopoDS import TopoDS
     from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
+    if op in surface_modify.ANALYSES:
+        return surface_analysis(op, params, bodies)
     if op not in ANALYSIS_SCHEMAS or type(params) is not dict:
         raise ValueError("unknown analysis or invalid parameters")
     specs = ANALYSIS_SCHEMAS[op]["params"]
@@ -1532,3 +1534,76 @@ def build(op, params, bodies=None):
         face = polygon_face([(inner, 0, 0), (outer, 0, 0), (outer, 0, height), (inner, 0, height)])
         return BRepPrimAPI_MakeRevol(face, gp_Ax1(origin, gp_Dir(0, 0, 1)), math.radians(p["angle_deg"])).Shape()
     raise ValueError(f"unknown native feature {op!r}")
+
+
+def _load_surface_modify():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("native_surface_modify", Path(__file__).with_name("surface_modify.py"))
+    module = importlib.util.module_from_spec(spec)
+    module.__dict__.update(POSITIVE=POSITIVE, field=field, number=number, open_properties=open_properties,
+                           subshapes=subshapes, vector=vector)
+    spec.loader.exec_module(module)
+    return module
+
+
+surface_modify = _load_surface_modify()
+SCHEMAS.update(surface_modify.schemas())
+ANALYSIS_SCHEMAS.update(surface_modify.analysis_schemas())
+
+
+def _surface_sources(ids, bodies, what):
+    if not isinstance(ids, list) or not ids or any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError(f"{what} needs distinct body ids")
+    missing = [i for i in ids if i not in bodies]
+    if missing:
+        raise ValueError(f"{what} references missing body id {missing[0]!r}")
+    return {i: bodies[i].raw for i in ids}, {i: bodies[i].kind for i in ids}
+
+
+def surface_build(op, params, bodies):
+    """Run one surface modification; returns [(kind, shape)] with every result validated."""
+    if op not in surface_modify.OPS or type(params) is not dict:
+        raise ValueError("unknown surface operation")
+    if set(params) - set(SCHEMAS[op]["params"]) - {"new_body"}:
+        raise ValueError("unknown surface parameter")
+    validate_params(op, params)
+    p = {name: copy.deepcopy(spec["default"]) for name, spec in SCHEMAS[op]["params"].items()}
+    p.update(params)
+    for name, spec in SCHEMAS[op]["params"].items():
+        if "enum" in spec and p[name] not in spec["enum"]:
+            raise ValueError(f"invalid {name}")
+    shapes, kinds = ({}, {}) if op in surface_modify.CREATE else _surface_sources(p["source_body_ids"], bodies, op)
+    results = surface_modify.build(op, p, shapes, kinds)
+    if not results:
+        raise ValueError(f"{op} produced no result")
+    for kind, shape in results:
+        if kind == "solid":
+            validate_shape(shape)
+        else:
+            validate_open_result(shape, kind)
+    return results
+
+
+def surface_analysis(op, params, bodies):
+    if type(params) is not dict:
+        raise ValueError("analysis parameters must be an object")
+    specs = ANALYSIS_SCHEMAS[op]["params"]
+    if set(params) - set(specs):
+        raise ValueError("unknown analysis parameter")
+    p = {key: copy.deepcopy(spec["default"]) for key, spec in specs.items()}
+    p.update(params)
+    for key, spec in specs.items():
+        if spec["type"] in ("number", "integer"):
+            number(p[key], key, positive="exclusiveMinimum" in spec, minimum=spec.get("minimum"))
+            if spec["type"] == "integer" and type(p[key]) is not int or "maximum" in spec and p[key] > spec["maximum"]:
+                raise ValueError(f"invalid {key}")
+    if op == "surface_continuity":
+        shapes, kinds = _surface_sources([p["body_id"], p["other_body_id"]], bodies, op)
+        if "curve" in kinds.values() or "solid" in kinds.values():
+            raise ValueError("continuity compares two surface bodies")
+        shapes = {"a": shapes[p["body_id"]], "b": shapes[p["other_body_id"]]}
+    else:
+        shapes, kinds = _surface_sources(p["body_ids"], bodies, op)
+    return surface_modify.analysis(op, p, shapes, kinds)

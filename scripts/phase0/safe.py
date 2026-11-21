@@ -82,8 +82,23 @@ def native_analyze(op, params, bodies, meshes, active_body_id):
         raise ValueError("unknown analysis")
     if "body_id" in schema["params"] and not params.get("body_id"):
         params["body_id"] = active_body_id
+    if op == "surface_validate" and not params.get("body_ids"):
+        params["body_ids"] = [active_body_id] if active_body_id else []
     sources = {ident: body.copy() for ident, body in bodies.items() if body.backend == "occt"}
     return _brep_features().analysis(op, params, sources, meshes)
+
+
+def native_surface_op(op, params, bodies):
+    """Native OCCT sheet modification: returns typed Solid/Sheet results for the history DAG."""
+    _require_occt()
+    sources = {ident: body.copy() for ident, body in bodies.items() if body.backend == "occt"}
+    out = []
+    for kind, shape in _brep_features().surface_build(op, copy.deepcopy(params), sources):
+        body = {"solid": Solid, "sheet": Sheet}[kind]("occt", shape)
+        if kind == "solid":
+            assert_solid(body, label=op)
+        out.append(body)
+    return out
 
 
 def native_compound(bodies, ids):
