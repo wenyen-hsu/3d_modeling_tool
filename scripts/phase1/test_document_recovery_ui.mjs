@@ -135,6 +135,7 @@ function openSceneHarness(loaded, failure = null) {
     selectionLogic: { createState: (state) => state }, filterState: {}, renderFilterControls: noOp,
     renderSolidPatternActiveBody: noOp, syncConstructionPlanePicker: noOp, constructionPickSlot: null,
     showSelectionOverlays: noOp, showSketch3d: noOp, exchangeUI: { update: noOp },
+    kinematicsPanel: { update: noOp },
     renderParameters: noOp, renderConfigurations: noOp, renderSketchPatterns: noOp, renderArcTools: noOp,
     constructionPlaneVisualBounds: (box) => box, constructionPlaneSize: 100, sketchTextViews: [],
     renderBodies: noOp, renderMeshBodies: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
@@ -152,7 +153,7 @@ function openSceneHarness(loaded, failure = null) {
     },
     surfaceFailure: (...args) => failures.push(args), refreshBackupMetadata: async () => {},
   };
-  const functions = ["show", "showLoadedDocument", "renderScene"]
+  const functions = ["clearPartGroup", "show", "showLoadedDocument", "renderScene"]
     .map((name) => html.match(new RegExp(`    function ${name}\\([^]*?\\n    \\}`))[0]).join("\n");
   const listener = html.match(/    document\.getElementById\("open-document"\)\.addEventListener\("change", async \(event\) => \{[\s\S]*?\n    \}\);/)[0];
   vm.runInNewContext(`${functions}\n${listener}`, context);

@@ -128,6 +128,7 @@ test("sketch pattern buttons recompute availability after opening or creating a 
       renderBodies() {}, renderMeshBodies() {}, updateJointControlDisabledState() {}, updateHistoryButtons() {}, renderPressPullPanel() {},
       renderHolePanel() {}, renderThreadPanel() {},
       exchangeUI: { setBusy(value) { exchangeBusy.push(value); } },
+      kinematicsPanel: null,
     };
     vm.createContext(context);
     vm.runInContext(indexSource.slice(busyStart, busyEnd) + indexSource.slice(patternsStart, patternsEnd), context);

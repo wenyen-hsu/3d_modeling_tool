@@ -16,6 +16,7 @@
   "scripts/phase3/sketch_tools.py",
   "scripts/phase3/solver.py",
   "scripts/phase5/joints.py",
+  "scripts/phase5/kinematics.py",
   "scripts/phase7/exchange.py",
   "scripts/phase7/insert.py"
 ]

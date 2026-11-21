@@ -64,10 +64,10 @@ print("PASS GET /api/document/backup reports no implicit backup")
 
 status, initial_raw = request("/api/document")
 initial = json.loads(initial_raw)
-assert status == 200 and initial["version"] == 2
+assert status == 200 and initial["version"] == 3
 assert initial["integrity"]["algorithm"] == "sha256"
 assert not json.loads(request("/api/document/backup")[1])["available"]
-print("PASS GET /api/document serializes v2 without writing a backup")
+print("PASS GET /api/document serializes v3 without writing a backup")
 
 status, imported_raw = request(
     "/api/document/import", fixture.read_bytes(), "POST", "application/json"
@@ -85,7 +85,7 @@ print("PASS importing a document does not overwrite the saved backup")
 
 status, saved_raw = request("/api/document/save", b"", "POST", "application/json")
 saved = json.loads(saved_raw)
-assert status == 200 and saved["version"] == 2 and saved["integrity"]["digest"]
+assert status == 200 and saved["version"] == 3 and saved["integrity"]["digest"]
 saved_metadata = json.loads(request("/api/document/backup")[1])
 assert saved_metadata["available"] and saved_metadata["feature_count"] == 100
 assert saved_metadata["checksum"] == saved["integrity"]["digest"]
