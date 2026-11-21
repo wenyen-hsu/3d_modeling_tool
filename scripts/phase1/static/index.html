@@ -124,6 +124,16 @@
     #toolbar button:hover { background: var(--btn); border-color: var(--hair); }
     #toolbar button.active { background: #20364c; border-color: var(--accent); color: #d6ecff; }
     #toolbar button:disabled { opacity: 0.45; cursor: wait; }
+    #selection-filters-menu { position: fixed; inset: 100px auto auto 12px; margin: 0;
+      width: 245px; max-height: 70vh; overflow: auto; padding: 12px;
+      color: var(--text); background: var(--panel); border: 1px solid var(--hair); border-radius: 5px; }
+    #selection-filters-menu label { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+    #selection-filters-menu button { color: var(--text); background: var(--btn);
+      border: 1px solid var(--hair); padding: 5px 9px; margin: 4px 4px 8px 0; }
+    #filtered-selection-readout { overflow-wrap: anywhere; white-space: pre-line; }
+    #filtered-selection-error { color: var(--warn); }
+    .selection-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+    #history li[data-feature-selectable="true"] > .op { cursor: pointer; }
     #logpane {
       background: var(--panel);
       border-right: 1px solid var(--line);
@@ -164,7 +174,7 @@
     .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; min-width: 0; }
     .workbench-panel > * { min-width: 0; max-width: 100%; }
     .workbench-panel[hidden] { display: none; }
-    .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
+    .workbench-panel h2, .selection-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel input, .workbench-panel select {
@@ -339,6 +349,10 @@
     </header>
     <nav id="toolbar">
       <div class="tg">
+        <div class="tg-name"><span data-i18n="selectionFilters.selection">Selection</span></div>
+        <div class="tg-tools"><button type="button" popovertarget="selection-filters-menu"><svg><use href="#i-point"/></svg><span data-i18n="selectionFilters.title">Selection Filters</span></button></div>
+      </div>
+      <div class="tg">
         <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
@@ -433,7 +447,18 @@
         </div>
       </div>
     </nav>
+    <div id="selection-filters-menu" popover>
+      <strong><span data-i18n="selectionFilters.title">Selection Filters</span></strong>
+      <div><button id="selection-all" type="button"><span data-i18n="selectionFilters.all">Select All</span></button><button id="selection-clear" type="button"><span data-i18n="selectionFilters.clear">Clear</span></button></div>
+      <div id="selection-kind-options"></div>
+      <hr /><label><input id="selection-through" type="checkbox" /><span data-i18n="selectionFilters.through">Select Through</span></label>
+    </div>
     <section id="logpane">
+      <section class="selection-panel" aria-labelledby="filtered-selection-heading">
+        <h2 id="filtered-selection-heading"><span data-i18n="selectionFilters.selection">Selection</span></h2>
+        <div id="filtered-selection-readout" role="status" aria-live="polite"></div>
+        <div id="filtered-selection-error" role="alert"></div>
+      </section>
       <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
         <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
         <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
@@ -611,6 +636,7 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import * as selectionLogic from "/static/selection_filters.js";
     const pressPullTools = window.PressPull;
 
     const view = document.getElementById("view");
@@ -618,6 +644,118 @@
     const selectionText = document.getElementById("sel-text");
     const planeText = document.getElementById("plane-text");
     const workbenchUI = window.WorkbenchUI;
+    workbenchUI.registerMessages("selectionFilters", {
+      en: { title: "Selection Filters", selection: "Selection", all: "Select All", clear: "Clear",
+        through: "Select Through", none: "Nothing selected", owner: "Owner", info: "Info",
+        rejected: "Selection rejected: {reason}", kindDisabled: "This entity type is disabled.",
+        kindUnavailable: "This entity type is unavailable in this document.",
+        entityNotFound: "The entity no longer exists or has the wrong type.",
+        noHit: "No selectable entity here.", occluderFilteredOut: "The nearest solid blocks this selection.",
+        invalidRequest: "Invalid selection request.", unknownKind: "Unknown entity type.",
+        invalidId: "Invalid entity ID.", invalidRay: "Invalid picking ray.",
+        invalidPick: "Invalid selection request.", invalidFilterState: "Invalid filter settings." },
+      "zh-TW": { title: "選取篩選", selection: "選取", all: "全選", clear: "清除",
+        through: "穿透選取", none: "尚未選取", owner: "所屬", info: "資訊",
+        rejected: "無法選取：{reason}", kindDisabled: "此實體類型已停用。",
+        kindUnavailable: "此文件不支援此實體類型。", entityNotFound: "實體不存在或類型不符。",
+        noHit: "此處沒有可選取的實體。", occluderFilteredOut: "最近的實體擋住此選取。",
+        invalidRequest: "選取請求無效。", unknownKind: "未知的實體類型。", invalidId: "實體 ID 無效。",
+        invalidRay: "選取射線無效。", invalidPick: "選取請求無效。", invalidFilterState: "篩選設定無效。" },
+    });
+    workbenchUI.applyTranslations(document);
+    let filterState = selectionLogic.createState();
+    let filterBusy = false;
+    let filteredSelection = null;
+    let filteredError = null;
+
+    function filterLabel(kind) {
+      return filterState.kinds.find((entry) => entry.id === kind)?.labels[workbenchUI.getLocale()] || kind;
+    }
+
+    function renderFilteredSelection() {
+      const output = document.getElementById("filtered-selection-readout");
+      const selected = filteredSelection;
+      output.textContent = selected ? `${filterLabel(selected.kind)} · ${selected.id}`
+        + `\n${workbenchUI.t("selectionFilters.owner")}: ${selected.owner || "—"}`
+        + (selected.xyz ? `\nxyz: ${selected.xyz.map((v) => Number(v.toFixed(4))).join(", ")} mm` : "")
+        + (selected.value !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.value} ${selected.units || ""}` : "")
+        + (selected.payload !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.payload}` : "")
+        : workbenchUI.t("selectionFilters.none");
+      const key = (filteredError || "").replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+      document.getElementById("filtered-selection-error").textContent = filteredError
+        ? workbenchUI.t("selectionFilters.rejected", { reason: workbenchUI.t(`selectionFilters.${key}`) }) : "";
+    }
+
+    function renderFilterControls() {
+      const options = document.getElementById("selection-kind-options");
+      options.replaceChildren();
+      filterState.kinds.forEach(({ id }) => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = id;
+        input.checked = filterState.enabled_kinds.includes(id);
+        input.disabled = filterBusy;
+        input.addEventListener("change", () => {
+          const enabled = new Set(filterState.enabled_kinds);
+          if (input.checked) enabled.add(id); else enabled.delete(id);
+          void changeFilters({ enabled_kinds: [...enabled] });
+        });
+        label.append(input, document.createTextNode(filterLabel(id)));
+        options.appendChild(label);
+      });
+      const through = document.getElementById("selection-through");
+      through.checked = filterState.select_through;
+      through.disabled = filterBusy;
+      document.getElementById("selection-all").disabled = filterBusy;
+      document.getElementById("selection-clear").disabled = filterBusy;
+      renderFilteredSelection();
+    }
+
+    async function changeFilters(update) {
+      if (filterBusy || workbenchBusy) { renderFilterControls(); return; }
+      filterBusy = true;
+      renderFilterControls();
+      try {
+        const response = await post("/api/selection/filters", update);
+        filterState = selectionLogic.createState(response);
+        filteredSelection = response.selection;
+        filteredError = null;
+        if (current) {
+          current.selection_filters = filterState;
+          current.filtered_selection = filteredSelection;
+          showSelectionOverlays(current);
+          document.querySelectorAll("#history li").forEach((row) => {
+            row.dataset.featureSelectable = String(filterState.enabled_kinds.includes("feature"));
+          });
+        }
+      } catch (error) { filteredError = error.payload?.reason || "invalid_request"; }
+      finally { filterBusy = false; renderFilterControls(); }
+    }
+
+    async function pickFiltered(entity, useRay = false) {
+      if (filterBusy || workbenchBusy) return false;
+      filterBusy = true;
+      renderFilterControls();
+      try {
+        const request = useRay ? { ray: { origin: raycaster.ray.origin.toArray(), direction: raycaster.ray.direction.toArray() } }
+          : { kind: entity.kind, id: entity.id };
+        const response = await post("/api/selection/pick", request);
+        filteredSelection = response.selection;
+        if (current) current.filtered_selection = filteredSelection;
+        highlightFilteredSelection();
+        filteredError = null;
+        return true;
+      } catch (error) {
+        filteredError = error.payload?.reason || "invalid_request";
+        return false;
+      } finally { filterBusy = false; renderFilterControls(); }
+    }
+
+    document.getElementById("selection-all").addEventListener("click", () => changeFilters({ enabled_kinds: filterState.kinds.map(({ id }) => id) }));
+    document.getElementById("selection-clear").addEventListener("click", () => changeFilters({ enabled_kinds: [] }));
+    document.getElementById("selection-through").addEventListener("change", (event) => changeFilters({ select_through: event.target.checked }));
+    window.addEventListener("workbench:languagechange", renderFilterControls);
     let interferenceResult = null;
     let interferenceError = null;
     let staticInterferenceResult = null;
@@ -1168,6 +1306,7 @@
     let planeHelper = null;
     let workGroup = null;
     let sketchGroup = null;
+    let selectionOverlayGroup = new THREE.Group();
     let current = null;
     let assemblyDisplayed = false;
     const combineToolSelection = new Set();
@@ -1264,6 +1403,152 @@
       return mesh;
     }
 
+    function annotate(object, kind, id, extra = {}) {
+      Object.assign(object.userData, { selectionKind: kind, selectionId: id, ...extra });
+      return object;
+    }
+
+    function addSelectionMarker(group, kind, id, xyz, color, label = null) {
+      let marker;
+      if (label !== null) {
+        const surface = document.createElement("canvas");
+        surface.width = 256; surface.height = 64;
+        const context = surface.getContext("2d");
+        context.fillStyle = "#202830";
+        context.fillRect(0, 0, 256, 64);
+        context.font = "bold 26px sans-serif";
+        context.fillStyle = "#fff2b0";
+        context.textAlign = "center";
+        context.fillText(label, 128, 42, 244);
+        const texture = new THREE.CanvasTexture(surface);
+        marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthWrite: false }));
+        marker.scale.set(2.5, 0.625, 1);
+      } else {
+        marker = new THREE.Mesh(new THREE.SphereGeometry(kind === "body_vertex" ? 0.13 : 0.24, 10, 8),
+          new THREE.MeshBasicMaterial({ color }));
+      }
+      marker.position.fromArray(xyz);
+      marker.userData.baseScale = marker.scale.clone();
+      annotate(marker, kind, id);
+      group.add(marker);
+      return marker;
+    }
+
+    function highlightFilteredSelection() {
+      selectionOverlayGroup.children.forEach((object) => {
+        const selected = filteredSelection && object.userData.selectionKind === filteredSelection.kind
+          && object.userData.selectionId === filteredSelection.id;
+        if (object.userData.baseScale) object.scale.copy(object.userData.baseScale).multiplyScalar(selected ? 1.4 : 1);
+      });
+    }
+
+    function showSelectionOverlays(mesh) {
+      scene.remove(selectionOverlayGroup);
+      selectionOverlayGroup.traverse((object) => {
+        object.geometry?.dispose();
+        object.material?.map?.dispose();
+        object.material?.dispose();
+      });
+      selectionOverlayGroup = new THREE.Group();
+      const enabled = new Set(filterState.enabled_kinds);
+      if (!mesh.assembly && enabled.has("body_vertex")) {
+        (mesh.bodies || []).forEach((body) => (body.mesh.vertex_frames || []).forEach((vertex) => {
+          addSelectionMarker(selectionOverlayGroup, "body_vertex", vertex.id, vertex.xyz, 0xe5acff);
+        }));
+      }
+      const sketch = mesh.sketch;
+      if (enabled.has("text")) Object.entries(sketch?.texts || {}).forEach(([id, text]) => {
+        const marker = addSelectionMarker(selectionOverlayGroup, "text", id, text.xyz, 0xffffff, text.payload);
+        marker.scale.set(text.height * Math.max(1, text.payload.length * 0.6), text.height, 1);
+        marker.userData.baseScale.copy(marker.scale);
+      });
+      if (sketch && enabled.has("sketch_profile")) {
+        const normal = new THREE.Vector3().fromArray(sketch.plane.normal);
+        const x = new THREE.Vector3().fromArray(sketch.plane.xdir);
+        const y = new THREE.Vector3().crossVectors(normal, x);
+        (sketch.profiles || []).forEach((profile) => {
+          const points = profile.points3.map((xyz) => new THREE.Vector3().fromArray(xyz));
+          const contour = points.map((point) => new THREE.Vector2(point.dot(x), point.dot(y)));
+          const triangles = THREE.ShapeUtils.triangulateShape(contour, []);
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute("position", new THREE.Float32BufferAttribute(profile.points3.flat(), 3));
+          geometry.setIndex(triangles.flat());
+          const fill = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0x65d7ae,
+            transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false,
+            polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+          annotate(fill, "sketch_profile", profile.id);
+          selectionOverlayGroup.add(fill);
+        });
+      }
+      (sketch?.constraint_anchors || []).forEach((anchor) => {
+        if (!enabled.has(anchor.kind)) return;
+        const label = anchor.kind === "dimension" ? `${anchor.value} ${anchor.units}` : "◇";
+        addSelectionMarker(selectionOverlayGroup, anchor.kind, anchor.id, anchor.xyz, 0xffe090, label);
+      });
+      if (enabled.has("work_geometry")) {
+        Object.entries(mesh.works?.planes || {}).forEach(([name, plane]) => {
+          const fill = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshBasicMaterial({
+            color: 0x449cee, transparent: true, opacity: 0.09, side: THREE.DoubleSide, depthWrite: false }));
+          fill.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3().fromArray(plane.normal).normalize());
+          fill.position.fromArray(plane.origin);
+          annotate(fill, "work_geometry", `planes:${name}`);
+          selectionOverlayGroup.add(fill);
+        });
+      }
+      if (enabled.has("joint")) (mesh.assembly?.joints || []).forEach((joint) => {
+        addSelectionMarker(selectionOverlayGroup, "joint", joint.id, joint.origin, 0xffb66b, "⊙");
+      });
+      if (enabled.has("joint_origin")) (mesh.assembly?.joint_origins || []).forEach((origin) => {
+        addSelectionMarker(selectionOverlayGroup, "joint_origin", origin.id, origin.xyz, 0xffaaff, "⊕");
+      });
+      scene.add(selectionOverlayGroup);
+      highlightFilteredSelection();
+    }
+
+    function viewportSelectionHits() {
+      const hits = [];
+      raycaster.intersectObjects(partGroup.children, false).forEach((hit) => {
+        const data = hit.object.userData;
+        if (data.componentId && hit.object.isMesh) {
+          hits.push({ kind: "component", id: data.componentId, distance: hit.distance, occludes: true });
+        } else if (data.bodyId && hit.object.isMesh) {
+          const bodyKind = filterState.enabled_kinds.includes("body");
+          const faceId = data.bodyMesh.tri_face_ids[hit.faceIndex];
+          hits.push({ kind: bodyKind ? "body" : "body_face",
+            id: bodyKind ? data.bodyId : `${data.bodyId}:body_face:${faceId}`,
+            owner: data.bodyId, localId: faceId, distance: hit.distance, occludes: true });
+        } else if (data.bodyId && data.edgeId !== undefined) {
+          hits.push({ kind: "body_edge", id: `${data.bodyId}:body_edge:${data.edgeId}`,
+            owner: data.bodyId, localId: data.edgeId, distance: hit.distance, occludes: false });
+        }
+      });
+      const overlayObjects = [...selectionOverlayGroup.children, ...(workGroup?.children || []), ...(sketchGroup?.children || [])];
+      raycaster.intersectObjects(overlayObjects, false).forEach((hit) => {
+        const data = hit.object.userData;
+        if (data.sketchId) hits.push({ kind: data.sketchKind === "point" ? "sketch_point" : "sketch_curve",
+          id: data.sketchId, distance: hit.distance, occludes: false });
+        else if (data.selectionKind) hits.push({ kind: data.selectionKind, id: data.selectionId,
+          distance: hit.distance, occludes: false });
+      });
+      return hits;
+    }
+
+    async function pickFilteredFromViewport() {
+      const chosen = selectionLogic.resolveHits(viewportSelectionHits(), filterState);
+      if (!chosen) {
+        await pickFiltered(null, true);
+        return;
+      }
+      const throughRay = filterState.select_through && ["body", "component"].includes(chosen.kind);
+      if (!await pickFiltered(chosen, throughRay)) return;
+      if ((chosen.kind === "body_face" || chosen.kind === "body_edge") && chosen.owner === current.active_body_id) {
+        await selectFromPointer({ kind: chosen.kind === "body_face" ? "face" : "edge", id: chosen.localId });
+      } else if (["sketch_point", "sketch_curve"].includes(chosen.kind)) {
+        sketchPick.push(chosen.id);
+        document.getElementById("sketch-entity-ids").value = sketchPick.join(", ");
+      }
+    }
+
     function renderBodies(mesh) {
       const bodies = mesh.bodies || [];
       const list = document.getElementById("body-list");
@@ -1349,6 +1634,10 @@
         sketchEditorNodeId = sketchNodeId;
       }
       current = mesh;
+      filterState = selectionLogic.createState(mesh.selection_filters || filterState);
+      filteredSelection = mesh.filtered_selection || null;
+      filteredError = null;
+      renderFilterControls();
       renderBodies(mesh);
       renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
@@ -1361,7 +1650,8 @@
         assemblyDisplayed = true;
         const colors = [0x8aa4b8, 0xd4a574, 0x7ad0c0, 0xc47ad0];
         asm.parts.forEach((part, i) => {
-          addSolid(partGroup, part.positions, part.indices, part.edges, colors[i % colors.length]);
+          const rendered = addSolid(partGroup, part.positions, part.indices, part.edges, colors[i % colors.length]);
+          rendered.userData.componentId = part.id;
         });
       } else {
         assemblyDisplayed = false;
@@ -1381,6 +1671,9 @@
             active ? 0x55b7c8 : colors[index % colors.length],
           );
           bodyFaceMeshes.push(rendered);
+          partGroup.children.slice(firstChild).forEach((object) => {
+            Object.assign(object.userData, { bodyId: body.id, bodyMesh });
+          });
           if (active) {
             faceMesh = rendered;
             const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
@@ -1397,6 +1690,7 @@
       showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
       showSketch(mesh.sketch);
+      showSelectionOverlays(mesh);
       renderSketchConstraints(mesh.sketch);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
@@ -1627,21 +1921,24 @@
         scene.add(workGroup);
         return;
       }
-      Object.values(works.axes || {}).forEach((axis) => {
+      Object.entries(works.axes || {}).forEach(([name, axis]) => {
         const o = new THREE.Vector3().fromArray(axis.origin);
         const d = new THREE.Vector3().fromArray(axis.direction).normalize();
         const geo = new THREE.BufferGeometry();
         const a = o.clone().addScaledVector(d, -12);
         const b = o.clone().addScaledVector(d, 12);
         geo.setAttribute("position", new THREE.Float32BufferAttribute([...a.toArray(), ...b.toArray()], 3));
-        workGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xc47ad0 })));
+        const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xc47ad0 }));
+        annotate(line, "work_geometry", `axes:${name}`);
+        workGroup.add(line);
       });
-      Object.values(works.points || {}).forEach((pt) => {
+      Object.entries(works.points || {}).forEach(([name, pt]) => {
         const mark = new THREE.Mesh(
           new THREE.SphereGeometry(0.22, 10, 8),
           new THREE.MeshBasicMaterial({ color: 0x7ad07a })
         );
         mark.position.fromArray(pt.origin);
+        annotate(mark, "work_geometry", `points:${name}`);
         workGroup.add(mark);
       });
       scene.add(workGroup);
@@ -1909,6 +2206,22 @@
       nodes.forEach((node) => {
         const li = document.createElement("li");
         li.dataset.id = node.id;
+        li.dataset.featureSelectable = String(filterState.enabled_kinds.includes("feature"));
+        li.tabIndex = 0;
+        const selectFeature = () => {
+          if (!workbenchBusy && !pressPullPending && filterState.enabled_kinds.includes("feature")) {
+            void pickFiltered({ kind: "feature", id: node.id });
+          }
+        };
+        li.addEventListener("click", (event) => {
+          if (!event.target.closest("button, input, select, textarea")) selectFeature();
+        });
+        li.addEventListener("keydown", (event) => {
+          if (event.target === li && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            selectFeature();
+          }
+        });
         const title = document.createElement("div");
         title.className = "op";
         const titleText = document.createElement("span");
@@ -2892,6 +3205,7 @@
       if (ev.button !== 0) return;
       pointerDown = { clientX: ev.clientX, clientY: ev.clientY, id: null, pointerId: ev.pointerId, button: ev.button };
       if (workbenchBusy || pressPullPending || pressPullSelectionInFlight || pressPullOperationInFlight) return;
+      if (filterBusy || !filterState.enabled_kinds.includes("sketch_point")) return;
       if (!sketchGroup) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2921,6 +3235,7 @@
       const startId = pointerDown.id;
       pointerDown = null;
       if (workbenchBusy || pressPullSelectionInFlight || pressPullOperationInFlight) return;
+      if (filterBusy) return;
       if (pressPullPending) {
         if (dragged) return;
         if (!faceMesh || !current) {
@@ -2944,6 +3259,9 @@
         }
         pressPullError = null;
         await selectFromPointer(facePick);
+        if (filterState.enabled_kinds.includes("body_face")) {
+          await pickFiltered({ kind: "body_face", id: `${current.active_body_id}:body_face:${facePick.id}` });
+        }
         return;
       }
       const plane = (current && current.sketch && current.sketch.plane) || (current && current.plane);
@@ -2981,22 +3299,37 @@
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      if (!selectionLogic.isDefault(filterState)) {
+        await pickFilteredFromViewport();
+        return;
+      }
       if (sketchGroup) {
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {
           sketchPick.push(skHit.object.userData.sketchId);
           document.getElementById("sketch-entity-ids").value = sketchPick.join(", ");
           setStatus("workbench.status_sketch_pick", { entities: sketchPick.join(", ") });
+          await pickFiltered({ kind: skHit.object.userData.sketchKind === "point" ? "sketch_point" : "sketch_curve",
+            id: skHit.object.userData.sketchId });
           return;
         }
       }
-      if (!faceMesh) return;
+      if (!faceMesh) { await pickFilteredFromViewport(); return; }
       const frontBodyHit = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
-      if (frontBodyHit && frontBodyHit.object !== faceMesh) return;
+      if (frontBodyHit && frontBodyHit.object !== faceMesh) {
+        await pickFiltered({ kind: "body", id: frontBodyHit.object.userData.bodyId });
+        return;
+      }
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
       const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
-      if (pick) await selectFromPointer(pick);
+      if (pick) {
+        await selectFromPointer(pick);
+        await pickFiltered({ kind: pick.kind === "face" ? "body_face" : "body_edge",
+          id: `${current.active_body_id}:${pick.kind === "face" ? "body_face" : "body_edge"}:${pick.id}` });
+      } else {
+        await pickFilteredFromViewport();
+      }
     });
 
     function tick() {

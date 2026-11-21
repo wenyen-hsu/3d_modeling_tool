@@ -722,7 +722,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        keys = ("points", "lines", "circles", "splines", "projected", "constraints", "parameters")
+        keys = ("points", "lines", "circles", "splines", "projected", "texts", "constraints", "parameters")
         node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
         node.params["_solved"] = {
             k: copy.deepcopy(solved.get(k)) for k in (
@@ -767,8 +767,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
 
 
 def _sketch_doc(raw, plane) -> dict:
-    if isinstance(raw, dict) and raw.get("points"):
+    if isinstance(raw, dict) and (raw.get("points") or raw.get("texts")):
         sk = copy.deepcopy(raw)
+        for collection in ("points", "lines", "circles"):
+            sk.setdefault(collection, {})
         sk.setdefault("plane", copy.deepcopy(plane))
         sk.setdefault("splines", {})
         sk.setdefault("projected", {})
