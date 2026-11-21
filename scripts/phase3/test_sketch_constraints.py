@@ -895,6 +895,52 @@ class SketchFeatureReplayTests(unittest.TestCase):
         with self.assertRaises(HistoryReplayError):
             HistoryDAG().load_definitions(crossed)
 
+    def test_source_metadata_add_edit_and_rebuild_validate_before_geometry(self):
+        empty = HistoryDAG()
+        before_add = copy.deepcopy(empty.to_list())
+        with patch.object(
+            empty.safe, "extrude_contour", side_effect=AssertionError("geometry ran")
+        ):
+            with self.assertRaisesRegex(HistoryReplayError, "invalid source sketch reference"):
+                empty.add("sketch_extrude", {"source_sketch_id": None})
+        self.assertEqual(empty.to_list(), before_add)
+        self.assertEqual(empty.order, [])
+        self.assertEqual(empty.bodies, {})
+
+        dag = HistoryDAG()
+        source_id = dag.add("sketch", parameterized_rectangle(10)).id
+        feature_id = dag.add(
+            "sketch_extrude", {"distance": 2.0, "new_body": True}
+        ).id
+        before_edit = copy.deepcopy(dag.to_list())
+        before_volume = dag.bodies[feature_id].volume()
+        with patch.object(
+            dag.safe, "extrude_contour", side_effect=AssertionError("geometry ran")
+        ):
+            with self.assertRaisesRegex(HistoryReplayError, "invalid source sketch reference"):
+                dag.edit(feature_id, {"source_sketch_id": "missing"})
+        self.assertEqual(dag.to_list(), before_edit)
+        self.assertAlmostEqual(dag.bodies[feature_id].volume(), before_volume, places=6)
+
+        dag.nodes[feature_id].params["source_sketch_id"] = "missing"
+        with self.assertRaisesRegex(HistoryReplayError, "invalid source sketch reference"):
+            dag.rebuild()
+        self.assertAlmostEqual(dag.bodies[feature_id].volume(), before_volume, places=6)
+        dag.nodes[feature_id].params["source_sketch_id"] = source_id
+
+    def test_valid_source_metadata_survives_history_save_and_reopen(self):
+        dag = HistoryDAG()
+        source_id = dag.add("sketch", parameterized_rectangle(10)).id
+        feature_id = dag.add(
+            "sketch_extrude", {"distance": 2.0, "new_body": True}
+        ).id
+        definitions = copy.deepcopy(dag.to_list())
+
+        reopened = HistoryDAG()
+        reopened.load_definitions(definitions)
+        self.assertEqual(reopened.nodes[feature_id].params["source_sketch_id"], source_id)
+        self.assertAlmostEqual(reopened.bodies[feature_id].volume(), 80.0, places=6)
+
     def test_current_sketch_uses_snapshot_only_when_no_source_node_exists(self):
         dag = HistoryDAG()
         inline_profile = parameterized_rectangle(6, name="inline_width")

@@ -858,6 +858,33 @@ class HistoryDAG:
     def to_list(self) -> list[dict]:
         return [self.nodes[nid].as_dict() for nid in self.order]
 
+    @staticmethod
+    def _validate_source_sketch_reference(
+        node_id: str, op: str, params: dict, latest_sketch_id: str | None
+    ) -> None:
+        if "source_sketch_id" not in params:
+            return
+        source_sketch_id = params["source_sketch_id"]
+        if (
+            op not in ("sketch_extrude", "sketch_revolve")
+            or not isinstance(source_sketch_id, str)
+            or source_sketch_id != latest_sketch_id
+            or not isinstance(params.get("sketch"), dict)
+        ):
+            raise HistoryReplayError(
+                f"history node {node_id!r} has an invalid source sketch reference"
+            )
+
+    def _validate_source_sketch_references(self) -> None:
+        latest_sketch_id = None
+        for node_id in self.order:
+            node = self.nodes[node_id]
+            self._validate_source_sketch_reference(
+                node_id, node.op, node.params, latest_sketch_id
+            )
+            if node.op == "sketch":
+                latest_sketch_id = node_id
+
     def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
         if not isinstance(definitions, list):
             raise HistoryReplayError("history must be a list")
@@ -879,17 +906,7 @@ class HistoryDAG:
             params, query, parents = row.get("params"), row.get("query"), row.get("parents")
             if not isinstance(params, dict):
                 raise HistoryReplayError(f"history node {nid!r} params must be an object")
-            if "source_sketch_id" in params:
-                source_sketch_id = params["source_sketch_id"]
-                if (
-                    op not in ("sketch_extrude", "sketch_revolve")
-                    or not isinstance(source_sketch_id, str)
-                    or source_sketch_id != latest_sketch_id
-                    or not isinstance(params.get("sketch"), dict)
-                ):
-                    raise HistoryReplayError(
-                        f"history node {nid!r} has an invalid source sketch reference"
-                    )
+            self._validate_source_sketch_reference(nid, op, params, latest_sketch_id)
             if query is not None and not isinstance(query, dict):
                 raise HistoryReplayError(f"history node {nid!r} query must be an object or null")
             expected = [] if index == 0 else [order[-1]]
@@ -973,6 +990,7 @@ class HistoryDAG:
         self.last_error = snap["last_error"]
 
     def rebuild(self) -> dict:
+        self._validate_source_sketch_references()
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         pre_fillets: dict[str, Any] = {}

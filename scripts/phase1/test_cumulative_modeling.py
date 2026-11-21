@@ -89,6 +89,7 @@ class CumulativeModelingTests(unittest.TestCase):
         reopened.load_document(copy.deepcopy(saved))
         self.assertEqual(saved["version"], expected["saved_reopened"]["document_version"])
         self.assertEqual(set(reopened.dag.bodies), set(expected["saved_reopened"]["live_body_ids"]))
+        self.assertEqual(reopened.dag.nodes["n3"].params["source_sketch_id"], "n2")
         self.assert_volumes(reopened, expected["redo_combine"]["volumes_mm3"])
 
         reopened.capture_component({
