@@ -821,6 +821,8 @@ class Session:
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
+        if op in ("mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature", "pattern_construction") and self.assembly is not None:
+            raise HistoryReplayError(f"{op} is unavailable while an assembly is displayed")
         query = extra.get("query")
         coordinate_hole = op == "hole" and "origin" in extra and query is None
         if coordinate_hole and self.assembly is not None:
@@ -1976,17 +1978,25 @@ class Session:
         return self.payload()
 
     def _measure_part(self, body, material: dict) -> dict:
-        measurement = self._measure_body(body)
+        return self._material_properties(self._measure_body(body), material)
+
+    @staticmethod
+    def _material_properties(measurement: dict, material: dict) -> dict:
         if not measurement.get("available"):
-            return {"available": False, "reason": measurement.get("reason", "measurement unavailable")}
+            return {"available": False, "exact": False, "accuracy": measurement.get("accuracy", "unavailable"),
+                    "reason": measurement.get("reason", "measurement unavailable")}
         volume = float(measurement["volume_mm3"])
-        mass = volume * float(material["density_kg_m3"]) / 1_000_000_000.0
+        density = float(material["density_kg_m3"]) / 1_000_000_000.0
+        mass = volume * density
         if not math.isfinite(mass) or mass <= 0:
             return {"available": False, "reason": "computed mass is not finite and positive"}
         return {
             "available": True,
+            "exact": measurement.get("exact", True), "accuracy": measurement.get("accuracy", "exact"),
             "volume_mm3": volume,
             "centroid_mm": list(measurement["centroid_mm"]),
+            "inertia_mm5": copy.deepcopy(measurement.get("inertia_mm5")),
+            "inertia_kg_mm2": [[value * density for value in row] for row in measurement["inertia_mm5"]] if measurement.get("inertia_mm5") else None,
             "mass_kg": mass,
             "material": copy.deepcopy(material),
             "backend": measurement.get("backend"),
@@ -1999,27 +2009,12 @@ class Session:
         return self._measurement_cache[key]
 
     def _physical_payload(self) -> dict:
-        if self.dag.body is None:
-            surface = {"available": False, "reason": "no modeled solid"}
-        else:
-            if self._surface_measurement is None:
-                self._surface_measurement = self._measure_body(self.dag.body)
-            raw = self._surface_measurement
-            if raw.get("available"):
-                volume = float(raw["volume_mm3"])
-                mass = volume * self.material["density_kg_m3"] / 1_000_000_000.0
-                surface = {
-                    "available": math.isfinite(mass) and mass > 0,
-                    "volume_mm3": volume,
-                    "centroid_mm": list(raw["centroid_mm"]),
-                    "mass_kg": mass,
-                    "material": copy.deepcopy(self.material),
-                    "backend": raw.get("backend"),
-                }
-                if not surface["available"]:
-                    surface["reason"] = "computed mass is not finite and positive"
-            else:
-                surface = {"available": False, "reason": raw.get("reason", "measurement unavailable")}
+        surface = self._measure_part(self.dag.body, self.material) if self.dag.body is not None else {
+            "available": False, "exact": False, "accuracy": "unavailable", "reason": "no modeled solid"}
+        model = self._material_properties(self.dag.safe.sum_mass_properties([
+            self._measure_body(body) for body in self.dag.bodies.values()
+        ]), self.material)
+        model["method"] = "additive live-body volumes; no overlap subtraction"
         if self.assembly is None:
             assembly_result = {"available": False, "reason": "no assembly"}
         else:
@@ -2080,7 +2075,8 @@ class Session:
             }
             if not available and reason is None:
                 assembly_result["reason"] = "assembly mass is unavailable"
-        return {"units": {"mass": "kg", "length": "mm", "volume": "mm³"}, "part": surface, "assembly": assembly_result}
+        return {"units": {"mass": "kg", "length": "mm", "volume": "mm³", "inertia": "kg·mm²", "geometric_inertia": "mm⁵"},
+                "part": surface, "model": model, "assembly": assembly_result}
 
     @_session_locked
     def mcp_snapshot(self) -> dict:
@@ -2168,8 +2164,9 @@ class Session:
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id].op,
+                "op": self.dag.nodes[body_id].op if body_id in self.dag.nodes else self.dag.body_ops[body_id],
                 "mesh": copy.deepcopy(body_mesh),
+                "physical": self._measure_part(self.dag.bodies[body_id], self.material),
             }
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
@@ -2240,6 +2237,8 @@ class Session:
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
+            "patterns": copy.deepcopy(sk.get("patterns") or {}),
+            "construction_lines": copy.deepcopy(sk.get("construction_lines") or []),
             "circles": sk.get("circles") or {},
             "circles3": circles3,
             "splines": splines,
@@ -2272,6 +2271,9 @@ class Session:
 
     def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
+        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+            if self.assembly is not None or self.dag.sketch_node_id() is None:
+                raise ValueError("sketch patterns require an active sketch outside assembly display")
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -2320,6 +2322,24 @@ class Session:
             self.dag.nodes[nid].params = updated
             return self.payload()
 
+        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+            pattern_id = data.get("id") if action == "update_pattern" else None
+            if action == "update_pattern":
+                group = sk.get("patterns", {}).get(pattern_id)
+                if group is None:
+                    raise ValueError("sketch pattern does not exist")
+                kind = group["kind"]
+            else:
+                kind = {"mirror": "mirror", "pattern_rect": "rect", "pattern_circ": "circ"}[action]
+            result = skmod.entity_pattern(sk, kind, data.get("params") or {}, pattern_id)
+            return commit(result["solved"])
+        if action in ("update_constraint", "delete_constraint"):
+            if any(row.get("id") == data.get("id") and row.get("pattern_id") for row in sk.get("constraints", [])):
+                raise ValueError("edit the owning sketch pattern instead of its generated relation")
+        if action == "unfix" and any(row.get("pattern_id") and row.get("kind") == "fix"
+                and (row.get("a") == data.get("id") or data.get("id") in row.get("snapshot", {}).get("points", {}))
+                for row in sk.get("constraints", [])):
+            raise ValueError("edit the owning sketch pattern instead of its fixed axis")
         if action == "line":
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":
@@ -3440,7 +3460,10 @@ def check_demos() -> int:
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         print("FAIL  viewport missing sketch spline/project tools")
         return 1
-    for needed in ("press_pull", "axis_x", "point_origin", "loft", "hole", "pattern_rect", "pattern_circ"):
+    for needed in (
+        "press_pull", "axis_x", "point_origin", "loft", "hole",
+        "mirror", "pattern_rect", "pattern_circ", "pattern_path",
+    ):
         if f'data-op="{needed}"' not in html:
             print(f"FAIL  viewport missing work feature {needed}")
             return 1
@@ -3479,8 +3502,10 @@ def check_demos() -> int:
         "planar_cut",
         "translate",
         "hole",
+        "mirror",
         "pattern_rect",
         "pattern_circ",
+        "pattern_path",
     ):
         if op == "import_step":
             continue

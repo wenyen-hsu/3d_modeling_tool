@@ -199,6 +199,10 @@
     .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; min-width: 0; }
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
+    .workbench-panel [data-pattern-vector] label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #sketch-pattern-form label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label, [data-pattern-fields="pattern_construction"] > label, [data-pattern-fields="pattern_path"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #solid-pattern-result-row[hidden] { display: none; }
     .workbench-panel .joint-drive-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
     .workbench-panel .joint-drive-controls > * { min-width: 0; width: 100%; }
     .workbench-panel #drive-joint, .workbench-panel #drive-axis { grid-column: 1 / -1; }
@@ -375,6 +379,9 @@
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
           <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
           <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
+          <button type="button" data-sketch-pattern="mirror"><span data-i18n="workbench.sketch_mirror">Sketch mirror</span></button>
+          <button type="button" data-sketch-pattern="rect"><span data-i18n="workbench.sketch_pattern_rect">Sketch rectangular pattern</span></button>
+          <button type="button" data-sketch-pattern="circ"><span data-i18n="workbench.sketch_pattern_circ">Sketch circular pattern</span></button>
           <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
           <button id="sk-open-spline" type="button" data-i18n-title="workbench.open_spline" title="Open spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.open_spline_short">Open spline</span></button>
           <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
@@ -399,7 +406,6 @@
           <button data-op="loft" data-i18n-title="workbench.loft" title="Loft"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.loft">Loft</span></button>
           <button data-op="contour" data-i18n-title="workbench.contour_extrude" title="Contour extrude"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.contour">Contour</span></button>
           <button id="open-combine-panel" type="button" data-i18n-title="workbench.combine" title="Combine"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.combine">Combine</span></button>
-          <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
         </div>
       </div>
       <div class="tg">
@@ -413,8 +419,12 @@
           <button data-op="press_pull" data-i18n-title="workbench.press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span data-i18n="workbench.press_pull">P/P</span></button>
           <button data-op="hole" data-i18n-title="workbench.hole" title="Hole"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.hole">Hole</span></button>
           <button data-op="thread" data-i18n-title="workbench.thread" title="Thread"><svg><use href="#i-shell"/></svg><span data-i18n="workbench.thread">Thread</span></button>
+          <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
+          <button data-op="pattern_path" data-i18n-title="workbench.pattern_path" title="Pattern on path"><svg><use href="#i-move"/></svg><span data-i18n="workbench.pattern_path_short">Pat path</span></button>
+          <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Hole feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Hole pattern</span></button>
+          <button data-op="pattern_construction" data-i18n-title="workbench.construction_pattern" title="Construction geometry pattern"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_pattern">Construction pattern</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
           <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
         </div>
@@ -536,12 +546,44 @@
         </div>
         <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
       </section>
+      <section class="workbench-panel" id="sketch-pattern-panel" hidden>
+        <h2 id="sketch-pattern-title"></h2>
+        <form id="sketch-pattern-form">
+          <label><span data-i18n="workbench.sketch_pattern_edit">Pattern to edit (blank = new)</span><select id="skpat-edit"><option value="">—</option></select></label>
+          <label><span data-i18n="workbench.sketch_entities">Entity IDs</span><input id="skpat-entities" autocomplete="off" /></label>
+          <div data-sketch-pattern-kind="mirror">
+            <label><span data-i18n="workbench.sketch_pattern_axis">Axis line ID (blank = fixed UV axis below)</span><input id="skpat-axis-ref" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_axis_start">Axis start U / V</span><span class="field-row"><input id="skpat-axis-start-u" type="number" step="any" value="0" aria-label="Axis start U" /><input id="skpat-axis-start-v" type="number" step="any" value="0" aria-label="Axis start V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_axis_end">Axis end U / V</span><span class="field-row"><input id="skpat-axis-end-u" type="number" step="any" value="0" aria-label="Axis end U" /><input id="skpat-axis-end-v" type="number" step="any" value="1" aria-label="Axis end V" /></span></label>
+          </div>
+          <div data-sketch-pattern-kind="rect circ">
+            <label><span data-i18n="workbench.sketch_pattern_count">U / circular count (includes seed)</span><input id="skpat-count-u" type="number" min="1" max="100" step="1" value="3" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_suppressed">Suppressed indices (1-based copies; comma separated)</span><input id="skpat-suppressed" /></label>
+          </div>
+          <div data-sketch-pattern-kind="rect">
+            <label><span data-i18n="workbench.sketch_pattern_count_v">V count</span><input id="skpat-count-v" type="number" min="1" max="100" step="1" value="1" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_spacing_u">U spacing</span><input id="skpat-spacing-u" type="number" step="any" value="5" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_spacing_v">V spacing</span><input id="skpat-spacing-v" type="number" step="any" value="5" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_dir_u">U direction (U / V)</span><span class="field-row"><input id="skpat-dir-u-u" type="number" step="any" value="1" aria-label="U direction U" /><input id="skpat-dir-u-v" type="number" step="any" value="0" aria-label="U direction V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_dir_v">V direction (U / V)</span><span class="field-row"><input id="skpat-dir-v-u" type="number" step="any" value="0" aria-label="V direction U" /><input id="skpat-dir-v-v" type="number" step="any" value="1" aria-label="V direction V" /></span></label>
+          </div>
+          <div data-sketch-pattern-kind="circ">
+            <label><span data-i18n="workbench.sketch_pattern_center">Center U / V</span><span class="field-row"><input id="skpat-center-u" type="number" step="any" value="0" aria-label="Center U" /><input id="skpat-center-v" type="number" step="any" value="0" aria-label="Center V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_angle">Span (degrees)</span><input id="skpat-angle" type="number" step="any" value="360" /></label>
+          </div>
+          <p class="hint"><span data-i18n="workbench.sketch_pattern_hint">Source is kept. Mirror adds solver symmetry relations. Edit saved groups here; changes rebuild downstream profiles.</span></p>
+          <div class="error" id="skpat-error" role="alert"></div>
+          <div class="actions"><button type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button><button id="skpat-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button></div>
+        </form>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.part_properties" aria-label="Part properties">
         <h2><span data-i18n="workbench.part_properties">Part properties · mm / kg/m³</span></h2>
         <label><span data-i18n="workbench.material">Material</span><input id="material-name" value="Steel" maxlength="100" /></label>
         <label><span data-i18n="workbench.density">Density</span><input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
         <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
+        <div class="readout"><span id="part-inertia-text"></span></div>
+        <div class="readout"><span id="model-physical-text"></span></div>
         <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
       </section>
       <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
@@ -578,6 +620,139 @@
         <button id="combine-apply" type="button"><span data-i18n="workbench.combine_selected">Combine selected bodies</span></button>
         <div class="hint"><span data-i18n="workbench.composite_body_hint">Disconnected positive-volume results remain one composite body; this does not split editable fragments.</span></div>
         <div class="hint"><span data-i18n="workbench.assembly_body_scope">Assembly components remain separate and are not Combine operands.</span></div>
+      </section>
+      <section id="solid-pattern-panel" class="workbench-panel" aria-labelledby="solid-pattern-heading" hidden>
+        <h2 id="solid-pattern-heading"><span id="solid-pattern-title" data-i18n="workbench.solid_pattern_panel_title">Pattern and mirror</span></h2>
+        <div id="solid-pattern-active-body" class="readout" aria-live="polite"></div>
+        <div id="solid-pattern-scope-hint" class="hint"><span data-i18n="workbench.solid_pattern_scope">Patterns copy the active whole solid, not individual features or faces.</span></div>
+        <div id="solid-pattern-count-hint" class="hint"><span data-i18n="workbench.solid_pattern_count_hint">Pattern counts include the unchanged source body, with at most 100 total instances.</span></div>
+        <form id="solid-pattern-form" novalidate>
+          <div data-pattern-fields="pattern_construction" hidden>
+            <div class="hint"><span data-i18n="workbench.construction_pattern_scope">Translate construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.</span></div>
+            <label><span data-i18n="workbench.construction_seed_kind">Seed type</span><select id="construction-pattern-kind">
+              <option value="plane" data-i18n-option="workbench.construction_plane">Plane</option>
+              <option value="axis" data-i18n-option="workbench.construction_axis">Axis</option>
+              <option value="point" data-i18n-option="workbench.construction_point">Point</option>
+            </select></label>
+            <label><span data-i18n="workbench.construction_seed_ref">Construction seed</span><select id="construction-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
+            <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="5" /></label>
+            <label class="keep-tools"><input id="construction-pattern-auto-direction" type="checkbox" checked /><span data-i18n="workbench.construction_auto_direction">Use seed normal / axis direction (points: +X)</span></label>
+            <div class="field-row" data-pattern-vector="direction">
+              <label><span>X</span><input type="number" step="any" value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" value="1" /></label>
+            </div>
+          </div>
+          <div data-pattern-fields="pattern_feature" hidden>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Replay a planar To Object hole on the same body. Count includes the seed; optimized is unsupported.</span></div>
+            <label><span data-i18n="workbench.feature_pattern_seed">Seed hole</span><select id="feature-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
+            <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="20" /></label>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_direction">Station direction</span></div>
+            <div class="field-row" data-pattern-vector="direction">
+              <label><span>X</span><input type="number" step="any" value="1" /></label>
+              <label><span>Y</span><input type="number" step="any" value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" value="0" /></label>
+            </div>
+            <label><span data-i18n="workbench.feature_pattern_compute">Compute</span><select id="feature-pattern-compute">
+              <option value="adjust" data-i18n-option="workbench.compute_adjust">Adjust each depth</option>
+              <option value="identical" data-i18n-option="workbench.compute_identical">Identical seed depth</option>
+            </select></label>
+          </div>
+          <div data-pattern-fields="pattern_rect" hidden>
+            <label><span data-i18n="workbench.parameter_count_u">Count U</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count_u" value="3" /></label>
+            <label><span data-i18n="workbench.parameter_count_v">Count V</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count_v" value="1" /></label>
+            <label><span data-i18n="workbench.parameter_spacing_u">Spacing U (mm)</span><input type="number" step="any" required data-pattern-number="spacing_u" value="20" /></label>
+            <label><span data-i18n="workbench.parameter_spacing_v">Spacing V (mm)</span><input type="number" step="any" required data-pattern-number="spacing_v" value="20" /></label>
+            <div class="hint"><span data-i18n="workbench.pattern_direction_u">Direction U (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="dir_u">
+              <label><span>X</span><input type="number" step="any" required value="1" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <div class="hint"><span data-i18n="workbench.pattern_direction_v">Direction V (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="dir_v">
+              <label><span>X</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="1" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+          </div>
+          <div data-pattern-fields="pattern_circ" hidden>
+            <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count" value="4" /></label>
+            <label><span data-i18n="workbench.parameter_angle">Signed span (deg)</span><input type="number" min="-360" max="360" step="any" required data-pattern-number="angle_deg" value="360" /></label>
+            <div class="hint"><span data-i18n="workbench.pattern_axis_origin">Axis origin (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="axis_origin">
+              <label><span>X</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <div class="hint"><span data-i18n="workbench.pattern_axis_direction">Axis direction (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="axis_dir">
+              <label><span>X</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="1" /></label>
+            </div>
+          </div>
+          <div data-pattern-fields="pattern_path" hidden>
+            <label><span data-i18n="workbench.path_source">Path source</span><select id="path-source">
+              <option value="segment" data-i18n-option="workbench.path_segment">Segment</option>
+              <option value="edge" data-i18n-option="workbench.path_edge">Body edge</option>
+              <option value="sketch" data-i18n-option="workbench.path_sketch">Sketch curve</option>
+            </select></label>
+            <button id="path-use-selected-edge" type="button"><span data-i18n="workbench.path_use_edge">Capture path edge</span></button>
+            <label><span data-i18n="workbench.path_body_id">Path body ID</span><input id="path-body-id" type="text" /></label>
+            <label><span data-i18n="workbench.path_edge_ref">Stable edge reference</span><input id="path-edge-ref" type="text" /></label>
+            <label><span data-i18n="workbench.path_sketch_id">Sketch ID</span><select id="path-sketch-id"></select></label>
+            <label><span data-i18n="workbench.path_curve_ref">Curve ID / ordered line IDs</span><input id="path-curve-ref" type="text" /></label>
+            <label><span data-i18n="workbench.path_orientation">Orientation</span><select id="path-orientation">
+              <option value="identical" data-i18n-option="workbench.compute_identical">Identical</option>
+              <option value="path_direction" data-i18n-option="workbench.path_direction">Path direction</option>
+            </select></label>
+            <label class="keep-tools"><input id="path-reverse" type="checkbox" /><span data-i18n="workbench.path_reverse">Reverse</span></label>
+            <label><span data-i18n="workbench.path_fraction">Fraction of total length (0–1]</span><input id="path-fraction" type="number" min="0" max="1" step="any" value="1" /></label>
+            <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count" value="3" /></label>
+            <div class="hint"><span data-i18n="workbench.pattern_path_start">Path start (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="path_start">
+              <label><span>X</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <div class="hint"><span data-i18n="workbench.pattern_path_end">Path end (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="path_end">
+              <label><span>X</span><input type="number" step="any" required value="24" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <div class="hint"><span data-i18n="workbench.pattern_path_seed_hint">Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch circles, ordered lines and sampled splines are supported.</span></div>
+          </div>
+          <div data-pattern-fields="mirror" hidden>
+            <div class="hint"><span data-i18n="workbench.mirror_plane_point">Plane point (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="point">
+              <label><span>X</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <div class="hint"><span data-i18n="workbench.mirror_plane_normal">Plane normal (X, Y, Z)</span></div>
+            <div class="field-row" data-pattern-vector="normal">
+              <label><span>X</span><input type="number" step="any" required value="1" /></label>
+              <label><span>Y</span><input type="number" step="any" required value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" required value="0" /></label>
+            </div>
+            <label class="keep-tools"><input id="solid-pattern-keep-original" type="checkbox" checked /><span data-i18n="workbench.mirror_keep_original">Keep original body</span></label>
+            <div class="hint"><span data-i18n="workbench.mirror_result_hint">Keep original off returns only the reflection. With it on, choose separate bodies or a fused result.</span></div>
+          </div>
+          <label id="solid-pattern-result-row"><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="solid-pattern-result-mode">
+            <option value="separate" data-i18n-option="workbench.result_separate">Separate bodies</option>
+            <option value="fused" data-i18n-option="workbench.result_fused">Fused composite</option>
+          </select></label>
+          <div id="solid-pattern-mode-hint" class="hint"><span data-i18n="workbench.solid_pattern_mode_hint">Separate is the default; fused preserves legacy pattern behavior.</span></div>
+          <div class="field-row">
+            <button id="solid-pattern-apply" type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button>
+            <button id="solid-pattern-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
+          </div>
+        </form>
+        <div id="solid-pattern-error" class="readout error" role="alert" aria-live="assertive"></div>
       </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
@@ -771,6 +946,8 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { capturePathEdge, constructionPatternDirection, createSolidPatternController } from "/static/solid-pattern-controls.js";
+    import { validateSketchPattern } from "/static/sketch-pattern-controls.js";
     const pressPullTools = window.PressPull;
     const holeThreadTools = window.HoleThread;
     const threadCatalogResponse = await fetch("/api/thread-standards");
@@ -1032,7 +1209,9 @@
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
       thread: "workbench.thread",
-      pattern_circ: "workbench.circular_pattern", unfillet_recognized: "workbench.unfillet_recognized",
+      pattern_circ: "workbench.circular_pattern", pattern_path: "workbench.pattern_path",
+      pattern_feature: "workbench.feature_pattern", unfillet_recognized: "workbench.unfillet_recognized",
+      pattern_construction: "workbench.construction_pattern",
       unfillet_replay: "workbench.unfillet_replay", plane_xy: "workbench.world_xy",
       plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.plane_offset",
       plane_angle: "workbench.plane_angle", plane_tangent: "workbench.plane_tangent",
@@ -1077,9 +1256,23 @@
       outer: "workbench.parameter_outer", diameter: "workbench.parameter_diameter",
       count_u: "workbench.parameter_count_u", count_v: "workbench.parameter_count_v",
       spacing_u: "workbench.parameter_spacing_u", spacing_v: "workbench.parameter_spacing_v",
+      result_mode: "workbench.solid_pattern_result_mode", keep_original: "workbench.mirror_keep_original",
+      dir_u: "workbench.pattern_direction_u", dir_v: "workbench.pattern_direction_v",
+      axis_origin: "workbench.pattern_axis_origin", axis_dir: "workbench.pattern_axis_direction",
+      path_start: "workbench.pattern_path_start", path_end: "workbench.pattern_path_end",
+      point: "workbench.mirror_plane_point", normal: "workbench.mirror_plane_normal",
+      direction: "workbench.parameter_direction", spacing: "workbench.feature_pattern_spacing",
+      compute: "workbench.feature_pattern_compute", seed_hole_id: "workbench.feature_pattern_seed",
+      extent: "workbench.hole_extent", target_point: "workbench.hole_target_point",
+      target_normal: "workbench.hole_target_normal",
+      seed_kind: "workbench.construction_seed_kind", seed_ref: "workbench.construction_seed_ref",
+      path_source: "workbench.path_source", path_body_id: "workbench.path_body_id", path_edge_ref: "workbench.path_edge_ref",
+      path_sketch_id: "workbench.path_sketch_id", path_curve_ref: "workbench.path_curve_ref", orientation: "workbench.path_orientation",
+      reverse: "workbench.path_reverse", path_fraction: "workbench.path_fraction",
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
+      pattern_transform: "workbench.pattern_transform",
       parallel: "workbench.parallel", perpendicular: "workbench.perpendicular", tangent: "workbench.tangent",
       equal: "workbench.equal", fix: "workbench.fix", midpoint: "workbench.midpoint_constraint",
       concentric: "workbench.concentric", collinear: "workbench.collinear", symmetry: "workbench.symmetry",
@@ -1530,7 +1723,7 @@
         setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
           shape: operationLabel(body.op),
           id: body.id,
-          volume: Number(body.mesh.volume || 0).toFixed(3),
+          volume: (body.mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(body.mesh.volume || 0).toFixed(3),
         });
         entry.addEventListener("click", () => selectBody(body.id));
         list.appendChild(entry);
@@ -1594,12 +1787,14 @@
       clearStaticInterferenceResult();
       const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
       if (sketchNodeId !== sketchEditorNodeId) {
+        document.getElementById("sketch-pattern-panel").hidden = true;
         clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
         sketchPick = [];
         sketchEditorNodeId = sketchNodeId;
       }
       current = mesh;
       renderBodies(mesh);
+      renderSolidPatternActiveBody(mesh);
       renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
       partGroup = new THREE.Group();
@@ -1631,6 +1826,8 @@
             active ? 0x55b7c8 : colors[index % colors.length],
           );
           bodyFaceMeshes.push(rendered);
+          rendered.userData.bodyId = body.id;
+          partGroup.children.slice(firstChild + 1).forEach((child) => { child.userData.bodyId = body.id; });
           if (active) {
             faceMesh = rendered;
             const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
@@ -1664,6 +1861,7 @@
       renderSketchConstraints(mesh.sketch);
       renderParameters(mesh);
       renderConfigurations(mesh);
+      renderSketchPatterns(mesh);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
@@ -1762,8 +1960,27 @@
           density: part.material.density_kg_m3,
         });
       } else {
-        setText(partReadoutText, "workbench.unavailable", {
+        setText(partReadoutText, part.accuracy === "approximate" ? "workbench.approximate_mass_unavailable" : "workbench.unavailable", {
           reason: part.reason || localized("workbench.unsupported_measurement"),
+        });
+      }
+
+      const inertia = document.getElementById("part-inertia-text");
+      if (part.available && part.inertia_kg_mm2) {
+        setText(inertia, "workbench.exact_inertia_readout", {
+          inertia: part.inertia_kg_mm2.map((row) => row.map((v) => Number(v).toPrecision(6)).join(", ")).join("\n"),
+        });
+      } else inertia.textContent = "";
+      const model = properties.model || {};
+      const modelReadout = document.getElementById("model-physical-text");
+      if (model.available) {
+        setText(modelReadout, "workbench.model_mass_readout", {
+          volume: model.volume_mm3.toPrecision(8), mass: model.mass_kg.toPrecision(6),
+          centroid: model.centroid_mm.map((v) => Number(v).toPrecision(7)).join(", "),
+        });
+      } else {
+        setText(modelReadout, model.accuracy === "approximate" ? "workbench.approximate_mass_unavailable" : "workbench.unavailable", {
+          reason: model.reason || localized("workbench.unsupported_measurement"),
         });
       }
 
@@ -1914,6 +2131,17 @@
         scene.add(workGroup);
         return;
       }
+      const planes = Object.values(works.planes || {});
+      const planeSeeds = new Set(planes.filter((plane) => plane.pattern_node_id).map((plane) => plane.seed_ref));
+      planes.filter((plane) => (plane.pattern_node_id || planeSeeds.has(plane.name))
+        && plane.name !== works.current?.plane?.name).forEach((plane) => {
+        const helper = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.MeshBasicMaterial({
+          color: 0x2b8cee, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false,
+        }));
+        helper.position.fromArray(plane.origin);
+        helper.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3().fromArray(plane.normal).normalize());
+        workGroup.add(helper);
+      });
       Object.values(works.axes || {}).forEach((axis) => {
         const o = new THREE.Vector3().fromArray(axis.origin);
         const d = new THREE.Vector3().fromArray(axis.direction).normalize();
@@ -2111,6 +2339,7 @@
         const edit = document.createElement("button");
         setText(edit, "workbench.edit");
         edit.type = "button";
+        edit.disabled = !!constraint.pattern_id;
         edit.addEventListener("click", () => {
           document.getElementById("sketch-constraint-id").value = constraint.id;
           document.getElementById("sketch-constraint-kind").value = constraint.kind;
@@ -2127,6 +2356,7 @@
         const remove = document.createElement("button");
         setText(remove, "workbench.delete");
         remove.type = "button";
+        remove.disabled = !!constraint.pattern_id;
         remove.addEventListener("click", async () => {
           await sketchPost({ action: "delete_constraint", id: constraint.id });
           if (document.getElementById("sketch-constraint-id").value === constraint.id) {
@@ -2243,16 +2473,41 @@
       right: "workbench.thread_right", left: "workbench.thread_left",
     };
 
+    const historyParameterDefaults = {
+      pattern_construction: { seed_kind: "plane", seed_ref: "world-xy", count: 3, spacing: 5, direction: null },
+      hole: { origin: [10, 10, 0], direction: [0, 0, 1], extent: "distance",
+        target_point: [0, 0, 0], target_normal: [0, 0, 1] },
+      mirror: { point: [0, 0, 0], normal: [1, 0, 0], result_mode: "fused", keep_original: true },
+      pattern_rect: {
+        dir_u: [1, 0, 0], dir_v: [0, 1, 0], result_mode: "fused",
+      },
+      pattern_circ: {
+        axis_origin: [0, 0, 0], axis_dir: [0, 0, 1], result_mode: "fused",
+      },
+      pattern_path: {
+        path_start: [0, 0, 0], path_end: [24, 0, 0], result_mode: "separate",
+        path_source: "segment", path_body_id: "", path_edge_ref: "", path_sketch_id: "", path_curve_ref: "",
+        orientation: "identical", reverse: false, path_fraction: 1,
+      },
+    };
+
     function fieldValue(node, key) {
-      const value = (node.params || {})[key];
+      const params = node.params || {};
+      const value = Object.prototype.hasOwnProperty.call(params, key)
+        ? params[key]
+        : ((historyParameterDefaults[node.op] || {})[key]);
+      if (node.op === "pattern_construction" && key === "direction" && value == null) {
+        const kind = params.seed_kind || "plane";
+        return constructionPatternDirection(kind, constructionSeed(kind, params.seed_ref || "world-xy"));
+      }
       if (Array.isArray(value)) return value.map((n) => Number(n));
       return value;
     }
 
     function collectParams(li, node) {
       const params = {};
+      const schema = node.op === "hole" || node.op === "thread" ? node.editable_fields || {} : {};
       if (node.op === "hole" || node.op === "thread") {
-        const schema = node.editable_fields || {};
         const values = {};
         Object.entries(schema).forEach(([key, definition]) => {
           if (definition.type === "vector2") {
@@ -2266,17 +2521,32 @@
             values[key] = li.querySelector(`[data-field="${key}"]`).value;
           }
         });
-        return holeThreadTools.readTypedFields(schema, values);
+        const typed = holeThreadTools.readTypedFields(schema, values);
+        if (!typed) return null;
+        Object.assign(params, typed);
       }
-      (node.editable || []).forEach((key) => {
+      (node.editable || []).filter((key) => !schema[key]).forEach((key) => {
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
-            Number(li.querySelector(`[data-field="${axis}"]`).value)
+            li.querySelector(`[data-field="${axis}"]`).valueAsNumber
           );
           return;
         }
-        const raw = li.querySelector(`[data-field="${key}"]`).value.trim();
-        params[key] = raw && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+        const value = fieldValue(node, key);
+        if (Array.isArray(value)) {
+          params[key] = ["x", "y", "z"].map((axis) =>
+            li.querySelector(`[data-field="${key}-${axis}"]`).valueAsNumber
+          );
+          if (node.op === "pattern_construction" && key === "direction" && node.params.direction == null
+              && params[key].every((component, index) => component === value[index])) params[key] = null;
+        } else if (typeof value === "boolean") {
+          params[key] = li.querySelector(`[data-field="${key}"]`).checked;
+        } else if (typeof value === "string") {
+          params[key] = li.querySelector(`[data-field="${key}"]`).value;
+        } else {
+          const raw = li.querySelector(`[data-field="${key}"]`).value.trim();
+          params[key] = raw && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+        }
       });
       return params;
     }
@@ -2411,47 +2681,97 @@
           const fields = document.createElement("div");
           fields.className = "fields";
           const keys = node.editable;
-          if (node.op === "hole" || node.op === "thread") {
-            keys.forEach((key) => {
-              const definition = (node.editable_fields || {})[key];
-              if (definition) appendFeatureEditorField(fields, node, key, definition);
-            });
-            bindThreadEditor(fields, node);
-          } else if (keys.includes("offset") || keys.includes("origin")) {
-            const off = fieldValue(node, keys.includes("offset") ? "offset" : "origin") || [0, 0, 0];
-            [["dx", off[0]], ["dy", off[1]], ["dz", off[2]]].forEach(([name, val]) => {
-              const label = document.createElement("label");
-              const labelText = document.createElement("span");
-              const labelKey = parameterMessages[name];
-              if (labelKey) setText(labelText, labelKey);
-              else labelText.textContent = name;
-              label.appendChild(labelText);
-              const input = document.createElement("input");
-              input.type = "number";
-              input.step = "0.1";
-              input.dataset.field = name;
-              input.value = val;
-              if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
-              label.appendChild(input);
-              fields.appendChild(label);
-            });
-          } else {
-            keys.forEach((key) => {
-              const label = document.createElement("label");
-              const labelText = document.createElement("span");
-              const labelKey = parameterMessages[key];
-              if (labelKey) setText(labelText, labelKey);
-              else labelText.textContent = key;
-              label.appendChild(labelText);
-              const input = document.createElement("input");
-              input.type = "text";
-              input.dataset.field = key;
-              input.value = fieldValue(node, key);
-              if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
-              label.appendChild(input);
-              fields.appendChild(label);
-            });
-          }
+          keys.forEach((key) => {
+            const definition = (node.editable_fields || {})[key];
+            if (definition) {
+              appendFeatureEditorField(fields, node, key, definition);
+              return;
+            }
+            const value = fieldValue(node, key);
+            if ((key === "offset" || key === "origin") && Array.isArray(value)) {
+              [["dx", value[0]], ["dy", value[1]], ["dz", value[2]]].forEach(([name, val]) => {
+                const label = document.createElement("label");
+                const labelText = document.createElement("span");
+                const labelKey = parameterMessages[name];
+                if (labelKey) setText(labelText, labelKey);
+                else labelText.textContent = name;
+                label.appendChild(labelText);
+                const input = document.createElement("input");
+                input.type = "number";
+                input.step = "any";
+                input.dataset.field = name;
+                input.value = val;
+                if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
+                label.appendChild(input);
+                fields.appendChild(label);
+              });
+              return;
+            }
+            if (Array.isArray(value)) {
+              ["x", "y", "z"].forEach((axis, index) => {
+                const label = document.createElement("label");
+                const labelText = document.createElement("span");
+                const parameterText = document.createElement("span");
+                const labelKey = parameterMessages[key];
+                if (labelKey) setText(parameterText, labelKey);
+                else parameterText.textContent = key;
+                labelText.appendChild(parameterText);
+                labelText.appendChild(document.createTextNode(` · ${axis.toUpperCase()}`));
+                label.appendChild(labelText);
+                const input = document.createElement("input");
+                input.type = "number";
+                input.step = "any";
+                input.dataset.field = `${key}-${axis}`;
+                input.id = `history-${node.id}-${key}-${axis}`;
+                label.htmlFor = input.id;
+                input.value = value[index];
+                label.appendChild(input);
+                fields.appendChild(label);
+              });
+              return;
+            }
+            const label = document.createElement("label");
+            const labelText = document.createElement("span");
+            const labelKey = parameterMessages[key];
+            if (labelKey) setText(labelText, labelKey);
+            else labelText.textContent = key;
+            label.appendChild(labelText);
+            let input;
+            if (["result_mode", "compute", "extent", "seed_kind", "path_source", "orientation"].includes(key)) {
+              input = document.createElement("select");
+              const options = key === "compute"
+                ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"]]
+                : key === "path_source"
+                  ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
+                : key === "orientation"
+                  ? [["identical", "workbench.compute_identical"], ["path_direction", "workbench.path_direction"]]
+                : key === "seed_kind"
+                  ? [["plane", "workbench.construction_plane"], ["axis", "workbench.construction_axis"], ["point", "workbench.construction_point"]]
+                : key === "extent"
+                  ? [["distance", "workbench.hole_distance"], ["to_object", "workbench.hole_to_object"]]
+                  : [["separate", "workbench.result_separate"], ["fused", "workbench.result_fused"]];
+              options.forEach(([mode, optionKey]) => {
+                const option = document.createElement("option");
+                option.value = mode;
+                setText(option, optionKey);
+                input.appendChild(option);
+              });
+              input.value = value;
+            } else {
+              input = document.createElement("input");
+              input.type = typeof value === "boolean" ? "checkbox" : "text";
+              if (typeof value === "boolean") input.checked = value;
+              else {
+                input.step = "0.1";
+                input.value = value;
+              }
+            }
+            input.dataset.field = key;
+            if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
+            label.appendChild(input);
+            fields.appendChild(label);
+          });
+          if (node.op === "hole" || node.op === "thread") bindThreadEditor(fields, node);
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "replay-one";
@@ -3584,6 +3904,224 @@
       if (result && result.ok) closeConstructionPlanePanel();
     }
 
+    const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature", "pattern_construction"]);
+    const solidPatternPanel = document.getElementById("solid-pattern-panel");
+    const solidPatternForm = document.getElementById("solid-pattern-form");
+    const solidPatternError = document.getElementById("solid-pattern-error");
+    const solidPatternMode = document.getElementById("solid-pattern-result-mode");
+    const solidPatternKeepOriginal = document.getElementById("solid-pattern-keep-original");
+    const solidPatternController = createSolidPatternController((op, args) => apply(op, args));
+    let solidPatternOperation = null;
+    let pathEdgeCapturePending = false;
+
+    function renderSolidPatternActiveBody(mesh = current) {
+      const bodyId = mesh && mesh.active_body_id;
+      if (bodyId) setText(document.getElementById("solid-pattern-active-body"), "workbench.solid_pattern_active_body", { body: bodyId });
+      else setText(document.getElementById("solid-pattern-active-body"), "workbench.solid_pattern_no_active_body");
+      document.getElementById("solid-pattern-apply").disabled = (!bodyId && solidPatternOperation !== "pattern_construction") || !!(mesh && mesh.assembly);
+    }
+
+    function updateSolidPatternKeepOriginal() {
+      const fused = solidPatternMode.value === "fused";
+      solidPatternKeepOriginal.disabled = fused;
+      if (fused) solidPatternKeepOriginal.checked = true;
+    }
+
+    function closeSolidPatternPanel() {
+      pathEdgeCapturePending = false;
+      solidPatternPanel.hidden = true;
+      solidPatternOperation = null;
+      solidPatternController.cancel();
+    }
+
+    function openSolidPatternPanel(op) {
+      if (current && current.assembly) {
+        setStatus("workbench.solid_pattern_assembly_unsupported");
+        return;
+      }
+      cancelPressPull(false);
+      solidPatternForm.reset();
+      solidPatternMode.value = "separate";
+      solidPatternOperation = op;
+      solidPatternController.open(op);
+      solidPatternForm.querySelectorAll("[data-pattern-fields]").forEach((section) => {
+        section.hidden = section.dataset.patternFields !== op;
+      });
+      const feature = op === "pattern_feature";
+      const construction = op === "pattern_construction";
+      document.getElementById("solid-pattern-count-hint").hidden = op === "mirror" || feature || construction;
+      document.getElementById("solid-pattern-scope-hint").hidden = feature || construction;
+      document.getElementById("solid-pattern-result-row").hidden = feature || construction;
+      document.getElementById("solid-pattern-mode-hint").hidden = feature || construction;
+      populateConstructionSeeds();
+      const sketches = document.getElementById("path-sketch-id");
+      sketches.replaceChildren();
+      ((current && current.history) || []).filter((node) => node.op === "sketch").forEach((node) => {
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = `${node.id}: ${[...Object.keys(node.params.circles || {}), ...Object.keys(node.params.lines || {}), ...Object.keys(node.params.splines || {})].join(", ")}`;
+        sketches.appendChild(option);
+      });
+      const seeds = document.getElementById("feature-pattern-seed");
+      seeds.replaceChildren();
+      ((current && current.history) || []).filter((node) => node.op === "hole"
+        && node.params.extent === "to_object" && node.params.body_id === current.active_body_id).forEach((node) => {
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = node.id;
+        seeds.appendChild(option);
+      });
+      setText(document.getElementById("solid-pattern-title"), operationMessages[op]);
+      solidPatternError.textContent = "";
+      updateSolidPatternKeepOriginal();
+      renderSolidPatternActiveBody(current);
+      solidPatternPanel.hidden = false;
+      solidPatternPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function constructionSeed(kind, ref, mesh = current) {
+      const collection = ((mesh && mesh.works) || {})[{ plane: "planes", axis: "axes", point: "points" }[kind]] || {};
+      return collection[ref] || collection[`world-${ref}`];
+    }
+
+    function updateConstructionDirection() {
+      const automatic = document.getElementById("construction-pattern-auto-direction").checked;
+      const inputs = solidPatternForm.querySelectorAll('[data-pattern-fields="pattern_construction"] [data-pattern-vector="direction"] input');
+      const kind = document.getElementById("construction-pattern-kind").value;
+      const seed = constructionSeed(kind, document.getElementById("construction-pattern-seed").value);
+      const direction = seed ? constructionPatternDirection(kind, seed) : [0, 0, 1];
+      inputs.forEach((input, index) => {
+        input.disabled = automatic;
+        if (automatic) input.value = direction[index];
+      });
+    }
+
+    function populateConstructionSeeds() {
+      const kind = document.getElementById("construction-pattern-kind").value;
+      const select = document.getElementById("construction-pattern-seed");
+      const works = (current && current.works) || {};
+      select.replaceChildren();
+      Object.keys(works[{ plane: "planes", axis: "axes", point: "points" }[kind]] || {}).forEach((name) => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      });
+      const active = works.current && works.current[kind];
+      if (active && constructionSeed(kind, active.name)) select.value = active.name;
+      updateConstructionDirection();
+    }
+
+    function solidPatternNumber(name) {
+      const input = solidPatternForm.querySelector(
+        `[data-pattern-fields="${solidPatternOperation}"] [data-pattern-number="${name}"]`
+      );
+      const value = input ? input.valueAsNumber : NaN;
+      if (!Number.isFinite(value)) throw new Error("workbench.solid_pattern_invalid_number");
+      return value;
+    }
+
+    function solidPatternVector(name) {
+      const row = solidPatternForm.querySelector(
+        `[data-pattern-fields="${solidPatternOperation}"] [data-pattern-vector="${name}"]`
+      );
+      const value = row ? Array.from(row.querySelectorAll("input"), (input) => input.valueAsNumber) : [];
+      if (value.length !== 3 || !value.every(Number.isFinite)) {
+        throw new Error("workbench.solid_pattern_invalid_number");
+      }
+      return value;
+    }
+
+    function collectSolidPatternArgs() {
+      if (solidPatternOperation === "pattern_construction") {
+        return { seed_kind: document.getElementById("construction-pattern-kind").value,
+          seed_ref: document.getElementById("construction-pattern-seed").value,
+          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
+          direction: document.getElementById("construction-pattern-auto-direction").checked ? null : solidPatternVector("direction") };
+      }
+      if (solidPatternOperation === "pattern_feature") {
+        return { seed_hole_id: document.getElementById("feature-pattern-seed").value,
+          compute: document.getElementById("feature-pattern-compute").value,
+          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
+          direction: solidPatternVector("direction") };
+      }
+      const result_mode = solidPatternMode.value;
+      if (solidPatternOperation === "pattern_rect") {
+        const count_u = solidPatternNumber("count_u");
+        const count_v = solidPatternNumber("count_v");
+        const spacing_u = solidPatternNumber("spacing_u");
+        const spacing_v = solidPatternNumber("spacing_v");
+        const dir_u = solidPatternVector("dir_u");
+        const dir_v = solidPatternVector("dir_v");
+        return { count_u, count_v, spacing_u, spacing_v, dir_u, dir_v, result_mode };
+      }
+      if (solidPatternOperation === "pattern_circ") {
+        const count = solidPatternNumber("count");
+        const angle_deg = solidPatternNumber("angle_deg");
+        const axis_origin = solidPatternVector("axis_origin");
+        const axis_dir = solidPatternVector("axis_dir");
+        return { count, angle_deg, axis_origin, axis_dir, result_mode };
+      }
+      if (solidPatternOperation === "pattern_path") {
+        const count = solidPatternNumber("count");
+        const linked = document.getElementById("path-source").value !== "segment";
+        const path_start = linked ? [0, 0, 0] : solidPatternVector("path_start");
+        const path_end = linked ? [24, 0, 0] : solidPatternVector("path_end");
+        return { count, path_start, path_end, result_mode,
+          path_source: document.getElementById("path-source").value,
+          path_body_id: document.getElementById("path-body-id").value,
+          path_edge_ref: document.getElementById("path-edge-ref").value,
+          path_sketch_id: document.getElementById("path-sketch-id").value,
+          path_curve_ref: document.getElementById("path-curve-ref").value,
+          orientation: document.getElementById("path-orientation").value,
+          reverse: document.getElementById("path-reverse").checked,
+          path_fraction: document.getElementById("path-fraction").valueAsNumber };
+      }
+      if (solidPatternOperation === "mirror") {
+        const point = solidPatternVector("point");
+        const normal = solidPatternVector("normal");
+        return { point, normal, result_mode, keep_original: solidPatternKeepOriginal.checked };
+      }
+      throw new Error("workbench.solid_pattern_invalid_number");
+    }
+
+    solidPatternForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      solidPatternError.textContent = "";
+      if (!current || (!current.active_body_id && solidPatternOperation !== "pattern_construction")) {
+        setText(solidPatternError, "workbench.solid_pattern_no_body");
+        return;
+      }
+      if (current.assembly) {
+        setText(solidPatternError, "workbench.solid_pattern_assembly_unsupported");
+        return;
+      }
+      let args;
+      try {
+        args = collectSolidPatternArgs();
+        const result = await solidPatternController.apply(args);
+        if (result && result.ok) closeSolidPatternPanel();
+      } catch (error) {
+        setText(solidPatternError, error.message);
+      }
+    });
+    document.getElementById("solid-pattern-cancel").addEventListener("click", closeSolidPatternPanel);
+    solidPatternMode.addEventListener("change", updateSolidPatternKeepOriginal);
+    document.getElementById("construction-pattern-kind").addEventListener("change", populateConstructionSeeds);
+    document.getElementById("construction-pattern-seed").addEventListener("change", updateConstructionDirection);
+    document.getElementById("construction-pattern-auto-direction").addEventListener("change", updateConstructionDirection);
+    document.getElementById("path-use-selected-edge").addEventListener("click", () => {
+      sketchTool = null; sketchPending = [];
+      pathEdgeCapturePending = true;
+      setText(solidPatternError, "workbench.path_capture_hint");
+    });
+    window.addEventListener("workbench:languagechange", () => {
+      if (solidPatternOperation) {
+        setText(document.getElementById("solid-pattern-title"), operationMessages[solidPatternOperation]);
+      }
+      renderSolidPatternActiveBody(current);
+    });
+
     async function selectBody(bodyId) {
       if (workbenchBusy) return;
       cancelPressPull(false);
@@ -4026,6 +4564,10 @@
     });
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
+      if (solidPatternOps.has(b.dataset.op)) {
+        b.addEventListener("click", () => openSolidPatternPanel(b.dataset.op));
+        return;
+      }
       if (!["press_pull", "hole", "thread"].includes(b.dataset.op)) b.addEventListener("click", () => {
         const recipes = {
           axis_normal: { index: 0 }, axis_analytic: { index: 0 },
@@ -4214,6 +4756,87 @@
         setWorkbenchBusy(false);
       }
     }
+    const sketchPatternPanel = document.getElementById("sketch-pattern-panel");
+    const sketchPatternForm = document.getElementById("sketch-pattern-form");
+    let sketchPatternKind = "rect";
+    const sketchPatternLabels = { mirror: "workbench.sketch_mirror", rect: "workbench.sketch_pattern_rect", circ: "workbench.sketch_pattern_circ" };
+    const skpat = (name) => document.getElementById(`skpat-${name}`);
+    function renderSketchPatterns(mesh) {
+      const select = skpat("edit"), previous = select.value;
+      select.replaceChildren(new Option("—", ""));
+      Object.entries(mesh?.sketch?.patterns || {}).forEach(([id, group]) => {
+        select.appendChild(new Option(`${id} · ${localized(sketchPatternLabels[group.kind])}`, id));
+      });
+      if (mesh?.sketch?.patterns?.[previous]) select.value = previous;
+      document.querySelectorAll("[data-sketch-pattern]").forEach((button) => {
+        button.disabled = !mesh?.sketch || !!mesh?.assembly;
+      });
+      if (!mesh?.sketch || mesh?.assembly) sketchPatternPanel.hidden = true;
+    }
+    function displaySketchPatternKind(kind) {
+      sketchPatternKind = kind;
+      setText(document.getElementById("sketch-pattern-title"), sketchPatternLabels[kind]);
+      sketchPatternForm.querySelectorAll("[data-sketch-pattern-kind]").forEach((section) => {
+        section.hidden = !section.dataset.sketchPatternKind.split(" ").includes(kind);
+      });
+    }
+    document.querySelectorAll("[data-sketch-pattern]").forEach((button) => button.addEventListener("click", () => {
+      if (workbenchBusy || !current?.sketch || current.assembly) return;
+      closeSolidPatternPanel();
+      sketchTool = null; sketchPending = [];
+      sketchPatternForm.reset();
+      skpat("entities").value = document.getElementById("sketch-entity-ids").value;
+      skpat("count-u").value = button.dataset.sketchPattern === "circ" ? 4 : 3;
+      skpat("error").textContent = "";
+      displaySketchPatternKind(button.dataset.sketchPattern);
+      sketchPatternPanel.hidden = false;
+    }));
+    skpat("edit").addEventListener("change", () => {
+      const group = current?.sketch?.patterns?.[skpat("edit").value];
+      if (!group) return;
+      const p = group.params;
+      displaySketchPatternKind(group.kind);
+      skpat("entities").value = p.entities.join(", ");
+      skpat("axis-ref").value = p.axis_ref || "";
+      skpat("suppressed").value = (p.suppressed || []).join(", ");
+      for (const [name, value] of Object.entries({ "count-u": p.count ?? p.count_u ?? 3, "count-v": p.count_v ?? 1,
+        "spacing-u": p.spacing_u ?? 5, "spacing-v": p.spacing_v ?? 5, angle: p.angle_deg ?? 360 })) skpat(name).value = value;
+      for (const [name, value] of Object.entries({ "axis-start": p.axis_start || [0, 0], "axis-end": p.axis_end || [0, 1],
+        "dir-u": p.dir_u || [1, 0], "dir-v": p.dir_v || [0, 1], center: p.center || [0, 0] })) {
+        skpat(`${name}-u`).value = value[0]; skpat(`${name}-v`).value = value[1];
+      }
+    });
+    skpat("cancel").addEventListener("click", () => { sketchPatternPanel.hidden = true; });
+    sketchPatternForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (workbenchBusy || current?.assembly || !current?.sketch) return;
+      skpat("error").textContent = "";
+      const n = (name) => skpat(name).valueAsNumber;
+      const uv = (name) => [n(`${name}-u`), n(`${name}-v`)];
+      const params = { entities: skpat("entities").value.split(",").map((id) => id.trim()).filter(Boolean) };
+      if (sketchPatternKind === "mirror") Object.assign(params, { axis_ref: skpat("axis-ref").value.trim(), axis_start: uv("axis-start"), axis_end: uv("axis-end") });
+      else {
+        params.suppressed = skpat("suppressed").value.trim() ? skpat("suppressed").value.split(",").map((value) => Number(value.trim())) : [];
+        if (sketchPatternKind === "rect") Object.assign(params, { count_u: n("count-u"), count_v: n("count-v"), spacing_u: n("spacing-u"), spacing_v: n("spacing-v"), dir_u: uv("dir-u"), dir_v: uv("dir-v") });
+        else Object.assign(params, { count: n("count-u"), center: uv("center"), angle_deg: n("angle") });
+      }
+      try {
+        validateSketchPattern(sketchPatternKind, params);
+        setWorkbenchBusy(true);
+        const id = skpat("edit").value;
+        const action = id ? "update_pattern" : ({ mirror: "mirror", rect: "pattern_rect", circ: "pattern_circ" })[sketchPatternKind];
+        const result = await post("/api/sketch", { action, id, params });
+        show(result);
+        if (result.ok) sketchPatternPanel.hidden = true;
+        else skpat("error").textContent = result.error;
+      } catch (error) { skpat("error").textContent = localized(error.message); }
+      finally { setWorkbenchBusy(false); }
+    });
+    window.addEventListener("workbench:languagechange", () => {
+      displaySketchPatternKind(sketchPatternKind);
+      if (current) renderSketchPatterns(current);
+    });
+
     document.getElementById("sk-line").addEventListener("click", () => {
       sketchTool = "line"; sketchPending = [];
       setStatus("workbench.status_sketch_line");
@@ -4512,6 +5135,19 @@
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      if (pathEdgeCapturePending) {
+        const edge = raycaster.intersectObjects(partGroup.children.filter((item) => item.isLineSegments), false)[0];
+        if (!edge) return;
+        try {
+          const captured = capturePathEdge(current, edge.object.userData.bodyId, edge.object.userData.edgeId);
+          document.getElementById("path-source").value = captured.path_source;
+          document.getElementById("path-body-id").value = captured.path_body_id;
+          document.getElementById("path-edge-ref").value = captured.path_edge_ref;
+          pathEdgeCapturePending = false;
+          solidPatternError.textContent = "";
+        } catch (error) { setText(solidPatternError, error.message); }
+        return;
+      }
       if (sketchGroup) {
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {
