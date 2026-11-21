@@ -114,10 +114,30 @@
     const errorKey = data && typeof data.code === "string" && own(documentErrorKeys, data.code)
       ? documentErrorKeys[data.code]
       : null;
-    const message = errorKey
+    const modeling = modelingFailureMessage(data);
+    const message = modeling ? { $message: modeling.key, params: modeling.params } : errorKey
       ? { $message: errorKey, params: {} }
       : String((data && data.error) || fallback || "Replay failed");
     return { key: "workbench.status_error", params: { message } };
+  }
+
+  function modelingFailureMessage(data) {
+    const keys = { feature_pattern_rejected: "modeling_feature_rejected", construction_pattern_rejected: "modeling_construction_rejected",
+      sketch_region_rejected: "modeling_region_rejected", sketch_pattern_rejected: "modeling_sketch_rejected" };
+    if (!data || typeof data.code !== "string" || !own(keys, data.code)) return null;
+    const params = isPlainObject(data.params) ? data.params : {};
+    const reasons = ["edge_fingerprint_stale", "open_profile", "no_closed_regions", "invalid_region_selection", "invalid_compute",
+      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry"];
+    const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
+    const values = { reason: { $message: `workbench.modeling_reason_${reason}`, params: {} } };
+    let key = keys[data.code];
+    if (data.code === "feature_pattern_rejected" && Number.isInteger(params.instance) && params.instance > 0) {
+      key = "modeling_feature_instance_rejected";
+      const types = { hole: "hole", extrude: "extrude", sketch_extrude: "sketch_extrude", press_pull: "press_pull", fillet: "fillet", chamfer: "chamfer" };
+      values.instance = params.instance;
+      values.feature = { $message: `workbench.${typeof params.feature_type === "string" && own(types, params.feature_type) ? types[params.feature_type] : "feature_pattern_seed"}`, params: {} };
+    }
+    return { key: `workbench.${key}`, params: values };
   }
 
   function currentDocument() {
@@ -241,6 +261,7 @@
     setLocale,
     t,
     documentFailureStatus,
+    modelingFailureMessage,
     registerMessages,
     applyTranslations,
     getMessageKeys,
@@ -309,17 +330,43 @@
       body_parameters_invalid: "Enter finite coordinates and positive dimensions.",
       combine_invalid_selection: "Choose one target and at least one different tool body.",
       solid_pattern_panel_title: "Pattern and mirror", solid_pattern_scope: "Patterns copy the active whole solid, not individual features or faces.",
-      feature_pattern: "Hole feature pattern", feature_pattern_seed: "Seed hole",
+      feature_pattern: "Feature pattern", feature_pattern_seed: "Seed feature",
+      profile_regions: "Sketch regions", profile_region_option: "Region {index} · {area} mm²", sketch_entity_arc: "Arc",
+      profile_hint: "Select bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.",
+      profile_depth_angle: "Distance (mm) / angle (°)", profile_select_region: "Select one or more nonzero-area regions.",
+      profile_missing_sketch: "Create or open a closed sketch first.",
+      profile_open_contour: "Sketch has an open contour or zero-area profile.",
+      modeling_feature_rejected: "Feature pattern rejected: {reason}",
+      modeling_feature_instance_rejected: "Feature pattern instance {instance} ({feature}): {reason}",
+      modeling_construction_rejected: "Construction pattern rejected: {reason}",
+      modeling_region_rejected: "Sketch regions rejected: {reason}", modeling_sketch_rejected: "Sketch pattern rejected: {reason}",
+      modeling_reason_edge_fingerprint_stale: "The edge fingerprint is missing, ambiguous, or stale.",
+      modeling_reason_open_profile: "The sketch has an open contour or zero-area profile.",
+      modeling_reason_no_closed_regions: "The sketch has no closed profile regions.",
+      modeling_reason_invalid_region_selection: "Select distinct, existing nonzero-area regions.",
+      modeling_reason_invalid_compute: "Choose Adjust or Identical; Optimized is unsupported.",
+      modeling_reason_invalid_count: "Pattern counts must be integers within the supported range.",
+      modeling_reason_invalid_number: "Pattern dimensions and angles must be finite numbers.",
+      modeling_reason_invalid_direction: "The axis or direction must be finite and nonzero.",
+      modeling_reason_stale_path: "The path is missing, stale, or invalid.",
+      modeling_reason_invalid_reference: "A required seed or reference is missing, ambiguous, or stale.",
+      modeling_reason_invalid_geometry: "The parameters or resulting geometry are invalid or unsupported.",
+      profile_no_closed_regions: "Sketch has no closed profile regions.",
+      feature_seed_type: "Seed type", feature_seed_all: "All supported features", feature_seed_option: "{id} · {kind}",
+      feature_pattern_layout: "Layout", feature_layout_linear: "Linear", feature_layout_rectangular: "Rectangular",
+      feature_layout_circular: "Circular", feature_layout_path: "Path", feature_pattern_invalid_layout: "Choose a supported feature layout.",
+      hole_blind: "Blind", hole_through: "Through body",
       construction_pattern: "Construction pattern", construction_seed_kind: "Seed type",
       construction_seed_ref: "Construction seed", construction_plane: "Plane", construction_axis: "Axis", construction_point: "Point",
-      construction_pattern_scope: "Translate construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.",
+      construction_pattern_scope: "Pattern construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.",
+      construction_rotation_axis: "Rotation axis", construction_explicit_axis: "Use origin/direction inputs",
       construction_auto_direction: "Use seed normal / axis direction (points: +X)",
       construction_pattern_missing_seed: "Choose an existing construction plane, axis, or point.",
-      feature_pattern_scope: "Replay a planar To Object hole on the same body. Count includes the seed; optimized is unsupported.",
+      feature_pattern_scope: "Repeat an earlier same-body hole, cut/join extrusion, Press/Pull, fillet or chamfer. Count includes the seed; optimized is unsupported.",
       feature_pattern_spacing: "Spacing (mm)", feature_pattern_direction: "Station direction",
       parameter_direction: "Direction",
-      feature_pattern_compute: "Compute", compute_adjust: "Adjust each depth", compute_identical: "Identical seed depth",
-      feature_pattern_missing_seed: "Choose an earlier To Object hole on the active body. Edit the hole extent in the timeline first.",
+      feature_pattern_compute: "Compute", compute_adjust: "Re-evaluate each instance", compute_identical: "Copy seed tool",
+      feature_pattern_missing_seed: "Choose an earlier supported feature on the active body.",
       feature_pattern_invalid_compute: "Choose adjust or identical; optimized is unsupported.",
       hole_extent: "Hole extent", hole_distance: "Distance", hole_to_object: "To Object (plane)",
       hole_target_point: "Target plane point", hole_target_normal: "Target plane normal",
@@ -567,17 +614,43 @@
       body_parameters_invalid: "請輸入有限座標與正值尺寸。",
       combine_invalid_selection: "請選取一個目標及至少一個不同的工具實體。",
       solid_pattern_panel_title: "陣列與鏡射", solid_pattern_scope: "陣列會複製作用中的整個實體，不會複製個別特徵或面。",
-      feature_pattern: "孔洞特徵陣列", feature_pattern_seed: "來源孔洞",
+      feature_pattern: "特徵陣列", feature_pattern_seed: "來源特徵",
+      profile_regions: "草圖區域", profile_region_option: "區域 {index} · {area} 平方毫米", sketch_entity_arc: "圓弧",
+      profile_hint: "請選取封閉區域。巢狀內部預設為孔洞；融合結果可能包含不相連的實體。",
+      profile_depth_angle: "距離（毫米）／角度（度）", profile_select_region: "請選取至少一個非零面積區域。",
+      profile_missing_sketch: "請先建立或開啟封閉草圖。",
+      profile_open_contour: "草圖含有未封閉的輪廓或零面積的輪廓。",
+      modeling_feature_rejected: "特徵陣列遭拒：{reason}",
+      modeling_feature_instance_rejected: "特徵陣列第 {instance} 個實例（{feature}）：{reason}",
+      modeling_construction_rejected: "建構幾何陣列遭拒：{reason}",
+      modeling_region_rejected: "草圖區域遭拒：{reason}", modeling_sketch_rejected: "草圖陣列遭拒：{reason}",
+      modeling_reason_edge_fingerprint_stale: "邊線指紋遺失、不明確或已失效。",
+      modeling_reason_open_profile: "草圖含有未封閉的輪廓或零面積的輪廓。",
+      modeling_reason_no_closed_regions: "草圖沒有封閉的輪廓區域。",
+      modeling_reason_invalid_region_selection: "請選取不重複、存在且面積不為零的區域。",
+      modeling_reason_invalid_compute: "請選擇「調整」或「相同」；尚不支援最佳化模式。",
+      modeling_reason_invalid_count: "陣列數量必須是支援範圍內的整數。",
+      modeling_reason_invalid_number: "陣列尺寸與角度必須是有限數值。",
+      modeling_reason_invalid_direction: "軸線或方向必須為有限且非零的向量。",
+      modeling_reason_stale_path: "路徑遺失、已失效或無效。",
+      modeling_reason_invalid_reference: "必要的來源或參考遺失、不明確或已失效。",
+      modeling_reason_invalid_geometry: "參數或產生的幾何無效或尚未支援。",
+      profile_no_closed_regions: "草圖沒有封閉的輪廓區域。",
+      feature_seed_type: "來源類型", feature_seed_all: "所有支援的特徵", feature_seed_option: "{id} · {kind}",
+      feature_pattern_layout: "配置", feature_layout_linear: "線性", feature_layout_rectangular: "矩形",
+      feature_layout_circular: "環狀", feature_layout_path: "路徑", feature_pattern_invalid_layout: "請選擇支援的特徵陣列配置。",
+      hole_blind: "盲孔", hole_through: "貫穿實體",
       construction_pattern: "建構幾何陣列", construction_seed_kind: "來源類型",
       construction_seed_ref: "來源建構幾何", construction_plane: "平面", construction_axis: "軸線", construction_point: "點",
-      construction_pattern_scope: "僅平移建構平面、軸線或點。數量包含來源；不會建立草圖曲線或實體，也不需要作用中的實體。",
+      construction_pattern_scope: "僅排列建構平面、軸線或點。數量包含來源；不會建立草圖曲線或實體，也不需要作用中的實體。",
+      construction_rotation_axis: "旋轉軸", construction_explicit_axis: "使用原點／方向欄位",
       construction_auto_direction: "使用來源法線／軸線方向（點：+X）",
       construction_pattern_missing_seed: "請選擇既有的建構平面、軸線或點。",
-      feature_pattern_scope: "在同一實體重播終止於平面的「至物件」孔洞。數量包含來源孔洞；不支援最佳化模式。",
+      feature_pattern_scope: "重複同一實體上較早的孔洞、切除／接合擠出、推拉、圓角或倒角。數量包含來源特徵；不支援最佳化模式。",
       feature_pattern_spacing: "間距（mm）", feature_pattern_direction: "站點方向",
       parameter_direction: "方向",
-      feature_pattern_compute: "計算模式", compute_adjust: "調整各孔深度", compute_identical: "沿用來源深度",
-      feature_pattern_missing_seed: "請選取作用中實體上較早的「至物件」孔洞；可先在時間軸編輯孔洞範圍。",
+      feature_pattern_compute: "計算模式", compute_adjust: "逐例重新計算", compute_identical: "複製來源工具",
+      feature_pattern_missing_seed: "請選取作用中實體上較早且受支援的特徵。",
       feature_pattern_invalid_compute: "請選擇調整或相同模式；不支援最佳化模式。",
       hole_extent: "孔洞範圍", hole_distance: "距離", hole_to_object: "至物件（平面）",
       hole_target_point: "目標平面點", hole_target_normal: "目標平面法線",

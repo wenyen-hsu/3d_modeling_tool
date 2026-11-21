@@ -899,7 +899,7 @@ class SketchFeatureReplayTests(unittest.TestCase):
         empty = HistoryDAG()
         before_add = copy.deepcopy(empty.to_list())
         with patch.object(
-            empty.safe, "extrude_contour", side_effect=AssertionError("geometry ran")
+            empty.safe, "sweep_sketch_regions", side_effect=AssertionError("geometry ran")
         ):
             with self.assertRaisesRegex(HistoryReplayError, "invalid source sketch reference"):
                 empty.add("sketch_extrude", {"source_sketch_id": None})
@@ -915,7 +915,7 @@ class SketchFeatureReplayTests(unittest.TestCase):
         before_edit = copy.deepcopy(dag.to_list())
         before_volume = dag.bodies[feature_id].volume()
         with patch.object(
-            dag.safe, "extrude_contour", side_effect=AssertionError("geometry ran")
+            dag.safe, "sweep_sketch_regions", side_effect=AssertionError("geometry ran")
         ):
             with self.assertRaisesRegex(HistoryReplayError, "invalid source sketch reference"):
                 dag.edit(feature_id, {"source_sketch_id": "missing"})
@@ -967,7 +967,7 @@ class SketchFeatureReplayTests(unittest.TestCase):
 
         with patch.object(
             session.dag.safe,
-            "extrude_contour",
+            "sweep_sketch_regions",
             side_effect=ValueError("invalid downstream geometry"),
         ):
             with self.assertRaisesRegex(HistoryReplayError, "invalid downstream geometry"):

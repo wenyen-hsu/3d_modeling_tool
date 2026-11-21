@@ -218,6 +218,7 @@
     .body-tools input, .keep-tools input { width: auto; }
     .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
     .body-fields label { display: grid; grid-template-columns: minmax(24px, 30%) minmax(0, 1fr); }
+    #profile-panel label { grid-template-columns: minmax(0, 1fr); }
     #box-body-fields[hidden], #cylinder-body-fields[hidden] { display: none; }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
     .component-row strong { color: var(--text); font-size: 10px; }
@@ -391,7 +392,7 @@
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
           <button data-op="pattern_path" data-i18n-title="workbench.pattern_path" title="Pattern on path"><svg><use href="#i-move"/></svg><span data-i18n="workbench.pattern_path_short">Pat path</span></button>
-          <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Hole feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Hole pattern</span></button>
+          <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Feature pattern</span></button>
           <button data-op="pattern_construction" data-i18n-title="workbench.construction_pattern" title="Construction geometry pattern"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_pattern">Construction pattern</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
           <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
@@ -493,6 +494,19 @@
         </div>
         <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
       </section>
+      <section class="workbench-panel" id="profile-panel" hidden>
+        <h2><span data-i18n="workbench.profile_regions">Sketch regions</span></h2>
+        <p class="hint"><span data-i18n="workbench.profile_hint">Select one or more bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.</span></p>
+        <label><span data-i18n="workbench.profile_regions">Sketch regions</span><select id="profile-regions" multiple size="5"></select></label>
+        <label><span data-i18n="workbench.profile_depth_angle">Distance / angle</span><input id="profile-depth-angle" type="number" step="any" value="4" /></label>
+        <label><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="profile-result-mode">
+          <option value="separate" data-i18n-option="workbench.result_separate">Separate bodies</option>
+          <option value="fused" data-i18n-option="workbench.result_fused">Fused composite</option>
+        </select></label>
+        <div class="hint" aria-live="polite"><span id="profile-error"></span></div>
+        <button type="button" id="profile-apply"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button>
+        <button type="button" id="profile-cancel"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
+      </section>
       <section class="workbench-panel" id="sketch-pattern-panel" hidden>
         <h2 id="sketch-pattern-title"></h2>
         <form id="sketch-pattern-form">
@@ -575,13 +589,20 @@
         <div id="solid-pattern-count-hint" class="hint"><span data-i18n="workbench.solid_pattern_count_hint">Pattern counts include the unchanged source body, with at most 100 total instances.</span></div>
         <form id="solid-pattern-form" novalidate>
           <div data-pattern-fields="pattern_construction" hidden>
-            <div class="hint"><span data-i18n="workbench.construction_pattern_scope">Translate construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.</span></div>
+            <div class="hint"><span data-i18n="workbench.construction_pattern_scope">Pattern construction planes, axes, or points only. Count includes the seed; no sketch curves or solid bodies are created. No active body is required.</span></div>
             <label><span data-i18n="workbench.construction_seed_kind">Seed type</span><select id="construction-pattern-kind">
               <option value="plane" data-i18n-option="workbench.construction_plane">Plane</option>
               <option value="axis" data-i18n-option="workbench.construction_axis">Axis</option>
               <option value="point" data-i18n-option="workbench.construction_point">Point</option>
             </select></label>
             <label><span data-i18n="workbench.construction_seed_ref">Construction seed</span><select id="construction-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.feature_pattern_layout">Layout</span><select id="construction-pattern-layout">
+              <option value="linear" data-i18n-option="workbench.feature_layout_linear">Linear</option>
+              <option value="circular" data-i18n-option="workbench.feature_layout_circular">Circular</option>
+              <option value="path" data-i18n-option="workbench.feature_layout_path">Path</option>
+            </select></label>
+            <label id="construction-pattern-axis-row" hidden><span data-i18n="workbench.construction_rotation_axis">Rotation axis</span><select id="construction-pattern-axis"></select></label>
+            <div id="construction-pattern-linear">
             <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
             <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="5" /></label>
             <label class="keep-tools"><input id="construction-pattern-auto-direction" type="checkbox" checked /><span data-i18n="workbench.construction_auto_direction">Use seed normal / axis direction (points: +X)</span></label>
@@ -590,10 +611,27 @@
               <label><span>Y</span><input type="number" step="any" value="0" /></label>
               <label><span>Z</span><input type="number" step="any" value="1" /></label>
             </div>
+            </div>
           </div>
           <div data-pattern-fields="pattern_feature" hidden>
-            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Replay a planar To Object hole on the same body. Count includes the seed; optimized is unsupported.</span></div>
-            <label><span data-i18n="workbench.feature_pattern_seed">Seed hole</span><select id="feature-pattern-seed"></select></label>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Repeat an earlier same-body feature. Count includes the seed; optimized is unsupported.</span></div>
+            <label><span data-i18n="workbench.feature_seed_type">Seed type</span><select id="feature-pattern-type">
+              <option value="all" data-i18n-option="workbench.feature_seed_all">All supported features</option>
+              <option value="hole" data-i18n-option="workbench.hole">Hole</option>
+              <option value="extrude" data-i18n-option="workbench.extrude">Extrude</option>
+              <option value="sketch_extrude" data-i18n-option="workbench.extrude_sketch">Sketch extrusion</option>
+              <option value="press_pull" data-i18n-option="workbench.press_pull">Press/Pull</option>
+              <option value="fillet" data-i18n-option="workbench.fillet">Fillet</option>
+              <option value="chamfer" data-i18n-option="workbench.chamfer">Chamfer</option>
+            </select></label>
+            <label><span data-i18n="workbench.feature_pattern_seed">Seed feature</span><select id="feature-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.feature_pattern_layout">Layout</span><select id="feature-pattern-layout">
+              <option value="linear" data-i18n-option="workbench.feature_layout_linear">Linear</option>
+              <option value="rectangular" data-i18n-option="workbench.feature_layout_rectangular">Rectangular</option>
+              <option value="circular" data-i18n-option="workbench.feature_layout_circular">Circular</option>
+              <option value="path" data-i18n-option="workbench.feature_layout_path">Path</option>
+            </select></label>
+            <div id="feature-pattern-linear">
             <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
             <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="20" /></label>
             <div class="hint"><span data-i18n="workbench.feature_pattern_direction">Station direction</span></div>
@@ -602,9 +640,10 @@
               <label><span>Y</span><input type="number" step="any" value="0" /></label>
               <label><span>Z</span><input type="number" step="any" value="0" /></label>
             </div>
+            </div>
             <label><span data-i18n="workbench.feature_pattern_compute">Compute</span><select id="feature-pattern-compute">
-              <option value="adjust" data-i18n-option="workbench.compute_adjust">Adjust each depth</option>
-              <option value="identical" data-i18n-option="workbench.compute_identical">Identical seed depth</option>
+              <option value="adjust" data-i18n-option="workbench.compute_adjust">Re-evaluate each instance</option>
+              <option value="identical" data-i18n-option="workbench.compute_identical">Copy seed tool</option>
             </select></label>
           </div>
           <div data-pattern-fields="pattern_rect" hidden>
@@ -1060,6 +1099,8 @@
       point: "workbench.mirror_plane_point", normal: "workbench.mirror_plane_normal",
       direction: "workbench.parameter_direction", spacing: "workbench.feature_pattern_spacing",
       compute: "workbench.feature_pattern_compute", seed_hole_id: "workbench.feature_pattern_seed",
+      seed_feature_id: "workbench.feature_pattern_seed", layout: "workbench.feature_pattern_layout",
+      axis_ref: "workbench.construction_rotation_axis",
       extent: "workbench.hole_extent", target_point: "workbench.hole_target_point",
       target_normal: "workbench.hole_target_normal",
       seed_kind: "workbench.construction_seed_kind", seed_ref: "workbench.construction_seed_ref",
@@ -1079,7 +1120,7 @@
     };
     const entityKindMessages = {
       point: "workbench.sketch_entity_point", line: "workbench.sketch_entity_line",
-      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline",
+      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline", arc: "workbench.sketch_entity_arc",
     };
 
     function operationLabel(operation) {
@@ -1925,14 +1966,14 @@
         mark.userData.sketchKind = "point";
         sketchGroup.add(mark);
       });
-      Object.entries(sketch.splines || {}).forEach(([sid, spline]) => {
+      Object.entries({ ...sketch.splines, ...sketch.arcs }).forEach(([sid, spline]) => {
         const samples = spline.samples3 || [];
         if (samples.length < 2) return;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flatMap((point) => point), 3));
         const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9bd37b }));
         curve.userData.sketchId = sid;
-        curve.userData.sketchKind = "spline";
+        curve.userData.sketchKind = sketch.arcs?.[sid] ? "arc" : "spline";
         sketchGroup.add(curve);
       });
       scene.add(sketchGroup);
@@ -1970,6 +2011,7 @@
         ...Object.keys(sketch.lines || {}).map((id) => [id, "line"]),
         ...Object.keys(sketch.circles || {}).map((id) => [id, "circle"]),
         ...Object.keys(sketch.splines || {}).map((id) => [id, "spline"]),
+        ...Object.keys(sketch.arcs || {}).map((id) => [id, "arc"]),
       ];
       if (entityList) {
         if (!entities.length) entityList.textContent = workbenchUI.t("workbench.sketch_no_entities");
@@ -2117,6 +2159,8 @@
     }
 
     const historyParameterDefaults = {
+      sketch_extrude: { distance: 4, region_ids: null, result_mode: "separate" },
+      sketch_revolve: { angle_deg: 360, region_ids: null, result_mode: "separate" },
       pattern_construction: { seed_kind: "plane", seed_ref: "world-xy", count: 3, spacing: 5, direction: null },
       hole: { origin: [10, 10, 0], direction: [0, 0, 1], extent: "distance",
         target_point: [0, 0, 0], target_normal: [0, 0, 1] },
@@ -2143,6 +2187,7 @@
         const kind = params.seed_kind || "plane";
         return constructionPatternDirection(kind, constructionSeed(kind, params.seed_ref || "world-xy"));
       }
+      if (key === "region_ids") return value ?? null;
       if (Array.isArray(value)) return value.map((n) => Number(n));
       return value;
     }
@@ -2150,6 +2195,10 @@
     function collectParams(li, node) {
       const params = {};
       (node.editable || []).forEach((key) => {
+        if (key === "region_ids") {
+          params[key] = Array.from(li.querySelector(`[data-field="${key}"]`).selectedOptions, (option) => option.value);
+          return;
+        }
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
             li.querySelector(`[data-field="${axis}"]`).valueAsNumber
@@ -2174,6 +2223,7 @@
       return params;
     }
 
+    const modelingFailures = new Map();
     function renderHistory(nodes) {
       const list = document.getElementById("history");
       list.innerHTML = "";
@@ -2225,6 +2275,19 @@
               });
               return;
             }
+            if (key === "region_ids") {
+              const label = document.createElement("label");
+              const text = document.createElement("span");
+              setText(text, "workbench.profile_regions");
+              const select = document.createElement("select");
+              select.multiple = true;
+              select.size = 3;
+              select.dataset.field = key;
+              populateRegionOptions(select, node.profile_summary?.regions || [], node.params.region_ids);
+              label.append(text, select);
+              fields.appendChild(label);
+              return;
+            }
             if (Array.isArray(value)) {
               ["x", "y", "z"].forEach((axis, index) => {
                 const label = document.createElement("label");
@@ -2255,7 +2318,7 @@
             else labelText.textContent = key;
             label.appendChild(labelText);
             let input;
-            if (["result_mode", "compute", "extent", "seed_kind", "path_source", "orientation"].includes(key)) {
+            if (["result_mode", "compute", "extent", "seed_kind", "path_source", "orientation", "layout"].includes(key)) {
               input = document.createElement("select");
               const options = key === "compute"
                 ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"]]
@@ -2263,10 +2326,12 @@
                   ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
                 : key === "orientation"
                   ? [["identical", "workbench.path_orientation_identical"], ["path_direction", "workbench.path_orientation_direction"]]
+                : key === "layout"
+                  ? ["linear", "rectangular", "circular", "path"].map((layout) => [layout, `workbench.feature_layout_${layout}`])
                 : key === "seed_kind"
                   ? [["plane", "workbench.construction_plane"], ["axis", "workbench.construction_axis"], ["point", "workbench.construction_point"]]
                 : key === "extent"
-                  ? [["distance", "workbench.hole_distance"], ["to_object", "workbench.hole_to_object"]]
+                  ? [["distance", "workbench.hole_distance"], ["blind", "workbench.hole_blind"], ["through", "workbench.hole_through"], ["to_object", "workbench.hole_to_object"]]
                   : [["separate", "workbench.result_separate"], ["fused", "workbench.result_fused"]];
               options.forEach(([mode, optionKey]) => {
                 const option = document.createElement("option");
@@ -2297,7 +2362,22 @@
           btn.appendChild(btnText);
           btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
           fields.appendChild(btn);
+          if (["sketch_extrude", "sketch_revolve"].includes(node.op)) {
+            const regions = document.createElement("button");
+            regions.type = "button";
+            setText(regions, "workbench.profile_regions");
+            regions.addEventListener("click", () => openProfilePanel(node.op, node));
+            fields.appendChild(regions);
+          }
           li.appendChild(fields);
+        }
+        const failure = modelingFailures.get(node.id);
+        if (failure) {
+          const error = document.createElement("span");
+          error.className = "error modeling-error";
+          error.setAttribute("role", "alert");
+          setText(error, failure.key, failure.params);
+          li.appendChild(error);
         }
         list.appendChild(li);
       });
@@ -2450,10 +2530,32 @@
       }
     }
 
+    function clearModelingFailures() {
+      modelingFailures.clear();
+      for (const id of ["solid-pattern-error", "profile-error", "skpat-error"]) {
+        const error = document.getElementById(id);
+        if (error?.getAttribute("data-i18n")?.split(".")[1]?.startsWith("modeling_")) setText(error, "");
+      }
+    }
+    function renderModelingFailure(data) {
+      const message = workbenchUI.modelingFailureMessage(data);
+      if (!message) return;
+      const nodeId = data.params?.edit_node_id || data.params?.node_id;
+      if (nodeId) {
+        modelingFailures.set(nodeId, message);
+        renderHistory(current?.history || current?.log || []);
+      }
+      const panelId = data.code === "sketch_region_rejected" ? "profile" : data.code === "sketch_pattern_rejected" ? "sketch-pattern" : "solid-pattern";
+      const panel = document.getElementById(`${panelId}-panel`);
+      const error = document.getElementById(panelId === "sketch-pattern" ? "skpat-error" : `${panelId}-error`);
+      if (panel && !panel.hidden) setText(error, message.key, message.params);
+      return message;
+    }
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
+      const modeling = renderModelingFailure(data);
       const rejected = data && data.sketch_diagnostics && data.sketch_diagnostics.conflict_constraint_ids;
-      if (rejected && rejected.length) {
+      if (!modeling && rejected && rejected.length) {
         setStatus("workbench.status_sketch_rejected", { ids: rejected.join(", ") });
         return;
       }
@@ -2520,6 +2622,7 @@
     }
 
     async function apply(op, args) {
+      clearModelingFailures();
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
@@ -2579,9 +2682,7 @@
       solidPatternMode.value = "separate";
       solidPatternOperation = op;
       solidPatternController.open(op);
-      solidPatternForm.querySelectorAll("[data-pattern-fields]").forEach((section) => {
-        section.hidden = section.dataset.patternFields !== op;
-      });
+      updateFeatureLayout();
       const feature = op === "pattern_feature";
       const construction = op === "pattern_construction";
       document.getElementById("solid-pattern-count-hint").hidden = op === "mirror" || feature || construction;
@@ -2589,6 +2690,7 @@
       document.getElementById("solid-pattern-result-row").hidden = feature || construction;
       document.getElementById("solid-pattern-mode-hint").hidden = feature || construction;
       populateConstructionSeeds();
+      populateConstructionAxes();
       const sketches = document.getElementById("path-sketch-id");
       sketches.replaceChildren();
       ((current && current.history) || []).filter((node) => node.op === "sketch").forEach((node) => {
@@ -2597,15 +2699,7 @@
         option.textContent = `${node.id}: ${[...Object.keys(node.params.circles || {}), ...Object.keys(node.params.lines || {}), ...Object.keys(node.params.splines || {})].join(", ")}`;
         sketches.appendChild(option);
       });
-      const seeds = document.getElementById("feature-pattern-seed");
-      seeds.replaceChildren();
-      ((current && current.history) || []).filter((node) => node.op === "hole"
-        && node.params.extent === "to_object" && node.params.body_id === current.active_body_id).forEach((node) => {
-        const option = document.createElement("option");
-        option.value = node.id;
-        option.textContent = node.id;
-        seeds.appendChild(option);
-      });
+      populateFeatureSeeds();
       setText(document.getElementById("solid-pattern-title"), operationMessages[op]);
       setText(solidPatternError, "");
       updateSolidPatternKeepOriginal();
@@ -2647,9 +2741,58 @@
       updateConstructionDirection();
     }
 
+    function featureLayoutOperation() {
+      if (solidPatternOperation === "pattern_construction") {
+        return { circular: "pattern_circ", path: "pattern_path" }[document.getElementById("construction-pattern-layout").value] || "pattern_construction";
+      }
+      return solidPatternOperation === "pattern_feature"
+        ? ({ rectangular: "pattern_rect", circular: "pattern_circ", path: "pattern_path" }[document.getElementById("feature-pattern-layout").value] || "pattern_feature")
+        : solidPatternOperation;
+    }
+
+    function updateFeatureLayout() {
+      const layoutOperation = featureLayoutOperation();
+      solidPatternForm.querySelectorAll("[data-pattern-fields]").forEach((section) => {
+        section.hidden = section.dataset.patternFields !== solidPatternOperation && section.dataset.patternFields !== layoutOperation;
+      });
+      document.getElementById("feature-pattern-linear").hidden = layoutOperation !== "pattern_feature";
+      document.getElementById("construction-pattern-linear").hidden = layoutOperation !== "pattern_construction";
+      document.getElementById("construction-pattern-axis-row").hidden = solidPatternOperation !== "pattern_construction" || layoutOperation !== "pattern_circ";
+    }
+
+    function populateConstructionAxes() {
+      const select = document.getElementById("construction-pattern-axis");
+      select.replaceChildren();
+      const explicit = document.createElement("option");
+      explicit.value = "";
+      setOptionText(explicit, "workbench.construction_explicit_axis");
+      select.appendChild(explicit);
+      Object.keys(current?.works?.axes || {}).forEach((name) => {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      });
+    }
+
+    function populateFeatureSeeds() {
+      const kind = document.getElementById("feature-pattern-type").value;
+      const select = document.getElementById("feature-pattern-seed");
+      select.replaceChildren();
+      ((current && current.history) || []).filter((node) => node.params.body_id === current.active_body_id
+        && (["hole", "press_pull", "fillet", "chamfer"].includes(node.op)
+          || (["extrude", "sketch_extrude"].includes(node.op) && ["cut", "join"].includes(node.params.operation)))
+        && (kind === "all" || kind === node.op)).forEach((node) => {
+          const option = document.createElement("option");
+          option.value = node.id;
+          setOptionText(option, "workbench.feature_seed_option", { id: node.id, kind: operationLabel(node.op) });
+          select.appendChild(option);
+        });
+    }
+
     function solidPatternNumber(name) {
       const input = solidPatternForm.querySelector(
-        `[data-pattern-fields="${solidPatternOperation}"] [data-pattern-number="${name}"]`
+        `[data-pattern-fields="${featureLayoutOperation()}"] [data-pattern-number="${name}"]`
       );
       const value = input ? input.valueAsNumber : NaN;
       if (!Number.isFinite(value)) throw new Error("workbench.solid_pattern_invalid_number");
@@ -2658,7 +2801,7 @@
 
     function solidPatternVector(name) {
       const row = solidPatternForm.querySelector(
-        `[data-pattern-fields="${solidPatternOperation}"] [data-pattern-vector="${name}"]`
+        `[data-pattern-fields="${featureLayoutOperation()}"] [data-pattern-vector="${name}"]`
       );
       const value = row ? Array.from(row.querySelectorAll("input"), (input) => input.valueAsNumber) : [];
       if (value.length !== 3 || !value.every(Number.isFinite)) {
@@ -2667,21 +2810,30 @@
       return value;
     }
 
-    function collectSolidPatternArgs() {
-      if (solidPatternOperation === "pattern_construction") {
-        return { seed_kind: document.getElementById("construction-pattern-kind").value,
-          seed_ref: document.getElementById("construction-pattern-seed").value,
-          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
-          direction: document.getElementById("construction-pattern-auto-direction").checked ? null : solidPatternVector("direction") };
+    function collectSolidPatternArgs(op = solidPatternOperation) {
+      if (op === "pattern_construction") {
+        const layout = document.getElementById("construction-pattern-layout").value;
+        const axis_ref = layout === "circular" ? document.getElementById("construction-pattern-axis").value : "";
+        const args = layout === "linear"
+          ? { count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
+              direction: document.getElementById("construction-pattern-auto-direction").checked ? null : solidPatternVector("direction") }
+          : axis_ref ? { count: solidPatternNumber("count"), angle_deg: solidPatternNumber("angle_deg"), axis_ref }
+          : collectSolidPatternArgs(featureLayoutOperation());
+        delete args.result_mode;
+        return { ...args, layout, seed_kind: document.getElementById("construction-pattern-kind").value,
+          seed_ref: document.getElementById("construction-pattern-seed").value };
       }
-      if (solidPatternOperation === "pattern_feature") {
-        return { seed_hole_id: document.getElementById("feature-pattern-seed").value,
-          compute: document.getElementById("feature-pattern-compute").value,
-          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
-          direction: solidPatternVector("direction") };
+      if (op === "pattern_feature") {
+        const layout = document.getElementById("feature-pattern-layout").value;
+        const args = layout === "linear"
+          ? { count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"), direction: solidPatternVector("direction") }
+          : collectSolidPatternArgs(featureLayoutOperation());
+        delete args.result_mode;
+        return { ...args, layout, seed_feature_id: document.getElementById("feature-pattern-seed").value,
+          compute: document.getElementById("feature-pattern-compute").value };
       }
       const result_mode = solidPatternMode.value;
-      if (solidPatternOperation === "pattern_rect") {
+      if (op === "pattern_rect") {
         const count_u = solidPatternNumber("count_u");
         const count_v = solidPatternNumber("count_v");
         const spacing_u = solidPatternNumber("spacing_u");
@@ -2690,14 +2842,14 @@
         const dir_v = solidPatternVector("dir_v");
         return { count_u, count_v, spacing_u, spacing_v, dir_u, dir_v, result_mode };
       }
-      if (solidPatternOperation === "pattern_circ") {
+      if (op === "pattern_circ") {
         const count = solidPatternNumber("count");
         const angle_deg = solidPatternNumber("angle_deg");
         const axis_origin = solidPatternVector("axis_origin");
         const axis_dir = solidPatternVector("axis_dir");
         return { count, angle_deg, axis_origin, axis_dir, result_mode };
       }
-      if (solidPatternOperation === "pattern_path") {
+      if (op === "pattern_path") {
         const count = solidPatternNumber("count");
         const linked = document.getElementById("path-source").value !== "segment";
         const path_start = linked ? [0, 0, 0] : solidPatternVector("path_start");
@@ -2712,7 +2864,7 @@
           reverse: document.getElementById("path-reverse").checked,
           path_fraction: document.getElementById("path-fraction").valueAsNumber };
       }
-      if (solidPatternOperation === "mirror") {
+      if (op === "mirror") {
         const point = solidPatternVector("point");
         const normal = solidPatternVector("normal");
         return { point, normal, result_mode, keep_original: solidPatternKeepOriginal.checked };
@@ -2741,8 +2893,11 @@
       }
     });
     document.getElementById("solid-pattern-cancel").addEventListener("click", closeSolidPatternPanel);
+    document.getElementById("feature-pattern-layout").addEventListener("change", updateFeatureLayout);
+    document.getElementById("feature-pattern-type").addEventListener("change", populateFeatureSeeds);
     solidPatternMode.addEventListener("change", updateSolidPatternKeepOriginal);
     document.getElementById("construction-pattern-kind").addEventListener("change", populateConstructionSeeds);
+    document.getElementById("construction-pattern-layout").addEventListener("change", updateFeatureLayout);
     document.getElementById("construction-pattern-seed").addEventListener("change", updateConstructionDirection);
     document.getElementById("construction-pattern-auto-direction").addEventListener("change", updateConstructionDirection);
     document.getElementById("path-use-selected-edge").addEventListener("click", () => {
@@ -2811,6 +2966,7 @@
     }
 
     async function editNode(id, params) {
+      clearModelingFailures();
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_replaying");
@@ -3139,6 +3295,8 @@
       if (b.dataset.op === "press_pull") return;
       if (solidPatternOps.has(b.dataset.op)) {
         b.addEventListener("click", () => openSolidPatternPanel(b.dataset.op));
+      } else if (["sketch_extrude", "sketch_revolve"].includes(b.dataset.op)) {
+        b.addEventListener("click", () => openProfilePanel(b.dataset.op));
       } else {
         b.addEventListener("click", () => apply(b.dataset.op));
       }
@@ -3238,6 +3396,69 @@
         setWorkbenchBusy(false);
       }
     }
+    let profileOperation = "sketch_extrude", profileNode = null;
+    function populateRegionOptions(select, regions, selected) {
+      select.replaceChildren();
+      regions.forEach((region, index) => {
+        const option = document.createElement("option");
+        option.value = region.id;
+        option.title = `${region.id} · (${region.centroid_uv.join(", ")})`;
+        setOptionText(option, "workbench.profile_region_option", { index: index+1, area: region.area.toFixed(6) });
+        option.selected = selected == null ? region.default_selected : selected.includes(region.id);
+        select.appendChild(option);
+      });
+    }
+    function renderProfileError(sketch) {
+      const error = document.getElementById("profile-error");
+      error.removeAttribute("data-i18n");
+      error.removeAttribute("data-i18n-params");
+      error.textContent = "";
+      if (!sketch) {
+        setText(error, "workbench.profile_missing_sketch");
+        return true;
+      }
+      if (!sketch.region_error) return false;
+      const structured = workbenchUI.modelingFailureMessage({ code: sketch.region_error_code, params: sketch.region_error_params });
+      if (structured) {
+        setText(error, structured.key, structured.params);
+        return true;
+      }
+      const key = {
+        "sketch has an open contour or zero-area profile": "workbench.profile_open_contour",
+        "sketch has no closed profile regions": "workbench.profile_no_closed_regions",
+      }[sketch.region_error];
+      if (key) setText(error, key);
+      else error.textContent = sketch.region_error;
+      return true;
+    }
+    function openProfilePanel(op, node = null) {
+      if (workbenchBusy || current?.assembly) return;
+      profileOperation = op;
+      profileNode = node;
+      const panel = document.getElementById("profile-panel");
+      const select = document.getElementById("profile-regions");
+      const sketch = node?.profile_summary || current?.sketch;
+      const selected = node?.params?.region_ids;
+      populateRegionOptions(select, sketch?.regions || [], selected);
+      document.getElementById("profile-depth-angle").value = op === "sketch_extrude" ? node?.params?.distance ?? 4 : node?.params?.angle_deg ?? 360;
+      document.getElementById("profile-result-mode").value = node?.params?.result_mode || "separate";
+      renderProfileError(sketch);
+      panel.hidden = false;
+    }
+    document.getElementById("profile-cancel").addEventListener("click", () => { document.getElementById("profile-panel").hidden = true; });
+    async function submitProfile() {
+      if (workbenchBusy || current?.assembly) return;
+      if (renderProfileError(profileNode?.profile_summary || current?.sketch)) return;
+      const region_ids = Array.from(document.getElementById("profile-regions").selectedOptions, (option) => option.value);
+      const error = document.getElementById("profile-error");
+      if (!region_ids.length) { setText(error, "workbench.profile_select_region"); return; }
+      const value = document.getElementById("profile-depth-angle").valueAsNumber;
+      const args = { region_ids, result_mode: document.getElementById("profile-result-mode").value,
+        [profileOperation === "sketch_extrude" ? "distance" : "angle_deg"]: value };
+      if (profileNode) await editNode(profileNode.id, args);
+      else await apply(profileOperation, args);
+    }
+    document.getElementById("profile-apply").addEventListener("click", submitProfile);
     const sketchPatternPanel = document.getElementById("sketch-pattern-panel");
     const sketchPatternForm = document.getElementById("sketch-pattern-form");
     let sketchPatternKind = "rect";
@@ -3311,7 +3532,10 @@
         show(result);
         if (result.ok) sketchPatternPanel.hidden = true;
         else setText(skpat("error"), result.error);
-      } catch (error) { setText(skpat("error"), error.message); }
+      } catch (error) {
+        if (error.payload) surfaceFailure(error.payload, error.message);
+        else setText(skpat("error"), error.message);
+      }
       finally { setWorkbenchBusy(false); }
     });
     window.addEventListener("workbench:languagechange", () => {
