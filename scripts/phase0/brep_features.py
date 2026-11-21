@@ -257,6 +257,99 @@ def analysis_schemas():
     return copy.deepcopy(ANALYSIS_SCHEMAS)
 
 
+ANALYSIS_SCHEMAS["accessibility_minimum_radius"]["params"].update({
+    "mode": field("enum", "accessibility", "Mode", "模式", enum=["accessibility", "visibility", "minimum_radius"], enum_labels={"accessibility":{"en":"Planar channel / finite diameter","zh-TW":"平面通道／有限直徑"},"visibility":{"en":"Point-tool ray visibility","zh-TW":"點工具射線可見性"},"minimum_radius":{"en":"Native UV minimum radius","zh-TW":"原生 UV 最小半徑"}}),
+    "tool_diameter": field("number", 12, "Tool diameter (visibility requires 0)", "工具直徑（射線可見性須為 0）", minimum=0),
+    "uv_samples": field("integer", 24, "UV grid per axis (3–64)", "每軸 UV 網格（3–64）", minimum=3, maximum=64),
+    "refinement_steps": field("integer", 20, "Curvature refinement (0–32)", "曲率細化（0–32）", minimum=0, maximum=32),
+})
+
+
+def surface_uv_domain(face):
+    from OCP.BRepTools import BRepTools
+    bounds=BRepTools.UVBounds_s(face)
+    if not all(math.isfinite(value) for value in bounds):raise ValueError("analysis requires finite trimmed UV bounds")
+    return bounds
+
+
+def native_visibility(shape, bodies, p):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d
+
+    if p["tool_diameter"]!=0:raise ValueError("visibility is a point-tool ray analysis: set tool_diameter=0; finite cutter envelopes are not certified")
+    if not 3<=p["uv_samples"]<=64:raise ValueError("UV samples must be between 3 and 64")
+    vector_value=vector(p["direction"],"tool direction")
+    if math.dist(vector_value,[0,0,0])<1e-12:raise ValueError("tool direction must be nonzero")
+    direction=gp_Dir(*[-value for value in vector_value])
+    face=face_by_id(shape,p["face_id"]);surface=BRepAdaptor_Surface(face);u0,u1,v0,v1=surface_uv_domain(face)
+    ranges=[body.bounding_box() for body in bodies.values()]
+    length=math.dist([min(pair[0][axis] for pair in ranges) for axis in range(3)],[max(pair[1][axis] for pair in ranges) for axis in range(3)])+1
+    epsilon=max(1e-7,length*1e-8)
+    intersector=IntCurvesFace_ShapeIntersector();intersector.Load(compound([body.raw for body in bodies.values()]),epsilon)
+    samples=[];lines=[];count=p["uv_samples"]
+    for i in range(count):
+        for j in range(count):
+            u=u0+(u1-u0)*(i+.5)/count;v=v0+(v1-v0)*(j+.5)/count
+            if BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),epsilon).State() not in (TopAbs_IN,TopAbs_ON):continue
+            prop=BRepLProp_SLProps(surface,u,v,1,epsilon)
+            if not prop.IsNormalDefined():continue
+            normal=prop.Normal()
+            facing=normal.Dot(direction)*(-1 if face.Orientation()==TopAbs_REVERSED else 1)>1e-8
+            point=surface.Value(u,v)
+            intersector.Perform(gp_Lin(point,direction),epsilon,length)
+            if not intersector.IsDone():raise ValueError("native ray intersection failed")
+            hit=min((intersector.WParameter(k) for k in range(1,intersector.NbPnt()+1)),default=None)
+            blocked=not facing or hit is not None
+            xyz=[point.X(),point.Y(),point.Z()]
+            samples.append({"point":xyz,"uv":[u,v],"back_facing":not facing,"blocked":blocked,"first_hit_mm":hit})
+            ray_length=hit if hit is not None else min(length,5)
+            lines.append([xyz,[xyz[k]+direction.Coord(k+1)*ray_length for k in range(3)]])
+    if not samples:raise ValueError("selected face has no regular interior UV samples")
+    blocked=sum(sample["blocked"] for sample in samples)
+    return {"mode":"visibility","body_id":p["body_id"],"face_id":p["face_id"],"tool_diameter_mm":0,"accessible":blocked==0,"visible_fraction":1-blocked/len(samples),"sample_count":len(samples),"blocked_count":blocked,"ray_samples":samples,"polylines":lines,"certified":False,"scope":"Native sampled point rays along -direction against every document body; no finite cutter envelope or between-sample guarantee."}
+
+
+def native_minimum_radius(shape,p):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    from OCP.gp import gp_Pnt2d
+
+    count=p["uv_samples"];steps=p["refinement_steps"]
+    if not 3<=count<=64 or not 0<=steps<=32:raise ValueError("UV samples must be 3–64 and refinement steps 0–32")
+    face=face_by_id(shape,p["face_id"]);surface=BRepAdaptor_Surface(face);u0,u1,v0,v1=surface_uv_domain(face)
+    evaluated=0
+    def sample(u,v):
+        nonlocal evaluated
+        if BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-8).State() not in (TopAbs_IN,TopAbs_ON):return None
+        prop=BRepLProp_SLProps(surface,u,v,2,1e-9);evaluated+=1
+        if not prop.IsCurvatureDefined():return None
+        value=max(abs(prop.MaxCurvature()),abs(prop.MinCurvature()))
+        if not math.isfinite(value) or value<=1e-12:return None
+        return (value,u,v)
+    grid=[item for i in range(count+1) for j in range(count+1) if (item:=sample(u0+(u1-u0)*i/count,v0+(v1-v0)*j/count)) is not None]
+    if not grid:raise ValueError("minimum radius requires nonzero regular surface curvature")
+    best=max(grid)
+    for seed in sorted(grid,reverse=True)[:8]:
+        candidate=seed;du=(u1-u0)/count;dv=(v1-v0)/count
+        for _ in range(steps):
+            neighbors=[item for a in (-1,0,1) for b in (-1,0,1) if (item:=sample(max(u0,min(u1,candidate[1]+a*du)),max(v0,min(v1,candidate[2]+b*dv)))) is not None]
+            refined=max(neighbors,default=candidate)
+            if refined[0]>candidate[0]:candidate=refined
+            du/=2;dv/=2
+        best=max(best,candidate)
+    point=surface.Value(best[1],best[2]);prop=BRepLProp_SLProps(surface,best[1],best[2],2,1e-9);normal=prop.Normal()
+    radius=1/best[0];xyz=[point.X(),point.Y(),point.Z()]
+    certified=surface.GetType() in (GeomAbs_Plane,GeomAbs_Sphere,GeomAbs_Cylinder)
+    return {"mode":"minimum_radius","body_id":p["body_id"],"face_id":p["face_id"],"minimum_radius_mm":radius,"maximum_abs_principal_curvature_per_mm":best[0],"witness":{"uv":[best[1],best[2]],"point":xyz},"sample_count":evaluated,"uv_samples_per_axis":count,"refinement_steps":steps,"method":"native BRepLProp D2 UV grid + multistart coordinate refinement","certified":certified,"certification_scope":"Constant analytic principal curvature on a trimmed sphere/cylinder." if certified else "Numerically refined estimate only: arbitrary spline extrema and singularities are not globally certified.","polylines":[[xyz,[xyz[k]+normal.Coord(k+1)*radius for k in range(3)]]]}
+
+
 def analysis(op, params, bodies, meshes):
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
@@ -400,6 +493,8 @@ def analysis(op, params, bodies, meshes):
             raise ValueError("channel wall patches must overlap laterally")
         return {**result, "mode": p["mode"], "clearance_mm": gap, "tool_diameter_mm": diameter, "accessible": gap >= diameter-1e-9, "clearance_points": [xyz(distance.PointOnShape1(1)), xyz(distance.PointOnShape2(1))]}
     target = body(p["body_id"])
+    if op == "accessibility_minimum_radius":
+        return {**result,**(native_visibility(target.raw,bodies,p) if p["mode"]=="visibility" else native_minimum_radius(target.raw,p))}
     if op == "section_analysis":
         normal = unit(p["normal"], "section normal")
         origin = vector(p["origin"], "section origin")
@@ -458,7 +553,7 @@ def analysis(op, params, bodies, meshes):
     face_ids = range(len(subshapes(target.raw, TopAbs_FACE))) if op == "draft_analysis" else [p["face_id"]]
     direction = unit(p["direction"], "pull direction") if op == "draft_analysis" else None
     view = unit(p["view_direction"], "view direction") if op == "environment_map_isocurve_zebra" else None
-    maps, radii, polylines = [], [], []
+    maps, polylines = [], []
     for ident in face_ids:
         face = face_by_id(target.raw, ident)
         surface = BRep_Tool.Surface_s(face)
@@ -481,8 +576,6 @@ def analysis(op, params, bodies, meshes):
                     raise ValueError("surface curvature is undefined")
                 curvature = max(abs(prop.MaxCurvature()), abs(prop.MinCurvature()))
                 values.append(curvature)
-                if curvature > 1e-12:
-                    radii.append(1/curvature)
         if not values:
             raise ValueError("analysis target has no surface samples")
         item = {"face_id": ident, "vertex_indices": vertex_ids, "values": values}
@@ -510,10 +603,6 @@ def analysis(op, params, bodies, meshes):
                             segment = []
                     if len(segment) > 1:
                         polylines.append(segment)
-    if op == "accessibility_minimum_radius":
-        if not radii:
-            raise ValueError("minimum radius requires nonzero surface curvature")
-        return {**result, "mode": "minimum_radius", "body_id": p["body_id"], "minimum_radius_mm": min(radii), "scalar_maps": maps}
     return {**result, "mode": p.get("mode", "draft"), "body_id": p["body_id"], "scalar_maps": maps, "polylines": polylines}
 
 

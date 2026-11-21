@@ -1287,6 +1287,29 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"mode": "unknown"}))
         self.sheet_metrics(100*math.pi, 20*math.pi, 2)
 
+    def test_advanced_ray_visibility_and_refined_uv_radius(self):
+        sphere=self.create("sphere",radius=5)
+        params={"body_id":sphere,"face_id":0,"mode":"visibility","tool_diameter":0,"uv_samples":4,"direction":[0,0,-1]}
+        result=self.inspect_readonly("accessibility_minimum_radius",**params)
+        self.assertEqual(result["sample_count"],16);self.assertEqual(result["blocked_count"],8);self.close(result["visible_fraction"],.5)
+        self.create("box",origin=[-10,-10,6],length=20,width=20,height=2,new_body=True)
+        blocked=self.inspect_readonly("accessibility_minimum_radius",**params)
+        self.assertEqual(blocked["blocked_count"],16);self.assertFalse(blocked["certified"])
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"direction":[0,0,0]}))
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"tool_diameter":2}))
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"uv_samples":0}))
+        radius=self.inspect_readonly("accessibility_minimum_radius",mode="minimum_radius",body_id=sphere,face_id=0)
+        self.close(radius["minimum_radius_mm"],5);self.assertTrue(radius["certified"])
+        support=self.create("cylinder",origin=[0,0,-5],radius=5,height=5)
+        self.create("native_loft",mode="g2",support_body_id=support,support_face_id=0,sections=[{"id":"a","z":0,"radius":5},{"id":"b","z":5,"radius":8}])
+        result=self.inspect_readonly("accessibility_minimum_radius",mode="minimum_radius",face_id=0)
+        coefficient=3/5**3;critical=(45*coefficient**2)**(-.25)
+        expected=(6/5)**1.5/(6*coefficient*critical)
+        self.close(result["minimum_radius_mm"],expected);self.close(result["witness"]["point"][2],critical)
+        self.assertFalse(result["certified"]);self.assertGreater(result["sample_count"],24**2)
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{"mode":"minimum_radius","refinement_steps":33}))
+        self.roundtrip()
+
     def test_accessibility_minimum_radius(self):
         a = self.create("box", length=2)
         b = self.create("box", origin=[12,0,0], length=2, new_body=True)

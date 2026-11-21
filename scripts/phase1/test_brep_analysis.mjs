@@ -45,6 +45,9 @@ async function mount(locale = "en") {
         face_id: { type: "integer", default: 0, reference: "face", label: { en: "Face", "zh-TW": "面" } },
         mode: { type: "string", enum: ["comb", "map"], default: "comb", label: { en: "Mode", "zh-TW": "模式" } },
       } },
+      accessibility_minimum_radius: { label: { en: "Accessibility", "zh-TW": "可達性" }, params: {
+        mode: { type: "enum", default: "visibility", enum: ["visibility"], label: { en: "Mode", "zh-TW": "模式" }, enum_labels: { visibility: { en: "Point-tool ray visibility", "zh-TW": "點工具射線可見性" } } },
+      } },
     } }) };
     requests.push(JSON.parse(options.body));
     return { ok: !failure, json: async () => failure ? { error: "undefined direction" } : { analysis: "measure", read_only: true, distance_mm: 10, angle_deg: 90 } };
@@ -58,6 +61,16 @@ test("analysis vectors render as textareas without assigning their read-only typ
   const ui = await mount();
   assert.equal(ui.input.tagName, "TEXTAREA");
   assert.equal(ui.input.value, "[0,0,0]");
+});
+
+test("analysis schema-owned point-tool mode labels relocalize without changing mode", async () => {
+  const ui = await mount();
+  ui.picker.value = "accessibility_minimum_radius"; ui.picker.listeners.get("change")();
+  const mode = ui.form.children[0].children[0].children[1];
+  assert.equal(mode.options[0].textContent, "Point-tool ray visibility");
+  ui.setLocale("zh-TW");
+  assert.equal(mode.options[0].textContent, "點工具射線可見性");
+  assert.equal(mode.value, "visibility");
 });
 
 test("analysis submits read-only request and invalidates layers even while clear is disabled", async () => {

@@ -35,9 +35,11 @@
       title.textContent = t("title"); run.textContent = t("run"); clear.textContent = t("clear");
       for (const option of picker.options) option.textContent = ui.t(`analysisSchema.op.${option.value}`);
       for (const [name, field] of inputs) field.label.textContent = ui.t(`analysisSchema.${picker.value}.${name}`);
-      for (const layer of cached.values()) layer.label.textContent = layer.result.mode ? t(layer.result.mode) : ui.t(`analysisSchema.op.${layer.result.analysis}`);
-      for (const { node, key } of labels) node.textContent = t(key);
+      for (const layer of cached.values()) layer.label.textContent = layer.result.mode ? modeLabel(layer.result.analysis, layer.result.mode) : ui.t(`analysisSchema.op.${layer.result.analysis}`);
+      for (const { node, key, op } of labels) node.textContent = op ? modeLabel(op, key) : t(key);
     };
+    const modeLabel = (op, value) => schemas[op]?.params.mode?.enum_labels?.[value]
+      ? ui.t(`analysisSchema.${op}.mode.${value}`) : t(value);
     function buildFields() {
       fields.replaceChildren(); inputs.clear(); labels.length = 0;
       for (const [name, spec] of Object.entries(schemas[picker.value].params)) {
@@ -45,7 +47,7 @@
         const input = element(spec.enum ? "select" : ["json", "vector3"].includes(spec.type) ? "textarea" : "input");
         input.dataset.param = name;
         if (spec.enum) for (const value of spec.enum) {
-          const option = element("option"); option.value = value; input.append(option); labels.push({ node: option, key: value });
+          const option = element("option"); option.value = value; input.append(option); labels.push({ node: option, key: value, op: name === "mode" ? picker.value : null });
         }
         else if (input.tagName === "INPUT") input.type = spec.type === "boolean" ? "checkbox" : ["number", "integer"].includes(spec.type) ? "number" : "text";
         input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
@@ -101,7 +103,10 @@
         const option = element("option"); option.value = op; picker.append(option);
         for (const locale of Object.keys(tables)) {
           tables[locale][`op.${op}`] = schema.label[locale];
-          for (const [name, spec] of Object.entries(schema.params)) tables[locale][`${op}.${name}`] = spec.label[locale];
+          for (const [name, spec] of Object.entries(schema.params)) {
+            tables[locale][`${op}.${name}`] = spec.label[locale];
+            for (const [value, label] of Object.entries(spec.enum_labels || {})) tables[locale][`${op}.${name}.${value}`] = label[locale];
+          }
         }
       }
       ui.registerMessages("analysisSchema", tables); buildFields();
