@@ -1,0 +1,353 @@
+{
+  "format": "3d-modeling-tool-workbench",
+  "version": 1,
+  "name": "Cumulative modeling sketch-edit replay",
+  "units": "mm",
+  "material": {
+    "name": "Steel",
+    "density_kg_m3": 7850.0
+  },
+  "history": [
+    {
+      "id": "n1",
+      "op": "box",
+      "params": {
+        "origin": [
+          20,
+          0,
+          0
+        ],
+        "length": 2,
+        "width": 2,
+        "height": 2
+      },
+      "query": null,
+      "parents": []
+    },
+    {
+      "id": "n2",
+      "op": "sketch",
+      "params": {
+        "plane": null,
+        "points": {
+          "p0": [
+            0.0,
+            0.0
+          ],
+          "p1": [
+            10.0,
+            0.0
+          ],
+          "p2": [
+            10.0,
+            4.0
+          ],
+          "p3": [
+            0.0,
+            4.0
+          ]
+        },
+        "lines": {
+          "l0": [
+            "p0",
+            "p1"
+          ],
+          "l1": [
+            "p1",
+            "p2"
+          ],
+          "l2": [
+            "p2",
+            "p3"
+          ],
+          "l3": [
+            "p3",
+            "p0"
+          ]
+        },
+        "circles": {},
+        "splines": {},
+        "projected": {},
+        "constraints": [
+          {
+            "id": "c1",
+            "kind": "horizontal",
+            "a": "l0"
+          },
+          {
+            "id": "c2",
+            "kind": "vertical",
+            "a": "l1"
+          },
+          {
+            "id": "c3",
+            "kind": "horizontal",
+            "a": "l2"
+          },
+          {
+            "id": "c4",
+            "kind": "vertical",
+            "a": "l3"
+          },
+          {
+            "id": "c_width",
+            "kind": "distance",
+            "a": "l0",
+            "expression": "width",
+            "value": 10.0
+          },
+          {
+            "id": "c_height",
+            "kind": "distance",
+            "a": "l1",
+            "value": 4.0
+          },
+          {
+            "id": "c_origin",
+            "kind": "fix",
+            "a": "p0",
+            "snapshot": {
+              "points": {
+                "p0": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "radii": {}
+            }
+          }
+        ],
+        "parameters": {
+          "width": "10"
+        },
+        "_next": 5,
+        "body_id": "n1",
+        "_solved": {
+          "status": "solved",
+          "dof": 0,
+          "can_drag": false,
+          "ok": true,
+          "diagnosis": null,
+          "residual": 0.0,
+          "rank": 8,
+          "constraint_residuals": {
+            "c1": 0.0,
+            "c2": 0.0,
+            "c3": 0.0,
+            "c4": 0.0,
+            "c_width": 0.0,
+            "c_height": 0.0,
+            "c_origin": 0.0
+          },
+          "constraint_row_residuals": {
+            "c1": [
+              0.0
+            ],
+            "c2": [
+              0.0
+            ],
+            "c3": [
+              0.0
+            ],
+            "c4": [
+              0.0
+            ],
+            "c_width": [
+              0.0
+            ],
+            "c_height": [
+              0.0
+            ],
+            "c_origin": [
+              0.0,
+              0.0
+            ]
+          },
+          "conflict_constraint_ids": [],
+          "redundant_constraint_ids": [],
+          "conflict_analysis": null,
+          "failure_type": null
+        }
+      },
+      "query": null,
+      "parents": [
+        "n1"
+      ]
+    },
+    {
+      "id": "n3",
+      "op": "sketch_extrude",
+      "params": {
+        "distance": 2,
+        "new_body": true,
+        "sketch": {
+          "plane": null,
+          "points": {
+            "p0": [
+              0.0,
+              0.0
+            ],
+            "p1": [
+              10.0,
+              0.0
+            ],
+            "p2": [
+              10.0,
+              4.0
+            ],
+            "p3": [
+              0.0,
+              4.0
+            ]
+          },
+          "lines": {
+            "l0": [
+              "p0",
+              "p1"
+            ],
+            "l1": [
+              "p1",
+              "p2"
+            ],
+            "l2": [
+              "p2",
+              "p3"
+            ],
+            "l3": [
+              "p3",
+              "p0"
+            ]
+          },
+          "circles": {},
+          "splines": {},
+          "projected": {},
+          "constraints": [
+            {
+              "id": "c1",
+              "kind": "horizontal",
+              "a": "l0"
+            },
+            {
+              "id": "c2",
+              "kind": "vertical",
+              "a": "l1"
+            },
+            {
+              "id": "c3",
+              "kind": "horizontal",
+              "a": "l2"
+            },
+            {
+              "id": "c4",
+              "kind": "vertical",
+              "a": "l3"
+            },
+            {
+              "id": "c_width",
+              "kind": "distance",
+              "a": "l0",
+              "expression": "width",
+              "value": 10.0
+            },
+            {
+              "id": "c_height",
+              "kind": "distance",
+              "a": "l1",
+              "value": 4.0
+            },
+            {
+              "id": "c_origin",
+              "kind": "fix",
+              "a": "p0",
+              "snapshot": {
+                "points": {
+                  "p0": [
+                    0.0,
+                    0.0
+                  ]
+                },
+                "radii": {}
+              }
+            }
+          ],
+          "parameters": {
+            "width": "10"
+          },
+          "_next": 5,
+          "body_id": "n1",
+          "_solved": {
+            "status": "solved",
+            "dof": 0,
+            "can_drag": false,
+            "ok": true,
+            "diagnosis": null,
+            "residual": 0.0,
+            "rank": 8,
+            "constraint_residuals": {
+              "c1": 0.0,
+              "c2": 0.0,
+              "c3": 0.0,
+              "c4": 0.0,
+              "c_width": 0.0,
+              "c_height": 0.0,
+              "c_origin": 0.0
+            },
+            "constraint_row_residuals": {
+              "c1": [
+                0.0
+              ],
+              "c2": [
+                0.0
+              ],
+              "c3": [
+                0.0
+              ],
+              "c4": [
+                0.0
+              ],
+              "c_width": [
+                0.0
+              ],
+              "c_height": [
+                0.0
+              ],
+              "c_origin": [
+                0.0,
+                0.0
+              ]
+            },
+            "conflict_constraint_ids": [],
+            "redundant_constraint_ids": [],
+            "conflict_analysis": null,
+            "failure_type": null
+          }
+        }
+      },
+      "query": null,
+      "parents": [
+        "n2"
+      ]
+    },
+    {
+      "id": "n4",
+      "op": "box",
+      "params": {
+        "origin": [
+          1,
+          1,
+          0
+        ],
+        "length": 2,
+        "width": 2,
+        "height": 2,
+        "new_body": true
+      },
+      "query": null,
+      "parents": [
+        "n3"
+      ]
+    }
+  ],
+  "components": [],
+  "assembly": null
+}

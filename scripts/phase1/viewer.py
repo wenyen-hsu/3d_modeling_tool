@@ -1972,7 +1972,7 @@ class Session:
                 args["plane_ref"] = self.dag.plane["name"]
             self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
-        sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
+        sk = copy.deepcopy(self.dag.nodes[nid].params)
         solved_keys = (
             "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
             "constraint_residuals", "constraint_row_residuals", "conflict_constraint_ids",
@@ -1989,10 +1989,22 @@ class Session:
         def commit(solved):
             if not solved.get("ok"):
                 return failed(solved, solved.get("diagnosis"))
-            self.dag.nodes[nid].params = sk
-            self.dag.nodes[nid].params["_solved"] = {key: copy.deepcopy(solved.get(key)) for key in solved_keys}
-            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
-                return self.edit(nid, sk)
+            updated = copy.deepcopy(sk)
+            updated["_solved"] = {
+                key: copy.deepcopy(solved.get(key)) for key in solved_keys
+            }
+            sketch_index = self.dag.order.index(nid)
+            downstream_feature = False
+            for downstream_id in self.dag.order[sketch_index + 1:]:
+                op = self.dag.nodes[downstream_id].op
+                if op == "sketch":
+                    break
+                if op in ("sketch_extrude", "sketch_revolve"):
+                    downstream_feature = True
+                    break
+            if downstream_feature:
+                return self.edit(nid, updated)
+            self.dag.nodes[nid].params = updated
             return self.payload()
 
         if action == "line":

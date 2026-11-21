@@ -865,6 +865,7 @@ class HistoryDAG:
             raise HistoryReplayError("history exceeds 1000 nodes")
         nodes: dict[str, HistoryNode] = {}
         order: list[str] = []
+        latest_sketch_id = None
         for index, row in enumerate(definitions):
             if not isinstance(row, dict):
                 raise HistoryReplayError(f"history node {index} must be an object")
@@ -878,6 +879,17 @@ class HistoryDAG:
             params, query, parents = row.get("params"), row.get("query"), row.get("parents")
             if not isinstance(params, dict):
                 raise HistoryReplayError(f"history node {nid!r} params must be an object")
+            if "source_sketch_id" in params:
+                source_sketch_id = params["source_sketch_id"]
+                if (
+                    op not in ("sketch_extrude", "sketch_revolve")
+                    or not isinstance(source_sketch_id, str)
+                    or source_sketch_id != latest_sketch_id
+                    or not isinstance(params.get("sketch"), dict)
+                ):
+                    raise HistoryReplayError(
+                        f"history node {nid!r} has an invalid source sketch reference"
+                    )
             if query is not None and not isinstance(query, dict):
                 raise HistoryReplayError(f"history node {nid!r} query must be an object or null")
             expected = [] if index == 0 else [order[-1]]
@@ -893,6 +905,8 @@ class HistoryDAG:
                 list(parents),
             )
             order.append(nid)
+            if op == "sketch":
+                latest_sketch_id = nid
         self.nodes = nodes
         self.order = order
         numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
@@ -1055,6 +1069,8 @@ class HistoryDAG:
         params = dict(params or {})
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
+        if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
+            raise HistoryReplayError("source_sketch_id is only valid for sketch features")
         if params.get("new_body") and op not in CREATE_OPS:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
@@ -1087,11 +1103,14 @@ class HistoryDAG:
                 if self.nodes[nid].op == "sketch":
                     last_sketch = nid
                     break
+            if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
+                raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body:
                 self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
-            if last_sketch and (params is None or "sketch" not in params):
+            if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
+                params["source_sketch_id"] = last_sketch
         node = HistoryNode(
             id=self._new_id(),
             op=op,
@@ -1115,14 +1134,47 @@ class HistoryDAG:
             raise HistoryReplayError(self.last_error) from exc
         return node
 
+    @staticmethod
+    def _sketch_snapshot_matches(snapshot: dict, source: dict) -> bool:
+        if not isinstance(snapshot, dict) or not isinstance(source, dict):
+            return False
+        snapshot = {key: value for key, value in snapshot.items() if key != "_solved"}
+        source = {key: value for key, value in source.items() if key != "_solved"}
+        return snapshot == source
+
+    def _sync_downstream_sketches(self, node_id: str, original: dict, updated: dict) -> None:
+        start = self.order.index(node_id) + 1
+        for downstream_id in self.order[start:]:
+            downstream = self.nodes[downstream_id]
+            if downstream.op == "sketch":
+                break
+            if downstream.op not in ("sketch_extrude", "sketch_revolve"):
+                continue
+            source_sketch_id = downstream.params.get("source_sketch_id")
+            if source_sketch_id == node_id:
+                linked = True
+            elif "source_sketch_id" not in downstream.params:
+                linked = self._sketch_snapshot_matches(
+                    downstream.params.get("sketch"), original
+                )
+                if linked:
+                    downstream.params["source_sketch_id"] = node_id
+            else:
+                linked = False
+            if linked:
+                downstream.params["sketch"] = copy.deepcopy(updated)
+
     def edit(self, node_id: str, params: dict) -> dict:
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
         snap = self._snapshot()
+        original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)
         merged.update(params)
         self.nodes[node_id].params = merged
         try:
+            if self.nodes[node_id].op == "sketch":
+                self._sync_downstream_sketches(node_id, original, merged)
             self.rebuild()
         except Exception as exc:
             self._restore(snap)
@@ -1157,13 +1209,18 @@ class HistoryDAG:
         return self.mesh
 
     def current_sketch(self) -> dict | None:
+        snapshot = None
         for nid in reversed(self.order):
             node = self.nodes[nid]
             if node.op == "sketch":
                 return copy.deepcopy(node.params)
-            if node.op in ("sketch_extrude", "sketch_revolve") and node.params.get("sketch"):
-                return copy.deepcopy(node.params["sketch"])
-        return None
+            if (
+                snapshot is None
+                and node.op in ("sketch_extrude", "sketch_revolve")
+                and isinstance(node.params.get("sketch"), dict)
+            ):
+                snapshot = copy.deepcopy(node.params["sketch"])
+        return snapshot
 
     def sketch_node_id(self) -> str | None:
         for nid in reversed(self.order):

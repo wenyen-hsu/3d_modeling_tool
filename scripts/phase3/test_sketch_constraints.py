@@ -6,13 +6,14 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
 
 import sketch
-from viewer import Session
+from viewer import HistoryDAG, HistoryReplayError, Session
 
 
 TOL = 1e-6
@@ -20,6 +21,18 @@ TOL = 1e-6
 
 def distance(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def parameterized_rectangle(width, height=4.0, *, x=0.0, y=0.0, name="width", plane=None):
+    profile = sketch.rectangle(x, y, width, height, constrained=False, plane=plane)
+    sketch.set_parameter(profile, name, str(width))
+    for line_id, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                          ("l2", "horizontal"), ("l3", "vertical")):
+        sketch.add_constraint(profile, kind, a=line_id)
+    sketch.add_constraint(profile, "distance", a="l0", expression=name, id=f"dim_{name}")
+    sketch.add_constraint(profile, "distance", a="l1", value=height, id="dim_height")
+    sketch.add_constraint(profile, "fix", a="p0", target=[x, y], id="origin")
+    return profile
 
 
 def line_direction(sk, lid):
@@ -751,6 +764,178 @@ class SketchConstraintTests(unittest.TestCase):
         self.assertAlmostEqual(distance(*[
             rejected["sketch"]["points"][pid] for pid in rejected["sketch"]["lines"][line_id]
         ]), 10, delta=TOL)
+
+
+class SketchFeatureReplayTests(unittest.TestCase):
+    def test_sketch_actions_replay_extrusion_and_revolution_from_source_node(self):
+        cases = (
+            ("sketch_extrude", parameterized_rectangle(10), "width", "12"),
+            (
+                "sketch_revolve",
+                parameterized_rectangle(
+                    2,
+                    10,
+                    x=1,
+                    name="outer",
+                    plane=sketch.default_revolve_sketch()["plane"],
+                ),
+                "outer",
+                "3",
+            ),
+        )
+        for operation, profile, parameter, value in cases:
+            with self.subTest(operation=operation):
+                session = Session()
+                session.apply("sketch", profile)
+                source_id = session.dag.sketch_node_id()
+                session.apply(operation, {"distance": 2.0, "new_body": True})
+                feature_id = session.dag.order[-1]
+                feature = session.dag.nodes[feature_id]
+                self.assertEqual(feature.params["source_sketch_id"], source_id)
+                before = session.dag.bodies[feature_id].volume()
+
+                feature.params["sketch"]["parameters"][parameter] = "stale"
+                self.assertEqual(session.dag.current_sketch()["parameters"][parameter], str(
+                    10 if operation == "sketch_extrude" else 2
+                ))
+                result = session.sketch_action(
+                    "set_parameter", {"name": parameter, "expression": value}
+                )
+
+                self.assertTrue(result["ok"], result.get("error"))
+                self.assertEqual(session.dag.current_sketch()["parameters"][parameter], value)
+                self.assertEqual(
+                    session.dag.nodes[feature_id].params["sketch"]["parameters"][parameter],
+                    value,
+                )
+                self.assertEqual(session.dag.nodes[feature_id].params["source_sketch_id"], source_id)
+                self.assertNotEqual(session.dag.bodies[feature_id].volume(), before)
+
+    def test_sync_stops_at_next_sketch_and_preserves_unmatched_inline_snapshot(self):
+        dag = HistoryDAG()
+        first_source = dag.add("sketch", parameterized_rectangle(10)).id
+        first_extrusion = dag.add(
+            "sketch_extrude", {"distance": 2.0, "new_body": True}
+        ).id
+        dag.nodes[first_extrusion].params.pop("source_sketch_id")
+
+        second_source = dag.add(
+            "sketch", parameterized_rectangle(4, name="width_b")
+        ).id
+        second_extrusion = dag.add(
+            "sketch_extrude", {"distance": 2.0, "new_body": True}
+        ).id
+        inline_profile = parameterized_rectangle(6, name="inline_width")
+        explicit_extrusion = dag.add(
+            "sketch_extrude",
+            {"distance": 2.0, "new_body": True, "sketch": inline_profile},
+        ).id
+        self.assertNotIn("source_sketch_id", dag.nodes[explicit_extrusion].params)
+
+        updated_first = copy.deepcopy(dag.nodes[first_source].params)
+        sketch.set_parameter(updated_first, "width", "12")
+        dag.edit(first_source, updated_first)
+        self.assertEqual(
+            dag.nodes[first_extrusion].params["sketch"]["parameters"]["width"], "12"
+        )
+        self.assertEqual(dag.nodes[first_extrusion].params["source_sketch_id"], first_source)
+        self.assertEqual(
+            dag.nodes[second_extrusion].params["sketch"]["parameters"]["width_b"], "4"
+        )
+        self.assertEqual(
+            dag.nodes[explicit_extrusion].params["sketch"]["parameters"]["inline_width"], "6"
+        )
+
+        updated_second = copy.deepcopy(dag.nodes[second_source].params)
+        sketch.set_parameter(updated_second, "width_b", "5")
+        dag.edit(second_source, updated_second)
+        self.assertEqual(
+            dag.nodes[second_extrusion].params["sketch"]["parameters"]["width_b"], "5"
+        )
+        self.assertEqual(
+            dag.nodes[explicit_extrusion].params["sketch"]["parameters"]["inline_width"], "6"
+        )
+        self.assertAlmostEqual(dag.bodies[first_extrusion].volume(), 96.0, places=6)
+        self.assertAlmostEqual(dag.bodies[second_extrusion].volume(), 40.0, places=6)
+        self.assertAlmostEqual(dag.bodies[explicit_extrusion].volume(), 48.0, places=6)
+
+    def test_source_sketch_reference_must_be_earlier_and_in_current_sketch_segment(self):
+        dag = HistoryDAG()
+        dag.add("sketch", parameterized_rectangle(10))
+        dag.add("sketch_extrude", {"distance": 2.0, "new_body": True})
+        definitions = dag.to_list()
+
+        dangling = copy.deepcopy(definitions)
+        dangling[1]["params"]["source_sketch_id"] = "missing"
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG().load_definitions(dangling)
+
+        future = copy.deepcopy(definitions)
+        future[1]["params"]["source_sketch_id"] = "n99"
+        future.append({
+            "id": "n99",
+            "op": "sketch",
+            "params": parameterized_rectangle(3),
+            "query": None,
+            "parents": ["n2"],
+        })
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG().load_definitions(future)
+
+        crossed = copy.deepcopy(definitions)
+        crossed.insert(1, {
+            "id": "next_sketch",
+            "op": "sketch",
+            "params": parameterized_rectangle(3),
+            "query": None,
+            "parents": ["n1"],
+        })
+        crossed[2]["parents"] = ["next_sketch"]
+        crossed[2]["params"]["source_sketch_id"] = "n1"
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG().load_definitions(crossed)
+
+    def test_current_sketch_uses_snapshot_only_when_no_source_node_exists(self):
+        dag = HistoryDAG()
+        inline_profile = parameterized_rectangle(6, name="inline_width")
+        dag.add(
+            "sketch_extrude",
+            {"distance": 2.0, "new_body": True, "sketch": inline_profile},
+        )
+        self.assertIsNone(dag.sketch_node_id())
+        self.assertEqual(
+            dag.current_sketch()["parameters"]["inline_width"], "6"
+        )
+
+    def test_invalid_downstream_geometry_rolls_back_document_and_history_stacks(self):
+        session = Session()
+        session.apply("sketch", parameterized_rectangle(10))
+        source_id = session.dag.sketch_node_id()
+        session.apply("sketch_extrude", {"distance": 2.0, "new_body": True})
+        session.sketch_action("set_parameter", {"name": "width", "expression": "11"})
+        session.undo()
+        before_document = session.save_document()
+        before_undo = copy.deepcopy(session.undo_stack)
+        before_redo = copy.deepcopy(session.redo_stack)
+        before_volume = session.dag.bodies[session.dag.active_body_id].volume()
+
+        with patch.object(
+            session.dag.safe,
+            "extrude_contour",
+            side_effect=ValueError("invalid downstream geometry"),
+        ):
+            with self.assertRaisesRegex(HistoryReplayError, "invalid downstream geometry"):
+                session.sketch_action(
+                    "set_parameter", {"name": "width", "expression": "12"}
+                )
+
+        self.assertEqual(session.save_document(), before_document)
+        self.assertEqual(session.undo_stack, before_undo)
+        self.assertEqual(session.redo_stack, before_redo)
+        self.assertEqual(session.dag.nodes[source_id].params["parameters"]["width"], "10")
+        self.assertAlmostEqual(
+            session.dag.bodies[session.dag.active_body_id].volume(), before_volume, places=6
+        )
 
 
 if __name__ == "__main__":
