@@ -953,6 +953,12 @@ class StepHttpTests(unittest.TestCase):
         self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
 
     def test_plane_replay_selection_and_step_replacement_contract(self) -> None:
+        self._assert_work_reference_step_contract()
+
+    def test_axis_point_ucs_replay_and_step_replacement_contract(self) -> None:
+        self._assert_work_reference_step_contract(include_axes=True)
+
+    def _assert_work_reference_step_contract(self, include_axes=False) -> None:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
 
         self.session.apply("box", {
@@ -964,6 +970,22 @@ class StepHttpTests(unittest.TestCase):
         })
         plane_id = self.session.dag.order[-1]
         plane_ref = self.session.dag.plane["ref"]
+        if include_axes:
+            self.session.apply("axis_planes", {
+                "a_ref": plane_ref, "b_ref": "world-yz", "name": "guide",
+            })
+            axis_id = self.session.dag.order[-1]
+            self.session.apply("point_intersect", {
+                "axis_ref": "guide", "plane_ref": "world-xz", "name": "station",
+            })
+            self.session.apply("ucs", {
+                "origin_ref": "station", "x": [0., 1., 0.], "y": [-1., 0., 0.],
+                "name": "fixture-ucs",
+            })
+            self.session.apply("plane_angle", {
+                "plane_ref": plane_ref, "axis_ref": "fixture-ucs-x", "angle_deg": 0.,
+            })
+            plane_ref = self.session.dag.plane["ref"]
         profile = viewer._hist._sketch.rectangle(
             0., 0., 10., 4., plane=dict(self.session.dag.plane)
         )
@@ -989,6 +1011,17 @@ class StepHttpTests(unittest.TestCase):
             self.assertAlmostEqual(lo[2], z, delta=1e-5)
             self.assertAlmostEqual(hi[2], z + 2., delta=1e-5)
             self.assertEqual(self.session.dag.nodes[plate_id].params["source_sketch_id"], sketch_id)
+            if include_axes:
+                works = self.session.dag.works
+                self.assertEqual(works.resolve_axis("guide")["ref"], f"axis:{axis_id}")
+                self.assertEqual(works.resolve_axis(f"axis:{axis_id}")["origin"], (0., 0., z))
+                self.assertEqual(works.resolve_point("station")["origin"], (0., 0., z))
+                self.assertEqual(works.systems["fixture-ucs"]["origin"], (0., 0., z))
+                self.assertEqual(works.resolve_axis("fixture-ucs-x")["direction"], (0., 1., 0.))
+                self.assertEqual(
+                    self.session.dag.safe.ucs_to_world(works.systems["fixture-ucs"], (2., 3., 4.)),
+                    (-3., 2., z + 4.),
+                )
 
         assert_model(3.)
         self.session.edit(plane_id, {"distance": 4.})
@@ -1054,6 +1087,12 @@ class StepHttpTests(unittest.TestCase):
             {"world-xy", "world-xz", "world-yz"},
         )
         self.assertEqual(self.session.dag.plane["ref"], "world-xy")
+        self.assertEqual(self.session.dag.works.systems, {})
+        self.assertEqual(set(self.session.dag.works.points), {"origin"})
+        self.assertEqual(
+            {axis["ref"] for axis in self.session.dag.works.axes.values()},
+            {"world-x", "world-y", "world-z"},
+        )
         self.assertTrue(all("plane_ref" not in node.params for node in self.session.dag.nodes.values()))
         self.assertEqual(self.session.undo_stack, [])
         self.assertEqual(self.session.redo_stack, [])

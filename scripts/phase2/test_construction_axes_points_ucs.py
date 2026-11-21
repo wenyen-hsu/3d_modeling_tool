@@ -132,6 +132,29 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["direction"], (0, 1, 0))
         self.reject(lambda: self.apply("axis_edge", index={"kind": "vertex", "id": 0}))
 
+    def test_selected_edge_axis_and_explicit_edit_keep_stable_reference(self):
+        body = self.box((0, 0, 5))
+        selected = self.edge(body, (10, 0, 5), (10, 10, 5))
+        self.session.select("edge", selected)
+        self.session.apply("axis_edge", {"name": "selected-axis"})
+        node_id = self.session.dag.order[-1]
+        ids = list(self.session.dag.order)
+
+        def assert_axis(ends):
+            axis = self.session.dag.works.resolve_axis("selected-axis")
+            self.assertEqual(axis["ref"], f"axis:{node_id}")
+            self.assertEqual({axis["start"], axis["end"]}, set(ends))
+            self.assertEqual(self.session.dag.order, ids)
+
+        assert_axis(((10, 0, 5), (10, 10, 5)))
+        explicit = self.edge(body, (0, 0, 5), (10, 0, 5))
+        self.session.edit(node_id, {"index": explicit})
+        assert_axis(((0, 0, 5), (10, 0, 5)))
+        self.session.undo()
+        assert_axis(((10, 0, 5), (10, 10, 5)))
+        self.session.redo()
+        assert_axis(((0, 0, 5), (10, 0, 5)))
+
     def test_point_at_vertex(self):
         body = self.box()
         for index in range(8):
