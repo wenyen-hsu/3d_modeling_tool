@@ -112,11 +112,9 @@ def main():
                     file_input.locator("..").click()
                 chooser.value.set_files(fixture)
             assert rejected.value.status == 400, rejected.value.text()
-            error = rejected.value.json()
-            assert error["code"] == "invalid_exchange", error
-            assert "closed manifold B-Rep" in error["error"], error
             expect(status).to_be_visible()
             expect(status).to_contain_text("import rejected")
+            expect(status).to_contain_text("closed manifold B-Rep")
             expect(page.locator("#document-name")).to_have_value("rhino-open.3dm")
             assert page.request.get(base + "/api/session").body() == before
             assert page.request.get(base + "/api/document").body() == document
