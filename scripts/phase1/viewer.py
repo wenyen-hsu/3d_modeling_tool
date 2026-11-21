@@ -206,38 +206,9 @@ def _document_backup_path(preferences_path: Path | None = None) -> Path:
     return preferences_path.with_name("last-saved-document.cadworkbench.json")
 
 
-def _atomic_write_bytes(path: Path, content: bytes) -> None:
-    path = Path(path)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as target:
-            if hasattr(os, "fchmod"):
-                os.fchmod(target.fileno(), 0o600)
-            else:
-                os.chmod(temporary_path, 0o600)
-            target.write(content)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(temporary_path, path)
-        try:
-            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        except OSError:
-            return
-        try:
-            os.fsync(directory)
-        except OSError:
-            pass
-        finally:
-            os.close(directory)
-    finally:
-        try:
-            temporary_path.unlink()
-        except FileNotFoundError:
-            pass
+_atomic_write_bytes = _load_module(
+    "workbench_atomic", HERE.parent / "common" / "atomic.py"
+).atomic_write_bytes
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
@@ -1964,7 +1935,7 @@ class Session:
             "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
             "points3": pts3,
-            "lines": sk["lines"],
+            "lines": {key: _hist._sketch.line_points(line) for key, line in sk["lines"].items()},
             "circles": sk.get("circles") or {},
             "circles3": circles3,
             "splines": splines,
@@ -2040,9 +2011,9 @@ class Session:
             return self.payload()
 
         if action == "line":
-            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
+            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0], layer=data.get("layer", "0"))
         elif action == "circle":
-            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
+            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0), layer=data.get("layer", "0"))
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
