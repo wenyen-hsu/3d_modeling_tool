@@ -151,7 +151,7 @@ def main():
                         api("/api/session/reset", {})
                         ids, extra = [], {}
                         for step_op, step_params in setup:
-                            code, out = api("/api/session/apply", {"op": step_op, "params": subst(step_params, ids, extra)})
+                            code, out = api("/api/session/apply", {"op": step_op, "args": subst(step_params, ids, extra)})
                             assert code == 200 and out.get("ok", True), (row, step_op, str(out.get("error"))[:200])
                             ids.append(api("/api/session")[1]["active_body_id"])
                             if step_op == "box":
