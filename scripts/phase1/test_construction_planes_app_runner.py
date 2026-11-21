@@ -13,6 +13,26 @@ import test_construction_planes_app as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_plane_profile_uses_adapted_spline_creation_and_propagates_failure(self):
+        page, api = object(), Mock()
+        sketch = {"id": "s1", "op": "sketch", "params": {"plane_ref": "plane:p1"}}
+        feature = {"id": "e1", "op": "sketch_extrude", "params": {
+            "source_sketch_id": "s1", "sketch": {"plane_ref": "plane:p1"}}}
+        api.get.return_value = {"history": [sketch, feature]}
+        for failure in (None, RuntimeError("spline apply failed")):
+            with patch.object(runner, "_select_next_plane_ui"), \
+                    patch.object(runner, "_wait_until"), \
+                    patch.object(runner, "_loc"), \
+                    patch.object(runner, "_create_spline_ui", side_effect=failure) as create:
+                if failure:
+                    with self.assertRaisesRegex(RuntimeError, "spline apply failed"):
+                        runner._create_profile_and_extrude(page, api, "plane:p1")
+                else:
+                    result = runner._create_profile_and_extrude(page, api, "plane:p1")
+                    self.assertEqual(result["feature"], feature)
+                    self.assertEqual(result["sketch"], sketch)
+                create.assert_called_once_with(page)
+
     def test_spline_creation_uses_tool_controls_and_propagates_failure(self):
         button, control = Mock(), Mock()
         page = object()

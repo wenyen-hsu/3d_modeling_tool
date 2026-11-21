@@ -448,7 +448,7 @@ def _create_profile_and_extrude(page, api: ApiClient, plane_ref: str) -> dict[st
     _select_next_plane_ui(page, plane_ref)
     _loc(page, 'button[data-op="sketch"]').click()
     _wait_until(lambda: any(row["op"] == "sketch" for row in api.get("/api/session")["history"]))
-    _loc(page, "#sk-spline").click()
+    _create_spline_ui(page)
     _wait_until(lambda: bool((api.get("/api/session").get("sketch") or {}).get("splines")))
     _loc(page, 'button[data-op="sketch_extrude"]').click()
     _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == "sketch_extrude")
