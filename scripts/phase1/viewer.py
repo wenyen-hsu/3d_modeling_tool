@@ -969,12 +969,12 @@ class Session:
                 if selected_id < 0 or selected_id >= len(surfaces):
                     raise ValueError("face selection is stale or unavailable")
                 selected_point = None
-                surface = surfaces[selected_id]
-                selection = {"kind": kind, "id": selected_id, "body_id": body_id, "surface": copy.deepcopy(surface)}
+                selection = {"kind": kind, "id": selected_id}
                 if point is not None:
                     try:
                         hit = self.dag.safe.face_hit(self.dag.bodies[body_id], selected_id, point)
                         selected_point = hit["point"]
+                        selection["body_id"] = body_id
                         selection["surface"] = hit["surface"]
                         if hit["surface"].get("kind") == "cylinder":
                             cylindrical_query = self.dag.safe.cylindrical_face_query(
@@ -990,7 +990,7 @@ class Session:
                 frames = body_mesh.get("edge_frames") or []
                 if selected_id < 0 or selected_id >= len(frames):
                     raise ValueError("edge selection is stale or unavailable")
-                self.dag.selection = {"kind": kind, "id": selected_id, "body_id": body_id}
+                self.dag.selection = {"kind": kind, "id": selected_id}
         else:
             self.dag.selection = None
         return self.payload()
@@ -3648,8 +3648,16 @@ def check_demos() -> int:
     guard.select("edge", 0)
     if not press_pull_rejected(guard, {"distance": 3.0}, "edge selection"):
         return 1
-    guard.select("face", len(guard_mesh["face_frames"]))
-    if not press_pull_rejected(guard, {"distance": 3.0}, "out-of-range face selection"):
+    before_invalid_selection = copy.deepcopy(guard.dag.selection)
+    try:
+        guard.select("face", len(guard_mesh["face_frames"]))
+    except ValueError:
+        pass
+    else:
+        print("FAIL  out-of-range face selection was accepted")
+        return 1
+    if guard.dag.selection != before_invalid_selection:
+        print("FAIL  rejected out-of-range face selection mutated selection")
         return 1
 
     assembly_guard = Session()

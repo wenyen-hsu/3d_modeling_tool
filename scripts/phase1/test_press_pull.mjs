@@ -89,7 +89,7 @@ test("canvas pointer handlers pass matching client coordinates to the gesture cl
   assert.match(pointerDownHandler, /clientX:\s*ev\.clientX,\s*clientY:\s*ev\.clientY/);
   assert.match(pointerDownHandler, /pointerId:\s*ev\.pointerId/);
   assert.match(pointerUpHandler, /classifyPointerGesture\(pointerDown,\s*ev\)/);
-  assert.match(pointerUpHandler, /pointerDown\.pointerId === ev\.pointerId && pressPullPending/);
+  assert.match(pointerUpHandler, /pointerDown\.pointerId === ev\.pointerId && \(pressPullPending \|\| holePending \|\| threadPending\)/);
   assert.match(pointerUpHandler, /await clearPendingFace\(\)/);
   const selectionStart = indexSource.indexOf("async function selectFromPointer(pick) {");
   const clearStart = indexSource.indexOf("async function clearPendingFace() {", selectionStart);
@@ -99,7 +99,7 @@ test("canvas pointer handlers pass matching client coordinates to the gesture cl
   const clearHandler = indexSource.slice(clearStart, failureStart);
   assert.match(selectionHandler, /updateSelectionOnly\(selected\)/);
   assert.doesNotMatch(selectionHandler, /show\(selected\)/);
-  assert.match(selectionHandler, /pressPullPick && current[\s\S]*?current\.selection = null/);
+  assert.match(selectionHandler, /\(pressPullPick \|\| featurePick\) && current[\s\S]*?current\.selection = null/);
   assert.match(clearHandler, /current\.selection = null/);
   assert.match(clearHandler, /selectFromPointer\(\{ kind: null, id: null \}\)/);
 });
@@ -136,7 +136,35 @@ test("cancelling pending Press/Pull produces no command or history change", () =
   assert.match(cancelSource, /pressPullDistanceInput\.value = ""/);
   assert.doesNotMatch(cancelSource, /post\(|apply\(/);
   assert.match(indexSource, /pressPullCancelButton\.addEventListener\("click", \(\) => cancelPressPull\(\)\)/);
-  assert.match(indexSource, /event\.key === "Escape"[\s\S]*?cancelPressPull\(\)/);
+  const keydownStart = indexSource.indexOf('document.addEventListener("keydown",');
+  const keydownEnd = indexSource.indexOf('\n    document.querySelectorAll("button[data-asm]")', keydownStart);
+  assert.ok(keydownStart >= 0 && keydownEnd > keydownStart);
+  let keydown;
+  const calls = [];
+  const context = {
+    document: { addEventListener: (_name, callback) => { keydown = callback; } },
+    pressPullSelectionInFlight: false, pressPullOperationInFlight: false,
+    featureSelectionInFlight: false, featureOperationInFlight: false,
+    holePending: false, threadPending: false, pressPullPanel: { hidden: false },
+    cancelPressPull: () => calls.push("press-pull"),
+    cancelFeaturePanels: () => calls.push("feature"),
+  };
+  vm.runInNewContext(indexSource.slice(keydownStart, keydownEnd), context);
+  for (const [key, flags, expected] of [
+    ["Escape", {}, ["press-pull"]], ["Enter", {}, []],
+    ["Escape", { pressPullSelectionInFlight: true }, []],
+    ["Escape", { pressPullOperationInFlight: true }, []],
+    ["Escape", { featureSelectionInFlight: true }, []],
+    ["Escape", { featureOperationInFlight: true }, []],
+    ["Escape", { holePending: true }, ["feature"]],
+    ["Escape", { threadPending: true }, ["feature"]],
+  ]) {
+    calls.length = 0;
+    Object.assign(context, flags);
+    keydown({ key, preventDefault() {} });
+    assert.deepEqual(calls, expected);
+    for (const name of Object.keys(flags)) context[name] = false;
+  }
 
   const model = { volume: 1000, history: ["box"] };
   const before = structuredClone(model);

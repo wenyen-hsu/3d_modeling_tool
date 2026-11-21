@@ -24,6 +24,10 @@ parameters. Use explicit Save to update that backup. STEP export includes only
 the active configuration's current solid geometry, not parameter definitions,
 expressions, or inactive configurations.
 
+Cosmetic thread overlays and callouts are document metadata: JSON preserves
+them, STEP export omits them, and Open STEP clears them. Failed Open STEP
+preserves them. Modeled threads export as their actual solid geometry.
+
 Export writes millimetre STEP geometry from native OCCT solids only; unsupported
 non-native shapes are rejected and never tessellated. `scope=active` (the
 default) exports the active model body; `scope=all` exports all model bodies.

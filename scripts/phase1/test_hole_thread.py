@@ -61,6 +61,18 @@ def triangle_hit(mesh, face_id):
 
 
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_shared_finite_vector_validation_for_work_planes_holes_and_face_picks(self):
+        body = safe.box((0, 0, 0), 2, 2, 2)
+        for invalid in (None, [], [0, 0], "123", [True, 0, 0], [float("nan"), 0, 0], [0, float("inf"), 0]):
+            for operation in (
+                lambda: safe.plane_frame(invalid, (0, 0, 1), (1, 0, 0)),
+                lambda: safe.hole(body, invalid, (0, 0, 1), diameter=1, depth=1),
+                lambda: safe.face_hit(body, 0, invalid),
+                lambda: safe.hole_thread_overlay(invalid, (0, 0, 1), 2.5, designation="M3x0.5", length=1),
+            ):
+                with self.subTest(value=invalid, operation=operation), self.assertRaises(safe.KernelAssertError):
+                    operation()
+
     def test_standard_catalog_spot_checks_and_basic_profiles(self):
         cases = (
             ("M6x1", "ISO metric coarse v1", 6, 1, 5),

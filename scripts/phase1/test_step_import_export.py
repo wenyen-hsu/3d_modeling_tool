@@ -826,6 +826,136 @@ class StepHttpTests(unittest.TestCase):
                 _symmetric_difference_volume(actual_shape, expected["shape"]), 1e-5
             )
 
+    def test_configured_selected_face_hole_and_cosmetic_thread_step_contract(self) -> None:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        def rows(diameter, depth):
+            return [{"name": name, "type": "number", "unit": "mm", "expression": str(value)}
+                    for name, value in (("bore", diameter), ("drill_depth", depth))]
+
+        self.session.apply("box", {
+            "origin": [20., 0., 0.], "length": 2., "width": 2., "height": 2.,
+        })
+        root_id = self.session.dag.active_body_id
+        self.session.parameters_action("replace", {"rows": rows(2., 1.)})
+        self.session.apply("plane_offset", {
+            "reference_mode": "plane", "plane_ref": "world-xy", "distance": 5.,
+        })
+        plane_ref = self.session.dag.plane["ref"]
+        profile = viewer._hist._sketch.rectangle(0., 0., 12., 4., plane=dict(self.session.dag.plane))
+        profile["plane_ref"] = plane_ref
+        self.session.apply("sketch", profile)
+        sketch_id = self.session.dag.sketch_node_id()
+        self.session.apply("sketch_extrude", {"distance": 2., "new_body": True})
+        plate_id = self.session.dag.active_body_id
+        self.session.apply("box", {
+            "origin": [1., 1., 5.], "length": 2., "width": 2., "height": 2., "new_body": True,
+        })
+        tool_id = self.session.dag.active_body_id
+        self.session.apply("combine", {
+            "operation": "difference", "target_body_id": plate_id,
+            "tool_body_ids": [tool_id], "keep_tools": False,
+        })
+        self.session.select_body(plate_id)
+        top = next(surface for surface in self.session.dag.mesh["face_surfaces"]
+                   if surface["kind"] == "plane" and surface["normal"][2] > .99)
+        self.session.select("face", top["id"], plate_id, [8., 2., 7.])
+        self.session.apply("hole", {"diameter": "bore", "depth": "drill_depth"})
+        hole_id = self.session.dag.order[-1]
+        self.assertEqual(self.session.dag.nodes[hole_id].query["kind"], "planar_face")
+        feature_ids = self.session.dag.order.copy()
+
+        def assert_geometry(diameter, depth):
+            removed = math.pi * (diameter / 2.) ** 2 * depth
+            volume = 88. - removed
+            self._assert_cumulative_volumes({root_id: 8., plate_id: volume})
+            self.assertEqual(self.session.dag.order, feature_ids)
+            self.assertEqual(self.session.dag.nodes[plate_id].params["source_sketch_id"], sketch_id)
+            self.assertEqual(self.session.dag.nodes[sketch_id].params["plane_ref"], plane_ref)
+            plate = BRepAlgoAPI_Cut(_box(12., 4., 2., origin=(0., 0., 5.)),
+                                      _box(2., 2., 2., origin=(1., 1., 5.))).Shape()
+            cylinder = BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(8., 2., 7.), gp_Dir(0., 0., -1.)), diameter / 2., depth,
+            ).Shape()
+            expected = [
+                {"shape": BRepAlgoAPI_Cut(plate, cylinder).Shape(), "volume": volume,
+                 "bbox": (0., 0., 5., 12., 4., 7.),
+                 "centroid": ((560. - removed * 8.) / volume, 2.,
+                              (528. - removed * (7. - depth / 2.)) / volume)},
+                {"shape": _box(2., 2., 2., origin=(20., 0., 0.)), "volume": 8.,
+                 "bbox": (20., 0., 0., 22., 2., 2.), "centroid": (21., 1., 1.)},
+            ]
+            exported = self._export_step("all")
+            self._assert_step_matches(exported, expected)
+            return exported
+
+        assert_geometry(2., 1.)
+        self.session.select_body(root_id)
+        for name, diameter, depth in (("SMALL", 1.6, .75), ("LARGE", 2.5, 1.5)):
+            self.session.parameters_action("add_configuration", {"id": name, "rows": rows(diameter, depth)})
+        self.session.parameters_action("activate_configuration", {"id": "SMALL"})
+        assert_geometry(1.6, .75)
+        self.session.parameters_action("activate_configuration", {"id": "LARGE"})
+        assert_geometry(2.5, 1.5)
+        self.session.undo()
+        self.assertEqual(self.session.dag.configurations()["active_id"], "SMALL")
+        assert_geometry(1.6, .75)
+        self.session.redo()
+        self.assertEqual(self.session.dag.active_body_id, root_id)
+        assert_geometry(2.5, 1.5)
+        before = self.session.save_document()
+        with self.assertRaises((ValueError, RuntimeError)):
+            self.session.parameters_action("add_configuration", {"id": "INVALID", "rows": rows(0., 1.)})
+        self.assertEqual(self.session.save_document(), before)
+
+        self.session.select_body(plate_id)
+        cylinder = next(surface for surface in self.session.dag.mesh["face_surfaces"]
+                        if surface["kind"] == "cylinder")
+        point = [cylinder["axis_origin"][i]
+                 + cylinder["axis_direction"][i] * (cylinder["v_min"] + cylinder["extent"] / 2.)
+                 + cylinder["radial_x"][i] * cylinder["radius"] for i in range(3)]
+        self.session.select("face", cylinder["id"], plate_id, point)
+        self.session.apply("thread", {
+            "designation": "M3x0.5", "mode": "cosmetic", "fit_class": "6H",
+            "full_length": False, "length": "drill_depth",
+        })
+        thread_id = self.session.dag.order[-1]
+        feature_ids.append(thread_id)
+        self.assertEqual(self.session.dag.body_meshes[plate_id]["thread_callouts"][-1]["length"], 1.5)
+        self.assertTrue(self.session.dag.body_meshes[plate_id]["thread_overlays"])
+        self.session.undo()
+        self.assertEqual(self.session.dag.order, feature_ids[:-1])
+        self.assertFalse(self.session.dag.body_meshes[plate_id]["thread_callouts"])
+        self.session.redo()
+        self.session.select_body(root_id)
+        exported = assert_geometry(2.5, 1.5)
+        self.assertNotIn(b"M3x0.5", exported)
+        self.assertNotIn(b"thread_callouts", exported)
+        saved_file = self._save_document_file("configured-hole-thread.json")
+        self.session.select_body(plate_id)
+        self._post_http("/api/document/import", saved_file)
+        self.assertEqual(self.session.dag.active_body_id, root_id)
+        self.assertEqual(self.session.dag.configurations(), {"active_id": "LARGE", "ids": ["SMALL", "LARGE"]})
+        self.assertEqual(self.session.save_document(), json.loads(saved_file))
+        assert_geometry(2.5, 1.5)
+        before = self.session.payload()
+        with self.assertRaises(HTTPError):
+            self._post_http("/api/step/import", b"invalid STEP", content_type="application/step")
+        after = self.session.payload()
+        for key in ("bodies", "history", "works", "parameters", "configurations", "active_body_id", "undo_redo"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
+        self._post_http("/api/step/import", exported, content_type="application/step")
+        self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
+        self.assertEqual(len(self.session.dag.bodies), 2)
+        self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
+        for mesh in self.session.dag.body_meshes.values():
+            self.assertFalse(mesh["thread_callouts"])
+            self.assertFalse(mesh["thread_overlays"])
+        self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
+
     def test_cumulative_model_selection_step_export_and_embedded_replay(self) -> None:
         self._load_and_combine_cumulative_fixture()
         self._capture_driven_cumulative_assembly()
