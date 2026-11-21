@@ -99,6 +99,10 @@ class ExchangeOpenTests(unittest.TestCase):
 
     def check_solid(self, filename):
         payload = self.check_file(filename)
+        self.assertEqual(
+            viewer.SESSION.dag.body.native_exact,
+            Path(filename).suffix in {".igs", ".sat", ".3dm"},
+        )
         self.assertEqual(payload["backend"], "occt")
         self.assertTrue(payload["manifold"])
         for key, bound in (("min", 0), ("max", 10)):
@@ -161,6 +165,24 @@ class ExchangeOpenTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "optional rhino3dm reader")
     def test_rhino(self):
         self.check_solid("rhino-open.3dm")
+
+    @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "optional rhino3dm reader")
+    def test_rhino_mesh_is_not_promoted_to_an_exact_brep(self):
+        import rhino3dm
+
+        mesh = rhino3dm.Mesh()
+        for point in ((0, 0, 0), (10, 0, 0), (0, 10, 0)):
+            mesh.Vertices.Add(*point)
+        mesh.Faces.AddFace(0, 1, 2)
+        model = rhino3dm.File3dm()
+        model.Settings.ModelUnitSystem = rhino3dm.UnitSystem.Millimeters
+        model.Objects.AddMesh(mesh)
+        path = Path(self.temp.name) / "mesh.3dm"
+        self.assertTrue(model.Write(str(path), 8))
+        before = viewer.SESSION.save_document()
+        with self.assertRaisesRegex(viewer.DocumentError, "closed manifold B-Rep"):
+            viewer.SESSION.open_exchange(path.name, path.read_bytes())
+        self.assertEqual(viewer.SESSION.save_document(), before)
 
     @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "optional ezdxf SAT reader")
     def test_sat(self):

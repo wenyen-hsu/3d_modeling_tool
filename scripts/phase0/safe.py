@@ -768,7 +768,7 @@ def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
     return volume
 
 
-def _solid_from_polygons(polygons) -> Solid:
+def _solid_from_polygons(polygons, *, native_exact=False) -> Solid:
     from OCP.BRepBuilderAPI import (
         BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
         BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing,
@@ -812,7 +812,7 @@ def _solid_from_polygons(polygons) -> Solid:
     solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shell)).Solid()
     if not BRepLib.OrientClosedSolid_s(solid):
         raise ValueError("mesh shell cannot be oriented")
-    return Solid("occt", solid)
+    return Solid("occt", solid, native_exact=native_exact)
 
 
 def _ordered_polygon(edges):
@@ -1006,7 +1006,7 @@ def _iges_solid(path: str, source: bytes) -> Solid:
     shape = reader.OneShape()
     if shape.IsNull() or shape.ShapeType() != TopAbs_SOLID:
         raise ValueError("IGES must contain one solid B-Rep")
-    return Solid("occt", shape)
+    return Solid("occt", shape, native_exact=True)
 
 
 def import_exchange_solid(suffix: str, source: bytes) -> Solid:
@@ -1016,9 +1016,9 @@ def import_exchange_solid(suffix: str, source: bytes) -> Solid:
     if suffix == "obj":
         solid = _solid_from_polygons(_obj_triangles(source))
     elif suffix == "3dm":
-        solid = _solid_from_polygons(_rhino_polygons(source))
+        solid = _solid_from_polygons(_rhino_polygons(source), native_exact=True)
     elif suffix == "sat":
-        solid = _solid_from_polygons(_sat_polygons(source))
+        solid = _solid_from_polygons(_sat_polygons(source), native_exact=True)
     else:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / f"source.{suffix}"
@@ -1031,7 +1031,6 @@ def import_exchange_solid(suffix: str, source: bytes) -> Solid:
                 solid = _iges_solid(str(path), source)
     if not math.isfinite(assert_solid(solid, label=f"{suffix.upper()} import")):
         raise ValueError("imported solid must have a finite volume")
-    solid.native_exact = True
     return solid
 
 
