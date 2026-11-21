@@ -1456,10 +1456,11 @@
         const positions = window.WorkbenchExchange.canvasQuad(canvas).positions;
         return Array.from({ length: 4 }, (_, i) => positions.slice(i * 3, i * 3 + 3));
       });
-      if (canvasPoints.length) {
+      const referencePoints = [...xyz, ...canvasPoints];
+      if (referencePoints.length) {
         box = {
-          min: box.min.map((value, i) => Math.min(value, ...canvasPoints.map((p) => p[i]))),
-          max: box.max.map((value, i) => Math.max(value, ...canvasPoints.map((p) => p[i]))),
+          min: box.min.map((value, i) => Math.min(value, ...referencePoints.map((p) => p[i]))),
+          max: box.max.map((value, i) => Math.max(value, ...referencePoints.map((p) => p[i]))),
         };
       }
       fit(box);

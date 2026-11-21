@@ -83,6 +83,9 @@ test("exchange controls are wired with stable ids and bilingual message keys", (
   assert.match(index, /exchangeUI.update\(mesh\)/);
   assert.match(index, /showSketch\(mesh.sketch\)/);
   assert.match(index, /canvasQuad\(canvas\)/);
+  assert.match(index, /const referencePoints = \[\.\.\.xyz, \.\.\.canvasPoints\]/);
+  assert.match(index, /Math.min\(value, \.\.\.referencePoints.map/);
+  assert.match(index, /Math.max\(value, \.\.\.referencePoints.map/);
   const keys = new Set([...source.matchAll(/"(exchange_[a-z_]+)"/g)].map((match) => match[1]));
   for (const key of keys) assert.equal([...i18n.matchAll(new RegExp("\\b" + key + ":", "g"))].length, 2, key);
 });
