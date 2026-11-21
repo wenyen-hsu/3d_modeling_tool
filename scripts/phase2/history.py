@@ -1184,7 +1184,7 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            if not ((op == "native_sweep" and params.get("source_mode") == "solid")
+            if not ((op == "native_sweep" and (params.get("source_mode") == "solid" or params.get("guide_body_id")))
                     or (op == "native_loft" and params.get("mode") in ("g1", "g2"))
                     or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id")))):
                 self._retain(lambda n: n.op in WORK_OPS)
@@ -1272,7 +1272,7 @@ class HistoryDAG:
         if node_id not in self.nodes:
             raise HistoryReplayError("unknown feature to delete")
         index = self.order.index(node_id)
-        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id")
+        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id", "guide_body_id")
         for ident in self.order[index + 1:]:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]

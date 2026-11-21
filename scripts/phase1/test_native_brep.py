@@ -801,6 +801,29 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.bbox([0,-2,-2], [10,2,2])
         self.roundtrip()
 
+    def test_widen_sweep_polyline_polygon_and_curved_guide(self):
+        self.create("box")
+        self.rejected(lambda: self.session.apply("native_sweep", {"path_mode": "polyline", "path_points": []}))
+        self.create("native_sweep", path_mode="polyline", path_points=[[1,2,3],[4,6,3],[7,10,3]], radius=1)
+        self.volume(10*math.pi)
+        self.roundtrip()
+        self.create("native_sweep", path_mode="line", length=10, profile_points=[[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0],[-1,-1,0]])
+        self.volume(40)
+        self.roundtrip()
+        guide = self.create("cylinder", radius=10, height=10)
+        params = {"guide_mode": "surface", "guide_body_id": guide, "guide_face_id": 0, "path_uv": [[0,5],[math.pi/2,5]], "radius": 1}
+        self.rejected(lambda: self.session.apply("native_sweep", {**params, "guide_body_id": "STALE"}))
+        self.rejected(lambda: self.session.apply("native_sweep", {**params, "path_uv": [[0,5],[0,20]]}))
+        self.create("native_sweep", **params)
+        self.volume(5*math.pi**2)
+        self.roundtrip()
+
+    def test_widen_surface_sweep_polyline(self):
+        self.open_create("surface_sweep", path_points=[[0,0,0],[0,0,10]], profile_points=[[0,0,0],[3,0,0],[3,4,0]])
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 70)
+        self.rejected(lambda: self.session.apply("surface_sweep", {"path_points": [[0,0,0],[0,0,0]], "profile_points": [[0,0,0],[1,0,0]]}))
+        self.roundtrip()
+
     def test_widen_surface_loft_open_and_polygon(self):
         self.open_create("surface_loft", sections=[{"points": [[0,0,0],[10,0,0]]}, {"points": [[0,0,10],[10,0,10]]}])
         self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 100)

@@ -96,7 +96,9 @@ SCHEMAS.update({op: {"label": {"en": en, "zh-TW": zh}, "params": params}
 
 PATH_SCHEMAS = {
     "native_sweep": ("Sweep", "掃掠", {
-        "path_mode": field("string", "arc", "Path", "路徑", enum=["arc", "line"]),
+        "path_mode": field("string", "arc", "Path", "路徑", enum=["arc", "line", "polyline"]),
+        "path_points": field("json", [[0, 0, 0], [0, 0, 10]], "3D polyline path", "三維折線路徑"),
+        "profile_points": field("json", [], "Polygon profile (empty: circle)", "多邊形輪廓（空白：圓）"),
         "source_mode": field("string", "profile", "Source", "來源", enum=["profile", "solid"]),
         "source_body_id": field("string", "", "Source body", "來源本體", reference="body"),
         "radius": field("number", 2, "Profile radius", "輪廓半徑", **POSITIVE),
@@ -106,6 +108,9 @@ PATH_SCHEMAS = {
         "guide_mode": field("string", "none", "Guide", "導引", enum=["none", "rail", "surface"]),
         "rail": field("json", [[2, 0, 0], [4, 0, 20]], "Guide rail endpoints", "導軌端點"),
         "guide_normal": field("vector3", [0, 1, 0], "Guide plane normal", "導引平面法向"),
+        "guide_body_id": field("string", "", "Native guide surface body", "原生導引曲面本體", reference="body"),
+        "guide_face_id": FACE,
+        "path_uv": field("json", [[0, 0], [0, 10]], "UV path on guide face", "導引面上的 UV 路徑"),
         "end_radius": field("number", 4, "End radius", "終點半徑", **POSITIVE),
         "new_body": field("boolean", False, "Keep existing bodies", "保留既有本體"),
     }),
@@ -159,7 +164,7 @@ PATH_SCHEMAS["emboss"] = ("Emboss", "壓印", {
 SCHEMAS.update({op: {"label": {"en": en, "zh-TW": zh}, "params": params}
                 for op, (en, zh, params) in PATH_SCHEMAS.items()})
 PATH_CHOICES = {
-    "arc": ("Arc", "圓弧"), "line": ("Line", "直線"), "profile": ("Profile", "輪廓"),
+    "arc": ("Arc", "圓弧"), "line": ("Line", "直線"), "polyline": ("3D polyline", "三維折線"), "profile": ("Profile", "輪廓"),
     "solid": ("Solid body", "實體本體"), "none": ("None", "無"), "rail": ("Guide rail", "導軌"),
     "surface": ("Guide surface", "導引面"), "g0": ("G0 · positional", "G0・位置連續"),
     "g1": ("G1 · tangent to cylinder", "G1・與圓柱相切"),
@@ -185,6 +190,8 @@ SHEET_SCHEMAS = {
         "angle_deg": field("number", 360, "Angle", "角度", **POSITIVE, maximum=360),
         "axis_origin": ORIGIN, "axis_direction": field("vector3", [0, 0, 1], "Axis", "軸向")}),
     "surface_sweep": ("Surface Sweep", "曲面掃掠", {
+        "path_points": field("json", [], "3D path (empty: arc)", "三維路徑（空白：圓弧）"),
+        "profile_points": field("json", [], "Open profile (empty: generator)", "開放輪廓（空白：母線）"),
         "path_radius": field("number", 10, "Path radius", "路徑半徑", **POSITIVE),
         "angle_deg": field("number", 90, "Path angle", "路徑角度", **POSITIVE, maximum=360),
         "height": field("number", 10, "Generator length", "母線長度", **POSITIVE)}),
@@ -815,6 +822,59 @@ def pipe_shell(spine, profiles, *, auxiliary=None, support=None, scale=None):
     return builder.Shape()
 
 
+def path_profile(spine, p):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools_WireExplorer
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    if p["profile_points"]:
+        return section_wire({"points": p["profile_points"]})
+    explorer = BRepTools_WireExplorer(spine)
+    if not explorer.More():
+        raise ValueError("empty spine")
+    curve = BRepAdaptor_Curve(explorer.Current())
+    point, tangent = gp_Pnt(), gp_Vec()
+    curve.D1(curve.FirstParameter(), point, tangent)
+    return circle_wire(p["radius"], (point.X(), point.Y(), point.Z()), (tangent.X(), tangent.Y(), tangent.Z()))
+
+
+def surface_spine(p, bodies):
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.GProp import GProp_GProps
+    from OCP.gp import gp_Dir2d, gp_Pnt2d
+
+    source = bodies.get(p["guide_body_id"])
+    if source is None or source.backend != "occt" or source.kind == "curve":
+        raise ValueError("guide requires a retained native face")
+    face = face_by_id(source.raw, p["guide_face_id"])
+    surface = BRep_Tool.Surface_s(face)
+    points = p["path_uv"]
+    if not isinstance(points, list) or len(points) < 2:
+        raise ValueError("guide path requires two or more UV points")
+    points = [vector(point, "UV point", 2) for point in points]
+    builder = BRepBuilderAPI_MakeWire()
+    for a,b in zip(points, points[1:]):
+        length = math.dist(a,b)
+        if length < 1e-9:
+            raise ValueError("zero length UV path segment")
+        curve = Geom2d_Line(gp_Pnt2d(*a), gp_Dir2d(b[0]-a[0], b[1]-a[1]))
+        builder.Add(BRepBuilderAPI_MakeEdge(curve, surface, 0, length).Edge())
+    wire = builder.Wire()
+    BRepLib.BuildCurves3d_s(wire)
+    common = BRepAlgoAPI_Common(wire, face)
+    original, retained = GProp_GProps(), GProp_GProps()
+    BRepGProp.LinearProperties_s(wire, original)
+    BRepGProp.LinearProperties_s(common.Shape(), retained)
+    if not common.IsDone() or abs(original.Mass()-retained.Mass()) > max(1e-7, original.Mass()*1e-7):
+        raise ValueError("guide path leaves the trimmed support face")
+    return wire, face
+
+
 def swept_feature(p, bodies):
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
@@ -842,6 +902,19 @@ def swept_feature(p, bodies):
             if outward_z > 1e-9:
                 result = boolean(result, BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, p["length"])).Shape(), "union")
         return result
+    if p["guide_mode"] == "surface" and p["guide_body_id"]:
+        spine, support = surface_spine(p, bodies)
+        return pipe_shell(spine, [path_profile(spine, p)], support=support)
+    if p["path_mode"] == "polyline":
+        if p["guide_mode"] != "none":
+            raise ValueError("polyline paths use no guide or an explicit native guide surface")
+        spine = line_wire(p["path_points"])
+        return pipe_shell(spine, [path_profile(spine, p)])
+    if p["profile_points"]:
+        if p["path_mode"] != "line" or p["guide_mode"] != "none":
+            raise ValueError("polygon profiles require a line/polyline or explicit native surface spine")
+        spine = line_wire([[0,0,0], [0,0,p["length"]]])
+        return pipe_shell(spine, [path_profile(spine, p)])
     if p["path_mode"] == "arc":
         if p["guide_mode"] != "none":
             raise ValueError("guided circular sweeps require a noncircular guide contract")
@@ -1385,6 +1458,20 @@ def surface_feature(op, p, bodies):
         axis = gp_Ax1(gp_Pnt(*vector(p["axis_origin"], "axis origin")), gp_Dir(*vector(p["axis_direction"], "axis direction")))
         return BRepPrimAPI_MakeRevol(line_wire(p["points"]), axis, math.radians(p["angle_deg"])).Shape()
     if op == "surface_sweep":
+        if p["path_points"]:
+            if not p["profile_points"]:
+                raise ValueError("explicit surface path requires an open profile")
+            path = line_wire(p["path_points"])
+            profile = line_wire(p["profile_points"])
+            builder = BRepOffsetAPI_MakePipeShell(path)
+            builder.SetMode(True)
+            builder.Add(profile, False, True)
+            builder.Build()
+            if not builder.IsDone():
+                raise ValueError("general open-profile surface sweep failed")
+            return builder.Shape()
+        if p["profile_points"]:
+            raise ValueError("explicit open profile requires an explicit path")
         radius = p["path_radius"]
         path = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1)), radius), 0, math.radians(p["angle_deg"])).Edge()).Wire()
         builder = BRepOffsetAPI_MakePipeShell(path)
