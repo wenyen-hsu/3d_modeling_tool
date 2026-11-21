@@ -882,7 +882,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             name = _generated_construction_id(node.id, instance)
             if name in collection:
                 raise HistoryReplayError(f"construction id {name!r} is already in use")
-            item.update(name=name, pattern_node_id=node.id, seed_ref=seed["name"], instance=instance)
+            item.update(name=name, id=name, ref=name, pattern_node_id=node.id, seed_ref=seed["name"], instance=instance)
             collection[name] = item
         return body, pre_fillet
     if op == "box":

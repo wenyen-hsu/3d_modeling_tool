@@ -164,7 +164,7 @@ class ConstructionPatternTests(unittest.TestCase):
             selection = copy.deepcopy(session.dag.selection)
             invalid = [
                 *({"spacing": value} for value in (float("inf"), float("-inf"), float("nan"), True, "5")),
-                *({"count": value} for value in (0, -1, 1.5, True, "3", 101)),
+                *({"count": value} for value in (0, -1, 1.5, True, "unknown_count", 101)),
                 {"direction": [0, 0, 0]}, {"count": 1, "direction": [0, 0, 0]},
                 {"direction": [float("inf"), 0, 1]}, {"direction": [True, 0, 1]},
                 {"direction": [1, 0]}, {"seed_kind": "sketch"}, {"seed_ref": "missing"},

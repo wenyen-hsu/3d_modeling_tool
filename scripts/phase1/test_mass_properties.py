@@ -163,6 +163,9 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             self.assertNotIn("inertia_mm5", physical["part"])
         self.assertFalse(safe.sum_mass_properties([])["available"])
         self.assertFalse(safe.sum_mass_properties([approximate])["exact"])
+
+    @unittest.skipUnless(viewer._hist._load_safe().usd_brep_available(), "optional usd-brep foreign topology probe")
+    def test_foreign_topology_rejected_without_warning(self):
         code = """
 import sys
 sys.path.insert(0, 'scripts/phase0')

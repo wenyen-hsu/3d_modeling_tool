@@ -956,6 +956,109 @@ class StepHttpTests(unittest.TestCase):
             self.assertFalse(mesh["thread_overlays"])
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
+    def test_native_hole_plate_patterns_mirror_and_step_contract(self) -> None:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+        self._post_http("/api/step/import", _write_independent_step([
+            _box(12., 4., 2.), _box(2., 2., 2., origin=(100., 0., 0.)),
+        ]), content_type="application/step")
+        plate_id, root_id = sorted(self.session.dag.bodies,
+                                   key=lambda key: self.session.dag.bodies[key].bounding_box()[0][0])
+        self.session.select_body(plate_id)
+        top = next(surface for surface in self.session.dag.mesh["face_surfaces"]
+                   if surface["kind"] == "plane" and surface["normal"][2] > .99)
+        self.session.select("face", top["id"], plate_id, [8., 2., 2.])
+        self.session.apply("hole", {"diameter": 2., "depth": 1.5})
+        source = self.session.dag.bodies[plate_id]
+        self.assertTrue(source.native_exact)
+        removed = 1.5 * math.pi
+        volume = 96. - removed
+        centroid = ((576. - removed * 8.) / volume, 2., (96. - removed * 1.25) / volume)
+        cylinder = BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(8., 2., 2.), gp_Dir(0., 0., -1.)), 1., 1.5,
+        ).Shape()
+        oracle = BRepAlgoAPI_Cut(_box(12., 4., 2.), cylinder).Shape()
+        fused = self.session.dag.safe.pattern_rectangular(
+            source, count_u=2, count_v=1, spacing_u=20., spacing_v=0.,
+        )
+        self.assertTrue(fused.native_exact)
+        self.assertAlmostEqual(fused.volume(), 2. * volume, delta=1e-5)
+        self.session.apply("pattern_rect", {
+            "count_u": "3", "count_v": 1, "spacing_u": 20., "spacing_v": 0.,
+            "result_mode": "separate",
+        })
+        pattern_id = self.session.dag.order[-1]
+        pattern_body_ids = set(self.session.dag.bodies)
+        copied_id = min(pattern_body_ids - {plate_id, root_id},
+                        key=lambda key: self.session.dag.bodies[key].bounding_box()[0][0])
+        self.session.select_body(copied_id)
+        self.session.apply("mirror", {
+            "point": [0., 0., 0.], "normal": [1., 0., 0.],
+            "result_mode": "separate", "keep_original": True,
+        })
+        ids, order = set(self.session.dag.bodies), self.session.dag.order.copy()
+        self.assertEqual(len(ids), 5)
+        self.session.undo()
+        self.assertEqual(set(self.session.dag.bodies), pattern_body_ids)
+        self.session.redo()
+        self.assertEqual(set(self.session.dag.bodies), ids)
+        self.session.select_body(root_id)
+
+        def assert_geometry(spacing):
+            expected = [{"shape": _box(2., 2., 2., origin=(100., 0., 0.)), "volume": 8.,
+                         "bbox": (100., 0., 0., 102., 2., 2.), "centroid": (101., 1., 1.)}]
+            for offset, reflected in ((0., False), (spacing, False), (2. * spacing, False), (spacing, True)):
+                transform = gp_Trsf()
+                transform.SetTranslation(gp_Vec(offset, 0., 0.))
+                shape = BRepBuilderAPI_Transform(oracle, transform, True).Shape()
+                x = centroid[0] + offset
+                lo, hi = offset, offset + 12.
+                if reflected:
+                    transform.SetMirror(gp_Ax2(gp_Pnt(), gp_Dir(1., 0., 0.)))
+                    shape = BRepBuilderAPI_Transform(shape, transform, True).Shape()
+                    x, lo, hi = -x, -hi, -lo
+                expected.append({"shape": shape, "volume": volume,
+                                 "bbox": (lo, 0., 0., hi, 4., 2.), "centroid": (x, *centroid[1:])})
+            self.assertEqual(set(self.session.dag.bodies), ids)
+            self.assertEqual(self.session.dag.order, order)
+            self.assertEqual(self.session.dag.active_body_id, root_id)
+            for key, body in self.session.dag.bodies.items():
+                self.assertTrue(body.native_exact, key)
+                self.assertAlmostEqual(body.volume(), 8. if key == root_id else volume, delta=1e-5)
+            exported = self._export_step("all")
+            self._assert_step_matches(exported, expected)
+            return exported
+
+        assert_geometry(20.)
+        self.session.edit(pattern_id, {"spacing_u": 30.})
+        assert_geometry(30.)
+        self.session.undo()
+        assert_geometry(20.)
+        self.session.redo()
+        exported = assert_geometry(30.)
+        saved_file = self._save_document_file("native-pattern-mirror.json")
+        self.session.select_body(plate_id)
+        self._post_http("/api/document/import", saved_file)
+        self.assertEqual(self.session.save_document(), json.loads(saved_file))
+        assert_geometry(30.)
+        before = self.session.payload()
+        with self.assertRaises((ValueError, RuntimeError)):
+            self.session.edit(pattern_id, {"count_u": 0})
+        with self.assertRaises(HTTPError):
+            self._post_http("/api/step/import", b"invalid STEP", content_type="application/step")
+        after = self.session.payload()
+        for key in ("bodies", "history", "active_body_id", "undo_redo", "works", "configurations"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
+        self._post_http("/api/step/import", exported, content_type="application/step")
+        self.assertEqual(len(self.session.dag.bodies), 5)
+        self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
+        self.assertFalse(any(key.startswith("copy-") for key in self.session.dag.bodies))
+        self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
+
     def test_cumulative_model_selection_step_export_and_embedded_replay(self) -> None:
         self._load_and_combine_cumulative_fixture()
         self._capture_driven_cumulative_assembly()

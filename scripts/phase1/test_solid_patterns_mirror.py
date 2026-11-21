@@ -74,6 +74,21 @@ def rotate_about_origin(point, axis, angle_deg):
 
 
 class SolidPatternMirrorTests(unittest.TestCase):
+    def test_shared_numeric_validation_for_work_planes_and_patterns(self):
+        session = Session()
+        safe = session.dag.safe
+        for invalid in (None, True, "2", float("nan"), float("inf"), 10 ** 400):
+            with self.subTest(value=invalid):
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.offset_work_plane(safe.work_plane(), invalid)
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.pattern_rectangular_copies(session.dag.body, count_u=2, count_v=1, spacing_u=invalid)
+        self.assertEqual(safe.offset_work_plane(safe.work_plane(), -2.)["origin"][2], -2.)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.pattern_rectangular_copies(session.dag.body, count_u="3")
+        with self.assertRaises(safe.KernelAssertError):
+            safe.pattern_construction_copies(safe.work_plane(), count="3", spacing=5)
+
     def test_rectangular_fixture_and_non_axis_negative_spacing(self):
         session = Session()
         source_id = session.dag.active_body_id
@@ -341,7 +356,7 @@ class SolidPatternMirrorTests(unittest.TestCase):
         cases = (
             ("pattern_rect", {"count_u": True}),
             ("pattern_rect", {"count_u": 2.5}),
-            ("pattern_rect", {"count_u": "3"}),
+            ("pattern_rect", {"count_u": "unknown_count"}),
             ("pattern_rect", {"count_u": 11, "count_v": 10}),
             ("pattern_rect", {"spacing_u": float("inf")}),
             ("pattern_rect", {"count_u": 2, "dir_u": [0, 0, 0]}),
