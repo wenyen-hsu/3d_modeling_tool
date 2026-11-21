@@ -2683,8 +2683,9 @@ def edge_path_wire(body: Solid, reference: str):
 
 
 def sketch_path_wire(sketch: dict, reference: str, polyline=None):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
-    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Transform
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Pnt, gp_Trsf
 
     plane = sketch["plane"]
     def point(ref):
@@ -2702,12 +2703,21 @@ def sketch_path_wire(sketch: dict, reference: str, polyline=None):
         circle = sketch["circles"][reference]
         axis = gp_Ax2(point(circle["center"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"]))
         wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(axis, circle["r"])).Edge())
+    elif reference in sketch.get("arcs", {}):
+        arc = sketch["arcs"][reference]
+        edge = _sketch_profile_edges({"points": sketch["points"], "arcs": {reference: arc}})[0][1]
+        transform = gp_Trsf()
+        transform.SetDisplacement(gp_Ax3(), gp_Ax3(gp_Pnt(*plane["origin"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"])))
+        edge = TopoDS.Edge_s(BRepBuilderAPI_Transform(edge, transform, True).Shape())
+        if arc.get("mode") == "center_start_end" and arc.get("clockwise"):
+            edge = TopoDS.Edge_s(edge.Reversed())
+        wire.Add(edge)
     else:
         lines = reference.split(",")
         for ref in lines:
             line = sketch.get("lines", {}).get(ref.strip())
             if line is None:
-                raise KernelAssertError("sketch path requires existing ordered line IDs or a circle ID")
+                raise KernelAssertError("sketch path requires an existing arc, circle, spline, or ordered line IDs")
             edge = BRepBuilderAPI_MakeEdge(point(line[0]), point(line[1]))
             if not edge.IsDone():
                 raise KernelAssertError("sketch path contains a zero-length curve")

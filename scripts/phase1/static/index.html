@@ -727,7 +727,7 @@
               <label><span>Y</span><input type="number" step="any" required value="0" /></label>
               <label><span>Z</span><input type="number" step="any" required value="0" /></label>
             </div>
-            <div class="hint"><span data-i18n="workbench.pattern_path_seed_hint">Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch circles, ordered lines and sampled splines are supported.</span></div>
+            <div class="hint"><span data-i18n="workbench.pattern_path_seed_hint">Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch arcs (both modes), circles, ordered lines and sampled splines are supported.</span></div>
           </div>
           <div data-pattern-fields="mirror" hidden>
             <div class="hint"><span data-i18n="workbench.mirror_plane_point">Plane point (X, Y, Z)</span></div>
@@ -2729,7 +2729,7 @@
       ((current && current.history) || []).filter((node) => node.op === "sketch").forEach((node) => {
         const option = document.createElement("option");
         option.value = node.id;
-        option.textContent = `${node.id}: ${[...Object.keys(node.params.circles || {}), ...Object.keys(node.params.lines || {}), ...Object.keys(node.params.splines || {})].join(", ")}`;
+        option.textContent = `${node.id}: ${[...Object.keys(node.params.circles || {}), ...Object.keys(node.params.arcs || {}), ...Object.keys(node.params.lines || {}), ...Object.keys(node.params.splines || {})].join(", ")}`;
         sketches.appendChild(option);
       });
       populateFeatureSeeds();

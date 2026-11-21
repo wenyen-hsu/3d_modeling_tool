@@ -168,6 +168,20 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
+test("linked sketch path hints include both arc modes and sketch choices list arc IDs", () => {
+  const state = loadWorkbench();
+  const hint = element('SPAN', { 'data-i18n': 'workbench.pattern_path_seed_hint' });
+  state.elements.push(hint);
+  for (const locale of ['en', 'zh-TW', 'en']) {
+    state.ui.setLocale(locale);
+    assert.match(hint.textContent, locale === 'en' ? /arcs \(both modes\)/ : /兩種模式的草圖圓弧/);
+  }
+  const panel = declaration(indexSource, 'function openSolidPatternPanel(op) {');
+  const label = panel.match(/option.textContent = (.*);/)[1];
+  const text = vm.runInNewContext(label, { node: { id: 'sketch1', params: { arcs: { 'quarter-arc': {} } } } });
+  assert.equal(text, 'sketch1: quarter-arc');
+});
+
 test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
   const state = loadWorkbench();
   const regions = [
