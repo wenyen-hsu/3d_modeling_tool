@@ -60,8 +60,9 @@
       }
       localize();
     }
-    clear.addEventListener("click", () => { cached.clear(); layers.replaceChildren(); results.textContent = ""; render(); });
-    window.addEventListener("native-analysis:invalidate", () => clear.click());
+    const clearLayers = () => { cached.clear(); layers.replaceChildren(); results.textContent = ""; render(); };
+    clear.addEventListener("click", clearLayers);
+    window.addEventListener("native-analysis:invalidate", clearLayers);
     window.addEventListener("workbench:languagechange", localize);
     picker.addEventListener("change", buildFields);
     form.addEventListener("submit", async (event) => {
