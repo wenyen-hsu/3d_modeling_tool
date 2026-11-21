@@ -574,9 +574,9 @@ def flat_snapshot(model):
     local = copy.deepcopy(model)
     local.frame = np.eye(4).tolist()
     solid = kernel.build(local, flat=True)["solid"]
-    lo, hi = solid.bounding_box()
+    length, width = kernel.flat_dimensions(solid, model.bends[0]["line"] if model.bends else None)
     return {"outline": kernel.flat_outline(solid, model.thickness),
-            "length": hi[0] - lo[0], "width": hi[1] - lo[1], "area": solid.volume() / model.thickness,
+            "length": length, "width": width, "area": solid.volume() / model.thickness,
             "thickness": model.thickness,
             "bend_lines": [{"id": b["id"], "line": copy.deepcopy(b["line"]),
                             "direction": "up" if b["angle"] > 0 else "down"} for b in model.bends],

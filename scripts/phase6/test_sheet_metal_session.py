@@ -168,7 +168,9 @@ class SheetMetalSessionTests(unittest.TestCase):
         body = self.base()
         self.apply("sm_edge_flange", body_id=body, edge=0, angle=90, height=20, height_datum="tangent")
         self.near(self.sheet(body)["bends"][0]["BA"], BA)
-        self.near(self.pattern(self.flat(body))["width"], 50 + 20 + BA)
+        flat = self.pattern(self.flat(body))
+        self.near(flat["length"], 50 + 20 + BA)
+        self.near(flat["width"], 100)
 
     def test_edge_flange_invalid(self):
         body = self.base(1.5)
@@ -346,7 +348,8 @@ class SheetMetalSessionTests(unittest.TestCase):
         flat = self.flat(body)
         self.session.edit(edge, {"height": 25})
         self.assertTrue(self.pattern(flat)["stale"])
-        self.near(self.pattern(flat)["width"], 50 + 20 + BA)
+        self.near(self.pattern(flat)["length"], 50 + 20 + BA)
+        self.near(self.pattern(flat)["width"], 100)
         self.session.save_document_to_backup()
         before = self.session._document_bytes()[1]
         saved = self.backup.read_bytes()

@@ -189,8 +189,26 @@ class SheetMetalTests(unittest.TestCase):
         self.has_length(built["pieces"]["f1"], 20)
         self.has_length(built["pieces"]["f1"], 100)
         self.has_length(built["pieces"]["f1"], 1.5)
-        self.near(sm.flat_snapshot(model)["width"] - 50, 20 + BA)
+        self.near(sm.flat_snapshot(model)["length"] - 50, 20 + BA)
+        self.near(sm.flat_snapshot(model)["width"], 100)
         self.assertEqual(len(base.bends), 0)
+
+    def test_flat_dimensions_follow_first_bend_not_world_axes(self):
+        for angle in (0, 30, 90, 180):
+            radians = math.radians(angle)
+            rotation = np.array([[math.cos(radians), -math.sin(radians)],
+                                 [math.sin(radians), math.cos(radians)]])
+            points = (np.array([[0, 0], [100, 0], [100, 50], [0, 50]]) @ rotation.T).tolist()
+            base = sm.sm_base_flange(sm.default_rule(), points)
+            for edge, length, width in ((0, 50 + 20 + BA, 100), (1, 100 + 20 + BA, 50)):
+                with self.subTest(angle=angle, edge=edge):
+                    model = sm.sm_edge_flange(base, edge, 90, 20)
+                    snapshot = sm.flat_snapshot(model)
+                    self.near(snapshot["length"], length)
+                    self.near(snapshot["width"], width)
+        snapshot = sm.flat_snapshot(self.base())
+        self.near(snapshot["length"], 100)
+        self.near(snapshot["width"], 50)
 
     def test_edge_flange_invalid(self):
         for length in (1.4, 1.5):

@@ -323,6 +323,17 @@ def plate_definition(solid, expected_thickness):
     return polygon, frame.tolist(), thickness, area
 
 
+def flat_dimensions(solid, bend_line=None):
+    matrix = np.eye(4)
+    if bend_line is not None:
+        along = np.asarray(bend_line[1], dtype=float) - bend_line[0]
+        along /= np.linalg.norm(along)
+        matrix[:2, :2] = [[along[1], -along[0]], along]
+    oriented = Solid("occt", transform(solid.raw, matrix))
+    lo, hi = oriented.bounding_box()
+    return hi[0] - lo[0], hi[1] - lo[1]
+
+
 def flat_outline(solid, thickness):
     loops = []
     unified = ShapeUpgrade_UnifySameDomain(solid.raw, True, True, False)

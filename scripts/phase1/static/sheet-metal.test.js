@@ -87,6 +87,8 @@ test("load/edit roundtrip restores contour, edge overrides, rule and polygon fie
 test("readouts have stable per-cell keys, six-decimal numbers, stale status and bend directions", () => {
   assert.equal(sm.formatNumber(4.131194339), "4.131194");
   assert.equal(sm.formatNumber(NaN), "—");
+  assert.equal(sm.messages.en.length, "Developed length across bends (mm)");
+  assert.equal(sm.messages.en.width, "Width along bend lines (mm)");
   assert.deepEqual(sm.readoutRows(), []);
   const rows = sm.readoutRows({
     sheets: [{ id: "n3", rule: "Default", thickness: 1.5, bends: [{ id: "b0", state: "folded", angle: 90, R: 2, K: 0.42, BA: 4.131194339 }], measurements: { volume: 7500, gaps: { "f0/f1": 2.828427 } } }],

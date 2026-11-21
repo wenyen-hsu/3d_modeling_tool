@@ -593,7 +593,7 @@
     angle: ["Angle (°)", "角度 (°)"], R: ["R (mm)", "R (mm)"], K: ["K", "K"], BA: ["BA (mm)", "BA (mm)"],
     folded: ["Folded", "已折彎"], unfolded: ["Unfolded", "已展平"],
     measurements: ["Measurements (mm, mm², mm³)", "量測（mm、mm²、mm³）"],
-    length: ["Flat length (mm)", "展開長度 (mm)"], width: ["Flat width (mm)", "展開寬度 (mm)"],
+    length: ["Developed length across bends (mm)", "跨折彎展開長度 (mm)"], width: ["Width along bend lines (mm)", "沿折線寬度 (mm)"],
     area: ["Flat area (mm²)", "展開面積 (mm²)"], bend_lines: ["Bend lines / direction", "折線／方向"],
     stale: ["Stale", "已過期"], yes: ["Yes", "是"], no: ["No", "否"], source: ["Source body", "來源本體"],
     overlay: ["Amber: frozen flat patterns (not selectable)", "琥珀色：凍結展開圖（不可選取）"],
