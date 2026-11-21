@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { createState, isDefault, resolveHits } from "./selection_filters.js";
 
-const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component", "text", "joint_origin"]
+const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component", "mesh_body", "mesh_face", "text", "joint_origin", "mesh_face_group"]
   .map((id) => ({ id, labels: { en: id, "zh-TW": id } }));
 const state = (enabled_kinds, select_through = false) => createState({ kinds: registry, enabled_kinds, select_through });
 const hit = (kind, id, distance, occludes = true) => ({ kind, id, distance, occludes });
@@ -45,7 +45,7 @@ test("non-occluding overlays in front participate without hiding the solid", () 
 });
 
 test("select through reaches the far body/component and preserves kind", () => {
-  for (const kind of ["body", "component"]) {
+  for (const kind of ["body", "component", "mesh_body", "mesh_face"]) {
     const hits = [hit(kind, "BACK", 8), hit(kind, "FRONT", 2)];
     assert.equal(resolveHits(hits, state([kind]))?.id, "FRONT");
     assert.deepEqual(resolveHits(hits, state([kind], true)), hits[0]);
@@ -58,6 +58,35 @@ test("malformed hits are ignored and equal distance ordering is stable", () => {
   assert.equal(resolveHits(hits, state(["body"])), first);
 });
 
+test("imported meshes occlude solid picks unless selecting through", () => {
+  const hits = [hit("body", "SOLID", 8), hit("mesh_body", "CUBE", 2)];
+  assert.equal(resolveHits(hits, state(["body"])), null);
+  assert.equal(resolveHits(hits, state(["body"], true))?.id, "SOLID");
+});
+
+test("viewport mesh hits map canonical triangle indices and remain occluders when disabled", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const source = html.slice(html.indexOf("function viewportSelectionHits()"), html.indexOf("async function pickFilteredFromViewport()"));
+  const meshes = [];
+  const context = {
+    partGroup: { children: meshes }, selectionOverlayGroup: { children: [] }, workGroup: null, sketchGroup: null,
+    filterState: { enabled_kinds: ["mesh_body"] },
+    raycaster: { intersectObjects: (objects) => objects === meshes
+      ? [{ object: { isMesh: true, userData: { meshBodyId: "CUBE", meshFaceGroups: { G_TOP: [0, 1] } } }, faceIndex: 0, distance: 2 }] : [] },
+  };
+  const hits = runInNewContext(`${source}; viewportSelectionHits`, context);
+  assert.equal(hits()[0].id, "CUBE");
+  assert.equal(hits()[0].kind, "mesh_body");
+  context.filterState.enabled_kinds = ["mesh_face"];
+  assert.equal(hits()[0].id, "CUBE:mesh_face:t0");
+  assert.equal(hits()[0].triangleIndex, 0);
+  context.filterState.enabled_kinds = ["mesh_face_group"];
+  assert.equal(hits()[0].id, "CUBE:mesh_face_group:G_TOP");
+  assert.equal(hits()[0].kind, "mesh_face_group");
+  context.filterState.enabled_kinds = [];
+  assert.equal(hits()[0].occludes, true);
+});
+
 test("text and joint origins remain distinct from dimensions, joints and components", () => {
   const text = hit("text", "TEXT_T1", 2, false);
   const origin = hit("joint_origin", "JO_A", 3, false);
@@ -67,6 +96,36 @@ test("text and joint origins remain distinct from dimensions, joints and compone
   assert.equal(resolveHits(hits, state(["joint_origin"])), origin);
   assert.equal(resolveHits([hits[0]], state(["text"])), null);
   assert.equal(resolveHits([], state(["joint_origin"])), null);
+});
+
+test("group highlight copies only member triangles and clears without modifying the mesh", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const source = html.slice(html.indexOf("function highlightFilteredSelection()"), html.indexOf("function showSelectionOverlays(mesh)"));
+  const body = { vertices: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+    triangles: [[0, 1, 2], [0, 2, 3], [0, 1, 3]], face_groups: { G_TOP: [0, 1] } };
+  const original = JSON.stringify(body);
+  const group = { children: [], add(object) { this.children.push(object); },
+    remove(object) { this.children = this.children.filter((child) => child !== object); } };
+  let disposed = 0;
+  const context = {
+    selectionOverlayGroup: group, current: { mesh_bodies: { CUBE: body } },
+    filteredSelection: { kind: "mesh_face_group", owner: "CUBE", local_id: "G_TOP" },
+    THREE: {
+      BufferGeometry: class { setAttribute(name, data) { this[name] = data; } dispose() { disposed++; } },
+      Float32BufferAttribute: class { constructor(values) { this.array = Array.from(values); } },
+      MeshBasicMaterial: class { dispose() { disposed++; } },
+      Mesh: class { constructor(geometry, material) { Object.assign(this, { geometry, material, userData: {} }); } },
+    },
+  };
+  const highlight = runInNewContext(`${source}; highlightFilteredSelection`, context);
+  highlight();
+  assert.equal(group.children.length, 1);
+  assert.deepEqual(group.children[0].geometry.position.array, [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0]);
+  assert.equal(JSON.stringify(body), original);
+  context.filteredSelection = null;
+  highlight();
+  assert.equal(group.children.length, 0);
+  assert.equal(disposed, 2);
 });
 
 test("annotation overlays use text payloads and origin IDs at their authored anchors", () => {
@@ -126,9 +185,11 @@ test("viewport routing sends empty hits to the server for a localized rejection"
 });
 
 test("viewport routing uses rays for through-body picks and preserves legacy face picks", async () => {
-  const body = viewportRouter({ kind: "body", id: "BACK" });
-  await body.route();
-  assert.equal(body.requests[0].ray, true);
+  for (const kind of ["body", "mesh_body", "mesh_face", "mesh_face_group"]) {
+    const body = viewportRouter({ kind, id: "BACK" });
+    await body.route();
+    assert.equal(body.requests[0].ray, true);
+  }
   const face = viewportRouter({ kind: "body_face", id: "A:body_face:4", owner: "A", localId: 4 });
   await face.route();
   assert.equal(face.requests[0].ray, false);
