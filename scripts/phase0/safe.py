@@ -2774,10 +2774,11 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
             src = _as_occt(body)
     from OCP.BRep import BRep_Tool
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     BRepMesh_IncrementalMesh(src.raw, float(deflection), False, 0.5, True)
     positions: list[float] = []
@@ -2785,6 +2786,8 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
     tri_face_ids: list[int] = []
     face_frames: list[dict] = []
     face_surfaces: list[dict] = []
+    mesh_edges = TopTools_IndexedMapOfShape()
+    edge_polylines: dict[int, list[float]] = {}
     exp = TopExp_Explorer(src.raw, TopAbs_FACE)
     face_id = 0
     while exp.More():
@@ -2795,6 +2798,21 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
             exp.Next()
             continue
         trsf = loc.Transformation()
+        face_edges = TopExp_Explorer(face, TopAbs_EDGE)
+        while face_edges.More():
+            edge = TopoDS.Edge_s(face_edges.Current())
+            edge_key = mesh_edges.Add(edge)
+            if edge_key not in edge_polylines:
+                polygon = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
+                if polygon is not None and polygon.NbNodes() >= 2:
+                    points = []
+                    for i in range(1, polygon.NbNodes() + 1):
+                        point = tri.Node(polygon.Node(i))
+                        if not loc.IsIdentity():
+                            point = point.Transformed(trsf)
+                        points.extend((float(point.X()), float(point.Y()), float(point.Z())))
+                    edge_polylines[edge_key] = points
+            face_edges.Next()
         base = len(positions) // 3
         reversed_face = face.Orientation() == TopAbs_REVERSED
         for i in range(1, tri.NbNodes() + 1):
@@ -2826,6 +2844,15 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
         exp.Next()
 
     polylines, _raw = _unique_edge_polylines(src.raw, deflection)
+    for index, edge in enumerate(_raw):
+        points = edge_polylines.get(mesh_edges.FindIndex(edge))
+        if points is not None:
+            start = polylines[index][:3]
+            if sum((a - b) ** 2 for a, b in zip(points[-3:], start)) < sum(
+                (a - b) ** 2 for a, b in zip(points[:3], start)
+            ):
+                points = [value for i in range(len(points) - 3, -1, -3) for value in points[i:i + 3]]
+            polylines[index] = points
     edge_frames = []
     for i, pts in enumerate(polylines):
         mid_i = (len(pts) // 3 // 2) * 3

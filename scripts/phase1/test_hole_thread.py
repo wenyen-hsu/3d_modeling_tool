@@ -6,10 +6,13 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
-from OCP.TopAbs import TopAbs_VERTEX
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_FACE, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
@@ -102,6 +105,70 @@ def section_groove_roots(body, angle, internal, start, end):
 
 
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_viewer_unc_lh_wire_edges_follow_shaded_mesh(self):
+        session = Session()
+        session.apply("cylinder", {"origin": [0, 0, 0], "radius": 3.175, "height": 10, "new_body": True})
+        body_id = session.dag.active_body_id
+        surface = next(f for f in session.dag.body_meshes[body_id]["face_surfaces"] if f["kind"] == "cylinder")
+        session.select("face", surface["id"], body_id, [3.175, 0, 5])
+        session.apply("thread", {
+            "standard": "Unified UNC v1", "designation": "1/4-20 UNC", "pitch": 1.27,
+            "fit_class": "2A", "hand": "left", "mode": "modeled", "length": 6, "offset": 2,
+            "full_length": False,
+        })
+        body = session.dag.bodies[body_id]
+        mesh = next(entry["mesh"] for entry in session.payload()["bodies"] if entry["id"] == body_id)
+        points = [tuple(round(x, 8) for x in mesh["positions"][i:i + 3]) for i in range(0, len(mesh["positions"]), 3)]
+        triangle_edges = set()
+        for i in range(0, len(mesh["indices"]), 3):
+            a, b, c = (points[index] for index in mesh["indices"][i:i + 3])
+            triangle_edges.update((frozenset((a, b)), frozenset((b, c)), frozenset((c, a))))
+        canonical, raw_edges = safe._unique_edge_polylines(body.raw, safe.TESSELLATION_DEFLECTION)
+        self.assertEqual(len(mesh["edges"]), len(raw_edges))
+        for index, polyline in enumerate(mesh["edges"]):
+            with self.subTest(edge=index):
+                self.assertGreaterEqual(len(polyline), 6)
+                self.assertLess(math.dist(polyline[:3], canonical[index][:3]), 1e-4)
+                self.assertLess(math.dist(polyline[-3:], canonical[index][-3:]), 1e-4)
+                nodes = [tuple(round(x, 8) for x in polyline[i:i + 3]) for i in range(0, len(polyline), 3)]
+                for a, b in zip(nodes, nodes[1:]):
+                    self.assertIn(frozenset((a, b)), triangle_edges)
+        native_face = 0
+        explorer = TopExp_Explorer(body.raw, TopAbs_FACE)
+        while explorer.More():
+            face = TopoDS.Face_s(explorer.Current())
+            properties = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, properties, 1e-10)
+            area = 0.0
+            for i, face_id in enumerate(mesh["tri_face_ids"]):
+                if face_id != native_face:
+                    continue
+                a, b, c = (points[index] for index in mesh["indices"][3 * i:3 * i + 3])
+                ab = [b[k] - a[k] for k in range(3)]
+                ac = [c[k] - a[k] for k in range(3)]
+                cross = (ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0])
+                area += math.sqrt(sum(x * x for x in cross)) / 2
+            self.assertGreater(area / properties.Mass(), 0.95)
+            self.assertLess(area / properties.Mass(), 1.05)
+            native_face += 1
+            explorer.Next()
+        self.assertEqual(native_face, len(mesh["face_surfaces"]))
+        self.assertTrue(body.is_manifold_solid())
+
+    def test_viewer_edges_fall_back_when_triangulation_polygon_is_missing(self):
+        body = safe.box((0, 0, 0), 2, 3, 4)
+        canonical, _ = safe._unique_edge_polylines(body.raw, safe.TESSELLATION_DEFLECTION)
+        with patch.object(BRep_Tool, "PolygonOnTriangulation_s", return_value=None):
+            mesh = safe.tessellate(body)
+        self.assertEqual(mesh["edges"], canonical)
+        self.assertEqual(len(mesh["edge_frames"]), len(canonical))
+
+    def test_viewer_edge_triangulation_error_is_not_silenced(self):
+        body = safe.box((0, 0, 0), 2, 3, 4)
+        with patch.object(BRep_Tool, "PolygonOnTriangulation_s", side_effect=RuntimeError("mesh polygon failure")):
+            with self.assertRaisesRegex(RuntimeError, "mesh polygon failure"):
+                safe.tessellate(body)
+
     def test_m10_modeled_thread_axial_section_metrology(self):
         spec = safe.thread_specification("M10x1.5")
         for internal, length, offset, hand in (
