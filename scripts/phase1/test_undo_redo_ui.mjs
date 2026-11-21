@@ -118,12 +118,14 @@ test("sketch pattern buttons recompute availability after opening or creating a 
     const context = {
       current: initial, workbenchBusy: false, busyButtonStates: new Map(), backupAvailable: false,
       documentRecoveryButton: {}, documentFileInput: field, sketchPatternPanel: { hidden: true },
+      stepFileInput: field, stepExportScope: field, stepExportButton: field,
       document: {
         querySelectorAll(selector) { return selector === "[data-sketch-pattern]" ? buttons : [...buttons, unrelated]; },
         getElementById() { return field; },
       },
       skpat() { return select; }, Option: function () {}, localized() {}, sketchPatternLabels: {},
       renderBodies() {}, updateJointControlDisabledState() {}, updateHistoryButtons() {}, renderPressPullPanel() {},
+      renderHolePanel() {}, renderThreadPanel() {},
     };
     vm.createContext(context);
     vm.runInContext(indexSource.slice(busyStart, busyEnd) + indexSource.slice(patternsStart, patternsEnd), context);
