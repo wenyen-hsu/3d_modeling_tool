@@ -64,6 +64,133 @@ def _load_history():
 
 
 _hist = _load_history()
+
+# A trailing '?' marks an optional argument. HTTP angles are degrees.
+SKETCH_TOOL_ACTIONS = {
+    "project": {"sources": "projection_sources?", "edge_ids": "indices?", "linked": "bool?", "unlink": "ids?"},
+    "intersect": {"sources": "projection_sources?", "linked": "bool?"},
+    "midpoint_line": {"center": "point", "end": "point"},
+    "sketch_point": {"p": "point"},
+    "rectangle_two_point": {"a": "point", "b": "point"},
+    "rectangle_three_point": {"a": "point", "b": "point", "third": "point"},
+    "rectangle_center": {"center": "point", "corner": "point"},
+    "circle_center_diameter": {"center": "point", "diameter": "number"},
+    "circle_two_point": {"a": "point", "b": "point"},
+    "circle_three_point": {"a": "point", "b": "point", "c": "point"},
+    "circle_two_tangent": {"first": "id", "second": "id", "radius": "number", "sides": "sides?"},
+    "circle_three_tangent": {"first": "id", "second": "id", "third": "id"},
+    "arc_three_point": {"start": "point", "through": "point", "end": "point"},
+    "arc_center_point": {"center": "point", "start": "point", "end_angle_point": "point", "ccw": "bool?"},
+    "arc_tangent": {"source": "id", "end": "point"},
+    "polygon_inscribed": {"center": "point", "sides": "count", "radius": "number", "rotation": "degrees?"},
+    "polygon_circumscribed": {"center": "point", "sides": "count", "apothem": "number", "rotation": "degrees?"},
+    "polygon_edge": {"a": "point", "b": "point", "sides": "count"},
+    "slot_center_to_center": {"a": "point", "b": "point", "width": "number"},
+    "slot_overall": {"a": "point", "b": "point", "width": "number"},
+    "slot_center_point": {"center": "point", "end_center": "point", "width": "number"},
+    "slot_arc_three_point": {"start": "point", "through": "point", "end": "point", "width": "number"},
+    "slot_arc_center": {"center": "point", "start": "point", "end": "point", "width": "number", "ccw": "bool?"},
+    "ellipse": {"center": "point", "major": "point", "minor": "point"},
+    "conic": {"start": "point", "end": "point", "apex": "point", "rho": "number"},
+    "spline_control": {"points": "points"},
+    "spline_fit": {"points": "points", "closed": "bool?"},
+    "text_frame": {"text": "text", "frame": "frame", "height": "number", "font": "font?"},
+    "text_on_path": {"text": "text", "path": "id", "height": "number", "font": "font?"},
+    "construction_toggle": {"ids": "ids"},
+    "centerline": {"a": "point", "b": "point"},
+    "trim": {"entity_id": "id", "pick": "point"},
+    "extend": {"entity_id": "id", "endpoint": "endpoint?"},
+    "break_curve": {"entity_id": "id", "at": "point?"},
+    "fillet": {"first": "id", "second": "id", "radius": "number"},
+    "chamfer_equal": {"first": "id", "second": "id", "distance": "number"},
+    "chamfer_two_distance": {"first": "id", "second": "id", "distance1": "number", "distance2": "number"},
+    "chamfer_distance_angle": {"first": "id", "second": "id", "distance": "number", "angle": "degrees"},
+    "offset": {"ids": "ids", "distance": "number"},
+    "move_copy": {"ids": "ids", "translation": "uv?", "rotation": "degrees?", "center": "point?", "copy": "bool?"},
+    "scale": {"ids": "ids", "center": "point", "factor": "number"},
+    "change_parameters": {"entity_id": "id", "params": "params"},
+    "blend_curve": {"first": "id", "second": "id", "first_endpoint": "endpoint?", "second_endpoint": "endpoint?"},
+    "mirror": {"ids": "ids", "axis": "id"},
+    "pattern_rectangular": {"ids": "ids", "nx": "count", "ny": "count", "dx": "number", "dy": "number"},
+    "pattern_circular": {"ids": "ids", "center": "point", "count": "count", "total_angle": "degrees?"},
+}
+
+
+def _sketch_tool_value(name, value, kind):
+    def invalid():
+        raise ValueError(f"{name} must be {kind}")
+
+    if kind == "projection_sources":
+        return _hist._sketch._tools()._projection().sources(value, "project")
+    if kind == "indices":
+        if not isinstance(value, list) or any(type(v) is not int or v < 0 for v in value):
+            invalid()
+        return value
+    if kind in ("number", "degrees", "count"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            invalid()
+        if not math.isfinite(value):
+            invalid()
+        if kind == "count" and (int(value) != value or value < 1):
+            invalid()
+        return math.radians(value) if kind == "degrees" else value
+    if kind in ("id", "text", "font", "endpoint"):
+        if kind == "font" and value is None:
+            return None
+        if not isinstance(value, str) or not value.strip():
+            invalid()
+        if kind == "endpoint" and value not in ("start", "end"):
+            invalid()
+        return value
+    if kind == "bool":
+        if not isinstance(value, bool):
+            invalid()
+        return value
+    if kind == "point" and isinstance(value, str):
+        return _sketch_tool_value(name, value, "id")
+    if kind in ("point", "uv"):
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            invalid()
+        return [_sketch_tool_value(name, v, "number") for v in value]
+    if kind in ("points", "frame", "ids", "sides"):
+        if not isinstance(value, (list, tuple)) or not value:
+            invalid()
+        if kind in ("frame", "sides") and len(value) != 2:
+            invalid()
+        if kind == "sides":
+            if any(isinstance(v, bool) or v not in (-1, 1) for v in value):
+                invalid()
+            return list(value)
+        return [_sketch_tool_value(name, v, "id" if kind == "ids" else "point") for v in value]
+    if kind == "params":
+        allowed = {"radius", "major_radius", "minor_radius", "rho", "width", "apothem", "text", "height"}
+        if not isinstance(value, dict) or not value or set(value) - allowed:
+            invalid()
+        return {k: _sketch_tool_value(k, v, "text" if k == "text" else "number") for k, v in value.items()}
+    invalid()
+
+
+def _sketch_tool_arguments(action, data):
+    if not isinstance(data, dict):
+        raise ValueError("sketch tool arguments must be an object")
+    schema = SKETCH_TOOL_ACTIONS[action]
+    unknown = set(data) - set(schema) - {"action"}
+    if unknown:
+        raise ValueError(f"unknown arguments for {action}: {', '.join(sorted(unknown))}")
+    arguments = {}
+    for name, kind in schema.items():
+        if name not in data:
+            if not kind.endswith("?"):
+                raise ValueError(f"{action} requires {name}")
+            continue
+        arguments[name] = _sketch_tool_value(name, data[name], kind.rstrip("?"))
+    if "entity_id" in arguments:
+        arguments["eid"] = arguments.pop("entity_id")
+    if action == "change_parameters":
+        arguments.update(arguments.pop("params"))
+    return arguments
+
+
 CREATE_OPS = _hist.CREATE_OPS
 MODIFY_OPS = _hist.MODIFY_OPS
 PLANE_OPS = _hist.PLANE_OPS
@@ -2296,6 +2423,25 @@ class Session:
                 continue
             circles3.append({"center": c, "r": float(circ["r"]), "id": cid})
         skmod = _hist._sketch
+        def world_samples(samples):
+            return [list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1]))) for uv in samples]
+
+        curves = {}
+        for collection in ("arcs", "ellipses", "conics", "texts"):
+            curves[collection] = {}
+            for eid, row in (sk.get(collection) or {}).items():
+                samples = skmod.sample_entity_uv(sk, eid)
+                samples3 = [world_samples(loop) for loop in samples] if collection == "texts" else world_samples(samples)
+                curves[collection][eid] = {**row, "samples_uv": samples, "samples3": samples3}
+                if collection == "texts":
+                    anchor = row.get("anchor")
+                    if anchor is None:
+                        anchor = (sk["points"][row["frame"][0]] if row["mode"] == "frame"
+                                  else skmod.sample_entity_uv(sk, row["path"])[0])
+                    curves[collection][eid].update(
+                        payload=row.get("payload", row.get("text")),
+                        xyz=list(self.dag.safe.plane_point_uv(plane, *anchor)),
+                    )
         splines = {}
         for sid, sp in (sk.get("splines") or {}).items():
             samples_uv = skmod.sample_spline_uv(sk, sid)
@@ -2303,10 +2449,14 @@ class Session:
                 list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
                 for uv in samples_uv
             ]
-            splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
+            splines[sid] = {**sp, "kind": sp.get("kind", "fit"), "samples_uv": samples_uv, "samples3": samples3}
         solved = sk.get("_solved") or {}
         labels = _hist.resolve_sketch_text(sk, self.dag.document_parameters())
         return {
+            **curves,
+            "construction": list(sk.get("construction") or []),
+            "centerlines": list(sk.get("centerlines") or []),
+            "tool_parameters": copy.deepcopy(sk.get("tool_parameters") or {}),
             "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
             "points3": pts3,
@@ -2317,9 +2467,6 @@ class Session:
             "circles3": circles3,
             "splines": splines,
             "projected": sk.get("projected") or {},
-            "texts": {tid: {**copy.deepcopy(text),
-                            "xyz": list(self.dag.safe.plane_point_uv(plane, *text["anchor"]))}
-                      for tid, text in (sk.get("texts") or {}).items()},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
             "text_labels": sk.get("text_labels") or [],
@@ -2344,13 +2491,20 @@ class Session:
 
     @_session_locked
     def sketch_action(self, action: str, data: dict) -> dict:
-        return self._run_modeling_command(lambda: self._sketch_action(action, data))
+        try:
+            return self._run_modeling_command(lambda: self._sketch_action(action, data))
+        except Exception as exc:
+            if action not in SKETCH_TOOL_ACTIONS:
+                raise
+            return self.fail_payload(exc)
 
     def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
-        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+        legacy_sketch_pattern = action in ("pattern_rect", "pattern_circ", "update_pattern") or (action == "mirror" and "params" in data)
+        if legacy_sketch_pattern:
             if self.assembly is not None or self.dag.sketch_node_id() is None:
                 raise ValueError("sketch patterns require an active sketch outside assembly display")
+        tool_arguments = _sketch_tool_arguments(action, data) if action in SKETCH_TOOL_ACTIONS and not legacy_sketch_pattern else None
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -2399,7 +2553,7 @@ class Session:
             self.dag.nodes[nid].params = updated
             return self.payload()
 
-        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+        if legacy_sketch_pattern:
             pattern_id = data.get("id") if action == "update_pattern" else None
             if action == "update_pattern":
                 group = sk.get("patterns", {}).get(pattern_id)
@@ -2417,7 +2571,10 @@ class Session:
                 and (row.get("a") == data.get("id") or data.get("id") in row.get("snapshot", {}).get("points", {}))
                 for row in sk.get("constraints", [])):
             raise ValueError("edit the owning sketch pattern instead of its fixed axis")
-        if action == "line":
+        if tool_arguments is not None and action not in ("project", "intersect"):
+            tool = getattr(skmod._tools(), action)
+            tool(sk, **tool_arguments)
+        elif action == "line":
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":
             skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
@@ -2459,17 +2616,31 @@ class Session:
         elif action == "set_text_labels":
             sk["text_labels"] = data.get("labels")
             _hist.resolve_sketch_text(sk, self.dag.document_parameters())
-        elif action == "project":
-            if self.dag.body is None:
-                raise ValueError("project edges needs a solid body")
-            edge_ids = data.get("edge_ids")
-            skmod.project_edges(
-                sk,
-                self.dag.body,
-                edge_ids=edge_ids,
-                plane=sk.get("plane") or self.dag.plane,
-                safe=self.dag.safe,
-            )
+        elif action in ("project", "intersect"):
+            projection = skmod._tools()._projection()
+            if "unlink" in tool_arguments:
+                if set(tool_arguments) != {"unlink"}:
+                    raise ValueError("unlink cannot be combined with source arguments")
+                projection.unlink(sk, tool_arguments["unlink"])
+            else:
+                refs = tool_arguments.get("sources")
+                if refs is not None and "edge_ids" in tool_arguments:
+                    raise ValueError("use sources or edge_ids, not both")
+                body_id = sk.get("body_id")
+                if refs is None and action == "project":
+                    ids = tool_arguments.get("edge_ids")
+                    if ids is None:
+                        if self.dag.body is None:
+                            raise ValueError("project edges needs a solid body")
+                        ids = list(range(min(4, len(self.dag.mesh.get("edges", [])))))
+                    refs = [{"kind": "edge", "id": eid} for eid in ids]
+                if refs is None:
+                    refs = [{"kind": "body"}]
+                if refs:
+                    groups = [[ref] for ref in refs] if action == "project" and "sources" not in tool_arguments else [refs]
+                    for group in groups:
+                        projection.request(sk, action, group, skmod, tool_arguments.get("linked", True), body_id)
+            return self.edit(nid, sk)
         elif action == "drag":
             solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
             return commit(solved)
@@ -4042,11 +4213,38 @@ def check_demos() -> int:
         print(f"FAIL  sketch spline/project missing {sk.keys()}")
         return 1
     print("PASS  sketch spline + projected edges")
+    if check_sketch_tools():
+        return 1
     if check_workbench():
         return 1
     if check_interference():
         return 1
     print("viewport session ops tessellated via safe.py only")
+    return 0
+
+
+def check_sketch_tools() -> int:
+    session = Session()
+    result = session.sketch_action("arc_center_point", {
+        "center": [10, 0], "start": [12, 0], "end_angle_point": [10, 2],
+    })
+    if result.get("ok") is False:
+        print(f"FAIL  sketch tools arc: {result.get('error')}")
+        return 1
+    arc_id = next(iter(result["sketch"]["arcs"]))
+    result = session.sketch_action("move_copy", {"ids": [arc_id], "rotation": 90, "copy": True})
+    arcs = (result.get("sketch") or {}).get("arcs") or {}
+    copied = next((row for eid, row in arcs.items() if eid != arc_id), {})
+    sample = (copied.get("samples3") or [[]])[0]
+    if result.get("ok") is False or len(sample) != 3 or any(abs(a-b) > 1e-6 for a, b in zip(sample, [0, 12, 0])):
+        print("FAIL  sketch tools dispatch, degree conversion, or world-space samples")
+        return 1
+    before = session.save_document()
+    invalid = session.sketch_action("conic", {"start": [0, 0], "end": [2, 0], "apex": [1, 1], "rho": 1})
+    if invalid.get("ok") is not False or session.save_document() != before:
+        print("FAIL  sketch tools invalid-input transaction")
+        return 1
+    print("PASS  sketch tools dispatch, degree angles, world samples, and transactional rejection")
     return 0
 
 

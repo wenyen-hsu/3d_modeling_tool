@@ -1456,11 +1456,17 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         sk = _sketch_doc(p, plane)
         if p.get("plane_ref"):
             sk["plane"] = copy.deepcopy(plane)
+        if any("mode" in row for row in sk.get("projected", {}).values()):
+            if p.get("plane_ref"):
+                node.params["plane"] = copy.deepcopy(plane)
+            _sketch._tools()._projection().refresh(sk, resolved["projection_context"], _sketch)
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        keys = ("points", "lines", "circles", "splines", "projected", "texts", "constraints", "parameters")
-        node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
+        keys = (*_sketch.ENTITY_COLLECTIONS, "construction", "centerlines", "tool_parameters", "constraints", "parameters")
+        optional = {"arcs", "ellipses", "conics", "texts", "construction", "centerlines", "tool_parameters"}
+        node.params.update({k: copy.deepcopy(sk[k]) for k in keys
+                            if k in sk and (k not in optional or k in p or sk[k])})
         node.params["_solved"] = {
             k: copy.deepcopy(solved.get(k)) for k in (
                 "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
@@ -1472,7 +1478,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         works.plane = used
         return body, pre_fillet
     if op in ("sketch_extrude", "sketch_revolve"):
-        snapshot = p.get("sketch") or p
+        source = resolved.get("projection_context", {}).get("sketches", {}).get(p.get("source_sketch_id"))
+        snapshot = source or p.get("sketch") or p
         linked_plane_ref = None
         if p.get("source_sketch_id") and isinstance(snapshot, dict):
             linked_plane_ref = snapshot.get("plane_ref")
@@ -1481,6 +1488,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif p.get("plane_ref"):
             plane = works.resolve_plane(_named_reference(p["plane_ref"], "feature plane"))
         sk = _sketch_doc(snapshot, plane)
+        if source and any("mode" in row for row in source.get("projected", {}).values()):
+            node.params["sketch"] = copy.deepcopy(sk)
         sk.setdefault("splines", {})
         sk.setdefault("projected", {})
         if linked_plane_ref or p.get("plane_ref"):
@@ -1489,16 +1498,21 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
         used = sk.get("plane") or plane
+        exact = safe.occt_available()
+        profile = sk if exact else _sketch.closed_loop_uv(sk)
         if op == "sketch_extrude":
             direction = None
             if p.get("axis_ref"):
                 direction = works.resolve_axis(p["axis_ref"])["direction"]
             profile_lines = set(sk["lines"]) - set(sk.get("construction_lines", []))
-            if sk["circles"] and not profile_lines and not sk.get("splines") and (len(sk["circles"]) > 1 or sk.get("patterns")):
+            if (sk["circles"] and sk.get("patterns") and not profile_lines
+                    and not any(sk.get(key) for key in ("splines", "arcs", "ellipses", "conics"))
+                    and not any("outlines_uv" in row for row in sk.get("texts", {}).values())):
                 profiles = [(sk["points"][circle["center"]], circle["r"]) for circle in sk["circles"].values()]
                 return safe.extrude_circle_profiles(profiles, distance=p.get("distance", 4.0), plane=used, direction=direction), None
             return (
-                safe.extrude_contour(_sketch.closed_loop_uv(sk), float(p.get("distance", 4.0)), used, direction=direction),
+                safe.extrude_contour(
+                    profile, float(p.get("distance", 4.0)), used, direction=direction),
                 None,
             )
         axis_origin = axis_dir = None
@@ -1508,7 +1522,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif used is None or used.get("kind") == "xy":
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(_sketch.closed_loop_uv(sk), used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        return safe.revolve_contour(
+            profile, used, axis_origin=axis_origin, axis_dir=axis_dir), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
@@ -1593,6 +1608,12 @@ class HistoryDAG:
             if node.params.get("picked_refs"):
                 dependent_indexes.append(self.order.index(nid))
                 referenced.update(ref.get("body_id") for ref in node.params["picked_refs"].values() if isinstance(ref, dict) and isinstance(ref.get("body_id"), str))
+            for projection in node.params.get("projected", {}).values():
+                if projection.get("linked"):
+                    for source in projection.get("sources", []):
+                        for key in ("body_id", "sketch_id"):
+                            if isinstance(source.get(key), str):
+                                referenced.add(source[key])
             if node.op == "combine" and isinstance(node.params, dict):
                 target = node.params.get("target_body_id")
                 tools = node.params.get("tool_body_ids")
@@ -1964,6 +1985,7 @@ class HistoryDAG:
                             else:
                                 raise HistoryReplayError("sketch path entity is unavailable or unsupported")
                         resolved["path_edges"] = self.safe.sketch_path_edges(entities)
+                resolved["projection_context"] = {"safe": self.safe, "bodies": bodies, "sketches": sketches, "works": works}
                 result, pre_fillet = run_node(
                     self.safe,
                     replay_node,
@@ -1975,6 +1997,10 @@ class HistoryDAG:
                 if node.op == "sketch":
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params
+                elif node.op in ("sketch_extrude", "sketch_revolve"):
+                    source = sketches.get(node.params.get("source_sketch_id"))
+                    if source and any("mode" in row for row in source.get("projected", {}).values()):
+                        node.params["sketch"] = copy.deepcopy(source)
                 params = replay_node.params
                 if node.op == "translate" and target_id in thread_overlays:
                     offset = params.get("offset", (5.0, 0.0, 0.0))
@@ -2220,14 +2246,7 @@ class HistoryDAG:
             node.op == "combine" or node.params.get("new_body") is True
             for node in self.nodes.values()
         )
-        if op == "sketch":
-            # Keep the solid + work features so Project Edges can see the part.
-            # Drop prior sketches / sketch features only.
-            if not multibody_mode:
-                self._retain(
-                    lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
-                )
-        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
+        if op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
             self._retain(lambda n: n.op in WORK_OPS or n.op == PARAMETER_NODE)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
