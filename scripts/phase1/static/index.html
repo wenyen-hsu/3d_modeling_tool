@@ -202,6 +202,14 @@
     .workbench-panel .press-pull-controls button { min-width: 0; white-space: normal; }
     .workbench-panel .readout { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
     .workbench-panel .readout.error { color: var(--warn); }
+    .body-list, .body-tools { display: grid; gap: 4px; }
+    .body-list button { text-align: left; border: 1px solid var(--hair); background: #20252a; color: var(--muted); padding: 5px; }
+    .body-list button.active { border-color: var(--accent); color: var(--text); background: #243140; }
+    .body-tools label { display: flex; grid-template-columns: none; align-items: center; gap: 5px; }
+    .body-tools input, .keep-tools input { width: auto; }
+    .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
+    .body-fields label { display: grid; grid-template-columns: minmax(24px, 30%) minmax(0, 1fr); }
+    #box-body-fields[hidden], #cylinder-body-fields[hidden] { display: none; }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
     .component-row strong { color: var(--text); font-size: 10px; }
     .component-row .component-physical { color: var(--muted); font-size: 10px; line-height: 1.4; }
@@ -353,7 +361,7 @@
           <button data-op="sweep" data-i18n-title="workbench.sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.sweep">Sweep</span></button>
           <button data-op="loft" data-i18n-title="workbench.loft" title="Loft"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.loft">Loft</span></button>
           <button data-op="contour" data-i18n-title="workbench.contour_extrude" title="Contour extrude"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.contour">Contour</span></button>
-          <button data-op="boolean" data-i18n-title="workbench.boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.boolean">Boolean</span></button>
+          <button id="open-combine-panel" type="button" data-i18n-title="workbench.combine" title="Combine"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.combine">Combine</span></button>
           <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
         </div>
       </div>
@@ -426,6 +434,42 @@
         <label><span data-i18n="workbench.density">Density</span><input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
         <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
+        <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
+      </section>
+      <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
+        <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
+        <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
+        <div id="body-list" class="body-list" aria-live="polite"></div>
+        <h2><span data-i18n="workbench.create_independent_body">Create independent body</span></h2>
+        <label><span data-i18n="workbench.body_shape">Shape</span><select id="new-body-kind"><option value="box" data-i18n-option="workbench.box">Box</option><option value="cylinder" data-i18n-option="workbench.cylinder">Cylinder</option></select></label>
+        <div class="hint"><span data-i18n="workbench.body_origin_hint">Origin offset (mm): X, Y, Z</span></div>
+        <div class="field-row body-fields">
+          <label><span>X</span><input id="body-origin-x" type="number" step="any" value="20" /></label>
+          <label><span>Y</span><input id="body-origin-y" type="number" step="any" value="0" /></label>
+          <label><span>Z</span><input id="body-origin-z" type="number" step="any" value="0" /></label>
+        </div>
+        <div id="box-body-fields" class="field-row body-fields">
+          <label><span data-i18n="workbench.parameter_length">Length</span><input id="body-box-length" type="number" min="0.000001" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.parameter_width">Width</span><input id="body-box-width" type="number" min="0.000001" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.parameter_height">Height</span><input id="body-box-height" type="number" min="0.000001" step="any" value="10" /></label>
+        </div>
+        <div id="cylinder-body-fields" class="field-row body-fields" hidden>
+          <label><span data-i18n="workbench.parameter_radius">Radius</span><input id="body-cylinder-radius" type="number" min="0.000001" step="any" value="5" /></label>
+          <label><span data-i18n="workbench.parameter_height">Height</span><input id="body-cylinder-height" type="number" min="0.000001" step="any" value="10" /></label>
+        </div>
+        <button id="create-independent-body" type="button"><span data-i18n="workbench.create_body">Create body</span></button>
+        <h2><span data-i18n="workbench.combine">Combine</span></h2>
+        <label><span data-i18n="workbench.combine_target">Target body</span><select id="combine-target"></select></label>
+        <label><span data-i18n="workbench.combine_operation">Operation</span><select id="combine-operation">
+          <option value="union" data-i18n-option="workbench.combine_join">Join</option>
+          <option value="difference" data-i18n-option="workbench.combine_cut">Cut</option>
+          <option value="intersection" data-i18n-option="workbench.combine_intersect">Intersect</option>
+        </select></label>
+        <div><div class="hint"><span data-i18n="workbench.combine_tools">Tool bodies</span></div><div id="combine-tools" class="body-tools"></div></div>
+        <label class="keep-tools"><input id="combine-keep-tools" type="checkbox" /><span data-i18n="workbench.combine_keep_tools">Keep tools</span></label>
+        <button id="combine-apply" type="button"><span data-i18n="workbench.combine_selected">Combine selected bodies</span></button>
+        <div class="hint"><span data-i18n="workbench.composite_body_hint">Disconnected positive-volume results remain one composite body; this does not split editable fragments.</span></div>
+        <div class="hint"><span data-i18n="workbench.assembly_body_scope">Assembly components remain separate and are not Combine operands.</span></div>
       </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
@@ -507,6 +551,7 @@
   <script src="/static/history-shortcuts.js"></script>
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
+  <script src="/static/body-combine.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -720,6 +765,7 @@
       documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
       documentFileInput.disabled = workbenchBusy;
       documentFileInput.closest(".file-button").setAttribute("aria-disabled", String(workbenchBusy));
+      if (!workbenchBusy && current) renderBodies(current);
       document.getElementById("document-name").disabled = workbenchBusy;
       const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
         .find((item) => item.id === document.getElementById("drive-joint").value);
@@ -732,7 +778,8 @@
       sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
-      loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.boolean",
+      loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
+      cylinder: "workbench.cylinder", combine: "workbench.combine",
       mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
@@ -1049,12 +1096,14 @@
     const pointer = new THREE.Vector2();
     let partGroup = new THREE.Group();
     let faceMesh = null;
+    let bodyFaceMeshes = [];
     let edgeLines = [];
     let planeHelper = null;
     let workGroup = null;
     let sketchGroup = null;
     let current = null;
     let assemblyDisplayed = false;
+    const combineToolSelection = new Set();
     let sketchTool = null;
     let sketchPending = [];
     let sketchPick = [];
@@ -1147,15 +1196,86 @@
       return mesh;
     }
 
+    function renderBodies(mesh) {
+      const bodies = mesh.bodies || [];
+      const list = document.getElementById("body-list");
+      const target = document.getElementById("combine-target");
+      const tools = document.getElementById("combine-tools");
+      const combineButton = document.getElementById("combine-apply");
+      const oldTarget = target.value;
+      list.replaceChildren();
+      target.replaceChildren();
+      tools.replaceChildren();
+      bodies.forEach((body) => {
+        const entry = document.createElement("button");
+        entry.type = "button";
+        entry.classList.toggle("active", body.id === mesh.active_body_id);
+        setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
+          shape: operationLabel(body.op),
+          id: body.id,
+          volume: Number(body.mesh.volume || 0).toFixed(3),
+        });
+        entry.addEventListener("click", () => selectBody(body.id));
+        list.appendChild(entry);
+
+        const option = document.createElement("option");
+        option.value = body.id;
+        option.textContent = `${operationLabel(body.op)} · ${body.id}`;
+        target.appendChild(option);
+
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = body.id;
+        checkbox.checked = combineToolSelection.has(body.id);
+        checkbox.disabled = body.id === (oldTarget || mesh.active_body_id) || !!mesh.assembly;
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) combineToolSelection.add(body.id);
+          else combineToolSelection.delete(body.id);
+          renderBodies(mesh);
+        });
+        const name = document.createElement("span");
+        name.textContent = `${operationLabel(body.op)} · ${body.id}`;
+        label.append(checkbox, name);
+        tools.appendChild(label);
+      });
+      if (!bodies.length) {
+        const empty = document.createElement("div");
+        setText(empty, "workbench.body_list_empty");
+        list.appendChild(empty);
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = localized("workbench.body_list_empty");
+        target.appendChild(option);
+      }
+      const selectedTarget = bodies.some((body) => body.id === oldTarget)
+        ? oldTarget
+        : (mesh.active_body_id || (bodies[0] && bodies[0].id) || "");
+      target.value = selectedTarget;
+      combineToolSelection.forEach((bodyId) => {
+        if (!bodies.some((body) => body.id === bodyId) || bodyId === selectedTarget) {
+          combineToolSelection.delete(bodyId);
+        }
+      });
+      tools.querySelectorAll("input[type=checkbox]").forEach((checkbox) => {
+        checkbox.checked = combineToolSelection.has(checkbox.value);
+        checkbox.disabled = checkbox.value === selectedTarget || !!mesh.assembly;
+      });
+      target.disabled = bodies.length < 2 || !!mesh.assembly;
+      combineButton.disabled = bodies.length < 2 || !combineToolSelection.size || !!mesh.assembly;
+    }
+
     function show(mesh) {
       cancelPressPull(false);
       clearInterferenceResult();
       clearStaticInterferenceResult();
       current = mesh;
+      renderBodies(mesh);
       renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
       partGroup = new THREE.Group();
       faceMesh = null;
+      bodyFaceMeshes = [];
       edgeLines = [];
       const asm = mesh.assembly;
       if (asm && asm.parts && asm.parts.length) {
@@ -1166,20 +1286,39 @@
         });
       } else {
         assemblyDisplayed = false;
-        faceMesh = addSolid(partGroup, mesh.positions, mesh.indices, mesh.edges, 0x8aa4b8);
-        const colors = new Float32Array((mesh.positions.length / 3) * 3);
-        for (let i = 0; i < colors.length; i += 3) {
-          colors[i] = 0.54; colors[i + 1] = 0.64; colors[i + 2] = 0.72;
-        }
-        faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-        edgeLines = partGroup.children.filter((c) => c.isLineSegments);
+        const bodies = mesh.bodies && mesh.bodies.length
+          ? mesh.bodies
+          : [{ id: mesh.active_body_id, mesh }];
+        const colors = [0x8aa4b8, 0xd4a574, 0x7ad0c0, 0xc47ad0, 0xd0c85f];
+        bodies.forEach((body, index) => {
+          const bodyMesh = body.mesh || mesh;
+          const active = body.id === mesh.active_body_id;
+          const firstChild = partGroup.children.length;
+          const rendered = addSolid(
+            partGroup,
+            bodyMesh.positions,
+            bodyMesh.indices,
+            bodyMesh.edges,
+            active ? 0x55b7c8 : colors[index % colors.length],
+          );
+          bodyFaceMeshes.push(rendered);
+          if (active) {
+            faceMesh = rendered;
+            const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
+            for (let i = 0; i < vertexColors.length; i += 3) {
+              vertexColors[i] = 0.36; vertexColors[i + 1] = 0.76; vertexColors[i + 2] = 0.82;
+            }
+            faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(vertexColors, 3));
+            edgeLines = partGroup.children.slice(firstChild + 1).filter((child) => child.isLineSegments);
+          }
+        });
       }
       scene.add(partGroup);
       paintSelection(mesh.selection);
-      showPlane(mesh.plane, mesh.bbox);
+      showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
       showSketch(mesh.sketch);
-      let box = (mesh.assembly && mesh.assembly.bbox) || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
+      let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
         box = {
@@ -1683,7 +1822,10 @@
       renderPressPullPanel();
       setWorkbenchBusy(true);
       try {
-        const selected = await post("/api/session/select", pick);
+        const selected = await post("/api/session/select", {
+          ...pick,
+          body_id: current && current.active_body_id,
+        });
         updateSelectionOnly(selected);
       } catch (err) {
         if (pressPullPick && pressPullPending) {
@@ -1787,6 +1929,59 @@
         surfaceFailure(err.payload, err.message);
       } finally {
         setWorkbenchBusy(false);
+      }
+    }
+
+    async function selectBody(bodyId) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/active-body", { body_id: bodyId }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    function createIndependentBody() {
+      if (workbenchBusy) return;
+      const kind = document.getElementById("new-body-kind").value;
+      const origin = ["body-origin-x", "body-origin-y", "body-origin-z"]
+        .map((id) => Number(document.getElementById(id).value));
+      const dimensions = kind === "box"
+        ? {
+          length: Number(document.getElementById("body-box-length").value),
+          width: Number(document.getElementById("body-box-width").value),
+          height: Number(document.getElementById("body-box-height").value),
+        }
+        : {
+          radius: Number(document.getElementById("body-cylinder-radius").value),
+          height: Number(document.getElementById("body-cylinder-height").value),
+        };
+      try {
+        apply(kind, BodyCombine.createBodyArgs(kind, origin, dimensions));
+      } catch (_) {
+        setStatus("workbench.body_parameters_invalid");
+      }
+    }
+
+    function combineSelectedBodies() {
+      if (workbenchBusy) return;
+      const targetBodyId = document.getElementById("combine-target").value;
+      const toolBodyIds = Array.from(document.querySelectorAll("#combine-tools input:checked"))
+        .map((input) => input.value);
+      try {
+        const args = BodyCombine.buildCombineArgs(
+          document.getElementById("combine-operation").value,
+          targetBodyId,
+          toolBodyIds,
+          document.getElementById("combine-keep-tools").checked,
+        );
+        apply("combine", args);
+      } catch (_) {
+        setStatus("workbench.combine_invalid_selection");
       }
     }
 
@@ -2118,6 +2313,22 @@
     document.querySelectorAll("button[data-op]").forEach((b) => {
       if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
     });
+    document.getElementById("open-combine-panel").addEventListener("click", () => {
+      document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("combine-target").focus();
+    });
+    document.getElementById("create-independent-body").addEventListener("click", createIndependentBody);
+    document.getElementById("combine-apply").addEventListener("click", combineSelectedBodies);
+    document.getElementById("new-body-kind").addEventListener("change", (event) => {
+      const isBox = event.target.value === "box";
+      document.getElementById("box-body-fields").hidden = !isBox;
+      document.getElementById("cylinder-body-fields").hidden = isBox;
+    });
+    document.getElementById("combine-target").addEventListener("change", () => {
+      const targetId = document.getElementById("combine-target").value;
+      combineToolSelection.delete(targetId);
+      if (current) renderBodies(current);
+    });
     document.querySelector('button[data-op="press_pull"]').addEventListener("click", openPressPull);
     pressPullDistanceInput.addEventListener("input", () => {
       pressPullError = null;
@@ -2337,6 +2548,11 @@
         pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
+        const frontBodyHit = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
+        if (frontBodyHit && frontBodyHit.object !== faceMesh) {
+          await clearPendingFace();
+          return;
+        }
         const faceHit = raycaster.intersectObject(faceMesh, false)[0];
         const facePick = pressPullTools.choosePickTarget({ faceHit, edgeHit: null, current, faceOnly: true });
         if (!facePick) {
@@ -2388,6 +2604,8 @@
         }
       }
       if (!faceMesh) return;
+      const frontBodyHit = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
+      if (frontBodyHit && frontBodyHit.object !== faceMesh) return;
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
       const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });

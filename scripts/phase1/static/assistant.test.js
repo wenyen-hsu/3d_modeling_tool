@@ -291,7 +291,7 @@ test("workflow advice distinguishes whole-solid patterns, separate holes, and su
   assert.match(englishBracket, /supported sketch and extrude/);
   assert.match(englishBracket, /separate, individually placed Hole operation/);
   assert.match(englishBracket, /entire current solid, not hole-feature patterns/);
-  assert.match(englishBracket, /built-in subtractive example/);
+  assert.match(englishBracket, /Combine a selected target with one or more tool bodies using Join, Cut, or Intersect/);
 
   h.ui.setLocale("zh-TW");
   await h.window.dispatch("workbench:languagechange", { detail: { locale: "zh-TW" } });
@@ -299,7 +299,7 @@ test("workflow advice distinguishes whole-solid patterns, separate holes, and su
   assert.match(chineseBracket, /支援的草圖與擠出操作/);
   assert.match(chineseBracket, /每個孔位分別使用一個/);
   assert.match(chineseBracket, /融合整個目前實體的複本/);
-  assert.match(chineseBracket, /內建的固定減法範例/);
+  assert.match(chineseBracket, /以「組合」選取目標及一或多個工具實體/);
 
   h.control("question").value = "repeated hole layout";
   await h.control("offline-button").dispatch("click");
@@ -314,11 +314,11 @@ test("workflow advice distinguishes whole-solid patterns, separate holes, and su
   h.control("question").value = "shaft";
   await h.control("offline-button").dispatch("click");
   assert.match(h.control("answer").textContent, /existing Revolve operation/);
-  assert.doesNotMatch(h.control("answer").textContent, /cylinder primitive/i);
+  assert.match(h.control("answer").textContent, /Cylinder body control/);
   h.ui.setLocale("zh-TW");
   await h.window.dispatch("workbench:languagechange", { detail: { locale: "zh-TW" } });
   assert.match(h.control("answer").textContent, /現有支援的「旋轉」操作/);
-  assert.doesNotMatch(h.control("answer").textContent, /圓柱原語/);
+  assert.match(h.control("answer").textContent, /「圓柱體」建立實體/);
 });
 
 test("AI request requires consent and sends only fixed prompt plus current question", async () => {
@@ -355,8 +355,9 @@ test("AI request requires consent and sends only fixed prompt plus current quest
   assert.match(payload.messages[0].content, /sketches with lines, circles, closed splines, and projected body edges/);
   assert.match(payload.messages[0].content, /Patterns translate or rotate and fuse copies of the entire current solid/);
   assert.match(payload.messages[0].content, /Hole operation cuts one hole at a time/);
-  assert.match(payload.messages[0].content, /Boolean action is only its built-in sample difference/);
-  assert.match(payload.messages[0].content, /Do not invent a cylinder primitive operation/);
+  assert.match(payload.messages[0].content, /Combine operates on one selected target and one or more selected tool bodies/);
+  assert.match(payload.messages[0].content, /Box and Cylinder body creation/);
+  assert.match(payload.messages[0].content, /Do not claim Fusion parity or native macOS verification/);
   assert.equal(options.body.includes("secret-token"), false);
   assert.equal(options.body.includes("assistant-panel-host"), false);
   assert.match(h.control("provenance").textContent, /AI response received \(unverified advice\)/);
