@@ -572,7 +572,7 @@
             <label><span data-i18n="workbench.sketch_pattern_angle">Span (degrees)</span><input id="skpat-angle" type="number" step="any" value="360" /></label>
           </div>
           <p class="hint"><span data-i18n="workbench.sketch_pattern_hint">Source is kept. Mirror adds solver symmetry relations. Edit saved groups here; changes rebuild downstream profiles.</span></p>
-          <div class="error" id="skpat-error" role="alert"></div>
+          <div class="error" role="alert"><span id="skpat-error"></span></div>
           <div class="actions"><button type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button><button id="skpat-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button></div>
         </form>
       </section>
@@ -706,8 +706,8 @@
             <label><span data-i18n="workbench.path_sketch_id">Sketch ID</span><select id="path-sketch-id"></select></label>
             <label><span data-i18n="workbench.path_curve_ref">Curve ID / ordered line IDs</span><input id="path-curve-ref" type="text" /></label>
             <label><span data-i18n="workbench.path_orientation">Orientation</span><select id="path-orientation">
-              <option value="identical" data-i18n-option="workbench.compute_identical">Identical</option>
-              <option value="path_direction" data-i18n-option="workbench.path_direction">Path direction</option>
+              <option value="identical" data-i18n-option="workbench.path_orientation_identical">Keep source orientation</option>
+              <option value="path_direction" data-i18n-option="workbench.path_orientation_direction">Follow path direction</option>
             </select></label>
             <label class="keep-tools"><input id="path-reverse" type="checkbox" /><span data-i18n="workbench.path_reverse">Reverse</span></label>
             <label><span data-i18n="workbench.path_fraction">Fraction of total length (0–1]</span><input id="path-fraction" type="number" min="0" max="1" step="any" value="1" /></label>
@@ -752,7 +752,7 @@
             <button id="solid-pattern-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
           </div>
         </form>
-        <div id="solid-pattern-error" class="readout error" role="alert" aria-live="assertive"></div>
+        <div class="readout error" role="alert" aria-live="assertive"><span id="solid-pattern-error"></span></div>
       </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
@@ -1188,7 +1188,10 @@
       stepFileInput.closest(".file-button").setAttribute("aria-disabled", String(workbenchBusy));
       stepExportScope.disabled = workbenchBusy;
       stepExportButton.disabled = workbenchBusy;
-      if (!workbenchBusy && current) renderBodies(current);
+      if (!workbenchBusy && current) {
+        renderBodies(current);
+        renderSketchPatterns(current);
+      }
       document.getElementById("document-name").disabled = workbenchBusy;
       const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
         .find((item) => item.id === document.getElementById("drive-joint").value);
@@ -1760,7 +1763,7 @@
         list.appendChild(empty);
         const option = document.createElement("option");
         option.value = "";
-        option.textContent = localized("workbench.body_list_empty");
+        setOptionText(option, "workbench.body_list_empty");
         target.appendChild(option);
       }
       const selectedTarget = bodies.some((body) => body.id === oldTarget)
@@ -2744,7 +2747,7 @@
                 : key === "path_source"
                   ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
                 : key === "orientation"
-                  ? [["identical", "workbench.compute_identical"], ["path_direction", "workbench.path_direction"]]
+                  ? [["identical", "workbench.path_orientation_identical"], ["path_direction", "workbench.path_orientation_direction"]]
                 : key === "seed_kind"
                   ? [["plane", "workbench.construction_plane"], ["axis", "workbench.construction_axis"], ["point", "workbench.construction_point"]]
                 : key === "extent"
@@ -2753,7 +2756,7 @@
               options.forEach(([mode, optionKey]) => {
                 const option = document.createElement("option");
                 option.value = mode;
-                setText(option, optionKey);
+                setOptionText(option, optionKey);
                 input.appendChild(option);
               });
               input.value = value;
@@ -3972,7 +3975,7 @@
         seeds.appendChild(option);
       });
       setText(document.getElementById("solid-pattern-title"), operationMessages[op]);
-      solidPatternError.textContent = "";
+      setText(solidPatternError, "");
       updateSolidPatternKeepOriginal();
       renderSolidPatternActiveBody(current);
       solidPatternPanel.hidden = false;
@@ -4087,7 +4090,7 @@
 
     solidPatternForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      solidPatternError.textContent = "";
+      setText(solidPatternError, "");
       if (!current || (!current.active_body_id && solidPatternOperation !== "pattern_construction")) {
         setText(solidPatternError, "workbench.solid_pattern_no_body");
         return;
@@ -4765,11 +4768,11 @@
       const select = skpat("edit"), previous = select.value;
       select.replaceChildren(new Option("—", ""));
       Object.entries(mesh?.sketch?.patterns || {}).forEach(([id, group]) => {
-        select.appendChild(new Option(`${id} · ${localized(sketchPatternLabels[group.kind])}`, id));
+        select.appendChild(new Option(`${id} · ${workbenchUI.t(sketchPatternLabels[group.kind])}`, id));
       });
       if (mesh?.sketch?.patterns?.[previous]) select.value = previous;
       document.querySelectorAll("[data-sketch-pattern]").forEach((button) => {
-        button.disabled = !mesh?.sketch || !!mesh?.assembly;
+        button.disabled = workbenchBusy || !mesh?.sketch || !!mesh?.assembly;
       });
       if (!mesh?.sketch || mesh?.assembly) sketchPatternPanel.hidden = true;
     }
@@ -4787,7 +4790,7 @@
       sketchPatternForm.reset();
       skpat("entities").value = document.getElementById("sketch-entity-ids").value;
       skpat("count-u").value = button.dataset.sketchPattern === "circ" ? 4 : 3;
-      skpat("error").textContent = "";
+      setText(skpat("error"), "");
       displaySketchPatternKind(button.dataset.sketchPattern);
       sketchPatternPanel.hidden = false;
     }));
@@ -4810,7 +4813,7 @@
     sketchPatternForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (workbenchBusy || current?.assembly || !current?.sketch) return;
-      skpat("error").textContent = "";
+      setText(skpat("error"), "");
       const n = (name) => skpat(name).valueAsNumber;
       const uv = (name) => [n(`${name}-u`), n(`${name}-v`)];
       const params = { entities: skpat("entities").value.split(",").map((id) => id.trim()).filter(Boolean) };
@@ -4828,8 +4831,8 @@
         const result = await post("/api/sketch", { action, id, params });
         show(result);
         if (result.ok) sketchPatternPanel.hidden = true;
-        else skpat("error").textContent = result.error;
-      } catch (error) { skpat("error").textContent = localized(error.message); }
+        else setText(skpat("error"), result.error);
+      } catch (error) { setText(skpat("error"), error.message); }
       finally { setWorkbenchBusy(false); }
     });
     window.addEventListener("workbench:languagechange", () => {
@@ -5144,7 +5147,7 @@
           document.getElementById("path-body-id").value = captured.path_body_id;
           document.getElementById("path-edge-ref").value = captured.path_edge_ref;
           pathEdgeCapturePending = false;
-          solidPatternError.textContent = "";
+          setText(solidPatternError, "");
         } catch (error) { setText(solidPatternError, error.message); }
         return;
       }
