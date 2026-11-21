@@ -128,7 +128,19 @@ form selection is transient, not a history edit. Form-to-B-rep adds a new native
 solid without replacing existing solid bodies and removes the converted form.
 Adding a sketch while forms exist preserves their history. Creating an ordinary
 non-`new_body` solid replaces the whole model, dropping form nodes while retaining
-work features. Form toolbar/panel/viewport UI is not wired yet.
+work features.
+
+The bilingual Form toolbar provides Create, Modify, Convert, Finish, and Reopen
+actions. Choose a command and edit its prefilled parameters in the Form panel,
+then Apply. Vectors and polylines use JSON; edges use `a-b, c-d`; vertex/face IDs
+use comma-separated integers. Blank sketch profiles use the latest sketch;
+without a sketch, explicit example profiles are prefilled. Boundary operations
+need open forms and matching boundary IDs; Thicken needs an open form, while
+conversion to a solid needs a closed form. Defaults derive element IDs from the
+active cage, but topology-dependent operations may require different selections.
+The purple limit surface is overlaid with a cream cage, orange crease edges,
+and red frozen vertices. Click cage points to toggle vertex IDs (blue).
+Enable **T-Spline Bodies** to ignore solid picks and select only forms.
 
 ## Plans
 
