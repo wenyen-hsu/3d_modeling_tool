@@ -38,8 +38,8 @@ METHODS = (
     "plane_along_path",
 )
 SUPPORTED_LIMITS = [
-    "Tangent references cylindrical faces only; conical tangency is unsupported.",
-    "Midplane uses named parallel planes; Perpendicular uses a named plane or planar face.",
+    "Face points must lie on a smooth trimmed surface; poles, apices and ambiguous normals are rejected.",
+    "Midplane uses named parallel planes; legacy Perpendicular face placement remains planar-only.",
     "Two Edges and Along Path accept straight axes/segments only; curved paths and chains are unsupported.",
     "Two Edges use named axes or endpoint coordinates; canvas edge/vertex picking is not supported.",
 ]
@@ -399,9 +399,15 @@ def _open_plane_panel(page, method: str | None = None) -> None:
         _loc(page, "#construction-plane-method").select_option(method)
 
 
-def _create_plane_ui(page, method: str, fields: dict[str, Any]) -> None:
+def _create_plane_ui(page, method: str, fields: dict[str, Any], use_picked_point: bool = False,
+                     screenshot: Path | None = None) -> None:
     _open_plane_panel(page, method)
     _fill_fields(page, fields)
+    if use_picked_point:
+        _loc(page, "#construction-plane-use-picked-point").click()
+    if screenshot is not None:
+        screenshot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(screenshot), full_page=True)
     _loc(page, "#construction-plane-create").click()
     _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
 
@@ -523,9 +529,130 @@ def _recover_ui(page) -> None:
     button.click()
 
 
+CURVED_CASES = tuple(
+    PlaneCase(f"curved_{shape}_{method.removeprefix('plane_')}", method, {}, {}, {}, f"ui_{shape}")
+    for shape in ("cone", "sphere", "loft")
+    for method in ("plane_tangent", "plane_perpendicular")
+)
+
+
+def _default_view_pixel(state: dict, xyz: list[float], rect: dict) -> tuple[float, float]:
+    bounds = state.get("scene_bbox") or state["bbox"]
+    low, high = list(bounds["min"]), list(bounds["max"])
+    size = max(40, 1.2 * max(8, *(high[i]-low[i] for i in range(3))))
+    for plane in state["works"]["planes"].values():
+        origin, n, u = plane["origin"], plane["normal"], plane["xdir"]
+        v = _cross(n, u)
+        points = [[origin[i] + size/2*(a*u[i]+b*v[i]) for i in range(3)]
+                  for a in (-1, 1) for b in (-1, 1)]
+        radius = math.hypot(size*.52, size*.1)/2
+        label = [origin[i]+.04*n[i]+size*.34*u[i] for i in range(3)]
+        points += [[label[i]+sign*radius for i in range(3)] for sign in (-1, 1)]
+        for point in points:
+            low = [min(low[i], point[i]) for i in range(3)]
+            high = [max(high[i], point[i]) for i in range(3)]
+    center = [(a+b)/2 for a, b in zip(low, high)]
+    scale = math.dist(low, high)
+    distance = scale*math.hypot(.9, .7, 1.15)
+    direction = [v/math.hypot(.9, .7, 1.15) for v in (.9, .7, 1.15)]
+    right = _cross([0, 1, 0], direction)
+    right = [v/math.sqrt(_dot(right, right)) for v in right]
+    up = _cross(direction, right)
+    relative = _vsub(xyz, center)
+    factor = rect["height"]/(2*math.tan(math.pi/8)*(distance-_dot(relative, direction)))
+    return (rect["x"]+rect["width"]/2+factor*_dot(relative, right),
+            rect["y"]+rect["height"]/2-factor*_dot(relative, up))
+
+
+def _setup_curved_ui(page, api: ApiClient, shape: str) -> list[float]:
+    if shape == "cone":
+        _select_next_plane_ui(page, "world-xz")
+        _loc(page, 'button[data-op="sketch"]').click()
+        _wait_until(lambda: bool(api.get("/api/session").get("sketch")))
+        row = _loc(page, "#sketch-constraint-list .sketch-constraint-row").filter(has_text="c_v1")
+        row.locator("button").last.click()
+        _wait_until(lambda: all(c["id"] != "c_v1" for c in api.get("/api/session")["sketch"]["constraints"]))
+        _loc(page, "#sketch-entity-ids").fill("p0")
+        _loc(page, "#sketch-fix-origin").click()
+        _wait_until(lambda: any(c["kind"] == "fix" for c in api.get("/api/session")["sketch"]["constraints"]))
+        _loc(page, "#sketch-constraint-kind").select_option("angle")
+        _loc(page, "#sketch-entity-ids").fill("l0, l1")
+        _loc(page, "#sketch-dimension-value").fill("70")
+        _loc(page, "#sketch-apply-constraint").click()
+        _wait_until(lambda: any(c["kind"] == "angle" for c in api.get("/api/session")["sketch"]["constraints"]))
+        operation = "sketch_revolve"
+    else:
+        operation = shape
+    _loc(page, f'button[data-op="{operation}"]').click()
+    _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == operation)
+    if shape == "loft":
+        sections = [[[x+dx, y, z] for x, y in ((0, 0), (8, 0), (8, 8), (0, 8))]
+                    for dx, z in ((0, 0), (4, 5), (0, 10))]
+        node_id = api.get("/api/session")["history"][-1]["id"]
+        row = _loc(page, f'#history li[data-id="{node_id}"]')
+        row.locator('[data-field="sections"]').fill(json.dumps(sections))
+        with page.expect_response(lambda r: r.url.endswith("/api/session/edit")) as response:
+            row.locator("button.replay-one").click()
+        if not response.value.ok or response.value.json().get("ok") is not True:
+            raise AssertionError("UI three-section curved loft fixture failed")
+    page.reload(wait_until="networkidle")
+    _open_plane_panel(page, "plane_tangent")
+    if not _loc(page, "#construction-plane-use-picked-point").is_disabled():
+        raise AssertionError("Use picked point must be disabled before a face hit")
+    state = api.get("/api/session")
+    canvas = _loc(page, "#view canvas")
+    rect = canvas.bounding_box()
+    positions, indices = state["positions"], state["indices"]
+    candidates = []
+    for tri, face_id in enumerate(state["tri_face_ids"]):
+        if shape != "sphere" and abs(state["face_frames"][face_id]["normal"][2]) > .95:
+            continue
+        if shape == "loft" and abs(state["face_frames"][face_id]["normal"][0]) < .5:
+            continue
+        vertices = [positions[3*index:3*index+3] for index in indices[3*tri:3*tri+3]]
+        n = _cross(_vsub(vertices[1], vertices[0]), _vsub(vertices[2], vertices[0]))
+        facing = _dot(n, [.9, .7, 1.15])
+        if facing > 1e-8:
+            candidates.append((facing, [sum(v[i] for v in vertices)/3 for i in range(3)]))
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    for _, point in sorted(candidates, reverse=True)[:40]:
+        pixel = _default_view_pixel(state, point, rect)
+        try:
+            with page.expect_response(lambda r: r.url.endswith("/api/session/select"), timeout=1000) as response:
+                page.mouse.click(*pixel)
+        except BrowserTimeout:
+            continue
+        if not response.value.ok:
+            continue
+        selected = response.value.json().get("selection") or {}
+        if selected.get("kind") == "face" and selected.get("point"):
+            frame = state["face_frames"][selected["id"]]
+            if (shape == "sphere" or abs(frame["normal"][2]) < .95) and (shape != "loft" or abs(frame["normal"][0]) > .5):
+                _wait_until(lambda: not _loc(page, "#construction-plane-use-picked-point").is_disabled())
+                _loc(page, "#construction-plane-cancel").click()
+                return selected["point"]
+    raise AssertionError(f"could not canvas-pick a curved {shape} face with a surface point")
+
+
 def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> dict[str, Any]:
     _reset_case(page, api)
-    if case.setup == "cylinder":
+    picked = None
+    if case.setup.startswith("ui_"):
+        shape = case.setup[3:]
+        picked = _setup_curved_ui(page, api, shape)
+        def changed_point(angle):
+            x, y, z = picked
+            if shape == "loft":
+                new_z = z + (2*angle if z < 8 else -2*angle)
+                return [x+.16*new_z*(10-new_z)-.16*z*(10-z), y, new_z]
+            return [x*math.cos(angle)-y*math.sin(angle), x*math.sin(angle)+y*math.cos(angle), z]
+        fields = {"point": picked}
+        edits, alternate = {"point": changed_point(.3)}, {"point": changed_point(.6)}
+        if case.method == "plane_perpendicular":
+            fields = {"reference_mode": "face", "face_mode": "point", **fields, "angle_deg": 17}
+            edits["angle_deg"], alternate["angle_deg"] = 58, 79
+        case = PlaneCase(case.name, case.method, fields, edits, alternate, case.setup)
+    elif case.setup == "cylinder":
         _setup_cylinder(api)
     elif case.setup == "parallel_planes":
         refs = _setup_parallel_planes(api)
@@ -538,7 +665,8 @@ def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> 
         case = PlaneCase(case.name, case.method, case_fields, edit_fields, alternate_fields, case.setup)
     page.reload(wait_until="domcontentloaded")
 
-    _create_plane_ui(page, case.method, case.fields)
+    screenshot = output_dir / "screenshots" / f"{case.name}-point-panel.png" if picked is not None else None
+    _create_plane_ui(page, case.method, case.fields, use_picked_point=picked is not None, screenshot=screenshot)
     state = api.get("/api/session")
     plane_node = state["history"][-1]
     if plane_node["op"] != case.method:
@@ -595,6 +723,8 @@ def _run_plane_case(page, api: ApiClient, case: PlaneCase, output_dir: Path) -> 
     _wait_until(lambda: api.snapshot() == saved_state)
     return {
         "method": case.method,
+        "canvas_picked_point": picked,
+        "point_panel_screenshot": str(screenshot) if screenshot else None,
         "plane_node_id": plane_node["id"],
         "plane_ref": plane_ref,
         "stable_name": plane_name,
@@ -832,7 +962,7 @@ def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str,
 
 def _assertion_names(case_id: str) -> list[str]:
     if case_id.startswith("plane-"):
-        return ["UI nondefault creation", "finite orthonormal frame and named ref", "UI select next sketch",
+        return (["UI fixture creation", "real canvas face pick and Use picked point"] if case_id.startswith("plane-curved_") else []) + ["UI nondefault creation", "finite orthonormal frame and named ref", "UI select next sketch",
                 "UI sketch and closed-spline profile and extrude", "stable source_sketch_id and plane_ref",
                 "changed frame and solid bbox", "centroid follows rigid old-to-new frame transform",
                 "same positive volume", "UI save/download then alter then Open", "UI alter then Recover",
@@ -892,7 +1022,6 @@ def main(argv: list[str] | None = None) -> int:
         "setup_actions": [],
         "unsupported_cases": [
             {"id": item, "status": "unsupported"} for item in (
-                "non-cylindrical curved/conical tangency", "curved-face perpendicular",
                 "curved-path Along Path", "canvas edge/vertex picking",
             )
         ],
@@ -900,17 +1029,17 @@ def main(argv: list[str] | None = None) -> int:
         "fixture_provenance": {
             "source": "scripts/phase2/test_construction_planes.py",
             "source_sha256": hashlib.sha256((REPO_ROOT / "scripts/phase2/test_construction_planes.py").read_bytes()).hexdigest(),
-            "case_table_sha256": hashlib.sha256(json.dumps([asdict(case) for case in PLANE_CASES], sort_keys=True).encode()).hexdigest(),
+            "case_table_sha256": hashlib.sha256(json.dumps([asdict(case) for case in PLANE_CASES + CURVED_CASES], sort_keys=True).encode()).hexdigest(),
         },
         "source_checks": [],
         "cases": [
-            {"id": f"plane-{case.name}", "status": "not_run", "evidence": []} for case in PLANE_CASES
+            {"id": f"plane-{case.name}", "status": "not_run", "evidence": []} for case in PLANE_CASES + CURVED_CASES
         ] + [
             {"id": f"safety-{method}", "status": "not_run", "evidence": []}
             for method in ("plane_offset", "plane_perpendicular", "plane_tangent")
         ] + [{"id": "persistence-nonlatest-body", "status": "not_run", "evidence": []}],
         "limitations": [
-            "Body/face/edge fixture selections use the local HTTP API; no canvas-picking claim is made.",
+            "Legacy body/face/edge fixture selections use HTTP. Curved face cases use real canvas clicks targeted from read-only mesh snapshots; no construction edge/vertex capture is claimed.",
             "External app revision is not verifiable from current public API and is recorded only if supplied.",
             "Revolve plane propagation is covered by the existing source test test_rotated_plane_sketch_extrude_and_revolve_replay, not browser UI coverage.",
             "This runner provides browser-integrated evidence only; it does not claim native macOS evidence.",
@@ -948,7 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
                 page.locator("#construction-plane-open-panel").wait_for(state="visible", timeout=15000)
                 all_cases = (
                     [(f"plane-{case.name}", lambda case=case: _run_plane_case(page, api, case, output_dir))
-                     for case in PLANE_CASES]
+                     for case in PLANE_CASES + CURVED_CASES]
                     + [(f"safety-{method}", lambda method=method: _run_face_safety_case(page, api, method, output_dir))
                        for method in ("plane_offset", "plane_perpendicular", "plane_tangent")]
                     + [("persistence-nonlatest-body", lambda: _run_nonlatest_persistence_case(page, api, output_dir))]

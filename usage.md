@@ -72,7 +72,7 @@ Mass and geometric centroid are reported only when the solid is retained as a na
 
 **Construction planes:** world XY/XZ/YZ references plus editable Offset Plane, Plane At Angle, Tangent Plane, Midplane, Perpendicular Plane, Plane Through Two Edges, Plane Through Three Points, and Plane Along Path history operations. Created planes have stable history-node references, can be selected for the next sketch, and are replayed from history. Sketch and linked sketch-feature replay resolve the source plane reference; `source_sketch_id`, body IDs, and `new_body` behavior remain history contracts.
 
-Supported reference limits are explicit: Offset and Perpendicular accept named planes or a picked planar face; Tangent accepts an actual selected cylindrical face and a point on its bounded surface (not cones or other curved faces); At Angle accepts a named axis or two endpoint coordinates and requires that axis to lie in the reference plane; Two Edges accepts straight named axes or endpoint-defined lines and rejects skew/parallel lines; Three Points accepts coordinate inputs; Along Path accepts a straight segment or named axis, with absolute distance, bounded-segment proportion, or a target point projected to the line. Curved paths/chains and canvas edge/vertex picks are not supported. The older `plane_mid` point-bisector and `plane_axis_point` operations remain available for history compatibility; the user-facing Midplane requires two parallel planes.
+Supported reference limits are explicit: Offset accepts named planes or a picked planar face. Tangent accepts any smooth face (including cone, sphere, torus, BSpline and plane) with a point on its trimmed surface. Perpendicular retains named-plane/legacy planar placement, and adds surface-point placement with an angle measured from surface U around the oriented normal; the resulting plane contains that normal. Typed points must be within 0.000001 mm of the face. Undefined normals/U tangents (poles, apices, degeneracies), points outside trims and ambiguous seam normals are rejected; smooth periodic seams are allowed. Viewport face hits are projected to the exact surface; **Use picked point** copies that point into editable XYZ fields. Sphere is available in Create and its radius is editable in history. At Angle accepts a named axis or two endpoint coordinates lying in its reference plane; Two Edges accepts straight named axes or endpoint-defined lines and rejects skew/parallel lines; Three Points accepts coordinates; Along Path accepts a straight segment or named axis, with distance, bounded fraction, or a point projected to the line. Curved paths/chains and construction edge/vertex capture remain unsupported. The older `plane_mid` and `plane_axis_point` remain for compatibility; user-facing Midplane requires named parallel planes.
 
 **Other work features:** world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
@@ -144,8 +144,16 @@ Evidence tiers are separate: **browser-integrated** (this runner), **source** (e
 planes, cumulative modeling, document recovery, phase-0 harness, `viewer.py --check`, and Node i18n
 suites; it records each command, exit code and log. Representative revolve replay remains covered
 by `test_rotated_plane_sketch_extrude_and_revolve_replay` in the source construction suite, not by
-browser revolve geometry. Non-cylindrical curved/conical tangency, curved-face perpendicular,
-curved-path Along Path, and canvas edge/vertex picking are explicitly reported **unsupported**, not passed.
+browser revolve geometry. Six additional face cases build a sphere, a BSpline loft, and a sloped
+sketch-revolved cone through UI, canvas-pick a face, use the picked point, and exercise Tangent and
+Perpendicular through downstream recompute and Save/Open/Recover. Their canvas targets are computed
+from read-only mesh snapshots in the default camera view, not injected browser helpers. These cases
+provide face-picking evidence; legacy safety fixtures still use HTTP selections. Curved-path Along
+Path and construction edge/vertex capture remain explicitly **unsupported**, not passed.
+
+Loft history exposes its existing `sections` parameter as JSON XYZ rings (`null` restores the
+default sections). The curved-face fixture uses three equal square sections with a lateral bulge
+in the middle, producing genuinely curved BSpline side faces rather than the default planar sides.
 
 ## Plans
 

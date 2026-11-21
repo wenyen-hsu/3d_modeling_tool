@@ -882,14 +882,18 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
+    def select(self, kind: str | None, ident: int | None, body_id: object = None, point=None) -> dict:
         if kind in ("face", "edge") and ident is not None:
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
                 raise ValueError("face and edge selections must reference the active body")
             if body_id is None and len(self.dag.bodies) > 1:
                 raise ValueError("body_id is required for face or edge selection with multiple bodies")
             selected_id = int(ident)
-            self.dag.selection = {"kind": kind, "id": selected_id}
+            selection = {"kind": kind, "id": selected_id}
+            if kind == "face" and point is not None:
+                evaluated = self.dag.safe.evaluate_face_point(self.dag.body, selected_id, point, project_hit=True)
+                selection["point"] = list(evaluated["point"])
+            self.dag.selection = selection
         else:
             self.dag.selection = None
         return self.payload()
@@ -4300,7 +4304,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/session/select":
-                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id")))
+                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id"), data.get("point")))
                 return
             if parsed.path == "/api/session/active-body":
                 self._json(200, SESSION.select_body(data.get("body_id")))

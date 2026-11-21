@@ -202,6 +202,58 @@ test("construction-plane fit bounds include quad corners and label extents", () 
   assert.match(declaration(indexSource, "function fit(bbox) {"), /camera\.position\.clone\(\)\.sub\(controls\.target\)/);
 });
 
+test("loft history accepts section JSON and rejects malformed text without coercion", () => {
+  const context = vm.createContext({});
+  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  const input = { value: "[[[0,0,0]],[[1,1,5]]]" };
+  const row = { querySelector: () => input };
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] })),
+    '{"sections":[[[0,0,0]],[[1,1,5]]]}');
+  input.value = "null";
+  assert.equal(context.collectParams(row, { editable: ["sections"] }).sections, null);
+  input.value = "[]";
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] }).sections), "[]");
+  input.value = "not JSON";
+  assert.throws(() => context.collectParams(row, { editable: ["sections"] }), /JSON/);
+});
+
+test("curved face controls honor combined placement conditions", () => {
+  const controls = { reference_mode: { value: "face" }, face_mode: { value: "point" } };
+  const fields = ["reference_mode=plane|face_mode=legacy", "reference_mode=face&face_mode=point", "missing=point"]
+    .map((condition) => ({ dataset: { planeCondition: condition }, hidden: false }));
+  const root = {
+    querySelectorAll: () => fields,
+    querySelector: (selector) => controls[selector.match(/="([^"]+)"/)[1]],
+  };
+  const context = vm.createContext({ document: { getElementById: () => root } });
+  vm.runInContext(declaration(indexSource, "function updateConstructionPlaneFieldVisibility() {"), context);
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [true, false, true]);
+  controls.reference_mode.value = "plane";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+  controls.reference_mode.value = "face";
+  controls.face_mode.value = "legacy";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+});
+
+test("Use picked point follows face selection even when its panel was already open", () => {
+  const button = { disabled: false };
+  const context = vm.createContext({ document: { getElementById: () => button }, current: null });
+  vm.runInContext(declaration(indexSource, "function syncConstructionPlanePickedPoint() {"), context);
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, true);
+  context.current = { selection: { kind: "face", point: [1, 2, 3] } };
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, false);
+  for (const selection of [null, { kind: "edge", point: [1, 2, 3] }, { kind: "face" }]) {
+    context.current.selection = selection;
+    context.syncConstructionPlanePickedPoint();
+    assert.equal(button.disabled, true);
+  }
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";

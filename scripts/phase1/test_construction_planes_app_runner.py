@@ -72,6 +72,9 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(case.fields)
             self.assertTrue(case.edit_fields)
             self.assertNotEqual(case.edit_fields, case.alternate_fields)
+        self.assertEqual({(case.setup, case.method) for case in runner.CURVED_CASES},
+                         {(f"ui_{shape}", method) for shape in ("cone", "sphere", "loft")
+                          for method in ("plane_tangent", "plane_perpendicular")})
 
     def test_fixture_digest(self):
         with tempfile.TemporaryDirectory() as folder:

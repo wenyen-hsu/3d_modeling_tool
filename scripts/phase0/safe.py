@@ -1465,6 +1465,92 @@ def plane_at_angle(plane: dict, axis: dict, angle_deg: float, name: str = "plane
     return plane_frame(origin, rotate(source["normal"]), rotate(source["xdir"]), name, "angle")
 
 
+def evaluate_face_point(body: Solid, face_id: int, point: Sequence[float], *, project_hit: bool = False) -> dict:
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.GeomLProp import GeomLProp_SLProps
+    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+
+    if isinstance(face_id, bool) or not isinstance(face_id, int) or face_id < 0:
+        raise KernelAssertError("face point requires a valid selected face")
+    native = _as_occt(body)
+    faces = _occt_faces(native.raw)
+    if face_id >= len(faces):
+        raise KernelAssertError("selected face is unavailable")
+    face = faces[face_id]
+    point3 = _finite_vec3(point, "face point")
+    surface = BRep_Tool.Surface_s(face)
+    tolerance = 1e-6
+    uv = ShapeAnalysis_Surface(surface).ValueOfUV(gp_Pnt(*point3), tolerance)
+    projected = surface.Value(uv.X(), uv.Y())
+    if not project_hit and projected.Distance(gp_Pnt(*point3)) > tolerance:
+        raise KernelAssertError("point is off the selected face")
+    umin, umax, vmin, vmax = BRepTools.UVBounds_s(face)
+
+    def periodic_candidates(value, periodic, period, low, high):
+        if not periodic:
+            return [value]
+        shift = round(((low + high) / 2 - value) / period)
+        return [value + (shift + step) * period for step in (0, -1, 1)]
+
+    us = periodic_candidates(uv.X(), surface.IsUPeriodic(), surface.UPeriod() if surface.IsUPeriodic() else 1, umin, umax)
+    vs = periodic_candidates(uv.Y(), surface.IsVPeriodic(), surface.VPeriod() if surface.IsVPeriodic() else 1, vmin, vmax)
+    valid = [(u, v) for u in us for v in vs
+             if BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), tolerance).State() in (TopAbs_IN, TopAbs_ON)]
+    if not valid:
+        raise KernelAssertError("point projects outside the trimmed face")
+    uv.SetCoord(*valid[0])
+    props = GeomLProp_SLProps(surface, uv.X(), uv.Y(), 1, 1e-9)
+    p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+    surface.D1(uv.X(), uv.Y(), p, du, dv)
+    if not props.IsNormalDefined() or min(du.Magnitude(), dv.Magnitude()) < 1e-9:
+        raise KernelAssertError("face normal or surface-U tangent is undefined at a pole, apex, or degenerate point")
+    normal = props.Normal()
+    projection = GeomAPI_ProjectPointOnSurf(gp_Pnt(*point3), surface)
+    for index in range(1, projection.NbPoints() + 1):
+        if projection.Point(index).Distance(projected) > tolerance:
+            continue
+        u, v = projection.Parameters(index)
+        if BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), tolerance).State() not in (TopAbs_IN, TopAbs_ON):
+            continue
+        other = GeomLProp_SLProps(surface, u, v, 1, 1e-9)
+        if not other.IsNormalDefined() or other.Normal().Dot(normal) < 1 - 1e-7:
+            raise KernelAssertError("ambiguous face normal at a surface seam")
+    if face.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    return {"point": (p.X(), p.Y(), p.Z()),
+            "normal": _unit((normal.X(), normal.Y(), normal.Z())),
+            "tangent_u": _unit((du.X(), du.Y(), du.Z()))}
+
+
+def tangent_plane_on_face(body: Solid, face_id: int, point: Sequence[float], name: str = "plane-tangent") -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+
+    evaluated = evaluate_face_point(body, face_id, point)
+    face = _occt_faces(_as_occt(body).raw)[face_id]
+    if BRepAdaptor_Surface(face).GetType() == GeomAbs_Cylinder:
+        legacy = tangent_plane_on_cylinder(body, face_id, point, name)
+        if _dot3(legacy["normal"], evaluated["normal"]) < 0:
+            return plane_frame(point, evaluated["normal"], legacy["xdir"], name, "tangent")
+        return legacy
+    return plane_frame(evaluated["point"], evaluated["normal"], evaluated["tangent_u"], name, "tangent")
+
+
+def perpendicular_plane_on_face(body: Solid, face_id: int, point: Sequence[float], angle_deg: float = 0.0,
+                                name: str = "plane-perpendicular") -> dict:
+    evaluated = evaluate_face_point(body, face_id, point)
+    n, u = evaluated["normal"], evaluated["tangent_u"]
+    v = _cross(n, u)
+    angle = math.radians(_finite_number(angle_deg, "tangent direction angle"))
+    tangent = tuple(math.cos(angle) * u[i] + math.sin(angle) * v[i] for i in range(3))
+    return plane_frame(evaluated["point"], _cross(n, tangent), tangent, name, "perpendicular")
+
+
 def tangent_plane_on_cylinder(
     body: Solid, face_id: int, point: Sequence[float], name: str = "plane-tangent"
 ) -> dict:

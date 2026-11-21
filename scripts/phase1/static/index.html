@@ -364,6 +364,7 @@
         <div class="tg-name"><span data-i18n="workbench.create_group">Create</span></div>
         <div class="tg-tools">
           <button data-op="box" data-i18n-title="workbench.box" title="Box"><svg><use href="#i-box"/></svg><span data-i18n="workbench.box">Box</span></button>
+          <button data-op="sphere" data-i18n-title="workbench.sphere" title="Sphere"><svg><use href="#i-box"/></svg><span data-i18n="workbench.sphere">Sphere</span></button>
           <button data-op="extrude" data-i18n-title="workbench.extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span data-i18n="workbench.extrude">Extrude</span></button>
           <button data-op="revolve" data-i18n-title="workbench.revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.revolve">Revolve</span></button>
           <button data-op="sweep" data-i18n-title="workbench.sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.sweep">Sweep</span></button>
@@ -849,6 +850,7 @@
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
       loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
       cylinder: "workbench.cylinder", combine: "workbench.combine",
+      sphere: "workbench.sphere",
       mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
@@ -883,6 +885,7 @@
       spherical: "workbench.ball",
     };
     const parameterMessages = {
+      sections: "workbench.loft_sections",
       dx: "workbench.parameter_dx", dy: "workbench.parameter_dy", dz: "workbench.parameter_dz",
       height: "workbench.parameter_height", width: "workbench.parameter_width", depth: "workbench.parameter_depth",
       radius: "workbench.parameter_radius", angle: "workbench.parameter_angle", angle_deg: "workbench.parameter_angle",
@@ -2014,6 +2017,10 @@
     function collectParams(li, node) {
       const params = {};
       (node.editable || []).forEach((key) => {
+        if (key === "sections") {
+          params[key] = JSON.parse(li.querySelector('[data-field="sections"]').value);
+          return;
+        }
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
             Number(li.querySelector(`[data-field="${axis}"]`).value)
@@ -2093,11 +2100,15 @@
               if (labelKey) setText(labelText, labelKey);
               else labelText.textContent = key;
               label.appendChild(labelText);
-              const input = document.createElement("input");
-              input.type = "number";
-              input.step = "0.1";
+              const input = document.createElement(key === "sections" ? "textarea" : "input");
               input.dataset.field = key;
-              input.value = fieldValue(node, key);
+              if (key === "sections") {
+                input.value = JSON.stringify(node.params.sections ?? null);
+              } else {
+                input.type = "number";
+                input.step = "0.1";
+                input.value = fieldValue(node, key);
+              }
               if (labelKey) setTranslatedAttribute(input, "aria-label", labelKey);
               label.appendChild(input);
               fields.appendChild(label);
@@ -2109,7 +2120,16 @@
           const btnText = document.createElement("span");
           setText(btnText, "workbench.replay");
           btn.appendChild(btnText);
-          btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
+          btn.addEventListener("click", () => {
+            let params;
+            try {
+              params = collectParams(li, node);
+            } catch (_) {
+              setStatus("workbench.loft_sections_invalid");
+              return;
+            }
+            editNode(node.id, params);
+          });
           fields.appendChild(btn);
           li.appendChild(fields);
         }
@@ -2246,6 +2266,7 @@
       } finally {
         pressPullSelectionInFlight = false;
         setWorkbenchBusy(false);
+        syncConstructionPlanePickedPoint();
         renderPressPullPanel();
       }
     }
@@ -2449,13 +2470,20 @@
       root.appendChild(label);
     }
 
+    function syncConstructionPlanePickedPoint() {
+      const button = document.getElementById("construction-plane-use-picked-point");
+      if (button) button.disabled = !(current && current.selection && current.selection.kind === "face" && current.selection.point);
+    }
+
     function updateConstructionPlaneFieldVisibility() {
       const root = document.getElementById("construction-plane-fields");
       if (!root) return;
       root.querySelectorAll("[data-plane-condition]").forEach((field) => {
-        const [key, expected] = field.dataset.planeCondition.split("=");
-        const control = root.querySelector(`[data-plane-field="${key}"]`);
-        field.hidden = !control || control.value !== expected;
+        field.hidden = !field.dataset.planeCondition.split("|").some((alternative) => alternative.split("&").every((condition) => {
+          const [key, expected] = condition.split("=");
+          const control = root.querySelector(`[data-plane-field="${key}"]`);
+          return control && control.value === expected;
+        }));
       });
     }
 
@@ -2540,10 +2568,15 @@
         ]), values.reference_mode || "plane");
         planeSelect("plane_ref", "plane_ref", values.plane_ref || (current && current.plane && (current.plane.ref || current.plane.name)));
         root.lastElementChild.dataset.planeCondition = "reference_mode=plane";
-        number("direction_u", "plane_direction_u", 1);
-        number("direction_v", "plane_direction_v", 0);
-        number("u", "plane_placement_u", 0);
-        number("v", "plane_placement_v", 0);
+        addConstructionPlaneSelect(root, "face_mode", "plane_face_placement", modeChoices([
+          ["legacy", "plane_face_legacy"], ["point", "plane_face_point"],
+        ]), values.point ? "point" : "legacy", "reference_mode=face");
+        number("direction_u", "plane_direction_u", 1, "reference_mode=plane|face_mode=legacy");
+        number("direction_v", "plane_direction_v", 0, "reference_mode=plane|face_mode=legacy");
+        number("u", "plane_placement_u", 0, "reference_mode=plane|face_mode=legacy");
+        number("v", "plane_placement_v", 0, "reference_mode=plane|face_mode=legacy");
+        vector("point", "plane_tangent_point", [5, 0, 5], "reference_mode=face&face_mode=point");
+        number("angle_deg", "plane_angle_degrees", 0, "reference_mode=face&face_mode=point");
       } else if (method === "plane_two_edges") {
         ["a", "b"].forEach((which) => {
           const prefix = `edge_${which}`;
@@ -2574,6 +2607,26 @@
         number("fraction", "plane_fraction", 0.5, "extent_mode=fraction");
         vector("target_point", "plane_target_point", [5, 0, 0], "extent_mode=to_object");
         root.querySelector('[data-plane-field="path_mode"]').addEventListener("change", updateConstructionPlanePathExtentOptions);
+      }
+      if (["plane_tangent", "plane_perpendicular"].includes(method)) {
+        const picked = document.createElement("button");
+        picked.type = "button";
+        picked.id = "construction-plane-use-picked-point";
+        setText(picked, "workbench.plane_use_picked_point");
+        picked.addEventListener("click", () => {
+          if (!(current && current.selection && current.selection.kind === "face" && current.selection.point)) return;
+          const mode = root.querySelector('[data-plane-field="face_mode"]');
+          if (mode) {
+            mode.value = "point";
+            root.querySelector('[data-plane-field="reference_mode"]').value = "face";
+          }
+          root.querySelectorAll('[data-plane-vector="point"]').forEach((input) => {
+            input.value = current.selection.point[Number(input.dataset.vectorIndex)];
+          });
+          updateConstructionPlaneFieldVisibility();
+        });
+        root.appendChild(picked);
+        syncConstructionPlanePickedPoint();
       }
       updateConstructionPlaneFieldVisibility();
       updateConstructionPlanePathExtentOptions();
@@ -2606,6 +2659,8 @@
         params[key] = values;
       }
       const method = document.getElementById("construction-plane-method").value;
+      if (method === "plane_perpendicular" && (params.reference_mode !== "face" || params.face_mode !== "point")) params.point = null;
+      delete params.face_mode;
       if (["plane_offset", "plane_perpendicular"].includes(method) && params.reference_mode !== "plane") params.plane_ref = null;
       if (method === "plane_angle" && params.axis_mode === "endpoints") params.axis_ref = null;
       if (method === "plane_two_edges") {
@@ -3499,7 +3554,10 @@
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
       const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
-      if (pick) await selectFromPointer(pick);
+      if (pick) {
+        if (pick.kind === "face" && faceHit) pick.point = faceHit.point.toArray();
+        await selectFromPointer(pick);
+      }
     });
 
     function tick() {

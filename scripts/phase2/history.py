@@ -38,6 +38,7 @@ _sketch = _load_sketch()
 CREATE_OPS = (
     "box",
     "cylinder",
+    "sphere",
     "extrude",
     "revolve",
     "sweep",
@@ -105,6 +106,8 @@ BODY_TARGET_OPS = MODIFY_OPS + (
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
     "cylinder": ("radius", "height"),
+    "sphere": ("radius",),
+    "loft": ("sections",),
     "extrude": ("distance",),
     "revolve": ("outer", "height"),
     "contour": ("distance",),
@@ -116,7 +119,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "plane_angle": ("plane_ref", "axis_mode", "axis_ref", "axis_a", "axis_b", "angle_deg"),
     "plane_tangent": ("point",),
     "plane_midplane": ("plane_a_ref", "plane_b_ref"),
-    "plane_perpendicular": ("reference_mode", "plane_ref", "direction_u", "direction_v", "u", "v"),
+    "plane_perpendicular": ("reference_mode", "plane_ref", "direction_u", "direction_v", "u", "v", "point", "angle_deg"),
     "plane_two_edges": (
         "edge_a_mode", "edge_a_ref", "edge_a_start", "edge_a_end",
         "edge_b_mode", "edge_b_ref", "edge_b_start", "edge_b_end",
@@ -137,6 +140,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
     "cylinder": {"origin": [0.0, 0.0, 0.0], "radius": 5.0, "height": 10.0},
+    "sphere": {"center": [0.0, 0.0, 0.0], "radius": 5.0},
     "extrude": {
         "size_xy": [2.0, 2.0],
         "direction": [1.0, 0.0, 1.0],
@@ -586,6 +590,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             ),
             None,
         )
+    if op == "sphere":
+        return safe.sphere(radius=float(p.get("radius", 5.0)), center=_vec(p.get("center") or (0, 0, 0))), None
     if op == "extrude":
         size = tuple(p.get("size_xy") or (2.0, 2.0))
         if p.get("axis_ref"):
@@ -780,11 +786,11 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return body, pre_fillet
     if op == "plane_tangent":
         if body is None or not isinstance(node.query, dict) or node.query.get("kind") != "face":
-            raise HistoryReplayError("tangent plane requires a selected cylindrical face")
+            raise HistoryReplayError("tangent plane requires a selected face")
         face_id = resolved.get("face_id")
         if face_id is None:
             raise HistoryReplayError("tangent plane face query does not resolve")
-        result = safe.tangent_plane_on_cylinder(body, int(face_id), p.get("point"), name=f"plane-tangent-{node.id}")
+        result = safe.tangent_plane_on_face(body, int(face_id), p.get("point"), name=f"plane-tangent-{node.id}")
         works.put_plane(_identified_plane(result, node, result["name"]))
         return body, pre_fillet
     if op == "plane_midplane":
@@ -798,7 +804,12 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         reference_mode = p.get("reference_mode", "plane")
         if reference_mode == "face":
             if body is None or face_id is None or not isinstance(node.query, dict) or node.query.get("kind") != "face":
-                raise HistoryReplayError("perpendicular plane requires a selected planar face")
+                raise HistoryReplayError("perpendicular plane requires a selected face")
+            if p.get("point") is not None:
+                result = safe.perpendicular_plane_on_face(body, int(face_id), p["point"], p.get("angle_deg", 0.0),
+                                                          name=f"plane-perpendicular-{node.id}")
+                works.put_plane(_identified_plane(result, node, result["name"]))
+                return body, pre_fillet
             reference = safe.planar_face_work_plane(body, int(face_id))
         elif p.get("plane_ref"):
             reference = works.resolve_plane(_named_reference(p["plane_ref"], "perpendicular reference plane"))

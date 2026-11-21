@@ -1,8 +1,15 @@
 import copy
+import json
 import math
 import sys
 import unittest
 from pathlib import Path
+
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeTorus
+from OCP.GeomAbs import GeomAbs_Cone
+from OCP.TopLoc import TopLoc_Location
+from OCP.gp import gp_Trsf, gp_Vec
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -30,6 +37,106 @@ def assert_frame(test, frame):
 
 
 class ConstructionPlaneAcceptance(unittest.TestCase):
+    def test_general_face_normals_and_perpendicular_angles(self):
+        cone = safe.revolve_contour([[0, 0], [4, 0], [0, 4]], plane=safe.plane_frame([0, 0, 0], [0, -1, 0], [1, 0, 0]),
+                                    axis_origin=[0, 0, 0], axis_dir=[0, 0, 1])
+        sections = [[[x+dx, y, z] for x, y in ((0, 0), (8, 0), (8, 8), (0, 8))]
+                    for dx, z in ((0, 0), (4, 5), (0, 10))]
+        fixtures = (
+            (cone, [math.sqrt(2), math.sqrt(2), 2], [.5, .5, math.sqrt(.5)]),
+            (safe.sphere(), [3, 0, 4], [.6, 0, .8]),
+            (safe.loft(sections), [3, 4, 2.5], safe._unit([-1, 0, .8])),
+            (safe.Solid("occt", BRepPrimAPI_MakeTorus(5, 2).Shape()), [7, 0, 0], [1, 0, 0]),
+            (safe.box(), [0, 5, 5], [-1, 0, 0]),
+        )
+        for body, point, analytic_normal in fixtures:
+            with self.subTest(point=point):
+                matching = []
+                for face_id in range(body.face_count()):
+                    try:
+                        evaluated = safe.evaluate_face_point(body, face_id, point)
+                    except safe.KernelAssertError:
+                        continue
+                    matching.append((face_id, evaluated))
+                self.assertEqual(len(matching), 1)
+                face_id, evaluated = matching[0]
+                tangent = safe.tangent_plane_on_face(body, face_id, point)
+                assert_frame(self, tangent)
+                self.assertAlmostEqual(sum(a*b for a, b in zip(tangent["normal"], analytic_normal)), 1, places=6)
+                first = safe.perpendicular_plane_on_face(body, face_id, point, 17)
+                second = safe.perpendicular_plane_on_face(body, face_id, point, 58)
+                for plane in (first, second):
+                    assert_frame(self, plane)
+                    self.assertAlmostEqual(sum(a*b for a, b in zip(plane["normal"], evaluated["normal"])), 0, places=7)
+                self.assertAlmostEqual(sum(a*b for a, b in zip(first["normal"], second["normal"])),
+                                       math.cos(math.radians(41)), places=7)
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.evaluate_face_point(body, face_id, [point[i]+.1*analytic_normal[i] for i in range(3)])
+
+        apex_body = safe.Solid("occt", BRepPrimAPI_MakeCone(4, 0, 4).Shape())
+        cone_face = next(i for i, f in enumerate(safe._occt_faces(apex_body.raw))
+                         if BRepAdaptor_Surface(f).GetType() == GeomAbs_Cone)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.evaluate_face_point(apex_body, cone_face, [0, 0, 4])
+        for pole in ([0, 0, 5], [0, 0, -5]):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), 0, pole)
+        for point in (None, [], [1, 2], [math.nan, 0, 0]):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), 0, point)
+        for face_id in (-1, True, 10):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), face_id, [3, 0, 4])
+        with self.assertRaises(safe.KernelAssertError):
+            safe.evaluate_face_point(safe.box(), 0, [0, 100, 100])
+        moved = gp_Trsf()
+        moved.SetTranslation(gp_Vec(10, -3, 7))
+        sphere = safe.sphere()
+        located = safe.Solid("occt", sphere.raw.Moved(TopLoc_Location(moved)))
+        located_frame = safe.tangent_plane_on_face(located, 0, [13, -3, 11])
+        self.assertAlmostEqual(located_frame["normal"][0], .6, places=7)
+        reversed_body = safe.Solid("occt", sphere.raw.Reversed())
+        reversed_frame = safe.tangent_plane_on_face(reversed_body, 0, [3, 0, 4])
+        self.assertAlmostEqual(reversed_frame["normal"][0], -.6, places=7)
+
+    def test_curved_face_edit_recomputes_and_round_trips_atomically(self):
+        for method in ("plane_tangent", "plane_perpendicular"):
+            with self.subTest(method=method):
+                session = Session()
+                body_id = session.apply("sphere")["active_body_id"]
+                session.select("face", 0, body_id, [3, 0, 4])
+                self.assertAlmostEqual(session.dag.selection["point"][0], 3, places=6)
+                params = {"point": [3, 0, 4]}
+                if method == "plane_perpendicular":
+                    params.update(reference_mode="face", angle_deg=17)
+                session.apply(method, params)
+                node_id, ref = session.dag.order[-1], session.dag.plane["ref"]
+                session.apply("sketch")
+                sketch_id = session.dag.order[-1]
+                session.apply("sketch_extrude", {"distance": 3.7})
+                feature_id = session.dag.order[-1]
+                old_frame, old_mesh = copy.deepcopy(session.dag.plane), copy.deepcopy(session.mesh)
+                session.edit(node_id, {"point": [0, 3, 4], **({"angle_deg": 58} if method == "plane_perpendicular" else {})})
+                self.assertEqual(session.dag.nodes[node_id].params["body_id"], body_id)
+                self.assertEqual(session.dag.nodes[feature_id].params["source_sketch_id"], sketch_id)
+                self.assertEqual(session.dag.current_sketch()["plane"]["ref"], ref)
+                self.assertNotEqual(old_frame, session.dag.plane)
+                self.assertNotEqual(old_mesh["bbox"], session.mesh["bbox"])
+                self.assertAlmostEqual(old_mesh["volume"], session.mesh["volume"], places=6)
+                saved = session.save_document()
+                reopened = Session()
+                reopened.load_document(saved)
+                self.assertEqual(reopened.dag.to_list(), json.loads(json.dumps(session.dag.to_list())))
+                self.assertEqual(reopened.mesh["bbox"], session.mesh["bbox"])
+                for point in ([0, 0, 5], [0, 0, 6]):
+                    before = session.payload(), session._document_bytes()[1]
+                    with self.assertRaises(HistoryReplayError):
+                        session.edit(node_id, {"point": point})
+                    self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+                other = session.apply("sphere", {"new_body": True})["active_body_id"]
+                session.select("face", 0, other)
+                self._assert_face_rebind_failure_is_atomic(session, node_id, {"point": [0, 3, 4]})
+
     def test_offset_angle_and_stable_identity(self):
         dag = HistoryDAG(safe)
         offset = dag.add("plane_offset", {
