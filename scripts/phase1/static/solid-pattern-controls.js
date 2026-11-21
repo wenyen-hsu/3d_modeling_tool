@@ -52,10 +52,18 @@ export function validateSolidPatternCommand(op, args) {
     return args;
   }
   if (op === "pattern_feature") {
-    if (typeof args.seed_hole_id !== "string" || !args.seed_hole_id.trim()) {
+    const seed = args.seed_feature_id || args.seed_hole_id;
+    if (typeof seed !== "string" || !seed.trim()
+        || (args.seed_feature_id && args.seed_hole_id && args.seed_feature_id !== args.seed_hole_id)) {
       fail("workbench.feature_pattern_missing_seed");
     }
     if (!["identical", "adjust"].includes(args.compute)) fail("workbench.feature_pattern_invalid_compute");
+    const layout = args.layout ?? "linear";
+    if (!["linear", "rectangular", "circular", "path"].includes(layout)) fail("workbench.feature_pattern_invalid_layout");
+    if (layout !== "linear") {
+      validateSolidPatternCommand({ rectangular: "pattern_rect", circular: "pattern_circ", path: "pattern_path" }[layout], { ...args, result_mode: "separate" });
+      return args;
+    }
     if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
     if (!finiteNumber(args.spacing)) fail("workbench.solid_pattern_invalid_spacing");
     if (!vector(args.direction) || (args.count > 1 && !nonzero(args.direction))) {

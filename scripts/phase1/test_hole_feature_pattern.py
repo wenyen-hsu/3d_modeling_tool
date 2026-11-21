@@ -177,7 +177,7 @@ class HoleFeaturePatternTests(unittest.TestCase):
             empty.apply("pattern_feature", pattern(seed))
         distance_seed = Session()
         distance_seed.apply("hole", {"origin": [5, 5, 0], "depth": 10})
-        with self.assertRaisesRegex(HistoryReplayError, "To Object"):
+        with self.assertRaisesRegex(HistoryReplayError, "instance 1"):
             distance_seed.apply("pattern_feature", pattern(distance_seed.dag.order[-1]))
 
     def test_unrelated_body_is_preserved(self):

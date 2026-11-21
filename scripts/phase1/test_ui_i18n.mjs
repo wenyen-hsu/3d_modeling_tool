@@ -166,7 +166,57 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
-test("path orientation uses its own create and timeline labels without changing hole compute labels", () => {
+test("feature panel filters eligible same-body seeds and switches layouts with translated options", () => {
+  const state = loadWorkbench();
+  const selectors = new Map();
+  const type = element("SELECT", {}, "all");
+  const layout = element("SELECT", {}, "linear");
+  const seeds = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); state.elements.push(option); } };
+  selectors.set("feature-pattern-type", type);
+  selectors.set("feature-pattern-layout", layout);
+  selectors.set("feature-pattern-seed", seeds);
+  const linear = { hidden: false };
+  selectors.set("feature-pattern-linear", linear);
+  const sections = ["pattern_feature", "pattern_rect", "pattern_circ", "pattern_path", "mirror"].map((op) => ({ dataset: { patternFields: op }, hidden: true }));
+  const history = [
+    ...["hole", "press_pull", "fillet", "chamfer"].map((op, i) => ({ id: `n${i}`, op, params: { body_id: "body" } })),
+    { id: "extrude", op: "extrude", params: { body_id: "body", operation: "cut" } },
+    { id: "sketch_extrude", op: "sketch_extrude", params: { body_id: "body", operation: "join" } },
+    { id: "foreign", op: "hole", params: { body_id: "other" } },
+    { id: "unsupported", op: "shell", params: { body_id: "body" } },
+    { id: "new", op: "extrude", params: { body_id: "body" } },
+  ];
+  const context = vm.createContext({ workbenchUI: state.ui, solidPatternOperation: "pattern_feature",
+    operationLabel: (op) => ({ $message: `workbench.${op === "sketch_extrude" ? "extrude_sketch" : op}` }),
+    current: { active_body_id: "body", history }, solidPatternForm: { querySelectorAll() { return sections; } },
+    document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+  });
+  vm.runInContext([
+    "function setOptionText(element, key, params = {}) {", "function featureLayoutOperation() {",
+    "function updateFeatureLayout() {", "function populateFeatureSeeds() {",
+  ].map((signature) => declaration(indexSource, signature)).join("\n"), context);
+  vm.runInContext("populateFeatureSeeds()", context);
+  assert.equal(seeds.options.length, 6);
+  for (const locale of ["en", "zh-TW", "en"]) {
+    state.ui.setLocale(locale);
+    assert.ok(seeds.options.every((option) => !option.textContent.includes("[object Object]")));
+    assert.equal(seeds.options[0].textContent, `n0 · ${state.ui.t("workbench.hole")}`);
+  }
+  type.value = "fillet";
+  vm.runInContext("populateFeatureSeeds()", context);
+  assert.deepEqual(seeds.options.map((option) => option.value), ["n2"]);
+  for (const [value, expected] of [["linear", "pattern_feature"], ["rectangular", "pattern_rect"], ["circular", "pattern_circ"], ["path", "pattern_path"]]) {
+    layout.value = value;
+    vm.runInContext("updateFeatureLayout()", context);
+    assert.equal(vm.runInContext("featureLayoutOperation()", context), expected);
+    assert.equal(linear.hidden, value !== "linear");
+    assert.deepEqual(sections.filter((section) => !section.hidden).map((section) => section.dataset.patternFields),
+      value === "linear" ? ["pattern_feature"] : ["pattern_feature", expected]);
+    assert.ok(state.ui.t(`workbench.feature_layout_${value}`).length > 0);
+  }
+});
+
+test("path orientation uses its own create and timeline labels independently of feature compute labels", () => {
   const state = loadWorkbench();
   const createSource = indexSource.match(/<select id="path-orientation">([\s\S]*?)<\/select>/)[1];
   const createOptions = [...createSource.matchAll(/<option value="([^"]+)" data-i18n-option="([^"]+)">/g)]
@@ -188,9 +238,9 @@ test("path orientation uses its own create and timeline labels without changing 
   const timelines = ["identical", "path_direction"].map((value) => renderTimeline("orientation", value));
   const hole = renderTimeline("compute", "identical");
   for (const [locale, labels, depthLabel] of [
-    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
-    ["zh-TW", ["維持來源方向", "沿路徑方向"], "沿用來源深度"],
-    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Copy seed tool"],
+    ["zh-TW", ["維持來源方向", "沿路徑方向"], "複製來源工具"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Copy seed tool"],
   ]) {
     state.ui.setLocale(locale);
     for (const options of [createOptions, ...timelines.map((input) => input.options)]) {
