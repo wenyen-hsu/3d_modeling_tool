@@ -160,9 +160,98 @@ class SheetMetalTests(unittest.TestCase):
         model.bends[1]["line"] = [[x, y + 5] for x, y in model.bends[1]["line"]]
         self.unchanged(model, lambda: sm.sm_corner_relief(model, ["b0", "b1"], size=2), "common corner")
 
-    def test_three_bend_corner_relief_rejected(self):
+    def three_corner(self, parallel=False):
         model = self.corner()
-        self.unchanged(model, lambda: sm.sm_corner_relief(model, ["b0", "b1", "b2"]), "flange-on-flange.*three mutually perpendicular")
+        return (sm.sm_edge_flange(model, 2, 90, 20) if parallel
+                else sm.sm_edge_flange(model, 3, -90, 20, face="f1"))
+
+    def test_flange_on_flange_outward_and_offsets(self):
+        model = self.three_corner()
+        self.assertEqual(model.bends[-1]["parent"], "f1")
+        self.assertEqual(model.bends[-1]["angle"], -90)
+        built = self.no_overlap(model)
+        self.assertGreater(built["gaps"]["f2/f3"], 0)
+        parent = sm.sm_edge_flange(self.base(), 0, 90, 20)
+        child = sm.sm_edge_flange(parent, 3, -90, 20, face="f1", offsets={"start": 5, "end": 5})
+        self.assertEqual(len(child.cuts), 2)
+        self.no_overlap(child)
+        for points in ([[0, 0], [100, 0], [100, 50], [0, 50]],
+                       [[0, 50], [100, 50], [100, 0], [0, 0]]):
+            base = sm.sm_base_flange(sm.default_rule(), points)
+            edge = sm.sm_edge_flange(base, 0, 90, 20)
+            b = edge.bends[0]
+            p, u, v, _ = kernel.bend_basis(b)
+            center = np.mean(edge.faces[1]["polygon"], axis=0)
+            self.assertGreater((center - p[:2]) @ v[:2], 0)
+
+    def test_flange_on_flange_rejections_are_pure(self):
+        parent = self.corner()
+        for face, edge, angle, message in (
+                ("missing", 0, 90, "unknown flange face"),
+                ("f1", 2, 90, "attached parent-bend edge"),
+                ("f1", 3, 90, "self-intersecting")):
+            self.unchanged(parent, lambda: sm.sm_edge_flange(parent, edge, angle, 20, face=face), message)
+        model = self.three_corner()
+        self.unchanged(model, lambda: sm.sm_edge_flange(model, 3, -90, 20, face="f1"), "already has a bend")
+        short = sm.sm_edge_flange(self.base(), 0, 90, 1.5)
+        self.unchanged(short, lambda: sm.sm_edge_flange(short, 1, 90, 20, face="f1"), "too short")
+
+    def test_legacy_edge_flange_revision_unchanged(self):
+        rule = sm.default_rule()
+        rule.pop("corner_relief_3")
+        base = sm.sm_base_flange(rule, [[0, 0], [100, 0], [100, 50], [0, 50]])
+        model = sm.sm_edge_flange(base, 0, 90, 20)
+        self.assertEqual(model.revision, "729574ca0cd1adce31cc2d4a4d08979a4d293f978bfafd7b4e7e9ae1e49d2f35")
+        self.assertEqual(sm.sm_edge_flange(base, 0, 90, 20, face="f0").revision, model.revision)
+
+    def test_three_bend_corner_modes_measured(self):
+        model = self.three_corner()
+        before = kernel.build(model, flat=True)["solid"].volume()
+        self.assertEqual(sm.cross(np.subtract(*model.bends[1]["line"]), np.subtract(*model.bends[2]["line"])), 0)
+        for mode in sm.CORNER_MODES:
+            with self.subTest(mode=mode):
+                result = sm.sm_corner_relief(model, ["b0", "b1", "b2"], shape=mode, size=2)
+                built = self.no_overlap(result)
+                flat = kernel.build(result, flat=True)
+                area = (before - flat["solid"].volume()) / result.thickness
+                self.near(result.corner_reliefs[-1]["cut_area"], area)
+                self.assertEqual(area == 0, mode == "no_replacement")
+                for pair in ("f1/f2", "f1/f3", "f2/f3"):
+                    self.assertGreater(built["gaps"][pair], 0)
+                print(f"MEASURED 3-bend {mode} cut area={area:.9f} mm2; clearances=" +
+                      str({pair: built["gaps"][pair] for pair in ("f1/f2", "f1/f3", "f2/f3")}), flush=True)
+                pattern = sm.sm_flat_pattern(result)
+                self.assertGreater(next(iter(pattern.flat_patterns.values()))["snapshot"]["area"], 0)
+        default = sm.sm_corner_relief(model, ["b0", "b1", "b2"])
+        self.assertEqual(default.corner_reliefs[-1]["shape"], "intersection")
+
+    def test_three_bend_validation_order_and_atomicity(self):
+        model = self.three_corner(parallel=True)
+        for mode in sm.CORNER_MODES:
+            self.unchanged(model, lambda: sm.sm_corner_relief(model, ["b0", "b1", "b2"], shape=mode),
+                           "degenerate 3-bend corner: bend b0 direction is collinear/parallel with bend b2")
+        for bends in (["b0", "b0", "b2"], ["b0", "b1", "missing"]):
+            self.unchanged(model, lambda: sm.sm_corner_relief(model, bends), "three distinct known bends")
+        corner = self.corner()
+        remote = sm.sm_edge_flange(corner, 1, -90, 20, face="f1")
+        self.unchanged(remote, lambda: sm.sm_corner_relief(remote, ["b0", "b1", "b2"]), "bend lines do not meet at one corner")
+        valid = self.three_corner()
+        for mode in sm.CORNER_MODES:
+            self.unchanged(valid, lambda: sm.sm_corner_relief(valid, ["b0", "b1", "b2"], shape=mode, size=0), "size")
+        self.unchanged(valid, lambda: sm.sm_corner_relief(valid, ["b0", "b1", "b2"], shape="unknown"), "invalid 3-bend")
+
+    def test_three_bend_rule_strict_defaults(self):
+        for mode in sm.CORNER_MODES:
+            rule = sm.default_rule()
+            rule["corner_relief_3"] = {"shape": mode, "size": 3}
+            self.assertEqual(sm.validate_rule(rule)["corner_relief_3"]["shape"], mode)
+            for invalid in ({"shape": mode, "size": 0}, {"shape": mode, "size": 2, "extra": 1}):
+                rule["corner_relief_3"] = invalid
+                with self.assertRaises(ValueError):
+                    sm.validate_rule(rule)
+        rule["corner_relief_3"] = {"shape": "unknown", "size": 2}
+        with self.assertRaisesRegex(ValueError, "3-bend"):
+            sm.validate_rule(rule)
 
     def test_base_flange_valid(self):
         model = self.base()

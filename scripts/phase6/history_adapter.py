@@ -14,7 +14,7 @@ SCHEMAS = {
     "sm_rule": ({"rule"}, {"tables", "id"}),
     "sm_base_flange": ({"rule", "profile"}, {"new_body"}),
     "sm_contour_flange": ({"rule", "path", "width"}, {"leg_interpretation", "override", "new_body"}),
-    "sm_edge_flange": ({"body_id", "edge", "angle", "height"}, {"height_datum", "offsets", "override"}),
+    "sm_edge_flange": ({"body_id", "edge", "angle", "height"}, {"face", "height_datum", "offsets", "override"}),
     "sm_convert": ({"body_id", "rule"}, set()),
     "sm_fold": ({"body_id", "face", "line", "angle"}, {"bend_radius", "location"}),
     "sm_unfold": ({"body_id", "bend_id"}, set()),
@@ -88,7 +88,7 @@ def prepare(op, params, state):
 
 def frozen_model(params):
     definition = params["flat_source"]
-    sm.strict(definition, {"rule", "thickness", "faces", "bends", "cuts", "tables", "id", "frame"})
+    sm.strict(definition, {"rule", "thickness", "faces", "bends", "cuts", "tables", "id", "frame"}, {"corner_reliefs"})
     model = sm.SheetModel(**copy.deepcopy(definition))
     sm.validate_model(model)
     pattern = {"source_body_id": model.id, "snapshot": copy.deepcopy(params["snapshot"])}
@@ -175,8 +175,26 @@ def payload(state):
         built = sm.kernel.build(model)
         measurements = sm.kernel.measurements(built["solid"])
         measurements["gaps"] = built["gaps"]
+        measurements["relief_cut_area"] = sum(r["cut_area"] for r in model.corner_reliefs)
+        measurements["corner_clearances"] = {}
+        for relief in model.corner_reliefs:
+            faces = [next(b["child"] for b in model.bends if b["id"] == bid) for bid in relief["bends"]]
+            for i in range(3):
+                for j in range(i + 1, 3):
+                    measurements["corner_clearances"][f"{faces[i]}/{faces[j]}"] = sm.kernel.distance(
+                        built["pieces"][faces[i]], built["pieces"][faces[j]])
+        if model.corner_reliefs:
+            sm.kernel.build(model, flat=True)
+            if any(b["state"] != "folded" for b in model.bends):
+                folded = copy.deepcopy(model)
+                for bend in folded.bends:
+                    bend["state"] = "folded"
+                sm.kernel.build(folded)
+            measurements["folded_valid"] = True
+            measurements["flat_valid"] = True
         sheets.append({"id": body_id, "thickness": model.thickness, "rule": model.rule_name,
-                       "faces": len(model.faces), "revision": model.revision,
+                       "faces": len(model.faces), "face_ids": [f["id"] for f in model.faces], "revision": model.revision,
+                       "corner_reliefs": copy.deepcopy(model.corner_reliefs),
                        "bends": [dict(b, R=b["inner_radius"], K=b["k_factor"], BA=b["allowance"]) for b in copy.deepcopy(model.bends)],
                        "measurements": measurements})
     flats = []

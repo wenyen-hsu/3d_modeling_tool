@@ -153,6 +153,14 @@
         "type": "number",
         "value": 2,
         "source": null
+      },
+      {
+        "name": "corner3_shape", "en": "3-bend relief mode", "zh": "三折彎止裂模式",
+        "type": "select", "value": "intersection", "source": ["no_replacement", "intersection", "full_round", "round_with_radius"]
+      },
+      {
+        "name": "corner3_size", "en": "3-bend radius (mm)", "zh": "三折彎半徑 (mm)",
+        "type": "number", "value": 2, "source": null
       }
     ]
   },
@@ -221,11 +229,15 @@
       },
       {
         "name": "edge",
-        "en": "Base edge index",
-        "zh": "基準邊索引",
+        "en": "Face edge index",
+        "zh": "面邊線索引",
         "type": "number",
         "value": 0,
         "source": null
+      },
+      {
+        "name": "face", "en": "Parent face", "zh": "父面",
+        "type": "select", "value": "f0", "source": "faces"
       },
       {
         "name": "angle",
@@ -481,8 +493,8 @@
   },
   {
     "op": "sm_corner_relief",
-    "en": "2-bend corner relief",
-    "zh": "雙折彎轉角止裂",
+    "en": "Corner relief",
+    "zh": "轉角止裂",
     "fields": [
       {
         "name": "body_id",
@@ -518,6 +530,18 @@
           "round",
           "square"
         ]
+      },
+      {
+        "name": "bend_count", "en": "Bend count", "zh": "折彎數",
+        "type": "select", "value": "2", "source": ["2", "3"]
+      },
+      {
+        "name": "bend3", "en": "Bend 3", "zh": "折彎 3",
+        "type": "select", "value": "", "source": "bends"
+      },
+      {
+        "name": "mode3", "en": "3-bend relief mode", "zh": "三折彎止裂模式",
+        "type": "select", "value": "intersection", "source": ["no_replacement", "intersection", "full_round", "round_with_radius"]
       },
       {
         "name": "size",
@@ -575,7 +599,6 @@
     ]
   }
 ];
-  const reason = "3-bend corner relief is out of scope: needs flange-on-flange / three mutually-perpendicular bends meeting at one vertex; this model creates edge flanges only on base-face edges.";
   const messages = { en: {}, "zh-TW": {} };
   const labels = {
     title: ["Sheet Metal / 鈑金", "鈑金 / Sheet Metal"],
@@ -583,8 +606,12 @@
     load: ["Load node", "載入節點"], edit: ["Save edit", "儲存編輯"], readouts: ["Measured sheets & flat patterns", "鈑金與展開圖量測"],
     empty: ["No sheet metal yet.", "尚無鈑金。"], rejected: ["Rejected command: {error}", "指令遭拒：{error}"],
     success: ["Sheet-metal command completed.", "鈑金指令已完成。"],
-    three: ["3-bend corner relief (unsupported)", "三折彎轉角止裂（不支援）"],
-    reason: [reason, "三折彎轉角止裂不在範圍內：需要翼板上再建翼板，或三條互相垂直的折彎在同一頂點交會；此模型僅能在基準面的邊上建立翼板。"],
+    three: ["3-bend corner relief", "三折彎轉角止裂"],
+    no_replacement: ["No replacement", "不取代"], intersection: ["Intersection", "交集"],
+    full_round: ["Full round", "全圓"], round_with_radius: ["Round with radius", "指定半徑圓形"],
+    relief_cut_area: ["Relief cut area (mm²)", "止裂切除面積 (mm²)"],
+    corner_clearances: ["Flange-pair clearances (mm)", "翼板間淨距 (mm)"],
+    folded_valid: ["Folded solid valid", "折彎實體有效"], flat_valid: ["Flat solid valid", "展開實體有效"],
     property: ["Property", "項目"], value: ["Value", "數值"], inspect: ["Expand measurements", "展開量測明細"],
     k_factor: ["K factor", "K 係數"], bend_table: ["Bend table", "折彎表"],
     straight: ["Straight", "直線"], round: ["Round", "圓形"], tear: ["Tear", "撕裂"], square: ["Square", "方形"],
@@ -640,9 +667,9 @@
       if (value === 0) throw new Error(key + ": must be positive");
       return value;
     };
-    const angle = () => {
-      const a = n("angle", 0, 180);
-      if (a === 0 || a === 180) throw new Error("angle: must be between 0 and 180 degrees");
+    const angle = (signed = false) => {
+      const a = n("angle", signed ? -180 : 0, 180);
+      if (a === 0 || Math.abs(a) === 180) throw new Error("angle: magnitude must be between 0 and 180 degrees");
       return a;
     };
     const override = () => {
@@ -659,7 +686,8 @@
         name: text(v.name, "name"), description: v.description || "", material: v.material || "", units: "mm",
         thickness: positive("thickness"), bend_radius: n("bend_radius", 0), k_factor: n("k_factor", 0, 1), min_gap: positive("min_gap"),
         unfold, bend_relief: { shape: v.relief_shape, width: positive("relief_width"), depth: positive("relief_depth"), remnant: n("remnant", 0) },
-        corner_relief_2: { shape: v.corner_shape, size: positive("corner_size") }
+        corner_relief_2: { shape: v.corner_shape, size: positive("corner_size") },
+        corner_relief_3: { shape: v.corner3_shape, size: positive("corner3_size") }
       } };
       if (v.method === "bend_table") args.tables = json(v.tables, "tables");
       return args;
@@ -675,7 +703,7 @@
     if (op === "sm_edge_flange") {
       const edge = n("edge", 0);
       if (!Number.isInteger(edge)) throw new Error("edge: expected integer index");
-      return { ...args, edge, angle: angle(), height: positive("height"), height_datum: "tangent", offsets: { start: n("start", 0), end: n("end", 0) }, ...override() };
+      return { ...args, face: text(v.face ?? "f0", "face"), edge, angle: angle(true), height: positive("height"), height_datum: "tangent", offsets: { start: n("start", 0), end: n("end", 0) }, ...override() };
     }
     if (op === "sm_convert") return { ...args, rule: text(v.rule, "rule") };
     if (op === "sm_fold") return { ...args, face: text(v.face, "face"), line: points(v.line, "line", 2, true), angle: angle(), bend_radius: n("bend_radius", 0), location: "centerline" };
@@ -684,7 +712,13 @@
       const ends = points([json(v.start, "start"), json(v.end, "end")], "rip", 2, true);
       return { ...args, start: ends[0], end: ends[1], ...(v.gap === "" || v.gap === undefined ? {} : { gap: positive("gap") }) };
     }
-    if (op === "sm_corner_relief") return { ...args, bends: [text(v.bend1, "bend1"), text(v.bend2, "bend2")], shape: v.shape, size: positive("size") };
+    if (op === "sm_corner_relief") {
+      const bends = [text(v.bend1, "bend1"), text(v.bend2, "bend2")];
+      if (v.bend_count === "3") bends.push(text(v.bend3, "bend3"));
+      else if (v.bend_count !== "2") throw new Error("Expected two or three bends");
+      if (new Set(bends).size !== bends.length) throw new Error("Select distinct bends");
+      return { ...args, bends, shape: v.bend_count === "3" ? v.mode3 : v.shape, size: positive("size") };
+    }
     return args;
   }
 
@@ -693,10 +727,16 @@
     if (node.op === "sm_rule") return { ...p.rule, method: p.rule.unfold.method, table: p.rule.unfold.table || "",
       tables: JSON.stringify(p.tables || {}), relief_shape: p.rule.bend_relief.shape, relief_width: p.rule.bend_relief.width,
       relief_depth: p.rule.bend_relief.depth, remnant: p.rule.bend_relief.remnant,
-      corner_shape: p.rule.corner_relief_2.shape, corner_size: p.rule.corner_relief_2.size };
+      corner_shape: p.rule.corner_relief_2.shape, corner_size: p.rule.corner_relief_2.size,
+      corner3_shape: p.rule.corner_relief_3?.shape || "intersection", corner3_size: p.rule.corner_relief_3?.size ?? 2 };
     const v = { ...p, ...p.offsets, mode: "polygon", override_R: p.override?.bend_radius ?? "", override_K: p.override?.k_factor ?? "" };
     for (const key of ["profile", "path", "line", "start", "end"]) if (Array.isArray(p[key])) v[key] = JSON.stringify(p[key]);
-    if (p.bends) [v.bend1, v.bend2] = p.bends;
+    if (node.op === "sm_edge_flange") v.face = p.face || "f0";
+    if (p.bends) {
+      [v.bend1, v.bend2, v.bend3] = p.bends;
+      v.bend_count = String(p.bends.length);
+      if (p.bends.length === 3) v.mode3 = p.shape || "intersection";
+    }
     return v;
   }
 
@@ -718,7 +758,7 @@
         rows.push({ id: "sheet-" + sheet.id + "-bend-" + bend.id + "-" + key, owner: sheet.id + " / " + bend.id,
           label: t(key), value: key === "state" ? t(bend[key]) : formatValue(bend[key]) });
       }
-      for (const [key, value] of Object.entries(sheet.measurements)) measurements.push({ id: "sheet-" + sheet.id + "-measurement-" + key, owner: sheet.id, label: t("measurements") + " / " + key, value: formatValue(value), detail: value !== null && typeof value === "object" });
+      for (const [key, value] of Object.entries(sheet.measurements)) measurements.push({ id: "sheet-" + sheet.id + "-measurement-" + key, owner: sheet.id, label: t("measurements") + " / " + (["relief_cut_area", "corner_clearances", "folded_valid", "flat_valid"].includes(key) ? t(key) : key), value: formatValue(value), detail: value !== null && typeof value === "object" });
     }
     for (const flat of state?.flat_patterns || []) for (const key of ["source", "length", "width", "area", "bend_lines", "stale"]) {
       rows.push({ id: "flat-" + flat.id + "-" + key, owner: flat.id, label: t(key),
@@ -740,5 +780,9 @@
     const offset = [modelBox.max[0] + 15 + index * (flatBox.max[0] - flatBox.min[0] + 15) - flatBox.min[0], modelBox.min[1] - flatBox.min[1], modelBox.min[2] - flatBox.min[2]];
     return { offset, bbox: { min: flatBox.min.map((v, i) => v + offset[i]), max: flatBox.max.map((v, i) => v + offset[i]) } };
   }
-  return Object.freeze({ commands, reason, messages, buildArgs, valuesFromNode, formatNumber, formatValue, readoutRows, deleteTargets, overlayPlacement });
+  function faceChoices(state, bodyId) {
+    return [...(state?.sheets?.find(sheet => sheet.id === bodyId)?.face_ids || [])];
+  }
+
+  return Object.freeze({ commands, messages, buildArgs, valuesFromNode, formatNumber, formatValue, readoutRows, faceChoices, deleteTargets, overlayPlacement });
 });

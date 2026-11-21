@@ -31,6 +31,7 @@ test("rule separates K from unfold method and supports named tables and all reli
   assert.deepEqual(rule.unfold, { method: "k_factor" });
   assert.deepEqual(rule.bend_relief, { shape: "straight", width: 2, depth: 3, remnant: 0 });
   assert.deepEqual(rule.corner_relief_2, { shape: "round", size: 2 });
+  assert.deepEqual(rule.corner_relief_3, { shape: "intersection", size: 2 });
   const table = sm.buildArgs("sm_rule", { ...v, method: "bend_table" });
   assert.deepEqual(table.rule.unfold, { method: "bend_table", table: "fixture" });
   assert.equal(table.tables.fixture[0].angle, 90);
@@ -132,7 +133,38 @@ test("flat overlay is translated beside model, included in fit and excluded from
   assert.doesNotMatch(html, /bodyFaceMeshes\.push\(solid\)/);
 });
 
-test("HTML loads helper after i18n and provides stable forms, controls, edit, errors and disabled three-bend reason", () => {
+test("flange face choices follow body and signed outward tabs preserve face on edit", () => {
+  assert.deepEqual(sm.faceChoices(), []);
+  const state = { sheets: [{ id: "n3", face_ids: ["f0","f1","f2"] }, { id: "n4", face_ids: ["f0"] }] };
+  assert.deepEqual(sm.faceChoices(state,"n3"),["f0","f1","f2"]);
+  assert.deepEqual(sm.faceChoices(state,"n4"),["f0"]);
+  assert.deepEqual(sm.faceChoices(state,"unknown"),[]);
+  const args = sm.buildArgs("sm_edge_flange", {...values("sm_edge_flange"),face:"f1",edge:3,angle:-90});
+  assert.equal(args.face,"f1");assert.equal(args.angle,-90);
+  assert.equal(sm.valuesFromNode({op:"sm_edge_flange",params:args}).face,"f1");
+  assert.equal(sm.valuesFromNode({op:"sm_edge_flange",params:{body_id:"n3",edge:0,angle:90,height:20}}).face,"f0");
+  for (const patch of [{face:""},{angle:0},{angle:-180}]) assert.throws(()=>sm.buildArgs("sm_edge_flange",{...values("sm_edge_flange"),...patch}));
+  assert.match(html,/id="sm-edge_flange-face"[^>]*data-sm-source="faces"/);
+  assert.match(html,/SheetMetal.faceChoices\(current\?\.sheet_metal, body\)/);
+});
+
+test("all 3-bend modes build and load distinct bend targets with size validation and bilingual readouts", () => {
+  for (const mode of ["no_replacement","intersection","full_round","round_with_radius"]) {
+    const v={...values("sm_corner_relief"),bend_count:"3",bend3:"b2",mode3:mode,size:3};
+    const args=sm.buildArgs("sm_corner_relief",v);
+    assert.deepEqual(args,{body_id:"n3",bends:["b0","b1","b2"],shape:mode,size:3});
+    assert.deepEqual(sm.buildArgs("sm_corner_relief",{...values("sm_corner_relief"),...sm.valuesFromNode({op:"sm_corner_relief",params:args})}),args);
+    for (const patch of [{bend3:""},{bend3:"b1"},{size:0},{size:NaN}]) assert.throws(()=>sm.buildArgs("sm_corner_relief",{...v,...patch}));
+    for(const locale of ["en","zh-TW"]) assert.equal(typeof sm.messages[locale][mode],"string");
+    const ruleArgs=sm.buildArgs("sm_rule",{...values("sm_rule"),corner3_shape:mode,corner3_size:3});
+    assert.deepEqual(ruleArgs.rule.corner_relief_3,{shape:mode,size:3});
+  }
+  const rows=sm.readoutRows({sheets:[{id:"n3",rule:"Default",thickness:1.5,bends:[],measurements:{relief_cut_area:19.66637,corner_clearances:{"f1/f2":2.828427},folded_valid:true,flat_valid:true}}]},key=>sm.messages["zh-TW"][key]||key);
+  assert.match(rows.find(r=>r.id.endsWith("relief_cut_area")).label,/切除面積/);
+  assert.match(rows.find(r=>r.id.endsWith("corner_clearances")).value,/2.828427/);
+});
+
+test("HTML loads helper after i18n and provides stable forms, controls, edit, errors and enabled three-bend control", () => {
   assert.ok(html.indexOf('src="/static/ui-i18n.js"') < html.indexOf('src="/static/sheet-metal.js"'));
   for (const command of sm.commands) {
     const prefix = command.op.replace("sm_", "sm-");
@@ -140,8 +172,11 @@ test("HTML loads helper after i18n and provides stable forms, controls, edit, er
     assert.ok(html.includes('data-testid="' + prefix + '-apply"'));
     for (const field of command.fields) assert.ok(html.includes('data-testid="' + prefix + "-" + field.name + '"'), command.op + "." + field.name);
   }
-  assert.match(html, /id="sm-three-bend"[^>]*disabled[^>]*aria-describedby="sm-three-bend-reason"/);
-  assert.ok(html.includes(sm.reason));
+  assert.match(html, /id="sm-three-bend"[^>]*type="button"/);
+  assert.doesNotMatch(html, /id="sm-three-bend"[^>]*disabled/);
+  assert.doesNotMatch(html,/sm-three-bend-reason|3-bend corner relief is out of scope/);
+  assert.match(html,/getElementById\("sm-three-bend"\).addEventListener\("click"/);
+  assert.match(html,/smCornerFields\(\)/);
   assert.match(html, /id="sm-error"[^>]*role="alert"/);
   assert.match(html, /await apply\(form\.dataset\.smOp, args\)/);
   assert.match(html, /await editNode\(id, args\)/);
@@ -157,7 +192,7 @@ test("browser registers complete English and Traditional Chinese catalogs", () =
   assert.equal(translated, true);
   assert.doesNotMatch(html, /<(?!span)[a-z][^>]*data-i18n="sheetmetal\./);
   assert.deepEqual(Object.keys(captured.messages.en).sort(), Object.keys(captured.messages["zh-TW"]).sort());
-  assert.match(captured.messages["zh-TW"].reason, /互相垂直/);
+  assert.match(captured.messages["zh-TW"].three, /三折彎/);
   for (const match of html.matchAll(/data-i18n(?:-option)?="sheetmetal\.([^"]+)"/g)) {
     for (const locale of ["en", "zh-TW"]) assert.equal(typeof captured.messages[locale][match[1]], "string", locale + "." + match[1]);
   }
