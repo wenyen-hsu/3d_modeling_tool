@@ -491,6 +491,7 @@
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
         <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
       </section>
+      <section id="native-brep-panel" class="workbench-panel"></section>
       <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
         <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
         <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
@@ -607,6 +608,7 @@
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
   <script src="/static/body-combine.js"></script>
+  <script src="/static/brep-features.js" defer></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -2216,6 +2218,18 @@
         setWorkbenchBusy(false);
       }
     }
+
+    window.addEventListener("native-brep:apply", async ({ detail }) => {
+      if (workbenchBusy) { detail.reject(new Error("Workbench is busy")); return; }
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/apply", { op: detail.op, args: detail.args }));
+        detail.resolve();
+      } catch (error) {
+        surfaceFailure(error.payload, error.message);
+        detail.reject(error);
+      } finally { setWorkbenchBusy(false); }
+    });
 
     async function selectBody(bodyId) {
       if (workbenchBusy) return;

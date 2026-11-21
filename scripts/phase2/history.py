@@ -233,6 +233,17 @@ def _load_safe():
     return mod
 
 
+NATIVE_SCHEMAS = _load_safe().brep_feature_schemas()
+NATIVE_CREATE_OPS = ("sphere", "torus", "native_extrude")
+CREATE_OPS += NATIVE_CREATE_OPS
+ALL_OPS += NATIVE_CREATE_OPS
+for _op, _schema in NATIVE_SCHEMAS.items():
+    EDITABLE[_op] = tuple(_schema["params"])
+    DEFAULT_PARAMS.setdefault(_op, {
+        name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()
+    })
+
+
 def _vec(value) -> tuple[float, float, float]:
     if value is None:
         return (0.0, 0.0, 0.0)
@@ -441,11 +452,13 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     return params
 
 
-def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
+def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook, bodies=None):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
     p = node.params
     plane = works.plane
+    if op in NATIVE_SCHEMAS and op != "combine":
+        return safe.native_feature(op, p, bodies), None
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
@@ -1028,6 +1041,7 @@ class HistoryDAG:
                     target_body,
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
+                    bodies=bodies,
                 )
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
@@ -1085,6 +1099,13 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         params = dict(params or {})
+        if op == "native_extrude":
+            params.setdefault("new_body", True)
+            creator = self.nodes.get(self.active_body_id)
+            params["component_id"] = (
+                creator.id if creator and creator.params.get("output_mode") == "new_component"
+                else creator.params.get("component_id", "root") if creator else "root"
+            )
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):

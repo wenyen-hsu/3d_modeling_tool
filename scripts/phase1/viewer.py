@@ -1906,6 +1906,12 @@ class Session:
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
         mesh["active_body_id"] = self.dag.active_body_id
+        mesh["body_components"] = {
+            body_id: body_id if self.dag.nodes[body_id].params.get("output_mode") == "new_component"
+            else self.dag.nodes[body_id].params.get("component_id", "root")
+            for body_id in self.dag.bodies
+        }
+        mesh["active_component_id"] = mesh["body_components"].get(self.dag.active_body_id, "root")
         mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
@@ -4167,6 +4173,7 @@ class Handler(BaseHTTPRequestHandler):
                     "planes": list(PLANE_OPS),
                     "works": list(WORK_OPS),
                     "joints": list(_joints.FUSION_AUTHORED),
+                    "native_brep": _hist.NATIVE_SCHEMAS,
                 },
             )
             return

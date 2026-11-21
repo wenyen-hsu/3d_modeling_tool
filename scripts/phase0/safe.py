@@ -12,8 +12,10 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -32,6 +34,27 @@ class KernelAssertError(RuntimeError):
 
 class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
+
+
+@lru_cache(maxsize=1)
+def _brep_features():
+    path = Path(__file__).with_name("brep_features.py")
+    spec = importlib.util.spec_from_file_location("native_brep_features", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def brep_feature_schemas() -> dict:
+    return _brep_features().schemas()
+
+
+def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid":
+    _require_occt()
+    out = Solid("occt", _brep_features().build(op, params, bodies))
+    _brep_features().validate_shape(out.raw)
+    assert_solid(out, label=op)
+    return out
 
 
 def usd_brep_available() -> bool:
@@ -99,7 +122,10 @@ class Solid:
         from OCP.Bnd import Bnd_Box
 
         box = Bnd_Box()
-        BRepBndLib.Add_s(self.raw, box)
+        if tight:
+            BRepBndLib.AddOptimal_s(self.raw, box, False, False)
+        else:
+            BRepBndLib.Add_s(self.raw, box)
         xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
         return (xmin, ymin, zmin), (xmax, ymax, zmax)
 
@@ -850,6 +876,11 @@ def _occt_primitive_or_convert(body: Solid) -> Solid:
 
 
 def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
+    if left.backend == "occt" and right.backend == "occt":
+        out = Solid("occt", _brep_features().boolean(left.copy().raw, right.copy().raw, kind))
+        _brep_features().validate_shape(out.raw)
+        assert_solid(out, label=f"boolean_{kind}")
+        return out
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 
     a = _occt_primitive_or_convert(left).raw
@@ -1620,21 +1651,8 @@ def extrude_contour(
     pts3 = [plane_point_uv(plane, float(p[0]), float(p[1])) for p in points_uv]
     direction = tuple(direction) if direction is not None else tuple(_unit(plane["normal"]))
     _require_occt()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Pnt, gp_Vec
-
-    poly = BRepBuilderAPI_MakePolygon()
-    for pt in pts3:
-        poly.Add(gp_Pnt(*pt))
-    poly.Close()
-    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
-    vec = gp_Vec(*direction)
-    if vec.Magnitude() == 0:
-        raise KernelAssertError("extrude_contour: zero direction")
-    vec.Normalize()
-    vec.Scale(float(distance))
-    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape()).to_usd_brep()
+    out = Solid("occt", _brep_features().prism(pts3, distance, direction))
+    _brep_features().validate_shape(out.raw)
     assert_solid(out, label="extrude_contour")
     return out
 
