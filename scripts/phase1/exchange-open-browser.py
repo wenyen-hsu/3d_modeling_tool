@@ -11,7 +11,7 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 import viewer
-from test_exchange_open import FIXTURES, FORMATS, truncated
+from test_exchange_open import FIXTURES, FORMATS, RHINO_MESH_FIXTURE, truncated
 
 
 def main():
@@ -96,6 +96,43 @@ def main():
                 }
                 print(f"{sha} Chrome {browser.version}: {label} {opened.value.status}/{rejected.value.status}; "
                       f"{valid.name}, {invalid.name}", flush=True)
+            filename, expected_hash = RHINO_MESH_FIXTURE
+            fixture = FIXTURES / filename
+            assert hashlib.sha256(fixture.read_bytes()).hexdigest() == expected_hash
+            with page.expect_response(lambda response: "/api/exchange/open?" in response.url) as opened:
+                file_input.set_input_files(FIXTURES / "rhino-open.3dm")
+            assert opened.value.ok, opened.value.text()
+            expect(status).to_contain_text("rhino-open.3dm")
+            save = page.request.post(base + "/api/document/save", data={})
+            assert save.ok, save.text()
+            before = page.request.get(base + "/api/session").body()
+            document = page.request.get(base + "/api/document").body()
+            with page.expect_response(lambda response: "/api/exchange/open?" in response.url) as rejected:
+                with page.expect_file_chooser() as chooser:
+                    file_input.locator("..").click()
+                chooser.value.set_files(fixture)
+            assert rejected.value.status == 400, rejected.value.text()
+            error = rejected.value.json()
+            assert error["code"] == "invalid_exchange", error
+            assert "closed manifold B-Rep" in error["error"], error
+            expect(status).to_be_visible()
+            expect(status).to_contain_text("import rejected")
+            expect(page.locator("#document-name")).to_have_value("rhino-open.3dm")
+            assert page.request.get(base + "/api/session").body() == before
+            assert page.request.get(base + "/api/document").body() == document
+            assert (output / "backup.json").read_bytes() == save.body()
+            screenshot = output / "rhino-mesh-invalid.png"
+            page.screenshot(path=screenshot, animations="disabled")
+            evidence["rows"]["RHINO-MESH-REJECTION"] = {
+                "filename": filename, "source_sha256": expected_hash,
+                "input": "Open file chooser", "http": rejected.value.status,
+                "status": status.inner_text(), "screenshot": screenshot.name,
+                "document_sha256_before_and_after": hashlib.sha256(document).hexdigest(),
+                "session_sha256_before_and_after": hashlib.sha256(before).hexdigest(),
+                "backup_sha256_before_and_after": hashlib.sha256(save.body()).hexdigest(),
+            }
+            print(f"{sha} Chrome {browser.version}: RHINO-MESH rejection {rejected.value.status}; "
+                  f"visible rejection, unchanged document/session/backup; {screenshot.name}", flush=True)
             browser.close()
         (output / "chrome-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
     finally:

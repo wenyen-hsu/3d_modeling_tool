@@ -34,6 +34,21 @@ bytes under the original extension. For exact tested Git SHA, browser version, i
 input hashes, native save hashes and screenshot receipts, see the companion shared
 ledger evidence. None of the rows below or sample-only mocks has valid/invalid UI evidence.
 
+The six solid-format tests also assert each body's public `native_exact` flag before
+and after HTTP JSON save/reopen: IGES, planar SAT and the validated planar Rhino B-Rep
+are true; sewn OBJ, STL and FBX triangles remain false.
+
+Supplemental rejection fixture `rhino-mesh-reject.3dm` is a genuine 3DM v8 file written
+with rhino3dm 8.17.0 containing one valid, closed Mesh (8 vertices, 6 quad faces, mm),
+not a B-Rep. It is also CC0-1.0. SHA-256:
+`9420d9bfe730da9e27914d899f33abcf2fbacbeea0ce0f80c7838a2eb347e270`.
+Its [generator](../scripts/phase1/fixtures/legal-import/generate-rhino-mesh.py) and
+committed bytes are separate from the accepted Rhino B-Rep fixture. The HTTP test
+`test_rhino_mesh_fixture_http_rejection_preserves_document_history_backup_and_selection`
+requires 400 and unchanged document, history, backup and nonempty face selection.
+The browser runner exercises the same file through Open, requires visible rejection
+with unchanged document/backup, and captures `rhino-mesh-invalid.png`.
+
 ## Exact row blockers
 
 Tool names below identify a way to author/read the required representation; they

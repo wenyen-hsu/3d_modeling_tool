@@ -2464,6 +2464,7 @@ class Session:
             {
                 "id": body_id,
                 "op": self.dag.nodes[body_id].op if body_id in self.dag.nodes else self.dag.body_ops[body_id],
+                "native_exact": bool(self.dag.bodies[body_id].native_exact),
                 "mesh": copy.deepcopy(body_mesh),
                 "physical": self._measure_part(self.dag.bodies[body_id], self.material),
             }

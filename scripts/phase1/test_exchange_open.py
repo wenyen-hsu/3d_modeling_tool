@@ -35,6 +35,10 @@ FORMATS = {
     "sat-open.sat": "eb294e79fa8238108c9e2d620403232cd79f97046c4e75f75d6f1466bcaa9708",
     "fbx-open.fbx": "db59d0acc55ee782b67efd2228aa052c5bd592c0c0a27b17da15b21c4432c18a",
 }
+RHINO_MESH_FIXTURE = (
+    "rhino-mesh-reject.3dm",
+    "9420d9bfe730da9e27914d899f33abcf2fbacbeea0ce0f80c7838a2eb347e270",
+)
 
 
 def truncated(filename, source):
@@ -99,10 +103,15 @@ class ExchangeOpenTests(unittest.TestCase):
 
     def check_solid(self, filename):
         payload = self.check_file(filename)
-        self.assertEqual(
-            viewer.SESSION.dag.body.native_exact,
-            Path(filename).suffix in {".igs", ".sat", ".3dm"},
-        )
+        expected_exact = Path(filename).suffix in {".igs", ".sat", ".3dm"}
+        self.assertIs(viewer.SESSION.dag.body.native_exact, expected_exact)
+        code, raw = self.request("/api/session")
+        self.assertEqual(code, 200)
+        reopened = json.loads(raw)
+        for state in (payload, reopened):
+            body, = state["bodies"]
+            self.assertEqual(body["id"], payload["active_body_id"])
+            self.assertIs(body["native_exact"], expected_exact)
         self.assertEqual(payload["backend"], "occt")
         self.assertTrue(payload["manifold"])
         for key, bound in (("min", 0), ("max", 10)):
@@ -166,23 +175,40 @@ class ExchangeOpenTests(unittest.TestCase):
     def test_rhino(self):
         self.check_solid("rhino-open.3dm")
 
-    @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "optional rhino3dm reader")
-    def test_rhino_mesh_is_not_promoted_to_an_exact_brep(self):
+    def test_rhino_mesh_fixture_http_rejection_preserves_document_history_backup_and_selection(self):
         import rhino3dm
 
-        mesh = rhino3dm.Mesh()
-        for point in ((0, 0, 0), (10, 0, 0), (0, 10, 0)):
-            mesh.Vertices.Add(*point)
-        mesh.Faces.AddFace(0, 1, 2)
-        model = rhino3dm.File3dm()
-        model.Settings.ModelUnitSystem = rhino3dm.UnitSystem.Millimeters
-        model.Objects.AddMesh(mesh)
-        path = Path(self.temp.name) / "mesh.3dm"
-        self.assertTrue(model.Write(str(path), 8))
-        before = viewer.SESSION.save_document()
-        with self.assertRaisesRegex(viewer.DocumentError, "closed manifold B-Rep"):
-            viewer.SESSION.open_exchange(path.name, path.read_bytes())
-        self.assertEqual(viewer.SESSION.save_document(), before)
+        filename, expected_hash = RHINO_MESH_FIXTURE
+        source = (FIXTURES / filename).read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), expected_hash)
+        model = rhino3dm.File3dm.FromByteArray(source)
+        self.assertEqual(len(model.Objects), 1)
+        mesh = model.Objects[0].Geometry
+        self.assertIsInstance(mesh, rhino3dm.Mesh)
+        self.assertTrue(mesh.IsValid and mesh.IsClosed)
+        self.assertEqual(model.Settings.ModelUnitSystem, rhino3dm.UnitSystem.Millimeters)
+        self.check_solid("iges-open.igs")
+        code, raw = self.request("/api/session/select", json.dumps({"kind": "face", "id": 0}).encode())
+        self.assertEqual(code, 200, raw)
+        selected = json.loads(raw)["selection"]
+        self.assertEqual(selected["kind"], "face")
+        self.assertEqual(selected["id"], 0)
+        before = self.request("/api/session")
+        document = self.request("/api/document")
+        history = list(viewer.SESSION.dag.order)
+        backup = viewer.SESSION.document_backup_path.read_bytes()
+        code, raw = self.request(
+            "/api/exchange/open?" + urlencode({"filename": filename}), source, "application/octet-stream",
+        )
+        self.assertEqual(code, 400, raw)
+        error = json.loads(raw)
+        self.assertEqual(error["code"], "invalid_exchange")
+        self.assertIn("closed manifold B-Rep", error["error"])
+        self.assertEqual(self.request("/api/session"), before)
+        self.assertEqual(self.request("/api/document"), document)
+        self.assertEqual(viewer.SESSION.dag.order, history)
+        self.assertEqual(viewer.SESSION.document_backup_path.read_bytes(), backup)
+        self.assertEqual(viewer.SESSION.payload()["selection"], selected)
 
     @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "optional ezdxf SAT reader")
     def test_sat(self):
