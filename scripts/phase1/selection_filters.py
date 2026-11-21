@@ -24,6 +24,8 @@ KIND_LABELS = {
     "feature": ("Features", "特徵"),
     "component": ("Components", "元件"),
     "joint": ("Joints", "接頭"),
+    "text": ("Text", "文字"),
+    "joint_origin": ("Joint Origins", "接頭原點"),
     "mesh_body": ("Mesh bodies", "網格實體"),
     "mesh_face": ("Mesh faces", "網格面"),
 }
@@ -189,6 +191,8 @@ def _catalog(session):
         owner = sketch.get("node_id")
         for pid, xyz in sketch.get("points3", {}).items():
             add("sketch_point", pid, owner=owner, xyz=xyz)
+        for tid, text in sketch.get("texts", {}).items():
+            add("text", tid, owner=owner, **copy.deepcopy(text))
         for collection in ("lines", "circles", "splines"):
             for cid in sketch.get(collection, {}):
                 add("sketch_curve", cid, owner=owner, curve_kind=collection)
@@ -208,6 +212,8 @@ def _catalog(session):
     if assembly:
         for pid in assembly.parts:
             add("component", pid)
+        for ident, xyz in assembly.joint_origins.items():
+            add("joint_origin", ident, xyz=list(xyz))
         for jid, joint in assembly.joints.items():
             add("joint", jid, joint_kind=joint.kind, parent=joint.parent, child=joint.child,
                 xyz=list(joint.origin), axis=list(joint.axis))

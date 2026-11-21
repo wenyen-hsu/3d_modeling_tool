@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import selection_filters as filters
 import viewer
-from selection_fixture import selection_fixture
+from selection_fixture import build_fixture, selection_fixture
 
 
 class SelectionFilterTests(unittest.TestCase):
@@ -63,10 +63,12 @@ class SelectionFilterTests(unittest.TestCase):
         self.unchanged()
         return result
 
-    def reject(self, kind, ident):
+    def reject(self, kind, ident, reason=None):
         previous = copy.deepcopy(self.session.filtered_selection)
-        with self.assertRaises(filters.SelectionRejected):
+        with self.assertRaises(filters.SelectionRejected) as rejection:
             self.session.pick_selection({"kind": kind, "id": ident})
+        if reason:
+            self.assertEqual(rejection.exception.reason, reason)
         self.assertEqual(self.session.filtered_selection, previous)
         self.unchanged()
 
@@ -146,12 +148,78 @@ class SelectionFilterTests(unittest.TestCase):
         self.reject("body_face", self.face_top)
 
     def assembly_fixture(self):
-        self.session.capture_component({"id": "C_BASE", "body_id": "BODY_A"})
-        self.session.capture_component({"id": "C_LINK", "body_id": "BODY_A", "parent": "C_BASE",
-                                        "joint_id": "J_REV", "kind": "revolute", "origin": [10, 0, 0],
-                                        "axis": [0, 0, 1], "lower": -90, "upper": 90})
+        self.session = build_fixture("FX-F7-SELECTION", self.session.document_backup_path)
         self.session.save_document_to_backup()
         self.before, self.saved_hash = self.signature(), self.backup_hash()
+
+    def test_text(self):
+        self.enable("text")
+        result = self.pick("text", "TEXT_T1")
+        self.assertEqual(result["payload"], "A1")
+        self.assertEqual(result["anchor"], [28, 6])
+        self.assertEqual(result["xyz"], [28, 6, 0])
+        self.assertEqual(result["height"], 2)
+        self.reject("text", "DIM_D1", "entity_not_found")
+        self.reject("dimension", "DIM_D1", "kind_disabled")
+        self.reject("text", "missing", "entity_not_found")
+
+    def test_joint_origins(self):
+        self.assembly_fixture()
+        self.enable("joint_origin")
+        with patch.object(self.session.assembly, "fk", side_effect=AssertionError("recomputed")):
+            for ident, xyz in (("JO_A", [10, 0, 0]), ("JO_B", [20, 0, 0])):
+                self.assertEqual(self.pick("joint_origin", ident)["xyz"], xyz)
+        self.reject("joint_origin", "JO99", "entity_not_found")
+        self.reject("joint_origin", "J_REV", "entity_not_found")
+        self.reject("joint_origin", "C_LINK", "entity_not_found")
+        self.reject("joint_origin", "BODY_A", "entity_not_found")
+        self.reject("joint", "J_REV", "kind_disabled")
+
+    def test_text_and_joint_origin_persistence(self):
+        self.assembly_fixture()
+        document = self.session.save_document()
+        reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / "reopened.json")
+        reopened.load_document(copy.deepcopy(document))
+        self.assertEqual(reopened.save_document()["assembly"], document["assembly"])
+        reopened.set_selection_filters({"enabled_kinds": ["text", "joint_origin"]})
+        self.assertEqual(reopened.pick_selection({"kind": "text", "id": "TEXT_T1"})["selection"]["payload"], "A1")
+        self.assertEqual(reopened.pick_selection({"kind": "joint_origin", "id": "JO_B"})["selection"]["xyz"], [20, 0, 0])
+        self.unchanged()
+
+    def test_empty_and_invalid_annotations(self):
+        self.enable("joint_origin")
+        self.reject("joint_origin", "JO_A", "entity_not_found")
+        sketch = viewer._hist._sketch
+        empty = sketch.empty_sketch(self.session.dag.plane)
+        self.assertEqual(sketch.payload(empty)["texts"], {})
+        sketch.add_text(empty, "T", "hello", [1, 2], 1)
+        with self.assertRaises(sketch.SolverError):
+            sketch.add_text(empty, "T", "duplicate", [1, 2], 1)
+        for field, value in (("payload", ""), ("anchor", [0]), ("height", -1)):
+            invalid = copy.deepcopy(empty)
+            invalid["texts"]["T"][field] = value
+            with self.assertRaises(sketch.SolverError):
+                sketch.solve(invalid)
+        self.assembly_fixture()
+        with self.assertRaises(viewer._joints.JointError):
+            self.session.assembly.add_joint_origin("JO_A", [0, 0, 0])
+        with self.assertRaises(viewer._joints.JointError):
+            self.session.assembly.add_joint_origin("bad", [float("nan"), 0, 0])
+        self.unchanged()
+
+    def test_text_only_sketch_is_not_replaced_by_default_geometry(self):
+        sketch = viewer._hist._sketch.empty_sketch(self.session.dag.plane)
+        viewer._hist._sketch.add_text(sketch, "T", "hello", [1, 2], 1)
+        session = viewer.Session(document_backup_path=Path(self.temporary.name) / "text-only.json")
+        session.dag = viewer._fresh_dag([
+            {"id": "TEXT_SKETCH", "op": "sketch", "params": sketch, "query": None, "parents": []}
+        ])
+        payload = session.payload()["sketch"]
+        self.assertEqual(payload["points"], {})
+        self.assertEqual(payload["texts"]["T"]["payload"], "hello")
+        session.set_selection_filters({"enabled_kinds": ["text"]})
+        self.assertEqual(session.pick_selection({"kind": "text", "id": "T"})["selection"]["payload"], "hello")
+        self.unchanged()
 
     def test_component(self):
         self.assembly_fixture()

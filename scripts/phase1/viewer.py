@@ -619,8 +619,13 @@ def _validate_document_shapes(document: dict) -> None:
     assembly = document.get("assembly")
     if assembly is None:
         return
-    if type(assembly) is not dict or set(assembly) != {"name", "root", "parts", "joints"}:
+    assembly_keys = {"name", "root", "parts", "joints"}
+    if type(assembly) is not dict or set(assembly) not in (assembly_keys, assembly_keys | {"joint_origins"}):
         raise DocumentError("invalid_document", "assembly definition has an invalid shape")
+    origins = assembly.get("joint_origins", [])
+    if (type(origins) is not list or len(origins) > MAX_ASSEMBLY_JOINTS
+            or any(type(row) is not dict or set(row) != {"id", "xyz"} for row in origins)):
+        raise DocumentError("invalid_document", "assembly joint origins have an invalid shape")
     if type(assembly.get("parts")) is not list or len(assembly["parts"]) > MAX_COMPONENTS or any(
         type(part) is not dict or set(part) != {"id", "local_from_joint"}
         for part in assembly["parts"]
@@ -1362,6 +1367,13 @@ class Session:
             raise ValueError("assembly joints must be a list of at most 200 joints")
         part_ids = []
         assembly = _joints.Assembly(name.strip())
+        origins = definition.get("joint_origins", [])
+        if not isinstance(origins, list) or len(origins) > MAX_ASSEMBLY_JOINTS:
+            raise ValueError("joint origins must be a list of at most 200 origins")
+        for row in origins:
+            if not isinstance(row, dict) or set(row) != {"id", "xyz"}:
+                raise ValueError("invalid joint origin")
+            assembly.add_joint_origin(_identifier(row.get("id"), "joint origin id"), row["xyz"])
         for part in parts:
             if not isinstance(part, dict):
                 raise ValueError("assembly part must be an object")
@@ -1985,7 +1997,7 @@ class Session:
 
     def _sketch_payload(self) -> dict | None:
         sk = self.dag.current_sketch()
-        if not sk or not sk.get("points"):
+        if not sk or not (sk.get("points") or sk.get("texts")):
             return None
         plane = sk.get("plane") or self.dag.plane
         pts3 = {}
@@ -2016,6 +2028,9 @@ class Session:
             "circles3": circles3,
             "splines": splines,
             "projected": sk.get("projected") or {},
+            "texts": {tid: {**copy.deepcopy(text),
+                            "xyz": list(self.dag.safe.plane_point_uv(plane, *text["anchor"]))}
+                      for tid, text in (sk.get("texts") or {}).items()},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
             "status": solved.get("status"),

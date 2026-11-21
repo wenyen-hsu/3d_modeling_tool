@@ -679,6 +679,7 @@
         + `\n${workbenchUI.t("selectionFilters.owner")}: ${selected.owner || "—"}`
         + (selected.xyz ? `\nxyz: ${selected.xyz.map((v) => Number(v.toFixed(4))).join(", ")} mm` : "")
         + (selected.value !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.value} ${selected.units || ""}` : "")
+        + (selected.payload !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.payload}` : "")
         : workbenchUI.t("selectionFilters.none");
       const key = (filteredError || "").replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
       document.getElementById("filtered-selection-error").textContent = filteredError
@@ -1456,6 +1457,11 @@
         }));
       }
       const sketch = mesh.sketch;
+      if (enabled.has("text")) Object.entries(sketch?.texts || {}).forEach(([id, text]) => {
+        const marker = addSelectionMarker(selectionOverlayGroup, "text", id, text.xyz, 0xffffff, text.payload);
+        marker.scale.set(text.height * Math.max(1, text.payload.length * 0.6), text.height, 1);
+        marker.userData.baseScale.copy(marker.scale);
+      });
       if (sketch && enabled.has("sketch_profile")) {
         const normal = new THREE.Vector3().fromArray(sketch.plane.normal);
         const x = new THREE.Vector3().fromArray(sketch.plane.xdir);
@@ -1491,6 +1497,9 @@
       }
       if (enabled.has("joint")) (mesh.assembly?.joints || []).forEach((joint) => {
         addSelectionMarker(selectionOverlayGroup, "joint", joint.id, joint.origin, 0xffb66b, "⊙");
+      });
+      if (enabled.has("joint_origin")) (mesh.assembly?.joint_origins || []).forEach((origin) => {
+        addSelectionMarker(selectionOverlayGroup, "joint_origin", origin.id, origin.xyz, 0xffaaff, "⊕");
       });
       scene.add(selectionOverlayGroup);
       highlightFilteredSelection();

@@ -21,6 +21,7 @@ def selection_fixture(backup_path: Path | None = None):
         {"id": "DIM_D1", "kind": "distance", "a": "P1", "b": "Q1", "value": 10.0},
         {"id": "CONSTRAINT_COINCIDENT_1", "kind": "coincident", "a": "P1", "b": "P2"},
     ]
+    viewer._hist._sketch.add_text(sketch, "TEXT_T1", "A1", [28, 6], 2)
     rows = [
         ("BODY_A", "box", {"origin": [0, 0, 0], "length": 10, "width": 10, "height": 10, "new_body": True}),
         ("B_FRONT", "box", {"origin": [40, 0, 10], "length": 10, "width": 10, "height": 2, "new_body": True}),
@@ -48,6 +49,8 @@ def build_fixture(name, backup_path=None):
         session.capture_component({"id": "C_LINK", "body_id": "BODY_A", "parent": "C_BASE",
                                    "joint_id": "J_REV", "kind": "revolute", "origin": [10, 0, 0],
                                    "axis": [0, 0, 1], "lower": -90, "upper": 90})
+        session.assembly.add_joint_origin("JO_A", session.assembly.joints["J_REV"].origin)
+        session.assembly.add_joint_origin("JO_B", [20, 0, 0])
     return session
 
 
