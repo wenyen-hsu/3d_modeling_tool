@@ -50,7 +50,7 @@ class GeometryVerificationTests(unittest.TestCase):
         self.assertEqual(target.dag.body.face_count(), expected.dag.body.face_count())
         self.assertEqual(actual["physical"], expected.payload()["physical"])
         self.assertEqual(actual["bodies"], expected.payload()["bodies"])
-        self.assertEqual(target.dag.works.as_dict(), expected.dag.works.as_dict())
+        self.assertEqual(json.loads(json.dumps(target.dag.works.as_dict())), json.loads(json.dumps(expected.dag.works.as_dict())))
 
     def test_forged_native_body_and_recomputed_hashes_replace_geometry_and_mass(self):
         expected, document = self.cylinder()
