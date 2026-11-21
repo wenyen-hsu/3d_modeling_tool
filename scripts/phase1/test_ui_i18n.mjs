@@ -94,6 +94,7 @@ function loadWorkbench({
   const events = [];
   const requests = [];
   const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
+  const listeners = new Map();
   const document = {
     documentElement: {
       lang: "",
@@ -112,7 +113,15 @@ function loadWorkbench({
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init.detail; }
     },
-    dispatchEvent(event) { events.push(event); },
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const callback of listeners.get(event.type) || []) callback(event);
+    },
     fetch(url, options) {
       requests.push({ url, options });
       return fetchRejects
@@ -135,7 +144,7 @@ function loadWorkbench({
   return {
     ui: window.WorkbenchUI, window, document, translated, attributed, untouched, jointPose,
     authoringHint, jointKind, driveJoint, driveAxis, driveStart, driveEnd,
-    selector, model, camera, events, elements, requests,
+    selector, model, camera, events, elements, requests, listeners,
   };
 }
 
@@ -218,6 +227,39 @@ test("sketch node changes reset constraint and parameter drafts", () => {
   assert.match(clearSource, /if \(clearParameters\)/);
   assert.match(indexSource, /sketch-new-constraint[\s\S]*clearSketchConstraintEditor\(\{ clearEntities: true \}\)/);
 });
+
+test("locale changes rerender dynamic sketch UI from current accepted state", () => {
+  const state = loadWorkbench();
+  const sketch = { constraints: [{ id: "c1", kind: "horizontal" }], points: { p1: [1, 2] } };
+  const current = { sketch, history: [{ op: "sketch" }] };
+  const selection = ["p1"];
+  const drafts = { dimension: "width*3/4", parameter: "width=16" };
+  const renders = [];
+  const helperStart = indexSource.indexOf("function rerenderSketchConstraintsForLocale() {");
+  const helperEnd = indexSource.indexOf("\n    function ", helperStart + 1);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const binding = 'window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);';
+  assert.ok(indexSource.includes(binding));
+  const context = vm.createContext({
+    window: state.window,
+    current,
+    sketchPick: selection,
+    editorDrafts: drafts,
+    renderSketchConstraints: (value) => renders.push(value),
+  });
+  vm.runInContext(indexSource.slice(helperStart, helperEnd) + `\n${binding}`, context);
+
+  state.ui.setLocale("zh-TW");
+  state.ui.setLocale("en");
+
+  assert.deepEqual(renders, [sketch, sketch]);
+  assert.equal(context.current, current);
+  assert.equal(context.current.sketch, sketch);
+  assert.deepEqual(Array.from(context.sketchPick), selection);
+  assert.equal(context.editorDrafts, drafts);
+  assert.equal(state.listeners.get("workbench:languagechange").length, 1);
+});
+
 test("substitution, English fallback, and key fallback are safe", () => {
   const state = loadWorkbench();
   const { ui } = state;
