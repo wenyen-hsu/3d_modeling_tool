@@ -2085,6 +2085,13 @@
       tableButton(row, "parameter_remove", () => row.remove());
     }
 
+    function showLoadedDocument(mesh) {
+      userParameterSignature = undefined;
+      modelParameterSignature = undefined;
+      sketchTextSignature = undefined;
+      show(mesh);
+    }
+
     function renderParameters(mesh) {
       const { user = [], model = [] } = mesh.parameters || {};
       const userSignature = JSON.stringify(user);
@@ -2099,6 +2106,7 @@
         modelParameterRows.replaceChildren();
         model.forEach(({ node_id, field, unit, expression, value }) => {
           const row = modelParameterRows.insertRow();
+          Object.assign(row.dataset, { nodeId: node_id, field, unit });
           const name = document.createElement("span");
           name.append(`${node_id} · `);
           const label = document.createElement("span");
@@ -2108,6 +2116,7 @@
           tableCell(row, name);
           tableCell(row, unit || "—");
           const input = tableInput("expression", expression, "parameter_expression");
+          input.defaultValue = input.value;
           tableCell(row, input);
           tableCell(row, value);
           tableButton(row, "parameter_apply", () => parameterPost({
@@ -2137,6 +2146,16 @@
       return [...body.rows].map((row) => Object.fromEntries(
         [...row.querySelectorAll("[data-field]")].map((input) => [input.dataset.field, input.value])
       ));
+    }
+
+    function stagedModelParameters() {
+      return [...modelParameterRows.rows].flatMap((row) => {
+        const input = row.querySelector('[data-field="expression"]');
+        const { nodeId, field, unit } = row.dataset;
+        return input.value === input.defaultValue ? [] : [{
+          node_id: nodeId, field, unit, expression: input.value,
+        }];
+      });
     }
 
     async function parameterPost(body) {
@@ -2548,7 +2567,7 @@
       setWorkbenchBusy(true);
       try {
         const loaded = await postRawDocument("/api/document/import", await file.arrayBuffer());
-        show(loaded);
+        showLoadedDocument(loaded);
         renderDocumentStatus(loaded.document_status);
         setStatus("workbench.status_document_opened", {
           name: loaded.document_status.name,
@@ -2568,7 +2587,7 @@
       setWorkbenchBusy(true);
       try {
         const loaded = await post("/api/document/recover", {});
-        show(loaded);
+        showLoadedDocument(loaded);
         renderDocumentStatus(loaded.document_status);
         setStatus("workbench.status_document_recovered", {
           name: loaded.document_status.name,
@@ -3070,6 +3089,8 @@
       );
       const body = { action: "compute_all" };
       if (JSON.stringify(rows) !== JSON.stringify(applied)) body.rows = rows;
+      const modelEdits = stagedModelParameters();
+      if (modelEdits.length) body.model_edits = modelEdits;
       try { await submitParameters(body); }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
@@ -3078,7 +3099,7 @@
       if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
-      try { show(await post("/api/session/reset", {})); }
+      try { showLoadedDocument(await post("/api/session/reset", {})); }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
     });

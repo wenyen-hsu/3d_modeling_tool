@@ -896,15 +896,15 @@ class Session:
     def replay(self) -> dict:
         return self._run_modeling_command(self._compute_all, record_history=False)
 
-    def _compute_all(self, rows=None) -> dict:
+    def _compute_all(self, rows=None, model_edits=None) -> dict:
         candidate_assembly = (
             self._build_assembly(self.assembly.definition(), self.components, self.component_bodies)
             if self.assembly else None
         )
-        if rows is None:
+        if rows is None and model_edits is None:
             self.dag.rebuild()
         else:
-            self.dag.replace_parameters(rows)
+            self.dag.update_parameters(rows, model_edits)
         self.assembly = candidate_assembly
         self._surface_measurement = None
         self._measurement_cache = {}
@@ -912,17 +912,20 @@ class Session:
 
     @_session_locked
     def parameters_action(self, action: str, data: dict) -> dict:
-        if action in ("replace", "compute_all") and "rows" in data:
-            if not isinstance(data["rows"], list):
-                raise ValueError("parameter rows must be a list")
-            return self._run_modeling_command(lambda: self._compute_all(data["rows"]))
-        if action == "compute_all":
-            return self.replay()
+        if action in ("replace", "compute_all"):
+            rows = data.get("rows")
+            model_edits = data.get("model_edits") if action == "compute_all" else None
+            if (action == "replace" or "rows" in data) and not isinstance(rows, list):
+                raise _hist.ParameterError("rows", "parameter rows must be a list")
+            if action == "compute_all" and "model_edits" in data and not isinstance(model_edits, list):
+                raise _hist.ParameterError("model_edits", "model parameter edits must be a list")
+            if rows is None and not model_edits:
+                return self.replay()
+            return self._run_modeling_command(lambda: self._compute_all(rows, model_edits))
         if action == "model":
             def edit():
-                self.dag.edit_model_parameter(
-                    data.get("node_id"), data.get("field"), data.get("unit"), data.get("expression")
-                )
+                edit_fields = ("node_id", "field", "unit", "expression")
+                self.dag.update_parameters(model_edits=[{key: data.get(key) for key in edit_fields}])
                 return self.payload()
             return self._run_modeling_command(edit)
         if action == "import":
@@ -939,26 +942,29 @@ class Session:
 
     def _import_parameters(self, value) -> dict:
         if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_PARAMETER_CSV_BYTES:
-            raise ValueError("parameter CSV must be UTF-8 and not exceed 512 KiB")
-        reader = csv.DictReader(io.StringIO(value.removeprefix("\ufeff"), newline=""), strict=True)
-        if reader.fieldnames != list(PARAMETER_CSV_FIELDS):
-            raise ValueError("parameter CSV header must be name,type,unit,expression")
-        rows = list(reader)
+            raise _hist.ParameterError("csv", "parameter CSV must be UTF-8 and not exceed 512 KiB")
+        try:
+            reader = csv.DictReader(io.StringIO(value.removeprefix("\ufeff"), newline=""), strict=True)
+            if reader.fieldnames != list(PARAMETER_CSV_FIELDS):
+                raise _hist.ParameterError("csv", "parameter CSV header must be name,type,unit,expression")
+            rows = list(reader)
+        except csv.Error as exc:
+            raise _hist.ParameterError("csv", str(exc)) from exc
         if len(rows) > 128:
-            raise ValueError("parameter CSV must contain at most 128 rows")
+            raise _hist.ParameterError("rows", "parameter CSV must contain at most 128 rows")
         current = {name: {field: row[field] for field in PARAMETER_CSV_FIELDS}
                    for name, row in self.dag.document_parameters().items()}
         seen = set()
         for row in rows:
             if None in row or None in row.values():
-                raise ValueError("invalid parameter CSV row")
+                raise _hist.ParameterError("csv", "invalid parameter CSV row")
             name = row["name"]
             if name in seen:
-                raise ValueError(f"duplicate parameter {name!r}")
+                raise _hist.ParameterError("duplicate", f"duplicate parameter {name!r}", name=name)
             seen.add(name)
             prior = current.get(name)
             if prior and (prior["type"], prior["unit"]) != (row["type"], row["unit"]):
-                raise ValueError(f"incompatible type or unit for parameter {name!r}")
+                raise _hist.ParameterError("csv_conflict", f"incompatible type or unit for parameter {name!r}", name=name)
             current[name] = row
         return self._compute_all(list(current.values()))
 
@@ -2181,10 +2187,17 @@ class Session:
         return commit(solved)
 
     @_session_locked
-    def fail_payload(self, exc: BaseException) -> dict:
+    def fail_payload(self, exc: BaseException, *, parameter_request: bool = False) -> dict:
         payload = self.payload()
         payload["ok"] = False
         payload["error"] = str(exc)
+        if parameter_request:
+            cause = exc
+            while cause is not None and not isinstance(cause, _hist.ParameterError):
+                cause = cause.__cause__
+            payload["parameter_error"] = (
+                cause.diagnostic if cause is not None else {"code": "replay", "params": {"detail": str(exc)}}
+            )
         return payload
 
 
@@ -4302,6 +4315,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        parameter_request = parsed.path == "/api/parameters"
         try:
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
@@ -4373,6 +4387,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, SESSION.load_document(data.get("document")))
                 return
             if parsed.path == "/api/sketch":
+                parameter_request = data.get("action") == "set_text_labels"
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)
                 if result.get("ok") is False:
                     self._json(400, result)
@@ -4387,7 +4402,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
-            payload = SESSION.fail_payload(exc)
+            payload = SESSION.fail_payload(exc, parameter_request=parameter_request)
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif parsed.path in {

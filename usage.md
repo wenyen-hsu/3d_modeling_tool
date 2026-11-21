@@ -82,7 +82,7 @@ UI gate: wrapped API only + `harness.py` green + `viewer.py --check` green.
 
 Open **Timeline → Parameters**. Add named numeric values or equations, such as `width = 20` and `height = width / 2`, and select a unit (mm, deg, or unitless). Use those names in sketch dimensions or scalar model parameters. Existing sketch-local names take precedence within their sketch. Model parameter rows show the feature ID, current expression, evaluated value, and unit.
 
-Use **Apply** to commit table edits or **Compute All** to commit them and replay the complete timeline. A failed calculation keeps the last valid geometry and parameters. Assembly component captures remain independent snapshots; Compute All re-evaluates their relationships without replacing the captures. Parameter edits participate in Undo/Redo and native document Save/Open.
+Use **Apply** to commit individual table edits or **Compute All** to commit staged user and model parameter edits together and replay the complete timeline. A failed calculation keeps the last valid geometry and parameters. Assembly component captures remain independent snapshots; Compute All re-evaluates their relationships without replacing the captures. Parameter edits participate in Undo/Redo and native document Save/Open.
 
 Text parameters are literal strings. With a sketch present, add a sketch label with a template such as `Part: ${PART_CODE}` and a position in the sketch plane. Labels don't change profiles or solids. **Import/Export CSV** exchanges user and text definitions using UTF-8 columns `name,type,unit,expression`. Import updates matching names only when their types and units agree, and rejects duplicate names in a file.
 

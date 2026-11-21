@@ -173,6 +173,31 @@ class ParameterAcceptanceTests(unittest.TestCase):
             lambda: self.set_rows(parameter("w", "0"), action="compute_all"), "positive"
         )
 
+    def test_compute_all_applies_user_and_model_drafts_atomically(self):
+        self.set_rows(parameter("width", "20"))
+        self.rectangle(20, 10, "width")
+        extrusion = self.session.apply("sketch_extrude", {"distance": 10})["active_body_id"]
+        depth = {"node_id": extrusion, "field": "distance", "unit": "mm"}
+        with patch.object(self.session.dag.safe, "extrude_contour", side_effect=RuntimeError("extrusion failed")):
+            self.assert_rejected_without_change(
+                lambda: self.session.parameters_action("compute_all", {
+                    "rows": [parameter("width", "24")],
+                    "model_edits": [{**depth, "expression": "12"}],
+                }), "extrusion failed"
+            )
+        updated = self.session.parameters_action("compute_all", {
+            "rows": [parameter("width", "24"), parameter("depth", "12")],
+            "model_edits": [{**depth, "expression": "depth"}],
+        })
+        self.assertEqual(updated["active_body_id"], extrusion)
+        self.assertEqual(updated["parameters"]["user"][0]["value"], 24)
+        self.assertEqual(updated["parameters"]["model"][-1]["value"], 12)
+        self.assertAlmostEqual(self.volume(extrusion), 2880, delta=1e-4)
+        reverted = self.session.undo()
+        self.assertEqual(reverted["parameters"]["user"][0]["value"], 20)
+        self.assertEqual(reverted["parameters"]["model"][-1]["value"], 10)
+        self.assertAlmostEqual(self.volume(extrusion), 2000, delta=1e-4)
+
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):
             with ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler) as server:
@@ -192,7 +217,16 @@ class ParameterAcceptanceTests(unittest.TestCase):
                         post({"action": "compute_all", "rows": [parameter("width", "missing")]})
                     with failure.exception as response:
                         self.assertEqual(response.status, 400)
-                        self.assertEqual(json.load(response)["parameters"]["user"][0]["value"], 20)
+                        result = json.load(response)
+                        self.assertEqual(result["parameters"]["user"][0]["value"], 20)
+                        self.assertEqual(result["parameter_error"], {"code": "missing", "params": {"name": "missing"}})
+                    with self.assertRaises(HTTPError) as failure:
+                        post({"action": "replace", "rows": [parameter("width", "20"), parameter("width", "24")]})
+                    with failure.exception as response:
+                        self.assertEqual(response.status, 400)
+                        self.assertEqual(json.load(response)["parameter_error"], {
+                            "code": "duplicate", "params": {"name": "width"},
+                        })
                 finally:
                     server.shutdown()
                     worker.join()

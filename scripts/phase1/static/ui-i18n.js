@@ -114,7 +114,18 @@
     const errorKey = data && typeof data.code === "string" && own(documentErrorKeys, data.code)
       ? documentErrorKeys[data.code]
       : null;
-    const message = errorKey
+    const detail = data && data.parameter_error;
+    const detailKey = detail && `parameter_error_${detail.code}`;
+    const detailParams = { ...(detail && detail.params) };
+    if (detail && detail.code === "units" && detailParams.unit === "") {
+      detailParams.unit = { $message: "workbench.parameter_unitless" };
+    }
+    if (detail && detail.code === "positive" && ["distance", "radius", "diameter"].includes(detailParams.kind)) {
+      detailParams.kind = { $message: `workbench.parameter_${detailParams.kind}` };
+    }
+    const message = detailKey && own(messages.workbench.en, detailKey)
+      ? { $message: `workbench.${detailKey}`, params: detailParams }
+      : errorKey
       ? { $message: errorKey, params: {} }
       : String((data && data.error) || fallback || "Replay failed");
     return { key: "workbench.status_error", params: { message } };
@@ -149,7 +160,7 @@
     if (!scope) return;
 
     matchingElements(scope, "[data-i18n]").forEach((element) => {
-      if (String(element.tagName || "").toUpperCase() !== "SPAN") return;
+      if (element.childElementCount > 0) return;
       element.textContent = t(element.getAttribute("data-i18n"), translationParams(element));
     });
     matchingElements(scope, "[data-i18n-option]").forEach((element) => {
@@ -388,6 +399,32 @@
       parameter_import: "Import CSV", parameter_export: "Export CSV", sketch_text: "Sketch text",
       sketch_text_hint: "Use ${NAME} to insert a text parameter. Labels do not change the profile.",
       sketch_text_add: "Add label", sketch_text_u: "U (mm)", sketch_text_v: "V (mm)",
+      parameter_error_replay: "{detail}",
+      parameter_error_rows: "Provide at most 128 parameter rows, each with a name, type, unit, and expression.",
+      parameter_error_name: "Use an ASCII identifier for the parameter name.",
+      parameter_error_duplicate: "Duplicate parameter: {name}.",
+      parameter_error_units: "Parameter {name} has incompatible units; expected {unit}.",
+      parameter_error_text: "Text parameters must contain at most 1024 characters and have no unit.",
+      parameter_error_numeric: "Enter a numeric expression in mm, deg, or unitless.",
+      parameter_error_expression_length: "Parameter expressions must contain at most 256 characters.",
+      parameter_error_type: "Invalid parameter type: {kind}.",
+      parameter_error_labels: "Provide at most 100 sketch labels, each with a template and two coordinates.",
+      parameter_error_text_missing: "Undefined text parameter: {name}.",
+      parameter_error_label_length: "Sketch text templates can contain at most 1024 characters.",
+      parameter_error_resolved_length: "Resolved sketch text exceeds 8192 characters.",
+      parameter_error_model: "Unknown model parameter: {field}.",
+      parameter_error_model_integer: "Model parameter {field} must be an integer.",
+      parameter_error_csv: "Use a UTF-8 CSV of at most 512 KiB with the columns name,type,unit,expression.",
+      parameter_error_csv_conflict: "Incompatible type or unit for parameter {name}.",
+      parameter_error_missing: "Undefined numeric parameter: {name}.",
+      parameter_error_cycle: "Parameter cycle: {path}.",
+      parameter_error_expression: "Invalid numeric expression. Use numbers, parameter names, and supported arithmetic operators.",
+      parameter_error_expression_range: "The expression must evaluate to a finite real number within ±1e12.",
+      parameter_error_expression_complex: "The expression or parameter reference chain is too complex.",
+      parameter_error_division: "Division by zero in the expression.",
+      parameter_error_exponent: "Invalid exponentiation; exponent magnitude must be at most 12.",
+      parameter_error_positive: "{kind} must be positive.",
+      parameter_error_model_edits: "Provide a list of model parameter edits with one edit per feature and field.",
       face_edge_disabled: "Face/edge picking is disabled for assemblies to avoid mismapped topology IDs",
       picked: "Picked {kind} {id}", plane_summary: "Plane {plane} · axis {axis} · point {point}",
       sketch_summary: " · sketch {status} · DOF={dof} · max residual={residual}", joint_target: "{joint} {id}={target}",
@@ -597,6 +634,32 @@
       parameter_import: "匯入 CSV", parameter_export: "匯出 CSV", sketch_text: "草圖文字",
       sketch_text_hint: "使用 ${NAME} 插入文字參數。標籤不會改變輪廓。",
       sketch_text_add: "新增標籤", sketch_text_u: "U（毫米）", sketch_text_v: "V（毫米）",
+      parameter_error_replay: "無法重新計算模型，原有參數與幾何已保留。請檢查參數值及其相依特徵。",
+      parameter_error_rows: "最多可提供 128 筆參數，每筆需含名稱、類型、單位及算式。",
+      parameter_error_name: "參數名稱須使用 ASCII 識別字。",
+      parameter_error_duplicate: "參數名稱重複：{name}。",
+      parameter_error_units: "參數 {name} 的單位不相容；預期為 {unit}。",
+      parameter_error_text: "文字參數最多可含 1024 個字元，且不得指定單位。",
+      parameter_error_numeric: "請輸入單位為 mm、deg 或無單位的數值算式。",
+      parameter_error_expression_length: "參數算式最多可含 256 個字元。",
+      parameter_error_type: "參數類型無效：{kind}。",
+      parameter_error_labels: "最多可提供 100 個草圖標籤，每個標籤需含範本及兩個座標。",
+      parameter_error_text_missing: "未定義的文字參數：{name}。",
+      parameter_error_label_length: "草圖文字範本最多可含 1024 個字元。",
+      parameter_error_resolved_length: "替換參數後的草圖文字超過 8192 個字元。",
+      parameter_error_model: "找不到模型參數：{field}。",
+      parameter_error_model_integer: "模型參數 {field} 必須是整數。",
+      parameter_error_csv: "請使用小於或等於 512 KiB 的 UTF-8 CSV，並提供 name,type,unit,expression 欄位。",
+      parameter_error_csv_conflict: "參數 {name} 的類型或單位不相容。",
+      parameter_error_missing: "未定義的數值參數：{name}。",
+      parameter_error_cycle: "參數發生循環參照：{path}。",
+      parameter_error_expression: "數值算式無效。請使用數字、參數名稱及支援的算術運算子。",
+      parameter_error_expression_range: "算式的結果必須是 ±1e12 範圍內的有限實數。",
+      parameter_error_expression_complex: "算式或參數參照鏈過於複雜。",
+      parameter_error_division: "算式的除數不可為零。",
+      parameter_error_exponent: "次方運算無效；指數絕對值不得超過 12。",
+      parameter_error_positive: "{kind}必須為正值。",
+      parameter_error_model_edits: "請提供模型參數編輯清單；同一特徵的欄位只能編輯一次。",
       face_edge_disabled: "組立中已停用面／邊線選取，避免將錯誤的拓樸 ID 對應至建模零件",
       picked: "已選取{kind} {id}", plane_summary: "基準面 {plane} · 軸線 {axis} · 點 {point}",
       sketch_summary: " · 草圖 {status} · 自由度={dof} · 最大殘差={residual}", joint_target: "{joint} {id}={target}",
