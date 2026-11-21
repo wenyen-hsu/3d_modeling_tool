@@ -961,12 +961,31 @@ class StepHttpTests(unittest.TestCase):
     def test_parameters_drive_work_references_and_step_replacement_contract(self) -> None:
         self._assert_work_reference_step_contract(include_axes=True, include_parameters=True)
 
-    def _assert_work_reference_step_contract(self, include_axes=False, include_parameters=False) -> None:
+    def test_configurations_drive_work_references_and_step_replacement_contract(self) -> None:
+        self._assert_work_reference_step_contract(
+            include_axes=True, include_parameters=True, include_configurations=True,
+        )
+
+    def _assert_work_reference_step_contract(
+        self, include_axes=False, include_parameters=False, include_configurations=False,
+    ) -> None:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
 
         def parameter_rows(width, lift):
             return [{"name": name, "type": "number", "unit": "mm", "expression": str(value)}
                     for name, value in (("width", width), ("lift", lift))]
+
+        def expected_solids(width, z):
+            volume = 8. * width - 8.
+            return [
+                {"shape": _box(2., 2., 2., origin=(20., 0., 0.)), "volume": 8.,
+                 "bbox": (20., 0., 0., 22., 2., 2.), "centroid": (21., 1., 1.)},
+                {"shape": BRepAlgoAPI_Cut(
+                    _box(width, 4., 2., origin=(0., 0., z)),
+                    _box(2., 2., 2., origin=(1., 1., z)),
+                 ).Shape(), "volume": volume, "bbox": (0., 0., z, width, 4., z + 2.),
+                 "centroid": ((8. * width * width / 2. - 16.) / volume, 2., z + 1.)},
+            ]
 
         self.session.apply("box", {
             "origin": [20., 0., 0.], "length": 2., "width": 2., "height": 2.,
@@ -1067,30 +1086,44 @@ class StepHttpTests(unittest.TestCase):
         width, z = 10., 4.
         if include_parameters:
             self.session.select_body(root_id)
-            self.session.parameters_action("compute_all", {"rows": parameter_rows(12, "width / 2 - 1")})
+            prior_width, prior_z = 10., 4.
+            if include_configurations:
+                for name, size in (("SMALL", 8), ("LARGE", 12)):
+                    self.session.parameters_action("add_configuration", {
+                        "id": name, "rows": parameter_rows(size, "width / 2 - 1"),
+                    })
+                    self.assertIsNone(self.session.dag.configurations()["active_id"])
+                    self.assertEqual(self.session.dag.active_body_id, root_id)
+                    self.assertEqual(self.session.dag.order, cut_ids)
+                    assert_model(4., cut=True)
+                self.session.parameters_action("activate_configuration", {"id": "SMALL"})
+                assert_model(3., cut=True, width=8.)
+                self._assert_step_matches(self._export_step("all"), expected_solids(8., 3.))
+                prior_width, prior_z = 8., 3.
+                self.session.parameters_action("activate_configuration", {"id": "LARGE"})
+            else:
+                self.session.parameters_action("compute_all", {"rows": parameter_rows(12, "width / 2 - 1")})
             self.assertEqual(self.session.dag.active_body_id, root_id)
             self.assertEqual(self.session.dag.order, cut_ids)
             assert_model(5., cut=True, width=12.)
             self.session.undo()
             self.assertEqual(self.session.dag.active_body_id, root_id)
             self.assertEqual(self.session.dag.order, cut_ids)
-            assert_model(4., cut=True)
+            assert_model(prior_z, cut=True, width=prior_width)
             self.session.redo()
             self.assertEqual(self.session.dag.active_body_id, root_id)
             self.assertEqual(self.session.dag.order, cut_ids)
             assert_model(5., cut=True, width=12.)
+            if include_configurations:
+                self.assertEqual(self.session.dag.configurations()["active_id"], "LARGE")
+                self.session.parameters_action("activate_configuration", {"id": None})
+                assert_model(4., cut=True)
+                self.assertEqual(self.session.dag.order, cut_ids)
+                self.session.parameters_action("activate_configuration", {"id": "LARGE"})
+                assert_model(5., cut=True, width=12.)
             width, z = 12., 5.
 
-        volume = 8. * width - 8.
-        expected = [
-            {"shape": _box(2., 2., 2., origin=(20., 0., 0.)), "volume": 8.,
-             "bbox": (20., 0., 0., 22., 2., 2.), "centroid": (21., 1., 1.)},
-            {"shape": BRepAlgoAPI_Cut(
-                _box(width, 4., 2., origin=(0., 0., z)),
-                _box(2., 2., 2., origin=(1., 1., z)),
-             ).Shape(), "volume": volume, "bbox": (0., 0., z, width, 4., z + 2.),
-             "centroid": ((8. * width * width / 2. - 16.) / volume, 2., z + 1.)},
-        ]
+        expected = expected_solids(width, z)
         self.session.select_body(root_id)
         saved_file = self._save_document_file("plane-model-root-selected.json")
         saved_document = json.loads(saved_file)
@@ -1102,13 +1135,21 @@ class StepHttpTests(unittest.TestCase):
         self.assertEqual(self.session.save_document(), saved_document)
         works_before = copy.deepcopy(self.session.dag.works.as_dict())
         parameters_before = copy.deepcopy(self.session.payload()["parameters"])
+        configurations_before = copy.deepcopy(self.session.dag.configurations())
+        if include_configurations:
+            self.assertEqual(configurations_before, {"active_id": "LARGE", "ids": ["SMALL", "LARGE"]})
         if include_parameters:
             before = self.session.payload()
             next_id = self.session.dag._next_id
-            with self.assertRaises((ValueError, RuntimeError)):
-                self.session.parameters_action("compute_all", {"rows": parameter_rows(0, "width / 2 - 1")})
+            with self.assertRaisesRegex((ValueError, RuntimeError), "positive"):
+                if include_configurations:
+                    self.session.parameters_action("add_configuration", {
+                        "id": "BROKEN", "rows": parameter_rows(0, "width / 2 - 1"),
+                    })
+                else:
+                    self.session.parameters_action("compute_all", {"rows": parameter_rows(0, "width / 2 - 1")})
             after = self.session.payload()
-            for key in ("bodies", "history", "parameters", "sketch", "works", "assembly",
+            for key in ("bodies", "history", "parameters", "configurations", "sketch", "works", "assembly",
                         "undo_redo", "document_status", "active_body_id"):
                 self.assertEqual(after[key], before[key], key)
             self.assertEqual(self.session.dag._next_id, next_id)
@@ -1120,6 +1161,7 @@ class StepHttpTests(unittest.TestCase):
         self._assert_step_matches(exported, expected)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
         self.assertEqual(self.session.payload()["parameters"], parameters_before)
+        self.assertEqual(self.session.dag.configurations(), configurations_before)
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
         with self.assertRaises(HTTPError) as failure:
@@ -1129,12 +1171,14 @@ class StepHttpTests(unittest.TestCase):
         self.assertEqual(self.session.save_document(), saved_document)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
         self.assertEqual(self.session.payload()["parameters"], parameters_before)
+        self.assertEqual(self.session.dag.configurations(), configurations_before)
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
         self._post_http("/api/step/import", exported, "application/step")
         self.assertEqual(len(self.session.dag.order), 2)
         self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
         self.assertEqual(self.session.payload()["parameters"], {"user": [], "model": []})
+        self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
         self.assertNotIn(plane_ref, self.session.dag.works.planes)
         self.assertEqual(
             {frame["ref"] for frame in self.session.dag.works.planes.values()},
@@ -1156,6 +1200,7 @@ class StepHttpTests(unittest.TestCase):
         self.assertEqual(self.session.save_document(), saved_document)
         self.assertEqual(self.session.dag.works.as_dict(), works_before)
         self.assertEqual(self.session.payload()["parameters"], parameters_before)
+        self.assertEqual(self.session.dag.configurations(), configurations_before)
 
     def _save_step_bodies_with_cylinder_selected(self):
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder

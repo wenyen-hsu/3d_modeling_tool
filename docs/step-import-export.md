@@ -17,10 +17,12 @@ coordinates and each solid becomes an independent fixed-shape history node.
 Source assembly structure and poses, product names, colors, metadata, and
 parametric design history are not preserved. Opening STEP replaces the entire
 current document, including its part bodies, construction planes/axes/points/UCS,
-user/text/model parameters, components, assembly, and undo/redo state; it does
+user/text/model parameters, configuration snapshots and their active selection,
+components, assembly, and undo/redo state; it does
 not change the last-saved backup. Failed Open STEP preserves these features and
 parameters. Use explicit Save to update that backup. STEP export includes only
-the current solid geometry, not parameter definitions or expressions.
+the active configuration's current solid geometry, not parameter definitions,
+expressions, or inactive configurations.
 
 Export writes millimetre STEP geometry from native OCCT solids only; unsupported
 non-native shapes are rejected and never tessellated. `scope=active` (the

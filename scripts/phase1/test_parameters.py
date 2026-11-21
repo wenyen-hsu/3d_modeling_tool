@@ -60,7 +60,8 @@ class ParameterAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex((ValueError, RuntimeError), message):
             operation()
         after = self.session.payload()
-        for key in ("bodies", "history", "parameters", "sketch", "assembly", "undo_redo", "document_status"):
+        for key in ("bodies", "history", "parameters", "configurations", "sketch", "works", "assembly",
+                    "undo_redo", "document_status", "active_body_id", "selection"):
             self.assertEqual(after[key], prior[key], key)
         self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), baseline_hash)
         self.assertEqual(self.session._document_bytes()[1], before)
@@ -263,6 +264,21 @@ class ParameterAcceptanceTests(unittest.TestCase):
         result = activate(None)
         self.assertEqual(result["parameters"], defaults)
         self.assertEqual(result["bodies"], payload["bodies"])
+
+    def test_empty_configuration_roundtrip(self):
+        before = self.session.payload()
+        self.session.parameters_action("add_configuration", {"id": "EMPTY", "rows": []})
+        active = self.session.parameters_action("activate_configuration", {"id": "EMPTY"})
+        self.assertEqual(active["parameters"], before["parameters"])
+        self.assertEqual(active["bodies"], before["bodies"])
+        reopened = viewer.Session(document_backup_path=self.backup).load_document(
+            json.loads(self.session.save_document_to_backup())
+        )
+        self.assertEqual(reopened["configurations"], {"active_id": "EMPTY", "ids": ["EMPTY"]})
+        self.assertEqual(reopened["parameters"], active["parameters"])
+        defaults = self.session.parameters_action("activate_configuration", {"id": None})
+        self.assertIsNone(defaults["configurations"]["active_id"])
+        self.assertEqual(defaults["parameters"], before["parameters"])
 
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):
