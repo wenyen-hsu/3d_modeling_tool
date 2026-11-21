@@ -1015,7 +1015,7 @@
       </section>
       <section id="hole-panel" class="workbench-panel" aria-labelledby="hole-heading" hidden>
         <h2 id="hole-heading"><span data-i18n="workbench.hole_panel_title">Hole</span></h2>
-        <div id="hole-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_planar">Select a planar face and click its actual location.</span></div>
+        <div class="readout" role="status" aria-live="polite"><span id="hole-face-readout" data-i18n="workbench.feature_pick_planar">Select a planar face and click its actual location.</span></div>
         <form id="hole-form" novalidate>
           <label><span data-i18n="workbench.hole_diameter">Diameter (mm)</span><input id="hole-diameter" type="number" step="any" value="4" /></label>
           <label><span data-i18n="workbench.hole_depth">Depth (mm)</span><input id="hole-depth" type="number" step="any" value="10" /></label>
@@ -1061,7 +1061,7 @@
       </section>
       <section id="thread-panel" class="workbench-panel" aria-labelledby="thread-heading" hidden>
         <h2 id="thread-heading"><span data-i18n="workbench.thread_panel_title">Thread</span></h2>
-        <div id="thread-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_cylinder">Select a tap-drill bore or nominal major-diameter external cylinder (M6: 6 mm).</span></div>
+        <div class="readout" role="status" aria-live="polite"><span id="thread-face-readout" data-i18n="workbench.feature_pick_cylinder">Select a tap-drill bore or nominal major-diameter external cylinder (M6: 6 mm).</span></div>
         <form id="thread-form" novalidate>
           <label><span data-i18n="workbench.thread_standard">Standard</span><select id="thread-standard"><option value="ISO metric coarse v1">ISO metric coarse v1</option></select></label>
           <label><span data-i18n="workbench.thread_designation">Designation</span><select id="thread-designation">
@@ -2607,6 +2607,7 @@
         details,
       });
       renderWorkbenchState(mesh);
+      renderScene();
     }
 
     function renderWorkbenchState(mesh) {
@@ -4162,7 +4163,7 @@
       const designation = document.getElementById(`${prefix}-designation`);
       const selectedStandard = standard.value || "ISO metric coarse v1";
       const selectedSize = designation.value;
-      setThreadOptions(standard, holeThreadTools.seriesOptions(localized), selectedStandard);
+      setThreadOptions(standard, holeThreadTools.seriesOptions((key) => workbenchUI.t(key)), selectedStandard);
       setThreadOptions(designation, holeThreadTools.sizeOptions(standard.value), selectedSize);
     }
 
@@ -4190,8 +4191,9 @@
       if (assemblyDisplayed) setText(holeFaceReadout, "workbench.feature_assembly_unsupported");
       else if (featureSelectionInFlight) setText(holeFaceReadout, "workbench.press_pull_selecting_face");
       else if (!selection || selection.kind !== "face") setText(holeFaceReadout, "workbench.feature_pick_planar");
-      else if (kind !== "plane" || selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
-        setText(holeFaceReadout, "workbench.feature_wrong_face", { surface: featureSurfaceKey(selection.surface) });
+      else if (kind !== "plane") setText(holeFaceReadout, "workbench.hole_requires_planar_face");
+      else if (selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
+        setText(holeFaceReadout, "workbench.feature_no_face_hit");
       } else setText(holeFaceReadout, "workbench.feature_selected_face", { id: selection.id });
       const command = holeThreadTools.buildHoleCommand({
         selection,
@@ -4221,7 +4223,7 @@
       }
       const callout = callouts[callouts.length - 1];
       const params = {
-        series: (holeThreadTools.seriesOptions(localized).find((series) => series.value === callout.standard) || {}).label || callout.standard,
+        series: (holeThreadTools.seriesOptions((key) => workbenchUI.t(key)).find((series) => series.value === callout.standard) || {}).label || callout.standard,
         designation: callout.designation,
         pitch: callout.pitch,
         surface_diameter: callout.surface_diameter,
@@ -5928,6 +5930,7 @@
     window.addEventListener("workbench:languagechange", () => {
       refreshThreadSelectors("hole-thread");
       refreshThreadSelectors("thread");
+      renderThreadCallout(current);
     });
     pressPullDistanceInput.addEventListener("input", () => {
       pressPullError = null;
@@ -6884,7 +6887,7 @@
       }
     });
 
-    function tick() {
+    function renderScene() {
       controls.update();
       renderer.render(scene, camera);
       for (const [label, position] of sketchTextViews) {
@@ -6893,6 +6896,10 @@
         label.style.left = `${(1 + point.x) * 50}%`;
         label.style.top = `${(1 - point.y) * 50}%`;
       }
+    }
+
+    function tick() {
+      renderScene();
       requestAnimationFrame(tick);
     }
     tick();

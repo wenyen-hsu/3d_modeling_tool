@@ -3410,6 +3410,28 @@ def _finite_positive(value, label: str) -> float:
     return value
 
 
+def _assert_thread_tool(tool: Solid) -> None:
+    from OCP.BRepCheck import BRepCheck_NoError, BRepCheck_Shell
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    native = tool if tool.backend == "occt" else _occt_primitive_or_convert(tool)
+    if native.raw.IsNull() or not native.is_manifold_solid():
+        raise KernelAssertError("thread tool is not a valid positive-volume solid")
+    volume = native.volume()
+    if not math.isfinite(volume) or volume <= 1e-10:
+        raise KernelAssertError("thread tool is not a valid positive-volume solid")
+    solids = TopExp_Explorer(native.raw, TopAbs_SOLID)
+    if not solids.More():
+        raise KernelAssertError("thread tool has no solid")
+    shells = TopExp_Explorer(native.raw, TopAbs_SHELL)
+    while shells.More():
+        if BRepCheck_Shell(TopoDS.Shell_s(shells.Current())).Closed() != BRepCheck_NoError:
+            raise KernelAssertError("thread tool has an open shell")
+        shells.Next()
+
+
 def _thread_tool(
     axis_origin,
     axis_direction,
@@ -3421,20 +3443,22 @@ def _thread_tool(
     hand: str,
     *,
     inward: bool = False,
+    body: Solid | None = None,
 ) -> Solid:
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire
     from OCP.BRepLib import BRepLib
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
     from OCP.Geom import Geom_CylindricalSurface
     from OCP.Geom2d import Geom2d_Line
-    from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
 
     axis = _unit(axis_direction)
     radial = [float(radial_direction[i]) - _dot3(radial_direction, axis) * axis[i] for i in range(3)]
     radial = _unit(radial)
     if hand not in ("right", "left"):
         raise KernelAssertError("thread hand must be right or left")
-    start = [float(axis_origin[i]) + axis[i] * pitch / 2.0 for i in range(3)]
+    start = [float(axis_origin[i]) - axis[i] * pitch / 2.0 for i in range(3)]
     xdir = gp_Dir(*radial)
     zdir = gp_Dir(*axis)
     surface = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(*start), zdir, xdir), surface_radius)
@@ -3446,10 +3470,13 @@ def _thread_tool(
     axial_per_parameter = abs(float(direction2d.Y()))
     if axial_per_parameter <= 1e-12:
         raise KernelAssertError("thread helix has an invalid pitch")
-    spine_length = max(length - pitch, 1e-3)
-    end_parameter = spine_length / axial_per_parameter
-    edge = BRepBuilderAPI_MakeEdge(curve2d, surface, 0.0, end_parameter).Edge()
-    spine = BRepBuilderAPI_MakeWire(edge).Wire()
+    spine_length = length + pitch
+    spine_builder = BRepBuilderAPI_MakeWire()
+    for turn in range(int(math.ceil(spine_length / pitch))):
+        first = turn * pitch / axial_per_parameter
+        last = min((turn + 1) * pitch, spine_length) / axial_per_parameter
+        spine_builder.Add(BRepBuilderAPI_MakeEdge(curve2d, surface, first, last).Edge())
+    spine = spine_builder.Wire()
     if not BRepLib.BuildCurves3d_s(spine):
         raise KernelAssertError("thread helix could not be constructed")
 
@@ -3458,15 +3485,18 @@ def _thread_tool(
     tip_radius = surface_radius - radial_height if inward else surface_radius + radial_height
     if base_radius <= 0.0 or tip_radius <= 0.0 or radial_height <= 0.0:
         raise KernelAssertError("thread profile has impossible dimensions")
-    p1 = [start[i] + radial[i] * base_radius - axis[i] * pitch / 2.0 for i in range(3)]
+    half_width = (radial_height + overlap) / math.sqrt(3.0)
+    p1 = [start[i] + radial[i] * base_radius - axis[i] * half_width for i in range(3)]
     p2 = [start[i] + radial[i] * tip_radius for i in range(3)]
-    p3 = [start[i] + radial[i] * base_radius + axis[i] * pitch / 2.0 for i in range(3)]
+    p3 = [start[i] + radial[i] * base_radius + axis[i] * half_width for i in range(3)]
     section = BRepBuilderAPI_MakePolygon()
     section.Add(gp_Pnt(*p1))
     section.Add(gp_Pnt(*p2))
     section.Add(gp_Pnt(*p3))
     section.Close()
     pipe = BRepOffsetAPI_MakePipeShell(spine)
+    pipe.SetMode(gp_Dir(*axis))
+    pipe.SetTolerance(1e-7, 1e-7, 1e-7)
     pipe.Add(section.Wire())
     pipe.Build()
     if not pipe.IsDone():
@@ -3475,8 +3505,36 @@ def _thread_tool(
     if not pipe.IsDone() or pipe.Shape().IsNull():
         raise KernelAssertError("thread helical sweep did not produce a solid")
     tool = Solid("occt", pipe.Shape())
-    if not tool.is_manifold_solid() or tool.volume() <= 1e-10:
-        raise KernelAssertError("thread helical sweep is not a valid solid")
+    _assert_thread_tool(tool)
+    window_radius = max(base_radius, tip_radius) + pitch
+    extensions = [0.0, 0.0]
+    if body is not None:
+        native_body = _occt_primitive_or_convert(body)
+        clearance_tolerance = max(1e-10, math.pi * window_radius ** 2 * pitch * 1e-12)
+        for index, axial in enumerate((-pitch, length)):
+            probe_origin = [axis_origin[i] + axis[i] * axial for i in range(3)]
+            probe = Solid(
+                "occt",
+                BRepPrimAPI_MakeCylinder(
+                    gp_Ax2(gp_Pnt(*probe_origin), zdir, xdir), window_radius, pitch
+                ).Shape(),
+            )
+            try:
+                if native_intersection_volume(native_body, probe) <= clearance_tolerance:
+                    extensions[index] = pitch
+            except MeasurementUnavailable as exc:
+                raise KernelAssertError("thread-end material clearance is unavailable") from exc
+    if all(extensions):
+        return tool
+    window_origin = [axis_origin[i] - axis[i] * extensions[0] for i in range(3)]
+    window = Solid(
+        "occt",
+        BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(*window_origin), zdir, xdir), window_radius, length + sum(extensions)
+        ).Shape(),
+    )
+    tool = boolean_intersection(tool, window)
+    _assert_thread_tool(tool)
     return tool
 
 
@@ -3585,6 +3643,7 @@ def hole(
                 length,
                 (spec["major_diameter"] - diameter) / 2.0,
                 thread_hand,
+                body=out,
             )
             out = combine(out, tool)
 
@@ -3710,11 +3769,12 @@ def thread(
         radial_height,
         hand,
         inward=not resolved["internal"],
+        body=body,
     )
     before = body.volume()
     out = boolean_difference(body, tool)
     assert_solid(out, label="thread")
-    if abs(out.volume() - before) <= max(1e-8, before * 1e-10):
+    if before - out.volume() <= max(1e-8, before * 1e-10):
         raise KernelAssertError("modeled thread did not change the body")
     return out
 
@@ -4866,11 +4926,24 @@ def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.
     if type(reference) is not dict or reference.get("kind") != expected:
         raise KernelAssertError("surface reference is incompatible")
     matches = []
+    cylinder_matches = []
     reference_center = _body_reference_center(src)
     for face_id, face in enumerate(faces):
         current = _surface_descriptor(face, face_id, reference_center)
         if _surface_identity_matches(current, reference):
             matches.append((face, current))
+        elif (
+            expected == "cylinder"
+            and current.get("kind") == "cylinder"
+            and current["orientation"] == reference.get("orientation")
+            and abs(current["radius"] - reference["radius"]) <= 1e-6
+            and _dot3(current["axis_direction"], reference["axis_direction"]) >= 0.999999
+            and same_cylinder_source({"surface": current, "internal": query.get("internal")}, query)
+        ):
+            cylinder_matches.append((face, current))
+    rebound = not matches and bool(cylinder_matches)
+    if rebound:
+        matches = cylinder_matches
     if len(matches) != 1:
         detail = "unavailable" if not matches else "ambiguous"
         raise KernelAssertError(f"surface reference is {detail}")
@@ -4894,11 +4967,14 @@ def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.
     radial = _finite_vec3(query.get("radial"), "cylinder radial reference")
     axis = surface["axis_direction"]
     axial = float(query.get("axial_offset"))
-    if not math.isfinite(axial) or axial < -1e-5 or axial > surface["extent"] + 1e-5:
+    extent = reference["extent"] if rebound else surface["extent"]
+    if not math.isfinite(extent) or extent <= 0 or not math.isfinite(axial) or axial < -1e-5 or axial > extent + 1e-5:
         raise KernelAssertError("cylindrical face local hit is outside its current bounds")
     radial = [radial[i] - _dot3(radial, axis) * axis[i] for i in range(3)]
     radial = list(_unit(radial))
-    axial = max(0.0, min(surface["extent"], axial))
+    axial = max(0.0, min(extent, axial))
+    if rebound:
+        axial *= surface["extent"] / extent
     point = [surface["axis_origin"][i] + axis[i] * (surface["v_min"] + axial) + radial[i] * surface["radius"] for i in range(3)]
     _assert_point_on_face(face, point)
     internal = _cylinder_internal(src, surface)
@@ -4955,10 +5031,11 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.GeomAbs import GeomAbs_Line
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
 
     BRepMesh_IncrementalMesh(src.raw, float(deflection), False, 0.5, True)
     positions: list[float] = []
@@ -4966,6 +5043,8 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
     tri_face_ids: list[int] = []
     face_frames: list[dict] = []
     face_surfaces: list[dict] = []
+    mesh_edges = TopTools_IndexedMapOfShape()
+    edge_polylines: dict[int, list[float]] = {}
     exp = TopExp_Explorer(src.raw, TopAbs_FACE)
     face_id = 0
     while exp.More():
@@ -4976,6 +5055,21 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
             exp.Next()
             continue
         trsf = loc.Transformation()
+        face_edges = TopExp_Explorer(face, TopAbs_EDGE)
+        while face_edges.More():
+            edge = TopoDS.Edge_s(face_edges.Current())
+            edge_key = mesh_edges.Add(edge)
+            if edge_key not in edge_polylines:
+                polygon = BRep_Tool.PolygonOnTriangulation_s(edge, tri, loc)
+                if polygon is not None and polygon.NbNodes() >= 2:
+                    points = []
+                    for i in range(1, polygon.NbNodes() + 1):
+                        point = tri.Node(polygon.Node(i))
+                        if not loc.IsIdentity():
+                            point = point.Transformed(trsf)
+                        points.extend((float(point.X()), float(point.Y()), float(point.Z())))
+                    edge_polylines[edge_key] = points
+            face_edges.Next()
         base = len(positions) // 3
         reversed_face = face.Orientation() == TopAbs_REVERSED
         for i in range(1, tri.NbNodes() + 1):
@@ -5007,6 +5101,15 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
         exp.Next()
 
     polylines, _raw = _unique_edge_polylines(src.raw, deflection)
+    for index, edge in enumerate(_raw):
+        points = edge_polylines.get(mesh_edges.FindIndex(edge))
+        if points is not None:
+            start = polylines[index][:3]
+            if sum((a - b) ** 2 for a, b in zip(points[-3:], start)) < sum(
+                (a - b) ** 2 for a, b in zip(points[:3], start)
+            ):
+                points = [value for i in range(len(points) - 3, -1, -3) for value in points[i:i + 3]]
+            polylines[index] = points
     edge_frames = []
     for i, pts in enumerate(polylines):
         mid_i = (len(pts) // 3 // 2) * 3

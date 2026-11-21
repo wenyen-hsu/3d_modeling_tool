@@ -88,3 +88,114 @@ test("open, save, and recovery use busy guards and recovery requires a saved bac
   assert.match(html, /documentRecoveryButton\.disabled = workbenchBusy \|\| !backupAvailable;/);
   assert.match(html, /post\("\/api\/document\/recover", \{\}\)/);
 });
+
+function openSceneHarness(loaded, failure = null) {
+  const draws = [];
+  const failures = [];
+  const callouts = [];
+  const oldGroup = { children: [{ modified: true }] };
+  class Group {
+    constructor() { this.children = []; }
+    add(child) { this.children.push(child); }
+  }
+  class BufferGeometry {
+    constructor() { this.attributes = {}; }
+    setAttribute(key, value) { this.attributes[key] = value; return this; }
+  }
+  class Float32BufferAttribute {
+    constructor(array) { this.array = array; }
+  }
+  class Line {
+    constructor(geometry) { this.geometry = geometry; }
+  }
+  class Points extends Line {
+    constructor(geometry) { super(geometry); this.isPoints = true; }
+  }
+  let open;
+  const input = { addEventListener: (_event, listener) => { open = listener; } };
+  const document = { getElementById: (id) => id === "open-document" ? input : {}, querySelectorAll: () => [] };
+  const scene = { children: [oldGroup],
+    remove(group) { this.children = this.children.filter((item) => item !== group); },
+    add(group) { this.children.push(group); },
+  };
+  const noOp = () => {};
+  const context = {
+    document, scene, partGroup: oldGroup, current: { modified: true }, workbenchBusy: false,
+    sketchEditorNodeId: null, sketchPick: [], camera: {}, controls: { update: noOp },
+    renderer: { render() { draws.push({ group: context.partGroup, current: context.current, callouts: callouts.at(-1) }); } },
+    THREE: { Group, BufferGeometry, Float32BufferAttribute, Line, LineBasicMaterial: class {}, Points, PointsMaterial: class {} },
+    addSolid(group, positions) {
+      const solid = { positions, geometry: new BufferGeometry(), userData: {} };
+      group.add(solid);
+      return solid;
+    },
+    cancelPressPull: noOp, cancelFeaturePanels: noOp, clearInterferenceResult: noOp,
+    clearStaticInterferenceResult: noOp, clearSketchConstraintEditor: noOp,
+    invalidateCreationPanels: noOp, clearArcPreview: noOp, closeCreationPanels: noOp,
+    selectionLogic: { createState: (state) => state }, filterState: {}, renderFilterControls: noOp,
+    renderSolidPatternActiveBody: noOp, syncConstructionPlanePicker: noOp, constructionPickSlot: null,
+    showSelectionOverlays: noOp, showSketch3d: noOp, exchangeUI: { update: noOp },
+    renderParameters: noOp, renderConfigurations: noOp, renderSketchPatterns: noOp, renderArcTools: noOp,
+    constructionPlaneVisualBounds: (box) => box, constructionPlaneSize: 100, sketchTextViews: [],
+    renderBodies: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
+    showPlane: noOp, showWorks: noOp, showSketch: noOp, renderSketchConstraints: noOp,
+    fit: noOp, renderSelectionReadout: noOp, renderHistory: noOp, updateHistoryButtons: noOp,
+    renderThreadCallout: (mesh) => callouts.push(mesh.thread_callouts || []),
+    planeText: {}, statusText: {}, setText: noOp, operationLabel: () => "test", localized: noOp,
+    renderWorkbenchState: noOp, setStatus: noOp,
+    setWorkbenchBusy: (busy) => { context.workbenchBusy = busy; },
+    postRawDocument: async (url, bytes) => {
+      assert.equal(url, "/api/document/import");
+      assert.equal(bytes, "saved bytes");
+      if (failure) throw failure;
+      return loaded;
+    },
+    surfaceFailure: (...args) => failures.push(args), refreshBackupMetadata: async () => {},
+  };
+  const functions = ["show", "showLoadedDocument", "renderScene"]
+    .map((name) => html.match(new RegExp(`    function ${name}\\([^]*?\\n    \\}`))[0]).join("\n");
+  const listener = html.match(/    document\.getElementById\("open-document"\)\.addEventListener\("change", async \(event\) => \{[\s\S]*?\n    \}\);/)[0];
+  vm.runInNewContext(`${functions}\n${listener}`, context);
+  return { context, draws, failures, oldGroup, scene,
+    open: () => open({ target: { files: [{ name: "saved.cadworkbench.json", size: 12, arrayBuffer: async () => "saved bytes" }], value: "saved.cadworkbench.json" } }),
+  };
+}
+
+for (const empty of [false, true]) {
+  test(`Open immediately rebuilds and paints ${empty ? "empty" : "saved"} geometry and overlays without an animation tick`, async () => {
+    const points = [1, 0, 0, 1, 0, 1];
+    const loaded = {
+      positions: empty ? [] : [1, 2, 3], indices: [], edges: [], active_body_id: "body-a",
+      thread_overlays: empty ? [] : [{ points }],
+      thread_callouts: empty ? [] : [{ designation: "M6x1" }],
+      plane: { name: "XY" }, volume: empty ? 0 : 12, faces: empty ? 0 : 1,
+      document_status: { name: "Saved", feature_count: 1, checksum: "saved" },
+    };
+    const harness = openSceneHarness(loaded);
+    await harness.open();
+    assert.equal(harness.context.current, loaded);
+    assert.equal(harness.scene.children.includes(harness.oldGroup), false);
+    assert.equal(harness.draws.length, 1);
+    const draw = harness.draws[0];
+    assert.equal(draw.current, loaded);
+    assert.equal(draw.group, harness.scene.children[0]);
+    assert.equal(draw.group.children[0].positions, loaded.positions);
+    assert.equal(draw.callouts, loaded.thread_callouts);
+    assert.equal(draw.group.children.length, empty ? 2 : 3);
+    assert.equal(draw.group.children.at(-1).isPoints, true);
+    if (!empty) assert.equal(draw.group.children[1].geometry.attributes.position.array, points);
+    assert.equal(harness.context.workbenchBusy, false);
+    assert.equal(harness.failures.length, 0);
+  });
+}
+
+test("failed Open leaves the previous scene intact and does not draw rejected data", async () => {
+  const harness = openSceneHarness(null, new Error("invalid document"));
+  const previous = harness.context.current;
+  await harness.open();
+  assert.equal(harness.context.current, previous);
+  assert.equal(harness.scene.children[0], harness.oldGroup);
+  assert.equal(harness.draws.length, 0);
+  assert.equal(harness.failures.length, 1);
+  assert.equal(harness.context.workbenchBusy, false);
+});

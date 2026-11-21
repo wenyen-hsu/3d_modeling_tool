@@ -6,6 +6,16 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_FACE, TopAbs_VERTEX
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -60,6 +70,56 @@ def triangle_hit(mesh, face_id):
     return [sum(mesh["positions"][node * 3 + axis] for node in nodes) / 3 for axis in range(3)]
 
 
+def internal_unf_thread_session(full_length=True):
+    session = Session()
+    session.apply("box", {"length": 20, "width": 20, "height": 12})
+    top = next(surface for surface in session.dag.mesh["face_surfaces"] if surface["kind"] == "plane" and surface["normal"][2] > 0.9)
+    session.select("face", top["id"], session.dag.active_body_id, [10, 10, 12])
+    session.apply("hole", {"diameter": 5.4102, "depth": 4, "depth_mode": "blind"})
+    hole_id = session.dag.order[-1]
+    surface = next(surface for surface in session.dag.mesh["face_surfaces"] if surface["kind"] == "cylinder")
+    point = [surface["axis_origin"][i] + surface["axis_direction"][i] * (surface["v_min"] + surface["extent"] * 0.9)
+             + surface["radial_x"][i] * surface["radius"] for i in range(3)]
+    session.select("face", surface["id"], session.dag.active_body_id, point)
+    session.apply("thread", {"standard": "Unified UNF v1", "designation": "1/4-28 UNF", "fit_class": "2B",
+                             "mode": "modeled", "full_length": full_length, "length": 2, "offset": 0 if full_length else 0.5})
+    return session, hole_id
+
+
+def axial_section_vertices(body, angle, radial_limit=math.inf):
+    radial = (math.cos(angle), math.sin(angle))
+    section = BRepAlgoAPI_Section(
+        body.raw, gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(-radial[1], radial[0], 0))
+    )
+    if not section.IsDone():
+        raise AssertionError("native axial section failed")
+    vertices = []
+    explorer = TopExp_Explorer(section.Shape(), TopAbs_VERTEX)
+    while explorer.More():
+        point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(explorer.Current()))
+        radius = point.X() * radial[0] + point.Y() * radial[1]
+        value = (point.Z(), radius)
+        if 1e-4 < radius <= radial_limit and not any(
+            abs(value[0] - other[0]) < 1e-6 and abs(value[1] - other[1]) < 1e-6
+            for other in vertices
+        ):
+            vertices.append(value)
+        explorer.Next()
+    return sorted(vertices)
+
+
+def section_groove_roots(body, angle, internal, start, end):
+    vertices = axial_section_vertices(body, angle, 5.001)
+    roots = []
+    for index in range(1, len(vertices) - 1):
+        z, radius = vertices[index]
+        before, after = vertices[index - 1][1], vertices[index + 1][1]
+        extremum = radius > max(before, after) + 1e-4 if internal else radius < min(before, after) - 1e-4
+        if start + 1e-4 < z < end - 1e-4 and extremum:
+            roots.append((z, radius))
+    return roots
+
+
 class HoleThreadGeometryTests(unittest.TestCase):
     def test_shared_finite_vector_validation_for_work_planes_holes_and_face_picks(self):
         body = safe.box((0, 0, 0), 2, 2, 2)
@@ -72,6 +132,210 @@ class HoleThreadGeometryTests(unittest.TestCase):
             ):
                 with self.subTest(value=invalid, operation=operation), self.assertRaises(safe.KernelAssertError):
                     operation()
+
+    def test_viewer_unc_lh_wire_edges_follow_shaded_mesh(self):
+        session = Session()
+        session.apply("cylinder", {"origin": [0, 0, 0], "radius": 3.175, "height": 10, "new_body": True})
+        body_id = session.dag.active_body_id
+        surface = next(f for f in session.dag.body_meshes[body_id]["face_surfaces"] if f["kind"] == "cylinder")
+        session.select("face", surface["id"], body_id, [3.175, 0, 5])
+        session.apply("thread", {
+            "standard": "Unified UNC v1", "designation": "1/4-20 UNC", "pitch": 1.27,
+            "fit_class": "2A", "hand": "left", "mode": "modeled", "length": 6, "offset": 2,
+            "full_length": False,
+        })
+        body = session.dag.bodies[body_id]
+        mesh = next(entry["mesh"] for entry in session.payload()["bodies"] if entry["id"] == body_id)
+        points = [tuple(round(x, 8) for x in mesh["positions"][i:i + 3]) for i in range(0, len(mesh["positions"]), 3)]
+        triangle_edges = set()
+        for i in range(0, len(mesh["indices"]), 3):
+            a, b, c = (points[index] for index in mesh["indices"][i:i + 3])
+            triangle_edges.update((frozenset((a, b)), frozenset((b, c)), frozenset((c, a))))
+        canonical, raw_edges = safe._unique_edge_polylines(body.raw, safe.TESSELLATION_DEFLECTION)
+        self.assertEqual(len(mesh["edges"]), len(raw_edges))
+        for index, polyline in enumerate(mesh["edges"]):
+            with self.subTest(edge=index):
+                self.assertGreaterEqual(len(polyline), 6)
+                self.assertLess(math.dist(polyline[:3], canonical[index][:3]), 1e-4)
+                self.assertLess(math.dist(polyline[-3:], canonical[index][-3:]), 1e-4)
+                nodes = [tuple(round(x, 8) for x in polyline[i:i + 3]) for i in range(0, len(polyline), 3)]
+                for a, b in zip(nodes, nodes[1:]):
+                    self.assertIn(frozenset((a, b)), triangle_edges)
+        native_face = 0
+        explorer = TopExp_Explorer(body.raw, TopAbs_FACE)
+        while explorer.More():
+            face = TopoDS.Face_s(explorer.Current())
+            properties = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, properties, 1e-10)
+            area = 0.0
+            for i, face_id in enumerate(mesh["tri_face_ids"]):
+                if face_id != native_face:
+                    continue
+                a, b, c = (points[index] for index in mesh["indices"][3 * i:3 * i + 3])
+                ab = [b[k] - a[k] for k in range(3)]
+                ac = [c[k] - a[k] for k in range(3)]
+                cross = (ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0])
+                area += math.sqrt(sum(x * x for x in cross)) / 2
+            self.assertGreater(area / properties.Mass(), 0.95)
+            self.assertLess(area / properties.Mass(), 1.05)
+            native_face += 1
+            explorer.Next()
+        self.assertEqual(native_face, len(mesh["face_surfaces"]))
+        self.assertTrue(body.is_manifold_solid())
+
+    def test_viewer_edges_fall_back_when_triangulation_polygon_is_missing(self):
+        body = safe.box((0, 0, 0), 2, 3, 4)
+        canonical, _ = safe._unique_edge_polylines(body.raw, safe.TESSELLATION_DEFLECTION)
+        with patch.object(BRep_Tool, "PolygonOnTriangulation_s", return_value=None):
+            mesh = safe.tessellate(body)
+        self.assertEqual(mesh["edges"], canonical)
+        self.assertEqual(len(mesh["edge_frames"]), len(canonical))
+
+    def test_viewer_edge_triangulation_error_is_not_silenced(self):
+        body = safe.box((0, 0, 0), 2, 3, 4)
+        with patch.object(BRep_Tool, "PolygonOnTriangulation_s", side_effect=RuntimeError("mesh polygon failure")):
+            with self.assertRaisesRegex(RuntimeError, "mesh polygon failure"):
+                safe.tessellate(body)
+
+    def test_m10_modeled_thread_axial_section_metrology(self):
+        spec = safe.thread_specification("M10x1.5")
+        for internal, length, offset, hand in (
+            (False, 6, 0, "right"),
+            (False, 10, 0, "right"),
+            (False, 6, 1, "left"),
+            (True, 6, 1, "right"),
+            (True, 6, 1, "left"),
+            (True, 10, 0, "right"),
+            (True, 9, 1, "left"),
+            (False, 1.5, 2, "right"),
+        ):
+            with self.subTest(internal=internal, length=length, offset=offset, hand=hand):
+                blank = safe.cylinder((0, 0, 0), 8 if internal else 5, 10)
+                if internal:
+                    blank = safe.boolean_difference(
+                        blank, safe.cylinder((0, 0, -1), spec["tap_drill"] / 2, 12)
+                    )
+                surface = next(
+                    face for face in safe.tessellate(blank)["face_surfaces"]
+                    if face["kind"] == "cylinder"
+                    and abs(face["radius"] - (spec["tap_drill"] / 2 if internal else 5)) < 1e-6
+                )
+                query = safe.cylindrical_face_query(
+                    blank, surface["id"], [surface["radius"], 0, 5]
+                )
+                result = safe.thread(
+                    blank, query, designation="M10x1.5", pitch=1.5,
+                    fit_class="6H" if internal else "6g", mode="modeled", hand=hand,
+                    full_length=length == 10, length=length, offset=offset,
+                )
+                self.assertTrue(result.is_manifold_solid())
+                self.assertLess(result.volume(), blank.volume())
+                removed = safe.boolean_difference(blank, result)
+                section_points = []
+                all_roots = []
+                for angle in (0, math.pi / 2):
+                    roots = section_groove_roots(result, angle, internal, offset, offset + length)
+                    phase = offset + 0.75 + (1 if hand == "right" else -1) * 1.5 * angle / (2 * math.pi)
+                    expected = [
+                        phase + turn * 1.5 for turn in range(-2, 10)
+                        if offset + 1e-4 < phase + turn * 1.5 < offset + length - 1e-4
+                    ]
+                    self.assertEqual(len(roots), len(expected))
+                    for (z, radius), target in zip(roots, expected):
+                        self.assertAlmostEqual(z, target, delta=2e-4)
+                        self.assertAlmostEqual(2 * radius, 10 if internal else spec["external_root"], delta=2e-4)
+                    for first, second in zip(roots, roots[1:]):
+                        self.assertAlmostEqual(second[0] - first[0], 1.5, delta=2e-4)
+                    all_roots.append(roots)
+                    section_points.extend(axial_section_vertices(removed, angle))
+                if all_roots[0] and all_roots[1]:
+                    shift = (1 if hand == "right" else -1) * 0.375
+                    for z, _radius in all_roots[0]:
+                        if offset + 1e-4 < z + shift < offset + length - 1e-4:
+                            self.assertLess(min(abs(other[0] - z - shift) for other in all_roots[1]), 2e-4)
+                self.assertTrue(section_points)
+                self.assertAlmostEqual(min(z for z, _radius in section_points), offset, delta=2e-5)
+                self.assertAlmostEqual(max(z for z, _radius in section_points), offset + length, delta=2e-5)
+                window = safe.cylinder((0, 0, offset), 9, length)
+                self.assertAlmostEqual(safe.native_intersection_volume(removed, window), removed.volume(), delta=1e-5)
+                spacings = [second[0] - first[0] for roots in all_roots for first, second in zip(roots, roots[1:])]
+                diameters = [2 * radius for roots in all_roots for _z, radius in roots]
+                print("METROLOGY " + json.dumps({
+                    "designation": "M10x1.5", "internal": internal, "hand": hand,
+                    "length": length, "offset": offset,
+                    "root_counts": [len(roots) for roots in all_roots],
+                    "pitch_range": [min(spacings), max(spacings)] if spacings else None,
+                    "root_diameter_range": [min(diameters), max(diameters)],
+                    "cut_span": [min(z for z, _radius in section_points), max(z for z, _radius in section_points)],
+                    "quarter_turn_shift": all_roots[1][0][0] - all_roots[0][0][0],
+                }), flush=True)
+
+    def test_internal_m6_full_length_has_complete_native_section_grooves(self):
+        blank = safe.boolean_difference(
+            safe.box((-10, -10, 0), 20, 20, 12), safe.cylinder((0, 0, -1), 2.5, 14)
+        )
+        face_id, point, _ = selected_surface(blank, "cylinder")
+        query = safe.cylindrical_face_query(blank, face_id, point)
+        for hand, shift in (("right", 0.25), ("left", -0.25)):
+            with self.subTest(hand=hand):
+                result = safe.thread(
+                    blank, query, designation="M6x1", pitch=1, fit_class="6H",
+                    mode="modeled", hand=hand, full_length=True, offset=1,
+                )
+                self.assertTrue(result.is_manifold_solid())
+                self.assertGreater(blank.volume() - result.volume(), 20)
+                all_roots = []
+                for angle in (0, math.pi / 2):
+                    roots = section_groove_roots(result, angle, True, 1, 12)
+                    self.assertEqual(len(roots), 11)
+                    for turn, (z, radius) in enumerate(roots):
+                        expected = 1.5 + turn + (shift if angle else 0)
+                        self.assertAlmostEqual(z, expected, delta=2e-4)
+                        self.assertAlmostEqual(2 * radius, 6, delta=2e-4)
+                    all_roots.append(roots)
+                removed = safe.boolean_difference(blank, result)
+                vertices = [point for angle in (0, math.pi / 2) for point in axial_section_vertices(removed, angle)]
+                self.assertAlmostEqual(min(z for z, _radius in vertices), 1, delta=2e-5)
+                self.assertAlmostEqual(max(z for z, _radius in vertices), 12, delta=2e-5)
+                spacings = [second[0] - first[0] for roots in all_roots for first, second in zip(roots, roots[1:])]
+                diameters = [2 * radius for roots in all_roots for _z, radius in roots]
+                print("METROLOGY " + json.dumps({
+                    "designation": "M6x1", "internal": True, "hand": hand,
+                    "length": 11, "offset": 1, "root_counts": [len(roots) for roots in all_roots],
+                    "pitch_range": [min(spacings), max(spacings)],
+                    "root_diameter_range": [min(diameters), max(diameters)],
+                    "cut_span": [min(z for z, _radius in vertices), max(z for z, _radius in vertices)],
+                    "quarter_turn_shift": all_roots[1][0][0] - all_roots[0][0][0],
+                    "removed_volume": blank.volume() - result.volume(),
+                }), flush=True)
+
+    def test_thread_body_boundary_extension_does_not_cut_a_shoulder(self):
+        blank = safe.boolean_union(
+            safe.cylinder((0, 0, 0), 5, 6), safe.cylinder((0, 0, 6), 7, 4)
+        )
+        surface = next(
+            face for face in safe.tessellate(blank)["face_surfaces"]
+            if face["kind"] == "cylinder" and abs(face["radius"] - 5) < 1e-6
+        )
+        query = safe.cylindrical_face_query(blank, surface["id"], [5, 0, 3])
+        result = safe.thread(
+            blank, query, designation="M10x1.5", pitch=1.5, fit_class="6g",
+            mode="modeled", full_length=True,
+        )
+        self.assertTrue(result.is_manifold_solid())
+        self.assertLess(result.volume(), blank.volume())
+        shoulder = safe.cylinder((0, 0, 6), 7, 4)
+        removed = safe.boolean_difference(blank, result)
+        self.assertAlmostEqual(safe.native_intersection_volume(removed, shoulder), 0, delta=1e-8)
+        window = safe.cylinder((0, 0, 0), 8, 6)
+        self.assertAlmostEqual(safe.native_intersection_volume(removed, window), removed.volume(), delta=1e-5)
+
+    def test_thread_tool_rejects_empty_and_negative_volume_shapes(self):
+        valid = safe.cylinder((0, 0, 0), 2, 3)
+        safe._assert_thread_tool(valid)
+        for invalid in (TopoDS_Shape(), valid.raw.Reversed()):
+            with self.assertRaises(safe.KernelAssertError):
+                safe._assert_thread_tool(safe.Solid("occt", invalid))
 
     def test_standard_catalog_spot_checks_and_basic_profiles(self):
         cases = (
@@ -321,6 +585,95 @@ class HoleThreadHistoryTests(unittest.TestCase):
     def setUp(self):
         self.session = Session()
         self.session.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+
+    def test_internal_full_thread_rebinds_after_blind_hole_depth_edit(self):
+        session, hole_id = internal_unf_thread_session()
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        original_volume = session.dag.body.volume()
+        session.edit(hole_id, {"depth": 5})
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        self.assertLess(session.dag.body.volume(), original_volume)
+        self.assertTrue(session.dag.body.is_manifold_solid())
+        self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        edited_volume = session.dag.body.volume()
+        session.replay()
+        self.assertAlmostEqual(session.dag.body.volume(), edited_volume, places=6)
+        session.undo()
+        self.assertEqual(session.dag.nodes[hole_id].params["depth"], 4)
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 4)
+        session.redo()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(copy.deepcopy(saved))
+        self.assertEqual(reopened.save_document(), saved)
+        self.assertAlmostEqual(reopened.dag.body.volume(), edited_volume, places=6)
+        self.assertEqual(reopened.dag.mesh["thread_callouts"][-1]["length"], 5)
+
+    def test_internal_partial_thread_keeps_window_and_rejects_shortened_bore(self):
+        session, hole_id = internal_unf_thread_session(False)
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        for depth in (5, 3):
+            with self.subTest(depth=depth):
+                session.edit(hole_id, {"depth": depth})
+                session.replay()
+                callout = session.dag.mesh["thread_callouts"][-1]
+                self.assertEqual((callout["length"], callout["offset"], callout["full_length"]), (2, 0.5, False))
+                self.assertTrue(session.dag.body.is_manifold_solid())
+                self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        saved = copy.deepcopy(session.save_document())
+        mesh = copy.deepcopy(session.dag.mesh)
+        undo_depth = len(session.undo_stack)
+        with self.assertRaisesRegex(HistoryReplayError, "thread length is outside the selected cylinder"):
+            session.edit(hole_id, {"depth": 2.4})
+        self.assertEqual(session.save_document(), saved)
+        self.assertEqual(session.dag.mesh, mesh)
+        self.assertEqual(len(session.undo_stack), undo_depth)
+
+    def test_external_full_thread_rebinds_after_height_edit_but_not_radius(self):
+        session = Session()
+        session.apply("cylinder", {"radius": 3.175, "height": 4})
+        cylinder_id = session.dag.order[-1]
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, session.dag.active_body_id, point)
+        session.apply("thread", {"standard": "Unified UNC v1", "designation": "1/4-20 UNC", "fit_class": "2A",
+                                 "mode": "modeled", "full_length": True})
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        session.edit(cylinder_id, {"height": 5})
+        session.replay()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        self.assertTrue(session.dag.body.is_manifold_solid())
+        self.assertEqual(session.dag.nodes[thread_id].params["body_id"], cylinder_id)
+        self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        saved = copy.deepcopy(session.save_document())
+        with self.assertRaisesRegex(HistoryReplayError, "surface reference is unavailable"):
+            session.edit(cylinder_id, {"radius": 3.18})
+        self.assertEqual(session.save_document(), saved)
+
+    def test_internal_thread_rejects_changed_bore_radius_even_if_standard_compatible(self):
+        session, hole_id = internal_unf_thread_session()
+        saved = copy.deepcopy(session.save_document())
+        with self.assertRaisesRegex(HistoryReplayError, "surface reference is unavailable"):
+            session.edit(hole_id, {"diameter": 5.42})
+        self.assertEqual(session.save_document(), saved)
+
+    def test_cylinder_extent_rebinding_rejects_ambiguous_missing_and_shifted_axes(self):
+        blank = safe.box((0, 0, 0), 20, 20, 12)
+        original = safe.boolean_difference(blank, safe.cylinder((10, 10, -1), 2.7051, 14))
+        face_id, point, _ = selected_surface(original, "cylinder")
+        reference = safe.cylindrical_face_query(original, face_id, point)
+        split = safe.boolean_difference(blank, safe.cylinder((10, 10, -1), 2.7051, 5))
+        split = safe.boolean_difference(split, safe.cylinder((10, 10, 8), 2.7051, 5))
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is ambiguous"):
+            safe.resolve_surface_query(split, reference)
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is unavailable"):
+            safe.resolve_surface_query(blank, reference)
+        shifted = safe.boolean_difference(blank, safe.cylinder((11, 10, 0), 2.7051, 5))
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is unavailable"):
+            safe.resolve_surface_query(shifted, reference)
 
     def test_series_timeline_repeat_roundtrip_and_legacy_metric_key(self):
         session = Session()
