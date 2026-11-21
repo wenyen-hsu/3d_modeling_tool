@@ -1678,6 +1678,40 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     return out
 
 
+def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=None) -> list[Solid]:
+    """Extrude disjoint circular sketch regions as separate exact native bodies."""
+    plane = plane or work_plane("xy")
+    distance = _finite_number(distance, "profile distance")
+    if abs(distance) <= 1e-9:
+        raise KernelAssertError("profile distance must be nonzero")
+    direction = _strict_unit(direction if direction is not None else plane["normal"], "profile direction")
+    normal = _strict_unit(plane["normal"], "profile normal")
+    if abs(_dot3(direction, normal)) <= 1e-9:
+        raise KernelAssertError("profile extrusion must leave the sketch plane")
+    if not profiles:
+        raise KernelAssertError("no circular profiles")
+    for i, (center, radius) in enumerate(profiles):
+        if _finite_number(radius, "profile radius") <= 0:
+            raise KernelAssertError("profile radius must be positive")
+        for other, other_radius in profiles[:i]:
+            if math.dist(center, other) <= radius + other_radius + 1e-9:
+                raise KernelAssertError("multiple circular profiles must be disjoint")
+    _require_occt()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
+
+    results = []
+    for center, radius in profiles:
+        point = plane_point_uv(plane, *center)
+        edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(*point), gp_Dir(*normal)), radius)).Edge()
+        face = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face()
+        result = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(distance * v for v in direction))).Shape())
+        assert_solid(result, label="circular sketch profile")
+        results.append(result)
+    return results
+
+
 def extrude_contour(
     points_uv: Sequence[Sequence[float]] | None = None,
     distance: float = 4.0,

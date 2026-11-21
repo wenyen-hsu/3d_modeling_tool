@@ -17,6 +17,7 @@ SUPPORTED_CONSTRAINTS = {
     "tangent", "equal", "distance", "horizontal_distance",
     "vertical_distance", "radius", "diameter", "angle", "fix",
     "midpoint", "concentric", "collinear", "symmetry", "curvature",
+    "pattern_transform",
 }
 
 
@@ -341,6 +342,19 @@ class ConstraintSystem:
             _p1, _p2, ax, ay, _bx, _by, ux, uy, lu = self._line(x, index, a)
             _p3, _p4, cx, cy, _dx, _dy, vx, vy, lv = self._line(x, index, b)
             return [_cross2(ux, uy, vx, vy) / (lu * lv), _cross2(ux, uy, cx - ax, cy - ay) / lu]
+
+        if kind == "pattern_transform":
+            matrix, offset = con.get("matrix"), con.get("offset")
+            if (not isinstance(matrix, list) or len(matrix) != 2
+                    or any(not isinstance(row, list) or len(row) != 2 for row in matrix)
+                    or not isinstance(offset, list) or len(offset) != 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v)
+                           for v in [*matrix[0], *matrix[1], *offset])):
+                raise SolverError(f"{cid}: invalid pattern transform")
+            ax, ay = self._pt(x, index, a)
+            bx, by = self._pt(x, index, b)
+            return [bx - matrix[0][0] * ax - matrix[0][1] * ay - offset[0],
+                    by - matrix[1][0] * ax - matrix[1][1] * ay - offset[1]]
 
         if kind == "symmetry":
             line_id = con.get("line") or b

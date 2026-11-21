@@ -1967,6 +1967,8 @@ class Session:
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
+            "patterns": copy.deepcopy(sk.get("patterns") or {}),
+            "construction_lines": copy.deepcopy(sk.get("construction_lines") or []),
             "circles": sk.get("circles") or {},
             "circles3": circles3,
             "splines": splines,
@@ -1994,6 +1996,9 @@ class Session:
 
     def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
+        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+            if self.assembly is not None or self.dag.sketch_node_id() is None:
+                raise ValueError("sketch patterns require an active sketch outside assembly display")
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -2041,6 +2046,24 @@ class Session:
             self.dag.nodes[nid].params = updated
             return self.payload()
 
+        if action in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+            pattern_id = data.get("id") if action == "update_pattern" else None
+            if action == "update_pattern":
+                group = sk.get("patterns", {}).get(pattern_id)
+                if group is None:
+                    raise ValueError("sketch pattern does not exist")
+                kind = group["kind"]
+            else:
+                kind = {"mirror": "mirror", "pattern_rect": "rect", "pattern_circ": "circ"}[action]
+            result = skmod.entity_pattern(sk, kind, data.get("params") or {}, pattern_id)
+            return commit(result["solved"])
+        if action in ("update_constraint", "delete_constraint"):
+            if any(row.get("id") == data.get("id") and row.get("pattern_id") for row in sk.get("constraints", [])):
+                raise ValueError("edit the owning sketch pattern instead of its generated relation")
+        if action == "unfix" and any(row.get("pattern_id") and row.get("kind") == "fix"
+                and (row.get("a") == data.get("id") or data.get("id") in row.get("snapshot", {}).get("points", {}))
+                for row in sk.get("constraints", [])):
+            raise ValueError("edit the owning sketch pattern instead of its fixed axis")
         if action == "line":
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":

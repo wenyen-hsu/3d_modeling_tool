@@ -872,14 +872,17 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        pts = _sketch.closed_loop_uv(sk)
         used = sk.get("plane") or plane
         if op == "sketch_extrude":
             direction = None
             if p.get("axis_ref"):
                 direction = works.resolve_axis(p["axis_ref"])["direction"]
+            profile_lines = set(sk["lines"]) - set(sk.get("construction_lines", []))
+            if sk["circles"] and not profile_lines and not sk.get("splines") and (len(sk["circles"]) > 1 or sk.get("patterns")):
+                profiles = [(sk["points"][circle["center"]], circle["r"]) for circle in sk["circles"].values()]
+                return safe.extrude_circle_profiles(profiles, distance=p.get("distance", 4.0), plane=used, direction=direction), None
             return (
-                safe.extrude_contour(pts, float(p.get("distance", 4.0)), used, direction=direction),
+                safe.extrude_contour(_sketch.closed_loop_uv(sk), float(p.get("distance", 4.0)), used, direction=direction),
                 None,
             )
         axis_origin = axis_dir = None
@@ -889,7 +892,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif used is None or used.get("kind") == "xy":
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(pts, used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        return safe.revolve_contour(_sketch.closed_loop_uv(sk), used, axis_origin=axis_origin, axis_dir=axis_dir), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
@@ -1249,9 +1252,13 @@ class HistoryDAG:
                         bodies.clear()
                         body_ops.clear()
                         pre_fillets.clear()
-                    bodies[nid] = result
-                    body_ops[nid] = node.op
-                    pre_fillets[nid] = pre_fillet
+                    results = result if isinstance(result, list) else [result]
+                    profile_ids = list((node.params.get("sketch") or node.params).get("circles", {})) if isinstance(result, list) else []
+                    for instance, created in enumerate(results):
+                        created_id = nid if instance == 0 else _generated_body_id(f"{nid}:{profile_ids[instance]}", 1)
+                        bodies[created_id] = created
+                        body_ops[created_id] = node.op
+                        pre_fillets[created_id] = pre_fillet
                     replay_active = nid
                 elif node.op in MODIFY_OPS:
                     body_id = node.params.get("body_id", replay_active)

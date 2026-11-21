@@ -180,6 +180,7 @@
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
     .workbench-panel [data-pattern-vector] label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #sketch-pattern-form label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label, [data-pattern-fields="pattern_construction"] > label, [data-pattern-fields="pattern_path"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     #solid-pattern-result-row[hidden] { display: none; }
     .workbench-panel .joint-drive-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
@@ -347,6 +348,9 @@
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
           <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
           <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
+          <button type="button" data-sketch-pattern="mirror"><span data-i18n="workbench.sketch_mirror">Sketch mirror</span></button>
+          <button type="button" data-sketch-pattern="rect"><span data-i18n="workbench.sketch_pattern_rect">Sketch rectangular pattern</span></button>
+          <button type="button" data-sketch-pattern="circ"><span data-i18n="workbench.sketch_pattern_circ">Sketch circular pattern</span></button>
           <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
           <button id="sk-open-spline" type="button" data-i18n-title="workbench.open_spline" title="Open spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.open_spline_short">Open spline</span></button>
           <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
@@ -489,6 +493,36 @@
         </div>
         <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
       </section>
+      <section class="workbench-panel" id="sketch-pattern-panel" hidden>
+        <h2 id="sketch-pattern-title"></h2>
+        <form id="sketch-pattern-form">
+          <label><span data-i18n="workbench.sketch_pattern_edit">Pattern to edit (blank = new)</span><select id="skpat-edit"><option value="">—</option></select></label>
+          <label><span data-i18n="workbench.sketch_entities">Entity IDs</span><input id="skpat-entities" autocomplete="off" /></label>
+          <div data-sketch-pattern-kind="mirror">
+            <label><span data-i18n="workbench.sketch_pattern_axis">Axis line ID (blank = fixed UV axis below)</span><input id="skpat-axis-ref" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_axis_start">Axis start U / V</span><span class="field-row"><input id="skpat-axis-start-u" type="number" step="any" value="0" aria-label="Axis start U" /><input id="skpat-axis-start-v" type="number" step="any" value="0" aria-label="Axis start V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_axis_end">Axis end U / V</span><span class="field-row"><input id="skpat-axis-end-u" type="number" step="any" value="0" aria-label="Axis end U" /><input id="skpat-axis-end-v" type="number" step="any" value="1" aria-label="Axis end V" /></span></label>
+          </div>
+          <div data-sketch-pattern-kind="rect circ">
+            <label><span data-i18n="workbench.sketch_pattern_count">U / circular count (includes seed)</span><input id="skpat-count-u" type="number" min="1" max="100" step="1" value="3" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_suppressed">Suppressed indices (1-based copies; comma separated)</span><input id="skpat-suppressed" /></label>
+          </div>
+          <div data-sketch-pattern-kind="rect">
+            <label><span data-i18n="workbench.sketch_pattern_count_v">V count</span><input id="skpat-count-v" type="number" min="1" max="100" step="1" value="1" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_spacing_u">U spacing</span><input id="skpat-spacing-u" type="number" step="any" value="5" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_spacing_v">V spacing</span><input id="skpat-spacing-v" type="number" step="any" value="5" /></label>
+            <label><span data-i18n="workbench.sketch_pattern_dir_u">U direction (U / V)</span><span class="field-row"><input id="skpat-dir-u-u" type="number" step="any" value="1" aria-label="U direction U" /><input id="skpat-dir-u-v" type="number" step="any" value="0" aria-label="U direction V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_dir_v">V direction (U / V)</span><span class="field-row"><input id="skpat-dir-v-u" type="number" step="any" value="0" aria-label="V direction U" /><input id="skpat-dir-v-v" type="number" step="any" value="1" aria-label="V direction V" /></span></label>
+          </div>
+          <div data-sketch-pattern-kind="circ">
+            <label><span data-i18n="workbench.sketch_pattern_center">Center U / V</span><span class="field-row"><input id="skpat-center-u" type="number" step="any" value="0" aria-label="Center U" /><input id="skpat-center-v" type="number" step="any" value="0" aria-label="Center V" /></span></label>
+            <label><span data-i18n="workbench.sketch_pattern_angle">Span (degrees)</span><input id="skpat-angle" type="number" step="any" value="360" /></label>
+          </div>
+          <p class="hint"><span data-i18n="workbench.sketch_pattern_hint">Source is kept. Mirror adds solver symmetry relations. Edit saved groups here; changes rebuild downstream profiles.</span></p>
+          <div class="error" id="skpat-error" role="alert"></div>
+          <div class="actions"><button type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button><button id="skpat-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button></div>
+        </form>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.part_properties" aria-label="Part properties">
         <h2><span data-i18n="workbench.part_properties">Part properties · mm / kg/m³</span></h2>
         <label><span data-i18n="workbench.material">Material</span><input id="material-name" value="Steel" maxlength="100" /></label>
@@ -611,7 +645,7 @@
               <option value="edge" data-i18n-option="workbench.path_edge">Body edge</option>
               <option value="sketch" data-i18n-option="workbench.path_sketch">Sketch curve</option>
             </select></label>
-            <button id="path-use-selected-edge" type="button"><span data-i18n="workbench.path_use_edge">Use selected edge</span></button>
+            <button id="path-use-selected-edge" type="button"><span data-i18n="workbench.path_use_edge">Capture path edge</span></button>
             <label><span data-i18n="workbench.path_body_id">Path body ID</span><input id="path-body-id" type="text" /></label>
             <label><span data-i18n="workbench.path_edge_ref">Stable edge reference</span><input id="path-edge-ref" type="text" /></label>
             <label><span data-i18n="workbench.path_sketch_id">Sketch ID</span><select id="path-sketch-id"></select></label>
@@ -750,7 +784,8 @@
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-    import { constructionPatternDirection, createSolidPatternController } from "/static/solid-pattern-controls.js";
+    import { capturePathEdge, constructionPatternDirection, createSolidPatternController } from "/static/solid-pattern-controls.js";
+    import { validateSketchPattern } from "/static/sketch-pattern-controls.js";
     const pressPullTools = window.PressPull;
 
     const view = document.getElementById("view");
@@ -1029,6 +1064,7 @@
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
+      pattern_transform: "workbench.pattern_transform",
       parallel: "workbench.parallel", perpendicular: "workbench.perpendicular", tangent: "workbench.tangent",
       equal: "workbench.equal", fix: "workbench.fix", midpoint: "workbench.midpoint_constraint",
       concentric: "workbench.concentric", collinear: "workbench.collinear", symmetry: "workbench.symmetry",
@@ -1499,6 +1535,7 @@
       clearStaticInterferenceResult();
       const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
       if (sketchNodeId !== sketchEditorNodeId) {
+        document.getElementById("sketch-pattern-panel").hidden = true;
         clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
         sketchPick = [];
         sketchEditorNodeId = sketchNodeId;
@@ -1537,6 +1574,8 @@
             active ? 0x55b7c8 : colors[index % colors.length],
           );
           bodyFaceMeshes.push(rendered);
+          rendered.userData.bodyId = body.id;
+          partGroup.children.slice(firstChild + 1).forEach((child) => { child.userData.bodyId = body.id; });
           if (active) {
             faceMesh = rendered;
             const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
@@ -1554,6 +1593,7 @@
       showWorks(mesh.works);
       showSketch(mesh.sketch);
       renderSketchConstraints(mesh.sketch);
+      renderSketchPatterns(mesh);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
@@ -1945,6 +1985,7 @@
         const edit = document.createElement("button");
         setText(edit, "workbench.edit");
         edit.type = "button";
+        edit.disabled = !!constraint.pattern_id;
         edit.addEventListener("click", () => {
           document.getElementById("sketch-constraint-id").value = constraint.id;
           document.getElementById("sketch-constraint-kind").value = constraint.kind;
@@ -1961,6 +2002,7 @@
         const remove = document.createElement("button");
         setText(remove, "workbench.delete");
         remove.type = "button";
+        remove.disabled = !!constraint.pattern_id;
         remove.addEventListener("click", async () => {
           await sketchPost({ action: "delete_constraint", id: constraint.id });
           if (document.getElementById("sketch-constraint-id").value === constraint.id) {
@@ -2481,6 +2523,7 @@
     const solidPatternKeepOriginal = document.getElementById("solid-pattern-keep-original");
     const solidPatternController = createSolidPatternController((op, args) => apply(op, args));
     let solidPatternOperation = null;
+    let pathEdgeCapturePending = false;
 
     function renderSolidPatternActiveBody(mesh = current) {
       const bodyId = mesh && mesh.active_body_id;
@@ -2496,6 +2539,7 @@
     }
 
     function closeSolidPatternPanel() {
+      pathEdgeCapturePending = false;
       solidPatternPanel.hidden = true;
       solidPatternOperation = null;
       solidPatternController.cancel();
@@ -2678,18 +2722,9 @@
     document.getElementById("construction-pattern-seed").addEventListener("change", updateConstructionDirection);
     document.getElementById("construction-pattern-auto-direction").addEventListener("change", updateConstructionDirection);
     document.getElementById("path-use-selected-edge").addEventListener("click", () => {
-      const selection = current && current.selection;
-      const bodyId = selection && (selection.body_id || current.active_body_id);
-      const body = ((current && current.bodies) || []).find((item) => item.id === bodyId);
-      const frame = body && body.mesh.edge_frames[selection.id];
-      if (!selection || selection.kind !== "edge" || !frame || !frame.path_ref) {
-        setText(solidPatternError, "workbench.solid_pattern_invalid_path");
-        return;
-      }
-      document.getElementById("path-source").value = "edge";
-      document.getElementById("path-body-id").value = bodyId;
-      document.getElementById("path-edge-ref").value = frame.path_ref;
-      solidPatternError.textContent = "";
+      sketchTool = null; sketchPending = [];
+      pathEdgeCapturePending = true;
+      setText(solidPatternError, "workbench.path_capture_hint");
     });
     window.addEventListener("workbench:languagechange", () => {
       if (solidPatternOperation) {
@@ -3179,6 +3214,87 @@
         setWorkbenchBusy(false);
       }
     }
+    const sketchPatternPanel = document.getElementById("sketch-pattern-panel");
+    const sketchPatternForm = document.getElementById("sketch-pattern-form");
+    let sketchPatternKind = "rect";
+    const sketchPatternLabels = { mirror: "workbench.sketch_mirror", rect: "workbench.sketch_pattern_rect", circ: "workbench.sketch_pattern_circ" };
+    const skpat = (name) => document.getElementById(`skpat-${name}`);
+    function renderSketchPatterns(mesh) {
+      const select = skpat("edit"), previous = select.value;
+      select.replaceChildren(new Option("—", ""));
+      Object.entries(mesh?.sketch?.patterns || {}).forEach(([id, group]) => {
+        select.appendChild(new Option(`${id} · ${localized(sketchPatternLabels[group.kind])}`, id));
+      });
+      if (mesh?.sketch?.patterns?.[previous]) select.value = previous;
+      document.querySelectorAll("[data-sketch-pattern]").forEach((button) => {
+        button.disabled = !mesh?.sketch || !!mesh?.assembly;
+      });
+      if (!mesh?.sketch || mesh?.assembly) sketchPatternPanel.hidden = true;
+    }
+    function displaySketchPatternKind(kind) {
+      sketchPatternKind = kind;
+      setText(document.getElementById("sketch-pattern-title"), sketchPatternLabels[kind]);
+      sketchPatternForm.querySelectorAll("[data-sketch-pattern-kind]").forEach((section) => {
+        section.hidden = !section.dataset.sketchPatternKind.split(" ").includes(kind);
+      });
+    }
+    document.querySelectorAll("[data-sketch-pattern]").forEach((button) => button.addEventListener("click", () => {
+      if (workbenchBusy || !current?.sketch || current.assembly) return;
+      closeSolidPatternPanel();
+      sketchTool = null; sketchPending = [];
+      sketchPatternForm.reset();
+      skpat("entities").value = document.getElementById("sketch-entity-ids").value;
+      skpat("count-u").value = button.dataset.sketchPattern === "circ" ? 4 : 3;
+      skpat("error").textContent = "";
+      displaySketchPatternKind(button.dataset.sketchPattern);
+      sketchPatternPanel.hidden = false;
+    }));
+    skpat("edit").addEventListener("change", () => {
+      const group = current?.sketch?.patterns?.[skpat("edit").value];
+      if (!group) return;
+      const p = group.params;
+      displaySketchPatternKind(group.kind);
+      skpat("entities").value = p.entities.join(", ");
+      skpat("axis-ref").value = p.axis_ref || "";
+      skpat("suppressed").value = (p.suppressed || []).join(", ");
+      for (const [name, value] of Object.entries({ "count-u": p.count ?? p.count_u ?? 3, "count-v": p.count_v ?? 1,
+        "spacing-u": p.spacing_u ?? 5, "spacing-v": p.spacing_v ?? 5, angle: p.angle_deg ?? 360 })) skpat(name).value = value;
+      for (const [name, value] of Object.entries({ "axis-start": p.axis_start || [0, 0], "axis-end": p.axis_end || [0, 1],
+        "dir-u": p.dir_u || [1, 0], "dir-v": p.dir_v || [0, 1], center: p.center || [0, 0] })) {
+        skpat(`${name}-u`).value = value[0]; skpat(`${name}-v`).value = value[1];
+      }
+    });
+    skpat("cancel").addEventListener("click", () => { sketchPatternPanel.hidden = true; });
+    sketchPatternForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (workbenchBusy || current?.assembly || !current?.sketch) return;
+      skpat("error").textContent = "";
+      const n = (name) => skpat(name).valueAsNumber;
+      const uv = (name) => [n(`${name}-u`), n(`${name}-v`)];
+      const params = { entities: skpat("entities").value.split(",").map((id) => id.trim()).filter(Boolean) };
+      if (sketchPatternKind === "mirror") Object.assign(params, { axis_ref: skpat("axis-ref").value.trim(), axis_start: uv("axis-start"), axis_end: uv("axis-end") });
+      else {
+        params.suppressed = skpat("suppressed").value.trim() ? skpat("suppressed").value.split(",").map((value) => Number(value.trim())) : [];
+        if (sketchPatternKind === "rect") Object.assign(params, { count_u: n("count-u"), count_v: n("count-v"), spacing_u: n("spacing-u"), spacing_v: n("spacing-v"), dir_u: uv("dir-u"), dir_v: uv("dir-v") });
+        else Object.assign(params, { count: n("count-u"), center: uv("center"), angle_deg: n("angle") });
+      }
+      try {
+        validateSketchPattern(sketchPatternKind, params);
+        setWorkbenchBusy(true);
+        const id = skpat("edit").value;
+        const action = id ? "update_pattern" : ({ mirror: "mirror", rect: "pattern_rect", circ: "pattern_circ" })[sketchPatternKind];
+        const result = await post("/api/sketch", { action, id, params });
+        show(result);
+        if (result.ok) sketchPatternPanel.hidden = true;
+        else skpat("error").textContent = result.error;
+      } catch (error) { skpat("error").textContent = localized(error.message); }
+      finally { setWorkbenchBusy(false); }
+    });
+    window.addEventListener("workbench:languagechange", () => {
+      displaySketchPatternKind(sketchPatternKind);
+      if (current) renderSketchPatterns(current);
+    });
+
     document.getElementById("sk-line").addEventListener("click", () => {
       sketchTool = "line"; sketchPending = [];
       setStatus("workbench.status_sketch_line");
@@ -3467,6 +3583,19 @@
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
+      if (pathEdgeCapturePending) {
+        const edge = raycaster.intersectObjects(partGroup.children.filter((item) => item.isLineSegments), false)[0];
+        if (!edge) return;
+        try {
+          const captured = capturePathEdge(current, edge.object.userData.bodyId, edge.object.userData.edgeId);
+          document.getElementById("path-source").value = captured.path_source;
+          document.getElementById("path-body-id").value = captured.path_body_id;
+          document.getElementById("path-edge-ref").value = captured.path_edge_ref;
+          pathEdgeCapturePending = false;
+          solidPatternError.textContent = "";
+        } catch (error) { setText(solidPatternError, error.message); }
+        return;
+      }
       if (sketchGroup) {
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {

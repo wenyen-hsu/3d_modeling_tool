@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { constructionPatternDirection, createSolidPatternController, validateSolidPatternCommand } from "./solid-pattern-controls.js";
+import { capturePathEdge, constructionPatternDirection, createSolidPatternController, validateSolidPatternCommand } from "./solid-pattern-controls.js";
 
 const rectangular = {
   count_u: 3,
@@ -142,4 +142,14 @@ test("linked paths require stable references and validate orientation and partia
     { path_fraction: null }, { orientation: null }, { path_source: null }]) {
     assert.throws(() => validateSolidPatternCommand("pattern_path", { ...args, ...invalid }));
   }
+});
+
+test("capturing another body's edge preserves the seed and selection", () => {
+  const mesh = { active_body_id: "seed", selection: { kind: "face", id: 2 },
+    bodies: [{ id: "path", mesh: { edge_frames: [{ path_ref: "stable" }] } }] };
+  const before = structuredClone(mesh);
+  assert.deepEqual(capturePathEdge(mesh, "path", 0), { path_source: "edge", path_body_id: "path", path_edge_ref: "stable" });
+  assert.deepEqual(mesh, before);
+  assert.throws(() => capturePathEdge(mesh, "missing", 0));
+  assert.deepEqual(mesh, before);
 });

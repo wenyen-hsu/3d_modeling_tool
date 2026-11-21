@@ -28,6 +28,13 @@ export function constructionPatternDirection(kind, seed) {
   return [...direction];
 }
 
+export function capturePathEdge(mesh, bodyId, edgeId) {
+  const body = (mesh?.bodies || []).find((item) => item.id === bodyId);
+  const reference = body?.mesh?.edge_frames?.[edgeId]?.path_ref;
+  if (!reference) fail("workbench.solid_pattern_invalid_path");
+  return { path_source: "edge", path_body_id: bodyId, path_edge_ref: reference };
+}
+
 export function validateSolidPatternCommand(op, args) {
   if (!solidPatternOps.has(op) || !args || typeof args !== "object" || Array.isArray(args)) {
     fail("workbench.solid_pattern_invalid_number");
