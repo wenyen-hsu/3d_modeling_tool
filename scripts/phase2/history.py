@@ -35,6 +35,17 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+
+def _load_insert():
+    path = Path(__file__).resolve().parent.parent / "phase7" / "insert.py"
+    spec = importlib.util.spec_from_file_location("phase7_insert", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_insert = _load_insert()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -48,7 +59,9 @@ CREATE_OPS = (
     "sketch_extrude",
     "sketch_revolve",
 )
-SKETCH_OPS = ("sketch",)
+INSERT_SKETCH_OPS = ("insert_svg", "insert_dxf")
+CANVAS_OPS = ("insert_canvas", "calibrate_canvas")
+SKETCH_OPS = ("sketch",) + INSERT_SKETCH_OPS
 MODIFY_OPS = (
     "fillet",
     "chamfer",
@@ -79,9 +92,9 @@ WORK_OPS = PLANE_OPS + (
     "point_intersect",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
-ALL_OPS += ("combine",)
+ALL_OPS += ("combine",) + CANVAS_OPS
 
-BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
+BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge") + SKETCH_OPS
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -715,7 +728,13 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             )
         )
         return body, pre_fillet
-    if op == "sketch":
+    if op in SKETCH_OPS:
+        if op in INSERT_SKETCH_OPS:
+            reference = p.get("plane_ref", "world-xy")
+            if not isinstance(reference, str):
+                raise ValueError("insert sketch must name a work plane")
+            imported = _insert.imported_sketch(p, op, works.resolve_plane(reference), _sketch)
+            node.params.update(imported)
         if p.get("plane_ref"):
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
@@ -826,6 +845,7 @@ class HistoryDAG:
         self.last_error: str | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
+        self.canvases: dict[str, dict] = {}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -882,7 +902,7 @@ class HistoryDAG:
             self._validate_source_sketch_reference(
                 node_id, node.op, node.params, latest_sketch_id
             )
-            if node.op == "sketch":
+            if node.op in SKETCH_OPS:
                 latest_sketch_id = node_id
 
     def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
@@ -922,7 +942,7 @@ class HistoryDAG:
                 list(parents),
             )
             order.append(nid)
-            if op == "sketch":
+            if op in SKETCH_OPS:
                 latest_sketch_id = nid
         self.nodes = nodes
         self.order = order
@@ -959,6 +979,7 @@ class HistoryDAG:
                 "point": self.works.point,
             }),
             "last_error": self.last_error,
+            "canvases": copy.deepcopy(self.canvases),
         }
 
     def _restore(self, snap: dict) -> None:
@@ -988,6 +1009,7 @@ class HistoryDAG:
         self.axis = self.works.axis
         self.point = self.works.point
         self.last_error = snap["last_error"]
+        self.canvases = snap["canvases"]
 
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
@@ -996,10 +1018,20 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
+        canvases = {}
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op == "insert_canvas":
+                    inserted = _insert.canvas(node.params, works, bodies, self.safe)
+                    node.params.update(copy.deepcopy(inserted))
+                    canvases[nid] = {"id": nid, **inserted}
+                    continue
+                if node.op == "calibrate_canvas":
+                    scale = _insert.calibration(node.params, canvases)
+                    canvases[node.params["canvas_id"]]["scale_mm_per_px"] = scale
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
@@ -1078,6 +1110,7 @@ class HistoryDAG:
         self.body_meshes = body_meshes
         self.mesh = mesh
         self.scene_bbox = scene_bbox
+        self.canvases = canvases
         self.last_error = None
         return self.mesh
 
@@ -1114,17 +1147,17 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            self._retain(lambda n: n.op in WORK_OPS + INSERT_SKETCH_OPS + CANVAS_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
-                if self.nodes[nid].op == "sketch":
+                if self.nodes[nid].op in SKETCH_OPS:
                     last_sketch = nid
                     break
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body:
-                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
+                self._retain(lambda n: n.op in WORK_OPS + INSERT_SKETCH_OPS + CANVAS_OPS or n.id == last_sketch)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -1164,7 +1197,7 @@ class HistoryDAG:
         start = self.order.index(node_id) + 1
         for downstream_id in self.order[start:]:
             downstream = self.nodes[downstream_id]
-            if downstream.op == "sketch":
+            if downstream.op in SKETCH_OPS:
                 break
             if downstream.op not in ("sketch_extrude", "sketch_revolve"):
                 continue
@@ -1191,7 +1224,7 @@ class HistoryDAG:
         merged.update(params)
         self.nodes[node_id].params = merged
         try:
-            if self.nodes[node_id].op == "sketch":
+            if self.nodes[node_id].op in SKETCH_OPS:
                 self._sync_downstream_sketches(node_id, original, merged)
             self.rebuild()
         except Exception as exc:
@@ -1230,7 +1263,7 @@ class HistoryDAG:
         snapshot = None
         for nid in reversed(self.order):
             node = self.nodes[nid]
-            if node.op == "sketch":
+            if node.op in SKETCH_OPS:
                 return copy.deepcopy(node.params)
             if (
                 snapshot is None
@@ -1242,6 +1275,6 @@ class HistoryDAG:
 
     def sketch_node_id(self) -> str | None:
         for nid in reversed(self.order):
-            if self.nodes[nid].op == "sketch":
+            if self.nodes[nid].op in SKETCH_OPS:
                 return nid
         return None
