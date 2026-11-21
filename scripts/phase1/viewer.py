@@ -809,7 +809,60 @@ class Session:
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         query = extra.get("query")
-        if op == "press_pull":
+        if op in ("hole", "thread"):
+            if self.assembly is not None:
+                raise HistoryReplayError(f"{op} is unavailable while an assembly is displayed")
+            selection = self.dag.selection
+            body_id = self.dag.active_body_id
+            if (
+                not selection
+                or selection.get("kind") != "face"
+                or selection.get("body_id") != body_id
+                or selection.get("point") is None
+                or body_id not in self.dag.bodies
+            ):
+                raise HistoryReplayError(f"{op} requires an actual face hit on the active body")
+            if op == "hole":
+                try:
+                    query = self.dag.safe.planar_face_query(
+                        self.dag.bodies[body_id], selection["id"], selection["point"]
+                    )
+                except self.dag.safe.KernelAssertError as exc:
+                    raise HistoryReplayError(str(exc)) from exc
+            else:
+                try:
+                    query = self.dag.safe.cylindrical_face_query(
+                        self.dag.bodies[body_id], selection["id"], selection["point"]
+                    )
+                except self.dag.safe.KernelAssertError as exc:
+                    raise HistoryReplayError(str(exc)) from exc
+                repeat = extra.pop("repeat", False)
+                if type(repeat) is not bool:
+                    raise HistoryReplayError("repeat_thread must be a boolean")
+                if repeat:
+                    previous = next(
+                        (
+                            self.dag.nodes[node_id]
+                            for node_id in reversed(self.dag.order)
+                            if self.dag.nodes[node_id].op == "thread"
+                        ),
+                        None,
+                    )
+                    if previous is None:
+                        raise HistoryReplayError("repeat thread requires a previous successful thread")
+                    if (
+                        previous.params.get("body_id") == body_id
+                        and self.dag.safe.same_cylinder_source(previous.query or {}, query)
+                    ):
+                        raise HistoryReplayError("repeat thread requires a different source cylinder")
+                    for key in (
+                        "standard", "designation", "pitch", "fit_class", "mode", "hand",
+                        "full_length", "length", "offset",
+                    ):
+                        if key not in extra and key in previous.params:
+                            extra[key] = copy.deepcopy(previous.params[key])
+            extra.pop("query", None)
+        elif op == "press_pull":
             if self.assembly is not None:
                 raise HistoryReplayError("press_pull is unavailable while an assembly is displayed")
             distance = extra.get("distance")
@@ -860,14 +913,46 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
+    def select(self, kind: str | None, ident: int | None, body_id: object = None, point=None) -> dict:
         if kind in ("face", "edge") and ident is not None:
+            if self.assembly is not None:
+                raise ValueError("face and edge selections are unavailable while an assembly is displayed")
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
                 raise ValueError("face and edge selections must reference the active body")
             if body_id is None and len(self.dag.bodies) > 1:
                 raise ValueError("body_id is required for face or edge selection with multiple bodies")
-            selected_id = int(ident)
-            self.dag.selection = {"kind": kind, "id": selected_id}
+            if type(ident) is not int:
+                raise ValueError("face and edge selection ids must be integers")
+            selected_id = ident
+            body_id = self.dag.active_body_id
+            body_mesh = self.dag.body_meshes.get(body_id, {})
+            if kind == "face":
+                surfaces = body_mesh.get("face_surfaces") or []
+                if selected_id < 0 or selected_id >= len(surfaces):
+                    raise ValueError("face selection is stale or unavailable")
+                selected_point = None
+                surface = surfaces[selected_id]
+                selection = {"kind": kind, "id": selected_id, "body_id": body_id, "surface": copy.deepcopy(surface)}
+                if point is not None:
+                    try:
+                        hit = self.dag.safe.face_hit(self.dag.bodies[body_id], selected_id, point)
+                        selected_point = hit["point"]
+                        selection["surface"] = hit["surface"]
+                        if hit["surface"].get("kind") == "cylinder":
+                            cylindrical_query = self.dag.safe.cylindrical_face_query(
+                                self.dag.bodies[body_id], selected_id, selected_point
+                            )
+                            selection["internal"] = cylindrical_query["internal"]
+                    except self.dag.safe.KernelAssertError as exc:
+                        raise ValueError(str(exc)) from exc
+                if selected_point is not None:
+                    selection["point"] = selected_point
+                self.dag.selection = selection
+            else:
+                frames = body_mesh.get("edge_frames") or []
+                if selected_id < 0 or selected_id >= len(frames):
+                    raise ValueError("edge selection is stale or unavailable")
+                self.dag.selection = {"kind": kind, "id": selected_id, "body_id": body_id}
         else:
             self.dag.selection = None
         return self.payload()
@@ -4137,6 +4222,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/thread-standards":
+            self._json(200, SESSION.dag.safe.THREAD_CATALOG)
+            return
         if parsed.path in ("/", "/index.html"):
             template = (STATIC / "index.html").read_text(encoding="utf-8")
             body = _inject_optional_modules(template).encode("utf-8")
@@ -4257,7 +4345,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/session/select":
-                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id")))
+                self._json(
+                    200,
+                    SESSION.select(
+                        data.get("kind"), data.get("id"), data.get("body_id"), data.get("point")
+                    ),
+                )
                 return
             if parsed.path == "/api/session/active-body":
                 self._json(200, SESSION.select_body(data.get("body_id")))
