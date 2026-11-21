@@ -75,6 +75,23 @@
       font-size: 11px; cursor: help;
     }
     #docbar .backup-scope:focus { outline: 1px solid var(--accent); }
+    #docbar .step-info { flex: 0 0 auto; }
+    #docbar .step-info[open] > p {
+      position: fixed;
+      inset-block-start: 36px;
+      inset-inline-end: 10px;
+      z-index: 5;
+      width: min(36rem, calc(100vw - 20px));
+      max-height: calc(100vh - 46px);
+      overflow: auto;
+      margin: 0;
+      padding: 8px 10px;
+      border: 1px solid var(--hair);
+      border-radius: 3px;
+      background: var(--panel);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
     #toolbar {
       grid-column: 1 / -1;
       display: flex;
