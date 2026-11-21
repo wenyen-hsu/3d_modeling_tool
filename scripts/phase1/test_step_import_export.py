@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import math
+import re
 import sys
 import tempfile
 import threading
@@ -21,16 +22,27 @@ import viewer
 from viewer import Session, StepError
 
 
+CUMULATIVE_FIXTURE = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "cumulative-modeling-v1.cadworkbench.json"
+)
+
+
 def _write_independent_step(shapes, unit="MM") -> bytes:
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.Interface import Interface_Static
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Controller, STEPControl_Writer
 
     STEPControl_Controller.Init_s()
-    previous_unit = Interface_Static.CVal_s("write.step.unit")
-    if not Interface_Static.SetCVal_s("write.step.unit", unit):
-        raise AssertionError(f"OCCT does not support STEP unit {unit!r}")
+    previous_units = {
+        name: Interface_Static.CVal_s(name)
+        for name in ("xstep.cascade.unit", "write.step.unit")
+    }
     try:
+        for name, value in (("xstep.cascade.unit", "MM"), ("write.step.unit", unit)):
+            if not Interface_Static.SetCVal_s(name, value):
+                raise AssertionError(f"OCCT does not support {name}={value!r}")
         writer = STEPControl_Writer()
         for shape in shapes:
             if writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone:
@@ -40,8 +52,8 @@ def _write_independent_step(shapes, unit="MM") -> bytes:
             raise AssertionError("independent OCCT fixture write failed")
         return stream.getvalue()
     finally:
-        if previous_unit:
-            Interface_Static.SetCVal_s("write.step.unit", previous_unit)
+        for name, value in previous_units.items():
+            Interface_Static.SetCVal_s(name, value)
 
 
 def _read_step_solids(data: bytes):
@@ -131,6 +143,47 @@ def _mechanical_cut():
     return BRepAlgoAPI_Cut(block, cutter).Shape()
 
 
+def _shape_volume(shape) -> float:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    properties = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, properties)
+    return float(properties.Mass())
+
+
+def _symmetric_difference_volume(left, right) -> float:
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+    return _shape_volume(BRepAlgoAPI_Cut(left, right).Shape()) + _shape_volume(
+        BRepAlgoAPI_Cut(right, left).Shape()
+    )
+
+
+def _cumulative_expected_solids():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+    plate = BRepAlgoAPI_Cut(
+        _box(12.0, 4.0, 2.0),
+        _box(2.0, 2.0, 2.0, origin=(1.0, 1.0, 0.0)),
+    ).Shape()
+    root = _box(2.0, 2.0, 2.0, origin=(20.0, 0.0, 0.0))
+    return [
+        {
+            "shape": plate,
+            "volume": 88.0,
+            "bbox": (0.0, 0.0, 0.0, 12.0, 4.0, 2.0),
+            "centroid": (70.0 / 11.0, 2.0, 1.0),
+        },
+        {
+            "shape": root,
+            "volume": 8.0,
+            "bbox": (20.0, 0.0, 0.0, 22.0, 2.0, 2.0),
+            "centroid": (21.0, 1.0, 1.0),
+        },
+    ]
+
+
 @unittest.skipUnless(viewer._hist._load_safe().occt_available(), "OCP is required")
 class StepImportExportTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -141,6 +194,58 @@ class StepImportExportTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
+
+    def _inch_cube_fixture(self, edge_mm: float, edge_inches: float) -> bytes:
+        source = _write_independent_step([_box(edge_mm, edge_mm, edge_mm)], "INCH")
+        self.assertIn(b"CONVERSION_BASED_UNIT('INCH'", source)
+        points = re.findall(rb"CARTESIAN_POINT\s*\([^,]*,\s*\(([^)]*)\)\)", source)
+        coordinates = [
+            tuple(float(value) for value in point.split(b","))
+            for point in points
+            if len(point.split(b",")) == 3
+        ]
+        self.assertTrue(coordinates)
+        for axis in range(3):
+            self.assertAlmostEqual(min(point[axis] for point in coordinates), 0.0)
+            self.assertAlmostEqual(
+                max(point[axis] for point in coordinates), edge_inches, delta=1e-12
+            )
+        if edge_inches == 1.0:
+            self.assertEqual(
+                set(coordinates),
+                {(x, y, z) for x in (0., 1.) for y in (0., 1.) for z in (0., 1.)},
+            )
+        return source
+
+    def test_fixture_writer_restores_global_units_on_success_and_failure(self) -> None:
+        from OCP.Interface import Interface_Static
+        from OCP.STEPControl import STEPControl_Controller
+
+        STEPControl_Controller.Init_s()
+        names = ("xstep.cascade.unit", "write.step.unit")
+        previous = {name: Interface_Static.CVal_s(name) for name in names}
+        try:
+            for name, value in zip(names, ("INCH", "CM")):
+                self.assertTrue(Interface_Static.SetCVal_s(name, value))
+            self._inch_cube_fixture(25.4, 1.0)
+            self.assertEqual([Interface_Static.CVal_s(name) for name in names], ["INCH", "CM"])
+            with patch("OCP.STEPControl.STEPControl_Writer", side_effect=RuntimeError("fixture failure")):
+                with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                    _write_independent_step([_box(1.0, 1.0, 1.0)], "INCH")
+            self.assertEqual([Interface_Static.CVal_s(name) for name in names], ["INCH", "CM"])
+        finally:
+            for name, value in previous.items():
+                Interface_Static.SetCVal_s(name, value)
+
+    def test_mm_cube_expressed_in_inches_does_not_double_scale(self) -> None:
+        source = self._inch_cube_fixture(1.0, 1.0 / 25.4)
+        body = self.safe.deserialize_native_brep(
+            self.safe.import_step_breps(source)[0], "mm"
+        )
+        self.assertAlmostEqual(body.volume(), 1.0, delta=1e-5)
+        lo, hi = body.bounding_box()
+        for actual, expected in zip((*lo, *hi), (0., 0., 0., 1., 1., 1.)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
 
     def test_independent_box_cylinder_and_cut_import_as_valid_native_solids(self) -> None:
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
@@ -185,7 +290,7 @@ class StepImportExportTests(unittest.TestCase):
                 for actual_value, wanted_value in zip(actual_point, wanted_point):
                     self.assertAlmostEqual(actual_value, wanted_value, delta=1e-5)
 
-        inch_source = _write_independent_step([_box(1.0, 1.0, 1.0)], "INCH")
+        inch_source = self._inch_cube_fixture(25.4, 1.0)
         self.assertIn(b"CONVERSION_BASED_UNIT('INCH'", inch_source)
         inch_brep = self.safe.deserialize_native_brep(
             self.safe.import_step_breps(inch_source)[0], "mm"
@@ -380,7 +485,7 @@ class StepImportExportTests(unittest.TestCase):
                 for actual, expected in zip(metrics["centroid"], expected_centroid):
                     self.assertAlmostEqual(actual, expected, delta=1e-5)
 
-        inch_source = _write_independent_step([_box(1.0, 1.0, 1.0)], "INCH")
+        inch_source = self._inch_cube_fixture(25.4, 1.0)
         self.session.open_step(inch_source)
         exported_inches = self.session.export_step("active")
         self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported_inches)
@@ -556,6 +661,244 @@ class StepHttpTests(unittest.TestCase):
         with urlopen(request, timeout=15) as response:
             self.assertEqual(response.status, 200)
             return response.read()
+
+    def _assert_cumulative_volumes(self, expected: dict[str, float]) -> None:
+        self.assertEqual(set(self.session.dag.bodies), set(expected))
+        for body_id, volume in expected.items():
+            self.assertAlmostEqual(self.session.dag.bodies[body_id].volume(), volume, delta=1e-5)
+
+    def _load_and_combine_cumulative_fixture(self) -> None:
+        document = json.loads(CUMULATIVE_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(document["version"], 1)
+        self.session.load_document(document)
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 80.0, "n4": 8.0})
+
+        edited = self.session.sketch_action(
+            "set_parameter", {"name": "width", "expression": "12"}
+        )
+        self.assertTrue(edited["ok"], edited.get("error"))
+        self.assertEqual(self.session.dag.nodes["n3"].params["source_sketch_id"], "n2")
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 96.0, "n4": 8.0})
+
+        self.session.select_body("n3")
+        combined = self.session.apply(
+            "combine",
+            {
+                "operation": "difference",
+                "target_body_id": "n3",
+                "tool_body_ids": ["n4"],
+                "keep_tools": False,
+            },
+        )
+        self.assertTrue(combined["ok"], combined.get("error"))
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 88.0})
+
+        self.session.undo()
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 96.0, "n4": 8.0})
+        self.session.redo()
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 88.0})
+        self.assertEqual(self.session.dag.nodes["n3"].params["source_sketch_id"], "n2")
+
+    def _capture_driven_cumulative_assembly(self) -> None:
+        self.session.capture_component(
+            {"id": "unrelated_root", "name": "Unrelated root", "body_id": "n1"}
+        )
+        self.session.capture_component(
+            {
+                "id": "combined_child",
+                "name": "Combined child",
+                "body_id": "n3",
+                "parent": "unrelated_root",
+                "joint_id": "root_slider",
+                "kind": "prismatic",
+                "origin": [0.0, 0.0, 0.0],
+                "axis": [0.0, 0.0, 1.0],
+                "lower": -5.0,
+                "upper": 5.0,
+            }
+        )
+        self.session.assembly_action(
+            "drive",
+            {
+                "joint": "root_slider",
+                "axis": "distance",
+                "start": 0.0,
+                "end": 3.0,
+                "steps": 2,
+            },
+        )
+        snapshot = self.session.mcp_snapshot()
+        self.assertEqual(snapshot["assembly"]["joints"][0]["configuration"], [3.0])
+        parts = {part["id"]: part["pose_matrix"] for part in snapshot["assembly"]["parts"]}
+        for actual, expected in zip(
+            (parts["combined_child"][index][3] for index in range(3)),
+            (0.0, 0.0, 3.0),
+        ):
+            self.assertAlmostEqual(actual, expected, delta=1e-6)
+        self.assertEqual(
+            {part["id"] for part in snapshot["assembly"]["parts"]},
+            {"unrelated_root", "combined_child"},
+        )
+
+    def _save_document_file(self, filename: str) -> bytes:
+        downloaded = self._post_http("/api/document/save")
+        path = Path(self.temporary.name) / filename
+        path.write_bytes(downloaded)
+        actual_file_bytes = path.read_bytes()
+        self.assertEqual(actual_file_bytes, downloaded)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), downloaded)
+        return actual_file_bytes
+
+    def _export_step(self, scope: str | None = None) -> bytes:
+        suffix = f"?scope={scope}" if scope else ""
+        with urlopen(f"{self.base_url}/api/step/export{suffix}", timeout=15) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), "application/step")
+            return response.read()
+
+    def _assert_step_matches(self, exported: bytes, expected_solids: list[dict]) -> None:
+        actual_solids = _read_step_solids(exported)
+        self.assertEqual(len(actual_solids), len(expected_solids))
+        expected_sorted = sorted(expected_solids, key=lambda row: row["bbox"][0])
+        actual_sorted = sorted(actual_solids, key=lambda shape: _metrics(shape)["bbox"][0])
+        self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported)
+        for actual_shape, expected in zip(actual_sorted, expected_sorted):
+            metrics = _metrics(actual_shape)
+            self.assertTrue(metrics["valid"])
+            self.assertAlmostEqual(metrics["volume"], expected["volume"], delta=1e-5)
+            for actual, wanted in zip(metrics["bbox"], expected["bbox"]):
+                self.assertAlmostEqual(actual, wanted, delta=1e-5)
+            for actual, wanted in zip(metrics["centroid"], expected["centroid"]):
+                self.assertAlmostEqual(actual, wanted, delta=1e-5)
+            self.assertLess(
+                _symmetric_difference_volume(actual_shape, expected["shape"]), 1e-5
+            )
+
+    def test_cumulative_model_selection_step_export_and_embedded_replay(self) -> None:
+        self._load_and_combine_cumulative_fixture()
+        self._capture_driven_cumulative_assembly()
+        expected = _cumulative_expected_solids()
+        root = next(row for row in expected if row["bbox"][0] == 20.0)
+        plate = next(row for row in expected if row["bbox"][0] == 0.0)
+
+        self.session.select_body("n1")
+        root_selected_file = self._save_document_file("cumulative-root-selected.json")
+        self.assertEqual(json.loads(root_selected_file)["active_body_id"], "n1")
+        first_backup = self.session.document_backup_path.read_bytes()
+        self.session.select_body("n3")
+        self.assertEqual(self.session.dag.active_body_id, "n3")
+
+        reopened_root = json.loads(
+            self._post_http("/api/document/import", root_selected_file)
+        )
+        self.assertEqual(reopened_root["active_body_id"], "n1")
+        self.assertEqual(self.session.dag.active_body_id, "n1")
+        self._assert_step_matches(self._export_step(), [root])
+        self._assert_step_matches(self._export_step("active"), [root])
+        all_model_export = self._export_step("all")
+        self._assert_step_matches(all_model_export, expected)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), first_backup)
+
+        self.session.select_body("n3")
+        plate_selected_file = self._save_document_file("cumulative-plate-selected.json")
+        self.assertEqual(json.loads(plate_selected_file)["active_body_id"], "n3")
+        second_backup = self.session.document_backup_path.read_bytes()
+        self.session.select_body("n1")
+        reopened_plate = json.loads(
+            self._post_http("/api/document/import", plate_selected_file)
+        )
+        self.assertEqual(reopened_plate["active_body_id"], "n3")
+        self.assertEqual(self.session.dag.active_body_id, "n3")
+        self._assert_step_matches(self._export_step(), [plate])
+        self._assert_step_matches(self._export_step("active"), [plate])
+        all_model_export = self._export_step("all")
+        self._assert_step_matches(all_model_export, expected)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), second_backup)
+
+        imported = json.loads(
+            self._post_http("/api/step/import", all_model_export, "application/step")
+        )
+        self.assertEqual(set(self.session.dag.bodies), {"n1", "n2"})
+        self.assertEqual(imported["active_body_id"], "n2")
+        self.assertEqual(self.session.components, {})
+        self.assertIsNone(self.session.assembly)
+        self.assertEqual(self.session.undo_stack, [])
+        self.assertEqual(self.session.redo_stack, [])
+        self.assertEqual(self.session.document_backup_path.read_bytes(), second_backup)
+        self._assert_cumulative_volumes({"n1": 8.0, "n2": 88.0})
+        self.assertTrue(
+            all(self.session.dag.nodes[body_id].op == "import_step" for body_id in ("n1", "n2"))
+        )
+        self.assertTrue(
+            all(self.session.dag.bodies[body_id].backend == "occt" for body_id in ("n1", "n2"))
+        )
+        self.assertTrue(
+            all(self.session.dag.bodies[body_id].native_exact for body_id in ("n1", "n2"))
+        )
+        self.assertTrue(
+            all("brep" in self.session.dag.nodes[body_id].params for body_id in ("n1", "n2"))
+        )
+        self._assert_step_matches(self._export_step("all"), expected)
+
+        self.session.select_body("n1")
+        step_replay_file = self._save_document_file("imported-step-model.json")
+        self.session.select_body("n2")
+        reopened_step = json.loads(
+            self._post_http("/api/document/import", step_replay_file)
+        )
+        self.assertEqual(reopened_step["active_body_id"], "n1")
+        self.assertEqual(set(self.session.dag.bodies), {"n1", "n2"})
+        self.assertEqual(self.session.dag.active_body_id, "n1")
+        self._assert_step_matches(self._export_step(), [root])
+        self._assert_step_matches(self._export_step("all"), expected)
+        self.assertEqual(
+            self.session.document_backup_path.read_bytes(), step_replay_file
+        )
+
+    def test_failed_step_import_is_atomic_and_recovery_restores_cumulative_model(self) -> None:
+        self._load_and_combine_cumulative_fixture()
+        self._capture_driven_cumulative_assembly()
+        self.session.select_body("n1")
+        saved_full_model = self._save_document_file("cumulative-full-model.json")
+        saved_document = json.loads(saved_full_model)
+        backup_before = self.session.document_backup_path.read_bytes()
+        self.assertEqual(saved_document["active_body_id"], "n1")
+        self.assertTrue(saved_document["components"])
+        self.assertTrue(saved_document["assembly"])
+        self.assertTrue(saved_document["undo_redo"]["undo"])
+
+        invalid_request = Request(
+            f"{self.base_url}/api/step/import",
+            data=b"not a STEP file",
+            headers={"Content-Type": "application/step"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as failure:
+            urlopen(invalid_request, timeout=15)
+        error_payload = json.loads(failure.exception.read())
+        self.assertEqual(failure.exception.code, 400)
+        self.assertEqual(self.session.save_document(), saved_document)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+        self.assertEqual(error_payload["code"], "invalid_step")
+
+        replacement_step = _write_independent_step([_box(3.0, 4.0, 5.0)])
+        self._post_http("/api/step/import", replacement_step, "application/step")
+        self.assertEqual(set(self.session.dag.bodies), {"n1"})
+        self.assertEqual(self.session.components, {})
+        self.assertIsNone(self.session.assembly)
+        self.assertEqual(self.session.undo_stack, [])
+        self.assertEqual(self.session.redo_stack, [])
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+        recovered = json.loads(self._post_http("/api/document/recover"))
+        self.assertEqual(recovered["active_body_id"], "n1")
+        self.assertEqual(self.session.save_document(), saved_document)
+        self.assertEqual(set(self.session.dag.bodies), {"n1", "n3"})
+        self._assert_cumulative_volumes({"n1": 8.0, "n3": 88.0})
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+        self.assertEqual(self.session.mcp_snapshot()["assembly"]["joints"][0]["configuration"], [3.0])
+        self._assert_step_matches(self._export_step("all"), _cumulative_expected_solids())
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
 
     def _save_step_bodies_with_cylinder_selected(self):
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
