@@ -1181,7 +1181,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
                 for spec in schema["params"].values():
                     self.assertIn("default", spec)
                     self.assertEqual(set(spec["label"]), {"en", "zh-TW"})
-            self.assertEqual(len(payload["analyses"]), 8)
+            self.assertEqual(len(payload["analyses"]), 8 + len(viewer.SESSION.dag.safe._brep_features().surface_modify.ANALYSES))
             self.assertTrue(all(schema["read_only"] for schema in payload["analyses"].values()))
             for op in ("sphere", "torus", "native_extrude"):
                 code, result = request("/api/session/apply", {"op": op, "args": {}})
