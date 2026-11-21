@@ -29,6 +29,16 @@ function loadMessages() {
   return window.WorkbenchUI;
 }
 
+test("document bar wraps without clipping file controls", () => {
+  const style = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(style, /#app\s*\{[^}]*grid-template-rows:\s*minmax\(30px, max-content\) auto 1fr 22px/);
+  assert.match(style, /#docbar\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(style, /#docbar\s*\{[^}]*padding:\s*4px 10px/);
+  assert.match(style, /#docbar\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0/);
+  assert.doesNotMatch(style, /#docbar\s*\{[^}]*(?:overflow|height):/);
+  assert.doesNotMatch(style, /#docbar\s*\{[^}]*overflow-x:/);
+});
+
 test("document controls and backup scope are bilingual", () => {
   const ui = loadMessages();
   for (const key of [

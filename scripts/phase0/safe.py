@@ -12,14 +12,22 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import math
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Sequence
 
 PINNED_KERNEL = "1.0.0"
 VOLUME_ACCURACY = 1e-6
 ORTHOGONAL_DOT_MIN = 0.999
+MAX_STEP_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_STEP_SOLIDS = 100
+MAX_EMBEDDED_BREP_BYTES = 5 * 1024 * 1024
+_STEP_WRITER_LOCK = threading.Lock()
 
 
 class RefusedProductApi(RuntimeError):
@@ -32,6 +40,14 @@ class KernelAssertError(RuntimeError):
 
 class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
+
+
+class StepImportError(ValueError):
+    """STEP input could not be represented as supported closed solids."""
+
+
+class StepExportError(ValueError):
+    """Requested bodies cannot be written as STEP solids."""
 
 
 def usd_brep_available() -> bool:
@@ -62,16 +78,21 @@ def require_kernel():
 class Solid:
     """Backend-neutral solid with manifold/volume asserts."""
 
-    def __init__(self, backend: str, raw: Any):
+    def __init__(self, backend: str, raw: Any, *, native_exact: bool = False):
         self.backend = backend
         self.raw = raw
+        self.native_exact = native_exact
 
     def copy(self) -> "Solid":
         if self.backend == "usd-brep":
             return Solid("usd-brep", self.raw.copy())
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
-        return Solid("occt", BRepBuilderAPI_Copy(self.raw).Shape())
+        return Solid(
+            "occt",
+            BRepBuilderAPI_Copy(self.raw).Shape(),
+            native_exact=self.native_exact,
+        )
 
     def is_manifold_solid(self) -> bool:
         if self.backend == "usd-brep":
@@ -117,7 +138,7 @@ class Solid:
         return n
 
     def to_usd_brep(self) -> "Solid":
-        if self.backend == "usd-brep":
+        if self.backend == "usd-brep" or self.native_exact:
             return self
         if not usd_brep_available():
             return self
@@ -194,6 +215,247 @@ def validate_native_solid(body: Solid) -> float:
     if not math.isfinite(volume) or volume <= 0.0:
         raise MeasurementUnavailable("native OCCT B-Rep has no positive finite volume")
     return volume
+
+
+def _validate_step_solid(shape) -> float:
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.Bnd import Bnd_Box
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp_Explorer
+
+    if shape.IsNull() or shape.ShapeType() != TopAbs_ShapeEnum.TopAbs_SOLID:
+        raise StepImportError("STEP body is not a native solid")
+    analyzer = BRepCheck_Analyzer(shape, True)
+    if not analyzer.IsValid():
+        raise StepImportError("STEP body is not a valid closed solid")
+    shells = TopExp_Explorer(shape, TopAbs_SHELL)
+    shell_count = 0
+    while shells.More():
+        shell_count += 1
+        if not BRep_Tool.IsClosed_s(shells.Current()):
+            raise StepImportError("STEP body contains an open shell")
+        shells.Next()
+    if not shell_count:
+        raise StepImportError("STEP body has no closed shell")
+
+    bounds = Bnd_Box()
+    BRepBndLib.Add_s(shape, bounds)
+    if bounds.IsVoid() or bounds.IsOpen():
+        raise StepImportError("STEP body has non-finite bounds")
+    if not all(math.isfinite(float(value)) for value in bounds.Get()):
+        raise StepImportError("STEP body has non-finite bounds")
+    properties = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, properties)
+    volume = float(properties.Mass())
+    if not math.isfinite(volume) or volume <= 0.0:
+        raise StepImportError("STEP body must have finite positive volume")
+    return volume
+
+
+def _step_solid_parts(shape) -> list:
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopoDS import TopoDS, TopoDS_Iterator
+
+    solids = []
+
+    def visit(part) -> None:
+        shape_type = part.ShapeType()
+        if shape_type == TopAbs_ShapeEnum.TopAbs_SOLID:
+            solids.append(TopoDS.Solid_s(part))
+            return
+        if shape_type not in (
+            TopAbs_ShapeEnum.TopAbs_COMPOUND,
+            TopAbs_ShapeEnum.TopAbs_COMPSOLID,
+        ):
+            raise StepImportError(
+                "STEP contains unsupported loose geometry; only closed solids are supported"
+            )
+        iterator = TopoDS_Iterator(part, True, True)
+        if not iterator.More():
+            raise StepImportError("STEP contains an empty shape")
+        while iterator.More():
+            visit(iterator.Value())
+            iterator.Next()
+
+    visit(shape)
+    if not solids:
+        raise StepImportError("STEP contains no solid bodies")
+    if len(solids) > MAX_STEP_SOLIDS:
+        raise StepImportError(f"STEP exceeds the {MAX_STEP_SOLIDS}-solid limit")
+    return solids
+
+
+def _flatten_step_solid(solid):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.TopLoc import TopLoc_Location
+
+    location = solid.Location()
+    return BRepBuilderAPI_Transform(
+        solid.Located(TopLoc_Location()), location.Transformation(), True
+    ).Shape()
+
+
+def serialize_native_brep(body: Solid) -> str:
+    """Serialize one validated native OCCT solid as a self-contained BRep."""
+    if not isinstance(body, Solid) or body.backend != "occt":
+        raise StepImportError("only native OCCT solids can be embedded in history")
+    _validate_step_solid(body.raw)
+    from OCP.BRepTools import BRepTools
+    from OCP.TopTools import TopTools_FormatVersion
+
+    stream = io.BytesIO()
+    BRepTools.Write_s(
+        body.raw,
+        stream,
+        False,
+        False,
+        TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1,
+    )
+    payload = stream.getvalue()
+    if not payload or len(payload) > MAX_EMBEDDED_BREP_BYTES:
+        raise StepImportError("serialized BRep exceeds the 5 MiB per-body limit")
+    return base64.b64encode(payload).decode("ascii")
+
+
+def deserialize_native_brep(payload: str, units: str = "mm") -> Solid:
+    """Decode and revalidate a history-embedded native OCCT BRep."""
+    if units != "mm":
+        raise StepImportError("embedded BRep units must be mm")
+    if type(payload) is not str or not payload:
+        raise StepImportError("embedded BRep payload must be a nonempty base64 string")
+    if len(payload) > ((MAX_EMBEDDED_BREP_BYTES + 2) // 3) * 4:
+        raise StepImportError("embedded BRep exceeds the 5 MiB per-body limit")
+    try:
+        encoded = payload.encode("ascii")
+        raw = base64.b64decode(encoded, validate=True)
+    except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+        raise StepImportError("embedded BRep is not valid base64") from exc
+    if not raw or len(raw) > MAX_EMBEDDED_BREP_BYTES:
+        raise StepImportError("embedded BRep exceeds the 5 MiB per-body limit")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    shape = TopoDS_Shape()
+    try:
+        stream = io.BytesIO(raw)
+        BRepTools.Read_s(shape, stream, BRep_Builder())
+        _validate_step_solid(shape)
+    except StepImportError:
+        raise
+    except Exception as exc:
+        raise StepImportError("embedded BRep could not be decoded") from exc
+    return Solid("occt", shape, native_exact=True)
+
+
+def import_step_breps(data: bytes) -> list[str]:
+    """Read STEP bytes into separate, flattened, mm-native BRep payloads."""
+    if type(data) is not bytes or not data:
+        raise StepImportError("STEP upload must be nonempty bytes")
+    if len(data) > MAX_STEP_UPLOAD_BYTES:
+        raise StepImportError("STEP upload exceeds the 8 MiB limit")
+    if not occt_available():
+        raise StepImportError("OCCT is required for STEP import")
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+
+    try:
+        reader = STEPControl_Reader()
+        if reader.ReadStream("upload.step", io.BytesIO(data)) != IFSelect_RetDone:
+            raise StepImportError("STEP parse failed")
+        root_count = reader.NbRootsForTransfer()
+        if root_count <= 0:
+            raise StepImportError("STEP contains no transferable roots")
+        reader.SetSystemLengthUnit(1.0)
+        transferred = reader.TransferRoots()
+        if transferred != root_count:
+            raise StepImportError("STEP transfer failed for one or more roots")
+        root = reader.OneShape()
+        if root.IsNull():
+            raise StepImportError("STEP transfer produced no shape")
+        solids = _step_solid_parts(root)
+        payloads = []
+        total_bytes = 0
+        for solid in solids:
+            world_shape = _flatten_step_solid(solid)
+            wrapped = Solid("occt", world_shape)
+            encoded = serialize_native_brep(wrapped)
+            total_bytes += len(base64.b64decode(encoded))
+            if total_bytes > MAX_EMBEDDED_BREP_BYTES:
+                raise StepImportError("STEP embedded BReps exceed the 5 MiB total limit")
+            payloads.append(encoded)
+        return payloads
+    except StepImportError:
+        raise
+    except Exception as exc:
+        raise StepImportError(f"STEP import failed: {exc}") from exc
+
+
+def export_step_bytes(bodies: Sequence[Solid]) -> bytes:
+    """Write native OCCT solids as an mm STEP file without tessellation."""
+    if not isinstance(bodies, (list, tuple)) or not bodies:
+        raise StepExportError("STEP export requires at least one model body")
+    if not occt_available():
+        raise StepExportError("OCCT is required for STEP export")
+    solids = []
+    for index, body in enumerate(bodies, start=1):
+        if not isinstance(body, Solid) or body.backend != "occt":
+            raise StepExportError(
+                f"body {index} is not a native OCCT shape; tessellated export is unsupported"
+            )
+        try:
+            parts = _step_solid_parts(body.raw)
+        except StepImportError as exc:
+            raise StepExportError(f"body {index} is not exportable: {exc}") from exc
+        for part in parts:
+            try:
+                flattened = _flatten_step_solid(part)
+                _validate_step_solid(flattened)
+            except StepImportError as exc:
+                raise StepExportError(f"body {index} is not exportable: {exc}") from exc
+            except Exception as exc:
+                raise StepExportError(f"body {index} could not be flattened: {exc}") from exc
+            solids.append(flattened)
+            if len(solids) > MAX_STEP_SOLIDS:
+                raise StepExportError(f"STEP export exceeds the {MAX_STEP_SOLIDS}-solid limit")
+
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import (
+        STEPControl_AsIs,
+        STEPControl_Controller,
+        STEPControl_Writer,
+    )
+
+    with _STEP_WRITER_LOCK:
+        try:
+            STEPControl_Controller.Init_s()
+            previous_unit = Interface_Static.CVal_s("write.step.unit")
+            if not Interface_Static.SetCVal_s("write.step.unit", "MM"):
+                raise StepExportError("OCCT could not select millimetre STEP units")
+            try:
+                writer = STEPControl_Writer()
+                for solid in solids:
+                    if writer.Transfer(solid, STEPControl_AsIs) != IFSelect_RetDone:
+                        raise StepExportError("OCCT could not transfer a native solid to STEP")
+                stream = io.BytesIO()
+                if writer.WriteStream(stream) != IFSelect_RetDone:
+                    raise StepExportError("OCCT could not write the STEP stream")
+                output = stream.getvalue()
+                if not output:
+                    raise StepExportError("OCCT wrote an empty STEP stream")
+                return output
+            finally:
+                if previous_unit:
+                    Interface_Static.SetCVal_s("write.step.unit", previous_unit)
+        except StepExportError:
+            raise
+        except Exception as exc:
+            raise StepExportError(f"STEP export failed: {exc}") from exc
 
 
 def transform_native_solid(body: Solid, world_pose) -> Solid:
@@ -636,7 +898,7 @@ def symmetric_union(body: Solid | None = None) -> Solid:
     a = body.copy().raw
     rotated = _occt_rotate_z180(a)
     fused = BRepAlgoAPI_Fuse(a, rotated).Shape()
-    out = Solid("occt", fused).to_usd_brep()
+    out = Solid("occt", fused, native_exact=body.native_exact).to_usd_brep()
     assert_solid(out, label="symmetric_union")
     return out
 
@@ -746,7 +1008,7 @@ def fillet_own_edges(body: Solid | None = None, *, radius: float = 1.0) -> Solid
         mk = BRepFilletAPI_MakeFillet(src.raw)
         for edge in _occt_vertical_edges(src.raw):
             mk.Add(radius, edge)
-        out = Solid("occt", mk.Shape()).to_usd_brep()
+        out = Solid("occt", mk.Shape(), native_exact=src.native_exact).to_usd_brep()
         assert_solid(out, label="fillet_own_edges")
         return out
     if body.backend == "usd-brep":
@@ -862,7 +1124,10 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
         raw = BRepAlgoAPI_Common(a, b).Shape()
     else:
         raise ValueError(kind)
-    out = Solid("occt", raw).to_usd_brep()
+    preserve_native = left.native_exact or right.native_exact
+    out = Solid("occt", raw, native_exact=preserve_native)
+    if not preserve_native:
+        out = out.to_usd_brep()
     assert_solid(out, label=f"boolean_{kind}")
     return out
 
@@ -966,7 +1231,7 @@ def shell(body: Solid, distance: float) -> Solid:
             mk.PerformByJoin(src.raw, distance, 1e-4)
             inner = mk.Shape()
             raw = BRepAlgoAPI_Cut(src.raw, inner).Shape()
-            out = Solid("occt", raw).to_usd_brep()
+            out = Solid("occt", raw, native_exact=src.native_exact).to_usd_brep()
             assert_solid(out, label="shell.inward")
             return out
         (lo, hi) = src.bounding_box(True)
@@ -980,13 +1245,13 @@ def shell(body: Solid, distance: float) -> Solid:
                 sz + 2 * t,
             ).Shape()
             raw = BRepAlgoAPI_Cut(outer, src.raw).Shape()
-            out = Solid("occt", raw).to_usd_brep()
+            out = Solid("occt", raw, native_exact=src.native_exact).to_usd_brep()
             assert_solid(out, label="shell.outward")
             return out
         mk = BRepOffsetAPI_MakeOffsetShape()
         mk.PerformByJoin(src.raw, distance, 1e-4)
         raw = BRepAlgoAPI_Cut(mk.Shape(), src.raw).Shape()
-        out = Solid("occt", raw).to_usd_brep()
+        out = Solid("occt", raw, native_exact=src.native_exact).to_usd_brep()
         assert_solid(out, label="shell.outward")
         return out
     if body.backend == "usd-brep":
@@ -1050,7 +1315,7 @@ def planar_cut(
         exp.Next()
     if best is None:
         raise KernelAssertError("planar_cut: no solid piece")
-    out = Solid("occt", best).to_usd_brep()
+    out = Solid("occt", best, native_exact=src.native_exact).to_usd_brep()
     assert_solid(out, label="planar_cut")
     return out
 
@@ -1069,7 +1334,7 @@ def translate(body: Solid, offset: Sequence[float] = (5.0, 0.0, 0.0)) -> Solid:
     tr = gp_Trsf()
     tr.SetTranslation(gp_Vec(*offset))
     raw = BRepBuilderAPI_Transform(body.copy().raw, tr, True).Shape()
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw, native_exact=body.native_exact).to_usd_brep()
     assert_solid(out, label="translate")
     return out
 
@@ -1164,7 +1429,7 @@ def press_pull(
         label = "press_pull.cut"
     unif = ShapeUpgrade_UnifySameDomain(raw)
     unif.Build()
-    out = Solid("occt", unif.Shape()).to_usd_brep()
+    out = Solid("occt", unif.Shape(), native_exact=src.native_exact).to_usd_brep()
     assert_solid(out, label=label)
     return out
 
@@ -1187,7 +1452,7 @@ def mirror(
     """Reflect a solid across an arbitrary plane. Never usd-brep scale-mirror."""
     src = _as_occt(body)
     raw = _occt_mirror_shape(src.raw, point, normal)
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw, native_exact=src.native_exact).to_usd_brep()
     vol = assert_solid(out, label="mirror")
     if abs(vol - src.volume()) > 0.5:
         raise KernelAssertError(f"mirror: volume {vol} != source {src.volume()}")
@@ -1207,7 +1472,7 @@ def mirror_union(
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
     fused = BRepAlgoAPI_Fuse(src.copy().raw, mirrored).Shape()
-    out = Solid("occt", fused).to_usd_brep()
+    out = Solid("occt", fused, native_exact=src.native_exact).to_usd_brep()
     assert_solid(out, label="mirror_union")
     lo, hi = out.bounding_box(True)
     if not bbox_symmetric(lo, hi, point, normal):
@@ -1269,7 +1534,7 @@ def remove_recognized_fillets(body: Solid) -> Solid:
         raise KernelAssertError(
             "remove_recognized_fillets: defeaturing failed; use replay_unfillet"
         )
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape(), native_exact=src.native_exact).to_usd_brep()
     vol = assert_solid(out, label="remove_recognized_fillets")
     if out.face_count() >= src.face_count() and abs(vol - src.volume()) < 1e-3:
         raise KernelAssertError(
@@ -1530,7 +1795,7 @@ def fillet_by_ids(body: Solid, edge_ids: Sequence[int], *, radius: float = 1.0) 
     mk = BRepFilletAPI_MakeFillet(src.raw)
     for edge in chosen:
         mk.Add(radius, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape(), native_exact=src.native_exact).to_usd_brep()
     assert_solid(out, label="fillet_by_ids")
     return out
 
@@ -1574,7 +1839,7 @@ def chamfer_own_edges(body: Solid | None = None, *, distance: float = 1.0) -> So
     mk = BRepFilletAPI_MakeChamfer(body.raw)
     for edge in _occt_vertical_edges(body.raw):
         mk.Add(distance, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape(), native_exact=body.native_exact).to_usd_brep()
     assert_solid(out, label="chamfer_own_edges")
     return out
 
@@ -1600,7 +1865,7 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     mk = BRepFilletAPI_MakeChamfer(src.raw)
     for edge in chosen:
         mk.Add(distance, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape(), native_exact=src.native_exact).to_usd_brep()
     assert_solid(out, label="chamfer_by_ids")
     return out
 
