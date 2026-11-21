@@ -164,6 +164,113 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
+test("construction-plane timeline edit label follows the selected locale", () => {
+  const historyRenderer = declaration(indexSource, "function renderHistory(nodes) {");
+  assert.match(historyRenderer, /const editLabel = document\.createElement\("span"\)/);
+  assert.match(historyRenderer, /setText\(editLabel, "workbench\.plane_edit"\)/);
+  const state = loadWorkbench();
+  const label = element("SPAN");
+  label.setAttribute("data-i18n", "workbench.plane_edit");
+  state.elements.push(label);
+  state.ui.setLocale("zh-TW");
+  assert.equal(label.textContent, "編輯基準面");
+  state.ui.setLocale("en");
+  assert.equal(label.textContent, "Edit plane");
+});
+
+test("construction-plane fit bounds include quad corners and label extents", () => {
+  const boundsSource = declaration(indexSource, "function constructionPlaneVisualBounds(bbox, planes, planeSize) {");
+  const context = vm.createContext({});
+  vm.runInContext(`${boundsSource}\nglobalThis.measureBounds = constructionPlaneVisualBounds;`, context);
+  const body = { min: [0, 0, 0], max: [10, 10, 10] };
+  const empty = context.measureBounds(body, {}, 40);
+  assert.deepEqual(Array.from(empty.min), body.min);
+  assert.deepEqual(Array.from(empty.max), body.max);
+
+  const distant = context.measureBounds(body, {
+    distant: { origin: [0, 0, 100], normal: [0, 0, 1], xdir: [1, 0, 0], name: "distant" },
+  }, 40);
+  assert.ok(distant.min[0] <= -20 && distant.max[0] >= 20, "includes plane quad corners");
+  assert.ok(distant.min[2] < 100 && distant.max[2] > 110, "includes plane location and label extents");
+
+  const rotated = context.measureBounds(body, {
+    rotated: { origin: [30, -20, 40], normal: [1, 0, 0], xdir: [0, 1, 0], name: "rotated" },
+  }, 20);
+  assert.ok(rotated.min[0] < 30 && rotated.max[0] > 30);
+  assert.ok(rotated.min[1] <= -30 && rotated.max[1] >= -10);
+  assert.ok(rotated.min[2] <= 30 && rotated.max[2] >= 50);
+  assert.match(declaration(indexSource, "function fit(bbox) {"), /camera\.position\.clone\(\)\.sub\(controls\.target\)/);
+});
+
+test("loft history accepts section JSON and rejects malformed text without coercion", () => {
+  const context = vm.createContext({});
+  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  const input = { value: "[[[0,0,0]],[[1,1,5]]]" };
+  const row = { querySelector: () => input };
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] })),
+    '{"sections":[[[0,0,0]],[[1,1,5]]]}');
+  input.value = "null";
+  assert.equal(context.collectParams(row, { editable: ["sections"] }).sections, null);
+  input.value = "[]";
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] }).sections), "[]");
+  input.value = "not JSON";
+  assert.throws(() => context.collectParams(row, { editable: ["sections"] }), /JSON/);
+});
+
+test("curved face controls honor combined placement conditions", () => {
+  const controls = { reference_mode: { value: "face" }, face_mode: { value: "point" } };
+  const fields = ["reference_mode=plane|face_mode=legacy", "reference_mode=face&face_mode=point", "missing=point"]
+    .map((condition) => ({ dataset: { planeCondition: condition }, hidden: false }));
+  const root = {
+    querySelectorAll: () => fields,
+    querySelector: (selector) => controls[selector.match(/="([^"]+)"/)[1]],
+  };
+  const context = vm.createContext({ document: { getElementById: () => root } });
+  vm.runInContext(declaration(indexSource, "function updateConstructionPlaneFieldVisibility() {"), context);
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [true, false, true]);
+  controls.reference_mode.value = "plane";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+  controls.reference_mode.value = "face";
+  controls.face_mode.value = "legacy";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+});
+
+test("Use picked point follows face selection even when its panel was already open", () => {
+  const button = { disabled: false };
+  const context = vm.createContext({ document: { getElementById: () => button }, current: null });
+  vm.runInContext(declaration(indexSource, "function syncConstructionPlanePickedPoint() {"), context);
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, true);
+  context.current = { selection: { kind: "face", point: [1, 2, 3] } };
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, false);
+  for (const selection of [null, { kind: "edge", point: [1, 2, 3] }, { kind: "face" }]) {
+    context.current.selection = selection;
+    context.syncConstructionPlanePickedPoint();
+    assert.equal(button.disabled, true);
+  }
+});
+
+test("construction reference arming exposes vertices only for vertex slots and can cancel", () => {
+  const buttons = ["a", "edge_a"].map((slot) => ({ dataset: { constructionPick: slot }, active: false,
+    classList: { toggle(name, active) { buttons.find((button) => button.classList === this).active = active; } } }));
+  const context = vm.createContext({ document: { querySelectorAll: () => buttons }, vertexPoints: { visible: false },
+    constructionPickSlot: null, selectionKindMessages: {}, enumLabel: (kind) => kind, setStatus() {} });
+  vm.runInContext(declaration(indexSource, "function armConstructionReference(slot, kind) {"), context);
+  context.armConstructionReference("a", "vertex");
+  assert.equal(context.vertexPoints.visible, true);
+  assert.deepEqual(buttons.map((button) => button.active), [true, false]);
+  context.armConstructionReference("edge_a", "edge");
+  assert.equal(context.vertexPoints.visible, false);
+  assert.deepEqual(buttons.map((button) => button.active), [false, true]);
+  context.armConstructionReference(null, null);
+  assert.equal(context.constructionPickSlot, null);
+  assert.deepEqual(buttons.map((button) => button.active), [false, false]);
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";

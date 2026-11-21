@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ _sketch = _load_sketch()
 CREATE_OPS = (
     "box",
     "cylinder",
+    "sphere",
     "extrude",
     "revolve",
     "sweep",
@@ -63,10 +65,27 @@ MODIFY_OPS = (
     "unfillet_replay",
 )
 PLANE_OPS = ("plane_xy", "plane_xz", "plane_yz", "plane_offset")
-WORK_OPS = PLANE_OPS + (
+CONSTRUCTION_PLANE_OPS = (
+    "plane_offset",
+    "plane_angle",
+    "plane_tangent",
+    "plane_midplane",
+    "plane_perpendicular",
+    "plane_two_edges",
     "plane_points",
+    "plane_along_path",
+)
+WORK_OPS = PLANE_OPS + (
+    "plane_angle",
+    "plane_tangent",
+    "plane_midplane",
+    "plane_perpendicular",
+    "plane_two_edges",
+    "plane_points",
+    "plane_along_path",
     "plane_axis_point",
     "plane_mid",
+    "plane_select",
     "axis_x",
     "axis_y",
     "axis_z",
@@ -81,11 +100,15 @@ WORK_OPS = PLANE_OPS + (
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
 
-BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
+BODY_TARGET_OPS = MODIFY_OPS + (
+    "plane_offset", "plane_tangent", "plane_perpendicular", "axis_edge", "sketch"
+)
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
     "cylinder": ("radius", "height"),
+    "sphere": ("radius",),
+    "loft": ("sections",),
     "extrude": ("distance",),
     "revolve": ("outer", "height"),
     "contour": ("distance",),
@@ -93,7 +116,20 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "chamfer": ("distance",),
     "shell": ("distance",),
     "translate": ("offset",),
-    "plane_offset": ("distance",),
+    "plane_offset": ("reference_mode", "plane_ref", "distance"),
+    "plane_angle": ("plane_ref", "axis_mode", "axis_ref", "axis_a", "axis_b", "angle_deg"),
+    "plane_tangent": ("point",),
+    "plane_midplane": ("plane_a_ref", "plane_b_ref"),
+    "plane_perpendicular": ("reference_mode", "plane_ref", "direction_u", "direction_v", "u", "v", "point", "angle_deg"),
+    "plane_two_edges": (
+        "edge_a_mode", "edge_a_ref", "edge_a_start", "edge_a_end",
+        "edge_b_mode", "edge_b_ref", "edge_b_start", "edge_b_end",
+    ),
+    "plane_points": ("a", "b", "c"),
+    "plane_along_path": (
+        "path_mode", "axis_ref", "start", "end", "extent_mode",
+        "distance", "fraction", "target_point",
+    ),
     "sketch_extrude": ("distance",),
     "press_pull": ("distance",),
     "hole": ("diameter", "depth"),
@@ -105,6 +141,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
     "cylinder": {"origin": [0.0, 0.0, 0.0], "radius": 5.0, "height": 10.0},
+    "sphere": {"center": [0.0, 0.0, 0.0], "radius": 5.0},
     "extrude": {
         "size_xy": [2.0, 2.0],
         "direction": [1.0, 0.0, 1.0],
@@ -146,13 +183,28 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "plane_xy": {},
     "plane_xz": {},
     "plane_yz": {},
-    "plane_offset": {"distance": 2.0},
+    "plane_offset": {"reference_mode": "current", "distance": 2.0},
     "plane_points": {
         "a": [0.0, 0.0, 0.0],
         "b": [10.0, 0.0, 0.0],
         "c": [0.0, 10.0, 0.0],
-        "name": "plane-3pt",
     },
+    "plane_angle": {"plane_ref": "world-xy", "axis_mode": "named", "axis_ref": "world-x", "angle_deg": 30.0},
+    "plane_tangent": {"point": [5.0, 0.0, 5.0]},
+    "plane_midplane": {"plane_a_ref": "world-xy", "plane_b_ref": "world-xy"},
+    "plane_perpendicular": {
+        "reference_mode": "plane", "plane_ref": "world-xy",
+        "direction_u": 1.0, "direction_v": 0.0, "u": 0.0, "v": 0.0,
+    },
+    "plane_two_edges": {
+        "edge_a_mode": "points", "edge_a_start": [0.0, 0.0, 0.0], "edge_a_end": [10.0, 0.0, 0.0],
+        "edge_b_mode": "points", "edge_b_start": [0.0, 0.0, 0.0], "edge_b_end": [0.0, 10.0, 0.0],
+    },
+    "plane_along_path": {
+        "path_mode": "segment", "start": [0.0, 0.0, 0.0], "end": [10.0, 0.0, 0.0],
+        "extent_mode": "distance", "distance": 5.0, "fraction": 0.5, "target_point": [5.0, 0.0, 0.0],
+    },
+    "plane_select": {"plane_ref": "world-xy"},
     "plane_axis_point": {"axis_ref": "z", "point": [1.0, 0.0, 0.0], "name": "plane-axis"},
     "plane_mid": {"a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0], "name": "midplane"},
     "axis_x": {},
@@ -265,6 +317,7 @@ def empty_mesh() -> dict:
         "tri_face_ids": [],
         "face_frames": [],
         "edge_frames": [],
+        "vertices": [],
         "volume": 0.0,
         "faces": 0,
         "manifold": False,
@@ -282,6 +335,10 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     if ident is None:
         return None
     ident = int(ident)
+    if kind == "vertex":
+        vertices = mesh.get("vertices") or []
+        if 0 <= ident < len(vertices):
+            return {"kind": "vertex", "near": list(vertices[ident]["position"])}
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if 0 <= ident < len(frames):
@@ -297,6 +354,23 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     return None
 
 
+def _relative_reference(mesh: dict, kind: str, frame: dict, samples=True, exact=True) -> list:
+    bounds = mesh.get("reference_bbox", mesh["bbox"]) if exact else mesh["bbox"]
+    low, high = bounds["min"], bounds["max"]
+    points = [frame["position"]] if kind == "vertex" else (frame.get("reference_points") if samples else None) or [frame["start"], frame["end"]]
+    return [[(point[i]-low[i])/(high[i]-low[i]) if high[i] != low[i] else 0.0 for i in range(3)] for point in points]
+
+
+def picked_query_from_selection(selection: dict, mesh: dict) -> dict:
+    query = query_from_selection(selection, mesh)
+    kind = selection.get("kind")
+    if kind not in ("edge", "vertex") or query is None:
+        raise HistoryReplayError("picked reference requires an available edge or vertex")
+    frames = mesh["vertices" if kind == "vertex" else "edge_frames"]
+    index = int(selection["id"])
+    return {**query, "index": index, "count": len(frames), "bounds": "exact", "relative": _relative_reference(mesh, kind, frames[index])}
+
+
 def resolve_query(mesh: dict, query: dict | None) -> dict:
     """Match a stored near-point / normal query against the current tessellation."""
     if not query:
@@ -305,6 +379,36 @@ def resolve_query(mesh: dict, query: dict | None) -> dict:
     near = _vec(query.get("near"))
     normal = query.get("normal")
     nrm = _unit(normal) if normal is not None else None
+    if "index" in query:
+        frames = mesh.get("vertices" if kind == "vertex" else "edge_frames") or []
+        index = query["index"]
+        if type(index) is not int or type(query.get("count")) is not int or query["count"] != len(frames) or not 0 <= index < len(frames):
+            raise HistoryReplayError("picked reference topology changed or is unavailable; pick the reference again")
+        relative = query.get("relative")
+        if kind not in ("vertex", "edge") or not isinstance(relative, list) or len(relative) not in ((1,) if kind == "vertex" else (2, 5)):
+            raise HistoryReplayError("picked reference requires a normalized geometric query")
+        if any(not isinstance(point, (list, tuple)) or len(point) != 3 or
+               any(type(value) not in (int, float) or not math.isfinite(value) for value in point) for point in relative):
+            raise HistoryReplayError("picked reference coordinates must be finite")
+        matches = []
+        for frame in frames:
+            points = _relative_reference(mesh, kind, frame, samples=len(relative) == 5, exact=query.get("bounds") == "exact")
+            if min(max(_dist(a, b) for a, b in zip(points, target)) for target in (relative, relative[::-1])) <= 1e-7:
+                matches.append(frame)
+        if len(matches) != 1:
+            raise HistoryReplayError("picked reference geometry is missing or ambiguous; pick the reference again")
+        index = int(matches[0]["id"])
+        if kind == "vertex":
+            return {"point": list(frames[index]["position"]), "resolved": {"kind": kind, "id": index}}
+        if kind == "edge":
+            return {"edge_ids": [index], "resolved": {"kind": kind, "id": index}}
+        raise HistoryReplayError("picked reference must be an edge or vertex")
+    if kind == "vertex":
+        vertices = mesh.get("vertices") or []
+        if not vertices:
+            raise HistoryReplayError("selection query: no vertices to match")
+        best = min(vertices, key=lambda vertex: _dist(near, vertex["position"]))
+        return {"point": list(best["position"]), "resolved": {"kind": kind, "id": best["id"]}}
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if not frames:
@@ -352,22 +456,46 @@ class WorkBook:
     def _seed(self) -> None:
         for kind in ("xy", "xz", "yz"):
             plane = self.safe.work_plane(kind)
+            plane["id"] = plane["ref"] = plane["name"]
             self.planes[plane["name"]] = plane
             self.planes[kind] = plane
         for kind in ("x", "y", "z"):
             axis = self.safe.work_axis(kind)
+            axis["id"] = axis["ref"] = axis["name"]
             self.axes[axis["name"]] = axis
             self.axes[kind] = axis
         origin = self.safe.work_point((0.0, 0.0, 0.0), name="origin")
         self.points["origin"] = origin
+        self.plane = self.planes["world-xy"]
+        self.axis = self.axes["world-z"]
 
     def put_plane(self, plane: dict) -> dict:
-        self.planes[plane["name"]] = plane
+        ref = plane.get("ref") or plane.get("id")
+        if not ref:
+            ref = f"plane:{plane.get('name', 'custom')}"
+            plane["id"] = plane["ref"] = ref
+        name = str(plane.get("name") or ref)
+        existing = self.planes.get(name)
+        if existing is not None and existing.get("ref") != ref:
+            name = f"{name}-{str(ref).split(':')[-1]}"
+            plane["name"] = name
+        self.planes[str(ref)] = plane
+        self.planes[name] = plane
         self.plane = plane
         return plane
 
     def put_axis(self, axis: dict) -> dict:
-        self.axes[axis["name"]] = axis
+        ref = axis.get("ref") or axis.get("id")
+        if not ref:
+            ref = f"axis:{axis.get('name', 'custom')}"
+            axis["id"] = axis["ref"] = ref
+        name = str(axis.get("name") or ref)
+        existing = self.axes.get(name)
+        if existing is not None and existing.get("ref") != ref:
+            name = f"{name}-{str(ref).split(':')[-1]}"
+            axis["name"] = name
+        self.axes[str(ref)] = axis
+        self.axes[name] = axis
         self.axis = axis
         return axis
 
@@ -379,16 +507,22 @@ class WorkBook:
     def resolve_plane(self, ref) -> dict:
         if isinstance(ref, dict) and "origin" in ref and "normal" in ref:
             return ref
-        if ref in self.planes:
+        if isinstance(ref, str) and ref in self.planes:
             return self.planes[ref]
         raise HistoryReplayError(f"unknown work plane {ref!r}")
 
     def resolve_axis(self, ref) -> dict:
         if isinstance(ref, dict) and "direction" in ref:
             return ref
-        if ref in self.axes:
+        if isinstance(ref, str) and ref in self.axes:
             return self.axes[ref]
         raise HistoryReplayError(f"unknown work axis {ref!r}")
+
+    def select_plane(self, ref) -> dict:
+        if not isinstance(ref, str):
+            raise HistoryReplayError("plane selection requires a named plane reference")
+        self.plane = self.resolve_plane(ref)
+        return self.plane
 
     def resolve_point(self, ref) -> dict:
         if isinstance(ref, dict) and "origin" in ref:
@@ -400,11 +534,22 @@ class WorkBook:
         raise HistoryReplayError(f"unknown work point {ref!r}")
 
     def as_dict(self) -> dict:
-        seen_planes = {k: v for k, v in self.planes.items() if k.startswith("world-") or k not in ("xy", "xz", "yz")}
-        seen_axes = {k: v for k, v in self.axes.items() if k.startswith("world-") or k not in ("x", "y", "z")}
+        def unique_named(items):
+            output = {}
+            seen = set()
+            for item in items.values():
+                identity = item.get("ref") or id(item)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                name = str(item.get("name") or identity)
+                key = name if name not in output else str(identity)
+                output[key] = copy.deepcopy(item)
+            return output
+
         return {
-            "planes": copy.deepcopy(seen_planes),
-            "axes": copy.deepcopy(seen_axes),
+            "planes": unique_named(self.planes),
+            "axes": unique_named(self.axes),
             "points": copy.deepcopy(self.points),
             "current": {
                 "plane": copy.deepcopy(self.plane),
@@ -441,10 +586,54 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     return params
 
 
+def _named_reference(value, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise HistoryReplayError(f"{label} must reference a named work feature")
+    return value
+
+
+def _identified_plane(plane: dict, node: "HistoryNode", name: str | None = None) -> dict:
+    result = copy.deepcopy(plane)
+    result["name"] = str(name or result.get("name") or f"plane-{node.id}")
+    result["id"] = result["ref"] = f"plane:{node.id}"
+    return result
+
+
+def _identified_axis(axis: dict, node: "HistoryNode") -> dict:
+    result = copy.deepcopy(axis)
+    result["id"] = result["ref"] = f"axis:{node.id}"
+    return result
+
+
+def _line_from_params(safe, works: WorkBook, params: dict, prefix: str) -> dict:
+    mode = params.get(f"{prefix}_mode", "points")
+    if mode == "axis":
+        return works.resolve_axis(_named_reference(params.get(f"{prefix}_ref"), f"{prefix} axis"))
+    if mode != "points":
+        raise HistoryReplayError(f"{prefix} must use named axis or endpoint coordinates")
+    try:
+        return safe.axis_from_points(
+            params.get(f"{prefix}_start"),
+            params.get(f"{prefix}_end"),
+            name=f"{prefix}-{params.get('name', 'line')}",
+        )
+    except Exception as exc:
+        raise HistoryReplayError(f"{prefix} endpoints are invalid: {exc}") from exc
+
+
 def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
-    p = node.params
+    p = dict(node.params)
+    for slot, value in resolved.get("picked_refs", {}).items():
+        if slot in ("a", "b", "c"):
+            p[slot], p[f"{slot}_ref"] = value, None
+        elif slot == "axis":
+            p.update(axis_mode="endpoints", axis_a=value[0], axis_b=value[1])
+        elif slot == "path":
+            p.update(path_mode="segment", start=value[0], end=value[1])
+        else:
+            p.update({f"{slot}_mode": "points", f"{slot}_start": value[0], f"{slot}_end": value[1]})
     plane = works.plane
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
@@ -463,6 +652,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             ),
             None,
         )
+    if op == "sphere":
+        return safe.sphere(radius=float(p.get("radius", 5.0)), center=_vec(p.get("center") or (0, 0, 0))), None
     if op == "extrude":
         size = tuple(p.get("size_xy") or (2.0, 2.0))
         if p.get("axis_ref"):
@@ -606,36 +797,129 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "unfillet_replay":
         return safe.replay_unfillet(pre_fillet), None
     if op == "plane_xy":
-        works.put_plane(safe.work_plane("xy"))
+        works.select_plane("world-xy")
         return body, pre_fillet
     if op == "plane_xz":
-        works.put_plane(safe.work_plane("xz"))
+        works.select_plane("world-xz")
         return body, pre_fillet
     if op == "plane_yz":
-        works.put_plane(safe.work_plane("yz"))
+        works.select_plane("world-yz")
         return body, pre_fillet
     if op == "plane_offset":
-        distance = float(p.get("distance") or 2.0)
+        distance = p.get("distance", 2.0)
         face_id = resolved.get("face_id")
-        name = p.get("name") or f"plane-off{distance:g}"
-        if face_id is None:
-            nxt = safe.offset_work_plane(plane, distance)
-        else:
+        reference_mode = p.get("reference_mode")
+        if reference_mode == "face" or (reference_mode is None and face_id is not None):
+            if face_id is None or not isinstance(node.query, dict) or node.query.get("kind") != "face":
+                raise HistoryReplayError("offset plane requires a selected planar face")
             if body is None:
                 raise HistoryReplayError("face offset plane needs a part")
-            nxt = safe.face_work_plane(body, int(face_id), distance)
-        nxt["name"] = name
-        works.put_plane(nxt)
+            nxt = safe.planar_face_work_plane(body, int(face_id), distance)
+        elif reference_mode == "plane" or (reference_mode is None and p.get("plane_ref")):
+            if not p.get("plane_ref"):
+                raise HistoryReplayError("offset plane requires a named reference plane")
+            nxt = safe.offset_work_plane(works.resolve_plane(_named_reference(p["plane_ref"], "offset plane")), distance)
+        elif reference_mode in (None, "current"):
+            nxt = safe.offset_work_plane(plane, distance)
+        else:
+            raise HistoryReplayError("offset plane reference mode must be plane, face, or current")
+        works.put_plane(_identified_plane(nxt, node, p.get("name") or f"plane-offset-{node.id}"))
         return body, pre_fillet
     if op == "plane_points":
-        works.put_plane(
-            safe.plane_from_points(
-                _xyz(works, p.get("a_ref") or p.get("a")),
-                _xyz(works, p.get("b_ref") or p.get("b"), (10.0, 0.0, 0.0)),
-                _xyz(works, p.get("c_ref") or p.get("c"), (0.0, 10.0, 0.0)),
-                name=p.get("name") or "plane-3pt",
-            )
+        result = safe.plane_from_points(
+            _xyz(works, p.get("a_ref") or p.get("a")),
+            _xyz(works, p.get("b_ref") or p.get("b"), (10.0, 0.0, 0.0)),
+            _xyz(works, p.get("c_ref") or p.get("c"), (0.0, 10.0, 0.0)),
+            name=p.get("name") or f"plane-three-points-{node.id}",
         )
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_angle":
+        reference = works.resolve_plane(_named_reference(p.get("plane_ref"), "angle reference plane"))
+        axis_mode = p.get("axis_mode", "named")
+        if axis_mode == "named":
+            axis = works.resolve_axis(_named_reference(p.get("axis_ref"), "angle axis"))
+        elif axis_mode == "endpoints":
+            axis = safe.axis_from_points(p.get("axis_a"), p.get("axis_b"), name=f"angle-axis-{node.id}")
+        else:
+            raise HistoryReplayError("angle axis must use a named axis or two endpoints")
+        result = safe.plane_at_angle(reference, axis, p.get("angle_deg", 30.0), name=f"plane-angle-{node.id}")
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_tangent":
+        if body is None or not isinstance(node.query, dict) or node.query.get("kind") != "face":
+            raise HistoryReplayError("tangent plane requires a selected face")
+        face_id = resolved.get("face_id")
+        if face_id is None:
+            raise HistoryReplayError("tangent plane face query does not resolve")
+        result = safe.tangent_plane_on_face(body, int(face_id), p.get("point"), name=f"plane-tangent-{node.id}")
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_midplane":
+        first = works.resolve_plane(_named_reference(p.get("plane_a_ref"), "first midplane reference"))
+        second = works.resolve_plane(_named_reference(p.get("plane_b_ref"), "second midplane reference"))
+        result = safe.midplane_between_planes(first, second, name=f"plane-midplane-{node.id}")
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_perpendicular":
+        face_id = resolved.get("face_id")
+        reference_mode = p.get("reference_mode", "plane")
+        if reference_mode == "face":
+            if body is None or face_id is None or not isinstance(node.query, dict) or node.query.get("kind") != "face":
+                raise HistoryReplayError("perpendicular plane requires a selected face")
+            if p.get("point") is not None:
+                result = safe.perpendicular_plane_on_face(body, int(face_id), p["point"], p.get("angle_deg", 0.0),
+                                                          name=f"plane-perpendicular-{node.id}")
+                works.put_plane(_identified_plane(result, node, result["name"]))
+                return body, pre_fillet
+            reference = safe.planar_face_work_plane(body, int(face_id))
+        elif p.get("plane_ref"):
+            reference = works.resolve_plane(_named_reference(p["plane_ref"], "perpendicular reference plane"))
+        else:
+            raise HistoryReplayError("perpendicular plane requires a named plane or planar face")
+        result = safe.perpendicular_plane(
+            reference,
+            (p.get("direction_u", 1.0), p.get("direction_v", 0.0)),
+            (p.get("u", 0.0), p.get("v", 0.0)),
+            name=f"plane-perpendicular-{node.id}",
+        )
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_two_edges":
+        first = _line_from_params(safe, works, p, "edge_a")
+        second = _line_from_params(safe, works, p, "edge_b")
+        result = safe.plane_through_two_lines(first, second, name=f"plane-two-edges-{node.id}")
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_along_path":
+        if resolved.get("path_edges") is not None:
+            result = safe.plane_on_wire(resolved["path_edges"], extent_mode=p.get("extent_mode", "distance"),
+                distance=p.get("distance", 5), fraction=p.get("fraction", .5), target_point=p.get("target_point"),
+                name=f"plane-along-path-{node.id}")
+            works.put_plane(_identified_plane(result, node, result["name"]))
+            return body, pre_fillet
+        path_mode = p.get("path_mode", "segment")
+        if path_mode == "axis":
+            axis = works.resolve_axis(_named_reference(p.get("axis_ref"), "path axis"))
+            start, direction, end = axis["origin"], axis["direction"], None
+        elif path_mode == "segment":
+            start, direction, end = p.get("start"), None, p.get("end")
+        else:
+            raise HistoryReplayError("along path supports a line segment or named axis only")
+        result = safe.plane_along_path(
+            start,
+            direction=direction,
+            end=end,
+            extent_mode=p.get("extent_mode", "distance"),
+            distance=p.get("distance", 5.0),
+            fraction=p.get("fraction", 0.5),
+            target_point=p.get("target_point"),
+            name=f"plane-along-path-{node.id}",
+        )
+        works.put_plane(_identified_plane(result, node, result["name"]))
+        return body, pre_fillet
+    if op == "plane_select":
+        works.select_plane(p.get("plane_ref"))
         return body, pre_fillet
     if op == "plane_axis_point":
         axis = works.resolve_axis(p.get("axis_ref") or "z")
@@ -667,19 +951,25 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return body, pre_fillet
     if op == "axis_points":
         works.put_axis(
-            safe.axis_from_points(
-                _xyz(works, p.get("a_ref") or p.get("a")),
-                _xyz(works, p.get("b_ref") or p.get("b"), (0.0, 0.0, 10.0)),
-                name=p.get("name") or "axis-pts",
+            _identified_axis(
+                safe.axis_from_points(
+                    _xyz(works, p.get("a_ref") or p.get("a")),
+                    _xyz(works, p.get("b_ref") or p.get("b"), (0.0, 0.0, 10.0)),
+                    name=p.get("name") or "axis-pts",
+                ),
+                node,
             )
         )
         return body, pre_fillet
     if op == "axis_planes":
         works.put_axis(
-            safe.axis_from_planes(
-                works.resolve_plane(p.get("a_ref") or "world-xy"),
-                works.resolve_plane(p.get("b_ref") or "world-xz"),
-                name=p.get("name") or "axis-pln",
+            _identified_axis(
+                safe.axis_from_planes(
+                    works.resolve_plane(p.get("a_ref") or "world-xy"),
+                    works.resolve_plane(p.get("b_ref") or "world-xz"),
+                    name=p.get("name") or "axis-pln",
+                ),
+                node,
             )
         )
         return body, pre_fillet
@@ -687,7 +977,9 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if body is None:
             raise HistoryReplayError("axis_edge needs a part")
         edge_id = (resolved.get("edge_ids") or [0])[0]
-        works.put_axis(safe.axis_from_edge(body, int(edge_id), name=p.get("name") or "axis-edge"))
+        works.put_axis(_identified_axis(
+            safe.axis_from_edge(body, int(edge_id), name=p.get("name") or "axis-edge"), node
+        ))
         return body, pre_fillet
     if op == "point_origin":
         works.put_point(safe.work_point((0.0, 0.0, 0.0), name="origin"))
@@ -717,8 +1009,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return body, pre_fillet
     if op == "sketch":
         if p.get("plane_ref"):
-            plane = works.resolve_plane(p["plane_ref"])
+            plane = works.resolve_plane(_named_reference(p["plane_ref"], "sketch plane"))
         sk = _sketch_doc(p, plane)
+        if p.get("plane_ref"):
+            sk["plane"] = copy.deepcopy(plane)
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
@@ -735,13 +1029,19 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         works.plane = used
         return body, pre_fillet
     if op in ("sketch_extrude", "sketch_revolve"):
-        if p.get("plane_ref"):
-            plane = works.resolve_plane(p["plane_ref"])
-        sk = _sketch_doc(p.get("sketch") or p, plane)
+        snapshot = p.get("sketch") or p
+        linked_plane_ref = None
+        if p.get("source_sketch_id") and isinstance(snapshot, dict):
+            linked_plane_ref = snapshot.get("plane_ref")
+        if linked_plane_ref:
+            plane = works.resolve_plane(_named_reference(linked_plane_ref, "source sketch plane"))
+        elif p.get("plane_ref"):
+            plane = works.resolve_plane(_named_reference(p["plane_ref"], "feature plane"))
+        sk = _sketch_doc(snapshot, plane)
         sk.setdefault("splines", {})
         sk.setdefault("projected", {})
-        if p.get("plane_ref"):
-            sk["plane"] = plane
+        if linked_plane_ref or p.get("plane_ref"):
+            sk["plane"] = copy.deepcopy(plane)
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
@@ -835,8 +1135,14 @@ class HistoryDAG:
     def _retain(self, pred) -> None:
         kept = [nid for nid in self.order if pred(self.nodes[nid])]
         referenced = set()
+        dependent_indexes = []
         for nid in kept:
             node = self.nodes[nid]
+            if node.params.get("path_edges") or node.params.get("sketch_path"):
+                dependent_indexes.append(self.order.index(nid))
+            if node.params.get("picked_refs"):
+                dependent_indexes.append(self.order.index(nid))
+                referenced.update(ref.get("body_id") for ref in node.params["picked_refs"].values() if isinstance(ref, dict) and isinstance(ref.get("body_id"), str))
             if node.op == "combine" and isinstance(node.params, dict):
                 target = node.params.get("target_body_id")
                 tools = node.params.get("tool_body_ids")
@@ -844,7 +1150,12 @@ class HistoryDAG:
                     referenced.add(target)
                 if isinstance(tools, list):
                     referenced.update(tool for tool in tools if isinstance(tool, str))
+            body_id = node.params.get("body_id") if isinstance(node.params, dict) else None
+            if node.query is not None and isinstance(body_id, str):
+                referenced.add(body_id)
+                dependent_indexes.append(self.order.index(nid))
         indexes = [self.order.index(body_id) for body_id in referenced if body_id in self.order]
+        indexes.extend(dependent_indexes)
         if indexes:
             protected = set(self.order[: max(indexes) + 1])
             kept_ids = set(kept) | protected
@@ -996,6 +1307,7 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
+        sketches = {}
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
@@ -1021,6 +1333,72 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                refs = node.params.get("picked_refs", {})
+                slots = {"plane_angle": {"axis": "edge"}, "plane_two_edges": {"edge_a": "edge", "edge_b": "edge"},
+                         "plane_points": dict.fromkeys(("a", "b", "c"), "vertex"), "plane_along_path": {"path": "edge"}}
+                if not isinstance(refs, dict) or any(slot not in slots.get(node.op, {}) for slot in refs):
+                    raise HistoryReplayError("invalid construction reference slots")
+                picked = {}
+                for slot, ref in refs.items():
+                    if not isinstance(ref, dict) or not isinstance(ref.get("body_id"), str) or ref["body_id"] not in bodies:
+                        raise HistoryReplayError("picked reference body is unavailable")
+                    query = ref.get("query")
+                    if not isinstance(query, dict) or query.get("kind") != slots[node.op][slot]:
+                        raise HistoryReplayError("picked reference has the wrong selection kind")
+                    if "index" not in query:
+                        raise HistoryReplayError("picked reference requires a captured geometric query")
+                    source = bodies[ref["body_id"]]
+                    match = resolve_query(self.safe.tessellate(source), query)
+                    if node.op == "plane_along_path":
+                        resolved["path_edges"] = self.safe.model_path_edges(source, match["edge_ids"])
+                    else:
+                        picked[slot] = match["point"] if query["kind"] == "vertex" else self.safe.straight_edge_endpoints(source, match["edge_ids"][0])
+                resolved["picked_refs"] = picked
+                if node.params.get("path_edges") is not None or node.params.get("sketch_path") is not None or (node.op == "plane_along_path" and node.params.get("path_mode") in ("edges", "sketch")):
+                    if node.op != "plane_along_path" or "path_edges" in resolved or (node.params.get("path_edges") is not None and node.params.get("sketch_path") is not None):
+                        raise HistoryReplayError("conflicting path sources")
+                    if node.params.get("path_edges") is not None or node.params.get("path_mode") == "edges":
+                        refs = node.params.get("path_edges")
+                        if not isinstance(refs, list) or not refs:
+                            raise HistoryReplayError("path requires ordered edge references")
+                        ids, source_id = [], None
+                        for ref in refs:
+                            if not isinstance(ref, dict) or not isinstance(ref.get("body_id"), str) or ref["body_id"] not in bodies:
+                                raise HistoryReplayError("path source body is unavailable")
+                            if source_id is not None and source_id != ref["body_id"]:
+                                raise HistoryReplayError("path edges must belong to the same body")
+                            source_id = ref["body_id"]
+                            query = ref.get("query")
+                            if not isinstance(query, dict) or query.get("kind") != "edge" or "index" not in query:
+                                raise HistoryReplayError("path requires captured edge queries")
+                            ids.extend(resolve_query(self.safe.tessellate(bodies[source_id]), query)["edge_ids"])
+                        resolved["path_edges"] = self.safe.model_path_edges(bodies[source_id], ids)
+                    else:
+                        ref = node.params.get("sketch_path")
+                        if not isinstance(ref, dict) or not isinstance(ref.get("sketch_id"), str) or ref["sketch_id"] not in sketches:
+                            raise HistoryReplayError("path source sketch is unavailable")
+                        sk = sketches[ref["sketch_id"]]
+                        ids = ref.get("entity_ids")
+                        if not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
+                            raise HistoryReplayError("sketch path needs distinct ordered entity IDs")
+                        frame = sk["plane"]
+                        def world(uv):
+                            ydir = frame.get("ydir") or self.safe._cross(frame["normal"], frame["xdir"])
+                            return [frame["origin"][i] + uv[0]*frame["xdir"][i] + uv[1]*ydir[i] for i in range(3)]
+                        entities = []
+                        for ident in ids:
+                            if ident in sk["lines"]:
+                                entities.append({"kind": "line", "points": [world(sk["points"][p]) for p in sk["lines"][ident]]})
+                            elif ident in sk["splines"]:
+                                entities.append({"kind": "spline", "points": [world(uv) for uv in _sketch.sample_spline_uv(sk, ident)],
+                                                 "closed": sk["splines"][ident].get("closed", False)})
+                            elif ident in sk["circles"]:
+                                circle = sk["circles"][ident]
+                                entities.append({"kind": "circle", "center": world(sk["points"][circle["center"]]),
+                                                 "normal": frame["normal"], "xdir": frame["xdir"], "radius": circle["r"]})
+                            else:
+                                raise HistoryReplayError("sketch path entity is unavailable or unsupported")
+                        resolved["path_edges"] = self.safe.sketch_path_edges(entities)
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1029,6 +1407,9 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "sketch":
+                    sketches[nid] = _sketch_doc(node.params, works.plane)
+                    sketches[nid]["plane"] = copy.deepcopy(works.plane)
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
@@ -1085,6 +1466,19 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         params = dict(params or {})
+        if op == "plane_offset" and "reference_mode" not in params:
+            if params.get("plane_ref"):
+                params["reference_mode"] = "plane"
+            elif isinstance(query, dict) and query.get("kind") == "face":
+                params["reference_mode"] = "face"
+        elif (
+            op == "plane_perpendicular"
+            and "reference_mode" not in params
+            and isinstance(query, dict)
+            and query.get("kind") == "face"
+        ):
+            params["reference_mode"] = "face"
+            params["plane_ref"] = None
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -1182,15 +1576,26 @@ class HistoryDAG:
             if linked:
                 downstream.params["sketch"] = copy.deepcopy(updated)
 
-    def edit(self, node_id: str, params: dict) -> dict:
+    def edit(self, node_id: str, params: dict, query: dict | None = None) -> dict:
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
+        node = self.nodes[node_id]
+        if node.op in ("plane_offset", "plane_perpendicular", "plane_tangent") and (
+            node.query is not None or query is not None
+        ):
+            captured_body_id = node.params.get("body_id")
+            if query is not None and not isinstance(captured_body_id, str):
+                raise HistoryReplayError("construction-plane face rebind requires a captured body")
+            if "body_id" in params and params["body_id"] != captured_body_id:
+                raise HistoryReplayError("construction-plane face binding cannot change its captured body")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)
         merged.update(params)
         self.nodes[node_id].params = merged
         try:
+            if query is not None:
+                self.nodes[node_id].query = copy.deepcopy(query)
             if self.nodes[node_id].op == "sketch":
                 self._sync_downstream_sketches(node_id, original, merged)
             self.rebuild()
@@ -1231,13 +1636,16 @@ class HistoryDAG:
         for nid in reversed(self.order):
             node = self.nodes[nid]
             if node.op == "sketch":
-                return copy.deepcopy(node.params)
+                snapshot = copy.deepcopy(node.params)
+                break
             if (
                 snapshot is None
                 and node.op in ("sketch_extrude", "sketch_revolve")
                 and isinstance(node.params.get("sketch"), dict)
             ):
                 snapshot = copy.deepcopy(node.params["sketch"])
+        if snapshot and snapshot.get("plane_ref"):
+            snapshot["plane"] = copy.deepcopy(self.works.resolve_plane(snapshot["plane_ref"]))
         return snapshot
 
     def sketch_node_id(self) -> str | None:

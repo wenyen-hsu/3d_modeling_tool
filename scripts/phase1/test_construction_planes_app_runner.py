@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Pure runner checks: no viewer, server, or browser is started."""
+
+import ast
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+import test_construction_planes_app as runner
+
+
+class RunnerTests(unittest.TestCase):
+    def test_existing_target_requires_explicit_reset_approval(self):
+        with self.assertRaisesRegex(ValueError, "allow-reset"):
+            runner.validate_base_url("http://127.0.0.1:8765", False)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner._parse_args(["--base-url", "http://localhost:8765"])
+
+    def test_loopback_and_remote_guards(self):
+        for url in ("http://127.0.0.1:8765/", "http://localhost:8765/", "http://[::1]:8765/"):
+            self.assertEqual(runner.validate_base_url(url, True), url.rstrip("/"))
+        for url in ("https://example.com", "http://192.168.1.2:8765", "http://localhost.example.com"):
+            with self.assertRaisesRegex(ValueError, "non-loopback"):
+                runner.validate_base_url(url, True)
+            self.assertEqual(runner.validate_base_url(url, True, True), url)
+
+    def test_rejects_malformed_and_credential_urls(self):
+        for url in ("file:///etc/passwd", "http://user:password@localhost", "localhost:8765",
+                    "http://localhost/?query=yes", "http://localhost/#fragment", "http://localhost:99999"):
+            with self.assertRaises(ValueError):
+                runner.validate_base_url(url, True)
+
+    def test_cli_output_and_remote_alias(self):
+        args = runner._parse_args(["--base-url", "https://example.com", "--allow-reset", "--allow-remote",
+                                   "--out", "/example/results", "--source-checks"])
+        self.assertTrue(args.allow_non_loopback)
+        self.assertEqual(args.output_dir, Path("/example/results"))
+        self.assertTrue(args.source_checks)
+
+    def test_frame_validation_normal_empty_and_invalid(self):
+        frame = {"origin": [1, 2, 3], "normal": [0, 0, 1], "xdir": [1, 0, 0]}
+        runner.assert_frame(frame)
+        for invalid in ({}, {**frame, "normal": [0, 0, 0]}, {**frame, "origin": [float("inf"), 0, 0]},
+                        {**frame, "xdir": [0, 0, 1]}, {**frame, "ydir": [0, float("nan"), 0]}):
+            with self.assertRaises(AssertionError):
+                runner.assert_frame(invalid)
+
+    def test_rigid_transform_uses_frame_origin_and_rotation(self):
+        old = {"origin": [0, 0, 0], "normal": [0, 0, 1], "xdir": [1, 0, 0]}
+        new = {"origin": [4, 5, 6], "normal": [0, -1, 0], "xdir": [1, 0, 0]}
+        self.assertEqual(runner.transformed_centroid(old, new, [1, 2, 3]), [5, 2, 8])
+
+    def test_persistence_projection_keeps_document_and_model_fields_exactly(self):
+        document = {"history": [{"id": "n1"}], "timestamp": "do-not-strip"}
+        state = {"history": document["history"], "works": {"planes": {}}, "active_body_id": "n1",
+                 "selection": {"kind": "face", "id": 3}, "bodies": [{"id": "n1", "mesh": {"volume": 4.3}}],
+                 "document_status": {"state": "verified"}}
+        canonical = runner.canonical_snapshot(state, document)
+        self.assertEqual(canonical["document"], document)
+        for key in ("history", "works", "active_body_id", "selection", "bodies"):
+            self.assertEqual(canonical["session"][key], state[key])
+        changed = {**state, "selection": {"kind": "face", "id": 4}}
+        self.assertNotEqual(canonical, runner.canonical_snapshot(changed, document))
+        self.assertEqual(runner.canonical_snapshot({}, {}), {"document": {}, "session": {}})
+
+    def test_case_table_covers_eight_distinct_operations(self):
+        self.assertEqual({case.method for case in runner.PLANE_CASES}, set(runner.METHODS))
+        self.assertEqual(len(runner.PLANE_CASES), 8)
+        for case in runner.PLANE_CASES:
+            self.assertTrue(case.fields)
+            self.assertTrue(case.edit_fields)
+            self.assertNotEqual(case.edit_fields, case.alternate_fields)
+        self.assertEqual({(case.setup, case.method) for case in runner.CURVED_CASES},
+                         {(f"ui_{shape}", method) for shape in ("cone", "sphere", "loft")
+                          for method in ("plane_tangent", "plane_perpendicular")})
+        self.assertEqual(set(runner.PICKED_METHODS), {"plane_points", "plane_two_edges", "plane_angle", "plane_along_path"})
+        self.assertEqual(set(runner.PATH_CASES), {"curved-edge", "two-edge-chain", "sketch-spline"})
+
+    def test_fixture_digest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "fixture.json"
+            fixture.write_bytes(b"{}")
+            self.assertEqual(runner._fixture_provenance(fixture)["sha256"],
+                             "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")
+
+    def test_runner_does_not_import_app_or_evaluate_browser_scripts(self):
+        tree = ast.parse(Path(runner.__file__).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.assertFalse({alias.name.split(".")[-1] for alias in node.names} & {"viewer", "safe", "history"})
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotIn((node.module or "").split(".")[-1], {"viewer", "safe", "history"})
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                self.assertNotIn(node.func.attr, {"evaluate", "evaluate_handle", "wait_for_function"})
+
+
+if __name__ == "__main__":
+    unittest.main()
