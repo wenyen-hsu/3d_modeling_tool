@@ -551,47 +551,100 @@ class ConstraintSystem:
             "residual": max((abs(value) for value in residuals), default=0.0),
         }
 
+    def _descend(self, x, *, include_pins):
+        lam = 1e-4
+        for _ in range(MAX_ITER):
+            residuals, owners = self._residuals(x, include_pins=include_pins)
+            jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
+            current_norm = _norm(residuals)
+            if max((abs(value) for value in residuals), default=0.0) <= SOLVE_TOL:
+                break
+            step = _lm_step(jacobian, residuals, lam)
+            if step is None:
+                lam = min(lam * 8.0, 1e12)
+                continue
+            accepted = False
+            scale = 1.0
+            while scale > 1e-5:
+                trial = [x[i] + scale * step[i] for i in range(len(x))]
+                if self._valid_state(trial):
+                    try:
+                        trial_residuals, _ = self._residuals(trial, include_pins=include_pins)
+                    except SolverError:
+                        trial_residuals = None
+                    if trial_residuals is not None and _norm(trial_residuals) < current_norm:
+                        x = trial
+                        lam = max(lam / 3.0, 1e-10)
+                        accepted = True
+                        break
+                scale *= 0.5
+            if not accepted:
+                lam = min(lam * 8.0, 1e12)
+                if lam >= 1e12:
+                    break
+        return x
+
+    def _tangent_side_seeds(self, x):
+        """Restart points that place each unsatisfied line-circle tangent on its persisted side."""
+        _names, index = self._var_index()
+        rows = []
+        for con in self.constraints:
+            if con.get("kind") != "tangent":
+                continue
+            a, b = con.get("a"), con.get("b")
+            if a in self.lines and b in self.circles:
+                lid, cid = a, b
+            elif b in self.lines and a in self.circles:
+                lid, cid = b, a
+            else:
+                continue
+            side = float(con.get("line_side", 1.0))
+            try:
+                pa, pb, ax, ay, _bx, _by, ux, uy, length = self._line(x, index, lid)
+                center, cx, cy, radius = self._circle(x, index, cid)
+            except SolverError:
+                continue
+            signed = _cross2(ux, uy, cx - ax, cy - ay) / length
+            if abs(side * radius - signed) <= SOLVE_TOL:
+                continue
+            rows.append((pa, pb, center, -uy / length, ux / length, side * radius - signed))
+        seeds = []
+        for move_circle in (False, True) if rows else ():
+            seed = list(x)
+            for pa, pb, center, nx, ny, delta in rows:
+                moved, shift = ((center,), delta) if move_circle else (tuple(dict.fromkeys((pa, pb))), -delta)
+                for pid in moved:
+                    seed[index[f"{pid}.x"]] += shift * nx
+                    seed[index[f"{pid}.y"]] += shift * ny
+            seeds.append(seed)
+        return seeds
+
     def _optimize(self, initial=None, *, include_pins=True, detect_conflicts=True):
         x = list(initial if initial is not None else self._pack())
         if not self._valid_state(x):
             return self._failure("degenerate", "Sketch contains non-finite coordinates or a non-positive radius")
-        lam = 1e-4
+        start = list(x)
         try:
             self._validate_vector(x)
-            for _ in range(MAX_ITER):
-                residuals, owners = self._residuals(x, include_pins=include_pins)
-                jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
-                current_norm = _norm(residuals)
-                if max((abs(value) for value in residuals), default=0.0) <= SOLVE_TOL:
-                    break
-                step = _lm_step(jacobian, residuals, lam)
-                if step is None:
-                    lam = min(lam * 8.0, 1e12)
-                    continue
-                accepted = False
-                scale = 1.0
-                while scale > 1e-5:
-                    trial = [x[i] + scale * step[i] for i in range(len(x))]
-                    if self._valid_state(trial):
-                        try:
-                            trial_residuals, _ = self._residuals(trial, include_pins=include_pins)
-                        except SolverError:
-                            trial_residuals = None
-                        if trial_residuals is not None and _norm(trial_residuals) < current_norm:
-                            x = trial
-                            lam = max(lam / 3.0, 1e-10)
-                            accepted = True
-                            break
-                    scale *= 0.5
-                if not accepted:
-                    lam = min(lam * 8.0, 1e12)
-                    if lam >= 1e12:
-                        break
-
+            x = self._descend(x, include_pins=include_pins)
             if not self._valid_state(x):
                 return self._failure("degenerate", "Solver produced invalid geometry")
             self._validate_vector(x)
             analysis = self._analyze(x, include_pins=include_pins)
+            if analysis["residual"] > SOLVE_TOL:
+                for seed in self._tangent_side_seeds(start):
+                    if not self._valid_state(seed):
+                        continue
+                    try:
+                        candidate = self._descend(seed, include_pins=include_pins)
+                        if not self._valid_state(candidate):
+                            continue
+                        candidate_analysis = self._analyze(candidate, include_pins=include_pins)
+                    except (SolverError, KeyError, ValueError, OverflowError, ZeroDivisionError):
+                        continue
+                    if candidate_analysis["residual"] <= SOLVE_TOL:
+                        x, analysis = candidate, candidate_analysis
+                        break
         except (SolverError, KeyError, ValueError, OverflowError, ZeroDivisionError) as exc:
             return self._failure("degenerate", str(exc) or "Invalid or degenerate sketch geometry")
 
