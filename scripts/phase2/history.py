@@ -1425,6 +1425,15 @@ class HistoryDAG:
     def edit(self, node_id: str, params: dict, query: dict | None = None) -> dict:
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
+        node = self.nodes[node_id]
+        if node.op in ("plane_offset", "plane_perpendicular", "plane_tangent") and (
+            node.query is not None or query is not None
+        ):
+            captured_body_id = node.params.get("body_id")
+            if query is not None and not isinstance(captured_body_id, str):
+                raise HistoryReplayError("construction-plane face rebind requires a captured body")
+            if "body_id" in params and params["body_id"] != captured_body_id:
+                raise HistoryReplayError("construction-plane face binding cannot change its captured body")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)

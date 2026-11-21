@@ -203,6 +203,172 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
         self.assertEqual(session.dag.nodes[node_id].params["body_id"], captured_body_id)
         self.assertEqual(session.dag.nodes[node_id].query, query_before)
 
+    def _assert_face_rebind_failure_is_atomic(self, session, node_id, params):
+        node = session.dag.nodes[node_id]
+        definitions = copy.deepcopy(session.dag.to_list())
+        selection = copy.deepcopy(session.dag.selection)
+        active_body_id = session.dag.active_body_id
+        mesh = copy.deepcopy(session.dag.mesh)
+        body_meshes = copy.deepcopy(session.dag.body_meshes)
+        work_features = copy.deepcopy(session.dag.works.as_dict())
+        document_bytes = session._document_bytes()[1]
+        node_params = copy.deepcopy(node.params)
+        query = copy.deepcopy(node.query)
+        with self.assertRaises(HistoryReplayError):
+            session.edit(node_id, params, rebind_face=True)
+        self.assertEqual(session.dag.to_list(), definitions)
+        self.assertEqual(session.dag.selection, selection)
+        self.assertEqual(session.dag.active_body_id, active_body_id)
+        self.assertEqual(session.dag.mesh, mesh)
+        self.assertEqual(session.dag.body_meshes, body_meshes)
+        self.assertEqual(session.dag.works.as_dict(), work_features)
+        self.assertEqual(session._document_bytes()[1], document_bytes)
+        self.assertEqual(session.dag.nodes[node_id].params, node_params)
+        self.assertEqual(session.dag.nodes[node_id].query, query)
+
+    def test_planar_face_rebinds_keep_captured_body_and_reject_invalid_faces(self):
+        for plane_op in ("plane_offset", "plane_perpendicular"):
+            with self.subTest(plane_op=plane_op):
+                session = Session()
+                captured_body_id = session.apply("cylinder", {
+                    "origin": [0, 0, 0], "radius": 5, "height": 10,
+                })["active_body_id"]
+                other_body_id = session.apply("cylinder", {
+                    "origin": [0, 0, 0], "radius": 5, "height": 10, "new_body": True,
+                })["active_body_id"]
+                session.select_body(captured_body_id)
+                planar_faces = []
+                curved_face = None
+                for index in range(len(session.mesh["face_frames"])):
+                    try:
+                        safe.planar_face_work_plane(session.dag.body, index)
+                    except Exception:
+                        if curved_face is None:
+                            curved_face = index
+                    else:
+                        planar_faces.append(index)
+                self.assertGreaterEqual(len(planar_faces), 2)
+                self.assertIsNotNone(curved_face)
+                if plane_op == "plane_offset":
+                    params = {"reference_mode": "face", "distance": 1.0}
+                else:
+                    params = {
+                        "reference_mode": "face", "plane_ref": None,
+                        "direction_u": 1.0, "direction_v": 0.0, "u": 0.0, "v": 0.0,
+                    }
+                first_face, second_face = planar_faces[:2]
+                session.select("face", first_face, captured_body_id)
+                self.assertTrue(session.apply(plane_op, params)["ok"])
+                node_id = session.dag.order[-1]
+                original_query = copy.deepcopy(session.dag.nodes[node_id].query)
+                original_frame = copy.deepcopy(session.dag.plane)
+
+                session.select("face", second_face, captured_body_id)
+                self.assertTrue(session.edit(node_id, params, rebind_face=True)["ok"])
+                self.assertNotEqual(session.dag.nodes[node_id].query, original_query)
+                self.assertEqual(session.dag.nodes[node_id].params["body_id"], captured_body_id)
+                self.assertNotEqual(session.dag.plane["origin"], original_frame["origin"])
+
+                session.select("face", first_face, captured_body_id)
+                self._assert_face_rebind_failure_is_atomic(
+                    session, node_id, {**params, "body_id": other_body_id}
+                )
+                session.select_body(other_body_id)
+                session.select("face", first_face, other_body_id)
+                self._assert_face_rebind_failure_is_atomic(session, node_id, params)
+                session.select_body(captured_body_id)
+                session.select("face", curved_face, captured_body_id)
+                self._assert_face_rebind_failure_is_atomic(session, node_id, params)
+
+    def test_tangent_rebind_changes_face_on_same_solid_and_rejects_invalid_targets(self):
+        session = Session()
+
+        def add_cylinder_union():
+            target_id = session.apply("cylinder", {
+                "origin": [0, 0, 0], "radius": 5, "height": 10, "new_body": True,
+            })["active_body_id"]
+            tool_id = session.apply("cylinder", {
+                "origin": [6, 0, 0], "radius": 5, "height": 10, "new_body": True,
+            })["active_body_id"]
+            session.apply("combine", {
+                "operation": "union", "target_body_id": target_id,
+                "tool_body_ids": [tool_id], "keep_tools": False,
+            })
+            return target_id
+
+        captured_body_id = add_cylinder_union()
+        other_body_id = add_cylinder_union()
+
+        def tangent_face(point):
+            for index in range(len(session.mesh["face_frames"])):
+                try:
+                    safe.tangent_plane_on_cylinder(session.dag.body, index, point)
+                except Exception:
+                    continue
+                return index
+            return None
+
+        first_point, second_point = [-5, 0, 5], [11, 0, 5]
+        session.select_body(captured_body_id)
+        first_face = tangent_face(first_point)
+        second_face = tangent_face(second_point)
+        self.assertIsNotNone(first_face)
+        self.assertIsNotNone(second_face)
+        self.assertNotEqual(first_face, second_face)
+        session.select("face", first_face, captured_body_id)
+        self.assertTrue(session.apply("plane_tangent", {"point": first_point})["ok"])
+        node_id = session.dag.order[-1]
+        original_query = copy.deepcopy(session.dag.nodes[node_id].query)
+        original_frame = copy.deepcopy(session.dag.plane)
+
+        self._assert_face_rebind_failure_is_atomic(
+            session, node_id, {"point": first_point, "body_id": other_body_id}
+        )
+        session.select_body(other_body_id)
+        other_face = tangent_face(first_point)
+        self.assertIsNotNone(other_face)
+        session.select("face", other_face, other_body_id)
+        self._assert_face_rebind_failure_is_atomic(session, node_id, {"point": first_point})
+
+        session.select_body(captured_body_id)
+        second_face = tangent_face(second_point)
+        session.select("face", second_face, captured_body_id)
+        self.assertTrue(session.edit(node_id, {"point": second_point}, rebind_face=True)["ok"])
+        self.assertNotEqual(session.dag.nodes[node_id].query, original_query)
+        self.assertEqual(session.dag.nodes[node_id].params["body_id"], captured_body_id)
+        self.assertNotEqual(session.dag.plane["origin"], original_frame["origin"])
+
+        invalid_face = next(
+            index for index, frame in enumerate(session.mesh["face_frames"])
+            if abs(abs(frame["normal"][2]) - 1.0) < 1e-6
+        )
+        session.select("face", invalid_face, captured_body_id)
+        self._assert_face_rebind_failure_is_atomic(session, node_id, {"point": second_point})
+
+    def test_save_open_preserves_nonlatest_selected_solid_with_face_plane(self):
+        session = Session()
+        first_body_id = session.apply("box")["active_body_id"]
+        session.select("face", 0, first_body_id)
+        self.assertTrue(session.apply("plane_offset", {
+            "reference_mode": "face", "distance": 2.0,
+        })["ok"])
+        plane_ref = session.dag.plane["ref"]
+        second_body_id = session.apply("box", {
+            "origin": [20, 0, 0], "new_body": True,
+        })["active_body_id"]
+        self.assertNotEqual(first_body_id, second_body_id)
+        session.select_body(first_body_id)
+
+        saved = session.save_document()
+        self.assertEqual(saved["active_body_id"], first_body_id)
+        reopened = Session()
+        payload = reopened.load_document(saved)
+        self.assertEqual(payload["active_body_id"], first_body_id)
+        self.assertEqual(set(reopened.dag.bodies), {first_body_id, second_body_id})
+        self.assertEqual(reopened.dag.mesh["bbox"], reopened.dag.body_meshes[first_body_id]["bbox"])
+        self.assertEqual(reopened.dag.plane["ref"], plane_ref)
+        self.assertEqual(reopened.dag.works.resolve_plane(plane_ref)["ref"], plane_ref)
+
     def test_rotated_plane_sketch_extrude_and_revolve_replay(self):
         session = Session()
         session.apply("plane_points", {
