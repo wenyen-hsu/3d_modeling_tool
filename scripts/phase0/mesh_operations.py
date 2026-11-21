@@ -13,6 +13,7 @@ import re
 from collections import deque
 
 import mesh_import as _mesh
+import safe as _safe
 
 
 class MeshOperationError(ValueError):
@@ -638,3 +639,503 @@ def reduce(mesh: dict, target_triangle_count: int, *, target_vertex_count: int |
     if target_vertex_count is not None and len(result["vertices"]) != target_vertex_count:
         raise MeshOperationError("target vertex count is infeasible with the requested triangle count")
     return result
+
+
+def _require_closed(mesh):
+    measured = measure_mesh(mesh)
+    if not measured["watertight"] or not measured["consistently_oriented"]:
+        raise MeshOperationError("operation requires a closed, watertight mesh with consistent winding")
+    if abs(measured["signed_volume"]) <= 1e-12:
+        raise MeshOperationError("closed mesh must enclose a nonzero volume")
+    return measured
+
+
+def _reject_degenerate(mesh):
+    if any(w["code"] == "degenerate_triangles" for w in mesh["topology_warnings"]):
+        raise MeshOperationError("operation creates zero-area triangles")
+    return mesh
+
+
+def _reject_nested_loops(mesh, loops):
+    vertices = mesh["vertices"]
+    for i, ids in enumerate(loops):
+        points = [vertices[int(key[1:])] for key in ids]
+        normal = [0.0, 0.0, 0.0]
+        for a, b in zip(points, points[1:] + points[:1]):
+            cross = _cross(_sub(a, points[0]), _sub(b, points[0]))
+            normal = [normal[k] + cross[k] for k in range(3)]
+        normal = _unit(normal)
+        drop = max(range(3), key=lambda k: abs(normal[k]))
+        axes = [k for k in range(3) if k != drop]
+        polygon = [[p[k] for k in axes] for p in points]
+        for j, other in enumerate(loops):
+            if i == j:
+                continue
+            other_points = [vertices[int(key[1:])] for key in other]
+            if any(abs(_dot(_sub(p, points[0]), normal)) > 1e-7 for p in other_points):
+                continue
+            x, y = [other_points[0][k] for k in axes]
+            inside = False
+            for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+                if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+                    inside = not inside
+            if inside:
+                raise MeshOperationError("capping nested boundary loops (holes) is unsupported")
+
+
+def _fill_boundaries(mesh):
+    loops = boundary_loops(mesh)
+    _reject_nested_loops(mesh, loops)
+    for loop in loops:
+        mesh = erase_and_fill(mesh, loop)
+    return mesh
+
+
+def plane_cut(mesh: dict, point: list[float], normal: list[float],
+              keep: str = "both", cap: bool = True) -> dict | list[dict]:
+    """Clip a closed mesh; both returns [positive, negative]. Caps reject holes."""
+    mesh = _checked(mesh)
+    _require_closed(mesh)
+    point, normal = _point(point, "plane point"), _unit(_point(normal, "plane normal"))
+    if keep not in ("both", "positive", "negative") or type(cap) is not bool:
+        raise MeshOperationError("keep must be both, positive or negative; cap must be boolean")
+    vertices = mesh["vertices"]
+    distances = [_dot(_sub(vertex, point), normal) for vertex in vertices]
+    extent = max(max(p[k] for p in vertices) - min(p[k] for p in vertices) for k in range(3))
+    epsilon = max(1e-10, extent * 1e-10)
+    distances = [0.0 if abs(d) <= epsilon else d for d in distances]
+    if keep == "both" and not (min(distances) < 0 < max(distances)):
+        raise MeshOperationError("plane misses the mesh interior; cannot produce both halves")
+    intersections = {}
+
+    def intersection(a, b):
+        if distances[a] == 0:
+            return a
+        if distances[b] == 0:
+            return b
+        key = tuple(sorted((a, b)))
+        if key not in intersections:
+            ratio = distances[a] / (distances[a] - distances[b])
+            intersections[key] = len(vertices)
+            vertices.append([vertices[a][k] + ratio * (vertices[b][k] - vertices[a][k]) for k in range(3)])
+        return intersections[key]
+
+    results = []
+    for sign in ([1, -1] if keep == "both" else [1 if keep == "positive" else -1]):
+        triangles, parents = [], []
+        for index, face in enumerate(mesh["triangles"]):
+            clipped = []
+            for a, b in zip(face, face[1:] + face[:1]):
+                if sign * distances[a] >= 0:
+                    clipped.append(a)
+                if distances[a] * distances[b] < 0:
+                    clipped.append(intersection(a, b))
+            polygon = list(dict.fromkeys(clipped))
+            for i in range(1, len(polygon) - 1):
+                triangle = [polygon[0], polygon[i], polygon[i + 1]]
+                if _norm(_normal(vertices, triangle)) > epsilon * epsilon:
+                    triangles.append(triangle)
+                    parents.append(index)
+        if not triangles:
+            raise MeshOperationError("requested side of plane has no mesh")
+        result = _result(mesh, vertices, triangles, parents, compact=True)
+        if cap:
+            result = _fill_boundaries(result)
+            _require_closed(result)
+        results.append(_reject_degenerate(result))
+    return results if keep == "both" else results[0]
+
+
+def _offset_displacement(normals, thickness):
+    displacement, basis = [0.0, 0.0, 0.0], []
+    for normal in normals:
+        residual = list(normal)
+        for axis in basis:
+            dot = _dot(residual, axis)
+            residual = [residual[k] - dot * axis[k] for k in range(3)]
+        length = _norm(residual)
+        error = -thickness - _dot(normal, displacement)
+        if length > 1e-9:
+            displacement = [displacement[k] + error * residual[k] / (length * length) for k in range(3)]
+            basis.append([x / length for x in residual])
+        elif abs(error) > max(1e-8, thickness * 1e-7):
+            average = _unit([math.fsum(n[k] for n in normals) for k in range(3)])
+            return [-thickness * x for x in average]
+    return displacement
+
+
+def shell(mesh: dict, thickness: float, open_group: str | None = None,
+          triangle_ids: list[str] | None = None) -> dict:
+    """Inward planar offsets, reversed inner walls, and rims on chosen openings.
+
+    No opening makes an enclosed hollow body. At rank-deficient corners the
+    minimum displacement satisfying the planes is used; incompatible planes
+    use an averaged-normal fallback. Native validation checks self-interference.
+    """
+    mesh = _checked(mesh)
+    measured = _require_closed(mesh)
+    thickness = _number(thickness, "shell thickness")
+    if thickness <= 0:
+        raise MeshOperationError("shell thickness must be greater than zero")
+    if len(measured["connected_components"]) != 1:
+        raise MeshOperationError("shell requires one connected closed component")
+    if measured["signed_volume"] < 0:
+        mesh = reverse_normals(mesh)
+    if open_group is not None and triangle_ids is not None:
+        raise MeshOperationError("choose an open group or triangles, not both")
+    if open_group is not None:
+        groups = [g for g in mesh.get("face_groups", []) if g["id"] == open_group]
+        if not groups:
+            raise MeshOperationError("unknown opening face group")
+        triangle_ids = groups[0]["triangles"]
+    removed = set() if triangle_ids is None else set(_ids(triangle_ids, "t", len(mesh["triangles"])))
+    kept = [i for i in range(len(mesh["triangles"])) if i not in removed]
+    if not kept:
+        raise MeshOperationError("shell opening cannot remove every face")
+    vertices, faces = mesh["vertices"], mesh["triangles"]
+    normals = [_unit(_normal(vertices, face)) for face in faces]
+    unique_normals = sorted(set(tuple(round(x, 12) for x in n) for n in normals))
+    if len(unique_normals) * len(vertices) > _mesh.MAX_POLYGON_WORK:
+        raise MeshOperationError("shell exceeds the offset-plane work budget")
+    minimum_width = min(max(_dot(p, n) for p in vertices) - min(_dot(p, n) for p in vertices)
+                        for n in unique_normals)
+    if thickness >= minimum_width:
+        raise MeshOperationError("thickness must be less than the minimum opposing dimension")
+    incident = [[] for _ in vertices]
+    for i in kept:
+        for vertex in faces[i]:
+            if not any(_dot(normals[i], n) > 1 - 1e-10 for n in incident[vertex]):
+                incident[vertex].append(normals[i])
+    inner = []
+    for vertex, vertex_normals in zip(vertices, incident):
+        if vertex_normals:
+            displacement = _offset_displacement(vertex_normals, thickness)
+            inner.append([vertex[k] + displacement[k] for k in range(3)])
+        else:
+            inner.append(list(vertex))
+    for i in kept:
+        if _dot(_normal(inner, faces[i]), normals[i]) <= 1e-12:
+            raise MeshOperationError("shell offset collapses or inverts a face")
+    count = len(vertices)
+    triangles = [list(faces[i]) for i in kept]
+    parents = list(kept)
+    triangles.extend([[a + count, c + count, b + count] for a, b, c in (faces[i] for i in kept)])
+    parents.extend(kept)
+    for uses in _edges([faces[i] for i in kept]).values():
+        if len(uses) == 1:
+            _, a, b = uses[0]
+            triangles.extend([[b, a, a + count], [b, a + count, b + count]])
+            parents.extend([None, None])
+    result = _reject_degenerate(_result(mesh, vertices + inner, triangles, parents, compact=True))
+    result_measure = _require_closed(result)
+    volume = result_measure["signed_volume"]
+    if not 0 < volume < abs(measured["signed_volume"]):
+        raise MeshOperationError("shell offset self-intersects or has no positive cavity")
+    _native_from_mesh(result)
+    return result
+
+
+def _neighbors(mesh):
+    neighbors = [set() for _ in mesh["vertices"]]
+    for a, b in _edges(mesh["triangles"]):
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+    return neighbors
+
+
+def _fixed(mesh, fixed_vertices):
+    if fixed_vertices is None:
+        return {v for edge, uses in _edges(mesh["triangles"]).items() if len(uses) == 1 for v in edge}
+    if fixed_vertices == [] or fixed_vertices == ():
+        return set()
+    return set(_ids(fixed_vertices, "v", len(mesh["vertices"])))
+
+
+def roughness(mesh: dict, fixed_vertices: list[str] | None = None) -> float:
+    """RMS distance from each nonfixed vertex to its one-ring average, in mm."""
+    mesh = _checked(mesh)
+    fixed, neighbors = _fixed(mesh, fixed_vertices), _neighbors(mesh)
+    squared = []
+    for i, adjacent in enumerate(neighbors):
+        if i in fixed or not adjacent:
+            continue
+        average = [math.fsum(mesh["vertices"][j][k] for j in sorted(adjacent)) / len(adjacent) for k in range(3)]
+        delta = _sub(mesh["vertices"][i], average)
+        squared.append(_dot(delta, delta))
+    return math.sqrt(math.fsum(squared) / len(squared)) if squared else 0.0
+
+
+def smooth(mesh: dict, rate: float = 0.5, iterations: int = 1,
+           fixed_vertices: list[str] | None = None, moved_vertices: dict | None = None) -> dict:
+    """Simultaneous Laplacian steps. Prescribed moved positions are held after moving."""
+    mesh = _checked(mesh)
+    rate = _number(rate, "smoothing rate")
+    if not 0 < rate <= 1:
+        raise MeshOperationError("smoothing rate must be greater than zero and at most one")
+    if (type(iterations) is not int or not 1 <= iterations <= 1000
+            or iterations * len(mesh["triangles"]) > _mesh.MAX_POLYGON_WORK):
+        raise MeshOperationError("iterations must be 1–1000 and fit the smoothing work budget")
+    fixed, neighbors = _fixed(mesh, fixed_vertices), _neighbors(mesh)
+    if moved_vertices is None:
+        moved_vertices = {}
+    if type(moved_vertices) is not dict:
+        raise MeshOperationError("moved_vertices must map vertex ids to positions")
+    vertices = mesh["vertices"]
+    for key, position in moved_vertices.items():
+        index = _id(key, "v", len(vertices))
+        if index in fixed:
+            raise MeshOperationError(f"vertex {key} cannot be both fixed and moved")
+        vertices[index] = _point(position, "moved position")
+        fixed.add(index)
+    for _ in range(iterations):
+        updated = [list(vertex) for vertex in vertices]
+        for i, adjacent in enumerate(neighbors):
+            if i in fixed or not adjacent:
+                continue
+            for k in range(3):
+                average = math.fsum(vertices[j][k] for j in sorted(adjacent)) / len(adjacent)
+                updated[i][k] += rate * (average - vertices[i][k])
+        vertices = updated
+    return _reject_degenerate(_result(mesh, vertices, mesh["triangles"]))
+
+
+def _weld_vertices(vertices, tolerance):
+    welded, remap, buckets = [], [], {}
+    exact = {}
+    for point in vertices:
+        key = tuple(point)
+        if key in exact:
+            remap.append(exact[key])
+            continue
+        if tolerance == 0:
+            index = len(welded)
+            welded.append(list(point))
+        else:
+            def cell_coordinate(x):
+                value = x / tolerance
+                if math.isfinite(value):
+                    return math.floor(value)
+                xn, xd = x.as_integer_ratio()
+                tn, td = tolerance.as_integer_ratio()
+                return (xn * td) // (xd * tn)
+
+            cell = tuple(cell_coordinate(float(x)) for x in point)
+            candidates = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        candidates.extend(buckets.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), []))
+            candidates = [i for i in candidates if math.dist(point, welded[i]) <= tolerance]
+            if candidates:
+                index = min(candidates)
+            else:
+                index = len(welded)
+                welded.append(list(point))
+                buckets.setdefault(cell, []).append(index)
+        exact[key] = index
+        remap.append(index)
+    return welded, remap
+
+
+def repair(mesh: dict, tolerance: float = 0.0, *, merge_vertices: bool = True,
+           remove_degenerate: bool = True, fill_holes: bool = True) -> dict:
+    mesh = _checked(mesh)
+    tolerance = _number(tolerance, "repair tolerance")
+    if tolerance < 0:
+        raise MeshOperationError("repair tolerance must be nonnegative")
+    if any(type(option) is not bool for option in (merge_vertices, remove_degenerate, fill_holes)):
+        raise MeshOperationError("repair options must be boolean")
+    vertices, triangles = mesh["vertices"], mesh["triangles"]
+    parents = list(range(len(triangles)))
+    if merge_vertices:
+        vertices, remap = _weld_vertices(vertices, tolerance)
+        triangles = [[remap[i] for i in face] for face in triangles]
+    if remove_degenerate:
+        extent = max(max(p[k] for p in vertices) - min(p[k] for p in vertices) for k in range(3))
+        threshold = max(1e-24, extent**4 * 1e-24)
+        kept = [i for i, face in enumerate(triangles) if _dot(_normal(vertices, face), _normal(vertices, face)) > threshold]
+        triangles, parents = [triangles[i] for i in kept], [parents[i] for i in kept]
+    result = _result(mesh, vertices, triangles, parents, compact=remove_degenerate)
+    if fill_holes:
+        result = _fill_boundaries(result)
+    measure_mesh(result)
+    return result
+
+
+def _native_from_mesh(mesh):
+    """Sew existing planar triangles; never reconstruct from a bounding box."""
+    mesh = _checked(mesh)
+    measured = _require_closed(mesh)
+    if len(mesh["triangles"]) > 5000:
+        raise MeshOperationError("native sewing exceeds the 5000-triangle work budget")
+    if measured["signed_volume"] < 0:
+        mesh = reverse_normals(mesh)
+    try:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+        from OCP.BRepBuilderAPI import (
+            BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
+            BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing,
+        )
+        from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+        from OCP.TopAbs import TopAbs_IN, TopAbs_SHELL, TopAbs_VERTEX
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS, TopoDS_Compound
+        from OCP.gp import gp_Pnt
+
+        sewing = BRepBuilderAPI_Sewing(1e-7)
+        for triangle in mesh["triangles"]:
+            wire = BRepBuilderAPI_MakePolygon()
+            for i in triangle:
+                wire.Add(gp_Pnt(*mesh["vertices"][i]))
+            wire.Close()
+            if not wire.IsDone():
+                raise MeshOperationError("OCCT could not build a triangle wire")
+            face = BRepBuilderAPI_MakeFace(wire.Wire(), True)
+            if not face.IsDone():
+                raise MeshOperationError("OCCT could not build a planar triangle")
+            sewing.Add(face.Face())
+        sewing.Perform()
+        if sewing.NbFreeEdges() or sewing.NbMultipleEdges():
+            raise MeshOperationError("OCCT sewing left free or nonmanifold edges")
+        explorer = TopExp_Explorer(sewing.SewedShape(), TopAbs_SHELL)
+        outers, inners = [], []
+        while explorer.More():
+            shell_shape = TopoDS.Shell_s(explorer.Current())
+            single = BRepBuilderAPI_MakeSolid(shell_shape).Solid()
+            volume = _safe.Solid("occt", single).volume()
+            if volume > 1e-12:
+                outers.append([volume, single, shell_shape, []])
+            elif volume < -1e-12:
+                inners.append(shell_shape)
+            else:
+                raise MeshOperationError("sewn shell encloses no volume")
+            explorer.Next()
+        if not outers:
+            raise MeshOperationError("OCCT sewing did not produce a solid shell")
+        for inner in inners:
+            vertex = TopExp_Explorer(inner, TopAbs_VERTEX)
+            sample = BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertex.Current()))
+            containers = [outer for outer in outers
+                          if BRepClass3d_SolidClassifier(outer[1], sample, 1e-7).State() == TopAbs_IN]
+            if not containers:
+                raise MeshOperationError("inward shell is not inside an outward material shell")
+            min(containers, key=lambda outer: outer[0])[3].append(inner)
+        solids = []
+        for _, _, outer, cavities in outers:
+            maker = BRepBuilderAPI_MakeSolid(outer)
+            for cavity in cavities:
+                maker.Add(cavity)
+            solids.append(maker.Solid())
+        raw = solids[0]
+        if len(solids) > 1:
+            raw = TopoDS_Compound()
+            builder = BRep_Builder()
+            builder.MakeCompound(raw)
+            for native in solids:
+                builder.Add(raw, native)
+        unify = ShapeUpgrade_UnifySameDomain(raw, True, True, False)
+        unify.Build()
+        solid = _safe.Solid("occt", unify.Shape())
+        _safe.validate_native_solid(solid)
+        if not BRepAlgoAPI_Check(solid.raw, False, True).IsValid():
+            raise MeshOperationError("native result is self-intersecting or invalid for booleans")
+        if not math.isclose(solid.volume(), abs(measured["signed_volume"]), rel_tol=1e-7, abs_tol=1e-7):
+            raise MeshOperationError("native volume does not match the oriented source mesh")
+        return solid
+    except MeshOperationError:
+        raise
+    except Exception as exc:
+        raise MeshOperationError(f"OCCT mesh conversion failed: {exc}") from None
+
+
+def convert_mesh(mesh: dict, method: str = "prismatic") -> _safe.Solid:
+    """Return a native safe.Solid with coplanar triangular faces unified."""
+    if method != "prismatic":
+        raise MeshOperationError("only prismatic mesh conversion is supported")
+    return _native_from_mesh(mesh)
+
+
+def _canonical_from_native(source, solid):
+    try:
+        _safe.validate_native_solid(solid)
+        display = _safe.tessellate(solid)
+        positions = display["positions"]
+        vertices = [positions[i:i + 3] for i in range(0, len(positions), 3)]
+        vertices, remap = _weld_vertices(vertices, 1e-7)
+        indices = display["indices"]
+        triangles = [[remap[i] for i in indices[j:j + 3]] for j in range(0, len(indices), 3)]
+        template = {key: value for key, value in source.items() if key != "face_groups"}
+        result = _reject_degenerate(_result(template, vertices, triangles))
+        groups = {}
+        for i, face in enumerate(display["tri_face_ids"]):
+            groups.setdefault(f"fg{face}", []).append(f"t{i}")
+        result["face_groups"] = [{"id": key, "triangles": value} for key, value in groups.items()]
+        result = _checked(result)
+        _require_closed(result)
+        if not math.isclose(signed_volume(result), solid.volume(), rel_tol=1e-7, abs_tol=1e-7):
+            raise MeshOperationError("boolean tessellation volume does not match native solid")
+        return result
+    except MeshOperationError:
+        raise
+    except Exception as exc:
+        raise MeshOperationError(f"OCCT tessellation failed: {exc}") from None
+
+
+def combine(target: dict, tools: list[dict], operation: str = "join") -> dict:
+    """Return {mesh, no_change, empty_intersection} without changing any source.
+
+    Empty boolean results cannot be represented by a canonical mesh and are
+    refused. A cut with no volumetric overlap returns the exact source data.
+    """
+    target = _checked(target)
+    if operation not in ("join", "cut", "intersect"):
+        raise MeshOperationError("boolean operation must be join, cut or intersect")
+    if type(tools) not in (list, tuple) or not tools or len(tools) > 32:
+        raise MeshOperationError("choose 1–32 canonical tool meshes")
+    tools = [_checked(tool) for tool in tools]
+    # Validate every tool before invoking any boolean.
+    native = _native_from_mesh(target)
+    native_tools = [_native_from_mesh(tool) for tool in tools]
+    try:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        changed, empty_intersection = False, True
+        for tool in native_tools:
+            common = BRepAlgoAPI_Common(native.raw, tool.raw)
+            common.Build()
+            if not common.IsDone():
+                raise MeshOperationError("OCCT intersection failed")
+            properties = GProp_GProps()
+            BRepGProp.VolumeProperties_s(common.Shape(), properties)
+            overlap = properties.Mass() > 1e-12
+            empty_intersection = empty_intersection and not overlap
+            if operation == "cut" and not overlap:
+                continue
+            if operation == "intersect":
+                if not overlap:
+                    raise MeshOperationError("boolean intersection is empty; no canonical mesh remains")
+                shape = common.Shape()
+            else:
+                algorithm = (BRepAlgoAPI_Cut if operation == "cut" else BRepAlgoAPI_Fuse)(native.raw, tool.raw)
+                algorithm.Build()
+                if not algorithm.IsDone():
+                    raise MeshOperationError(f"OCCT {operation} failed")
+                shape = algorithm.Shape()
+            candidate = _safe.Solid("occt", shape)
+            if candidate.volume() <= 1e-12:
+                raise MeshOperationError("boolean result is empty; no canonical mesh remains")
+            _safe.validate_native_solid(candidate)
+            native, changed = candidate, True
+        return {
+            "mesh": _canonical_from_native(target, native) if changed else target,
+            "no_change": not changed,
+            "empty_intersection": empty_intersection,
+        }
+    except MeshOperationError:
+        raise
+    except Exception as exc:
+        raise MeshOperationError(f"OCCT mesh boolean failed: {exc}") from None

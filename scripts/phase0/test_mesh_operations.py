@@ -32,6 +32,18 @@ def planar_fan():
     return canonical(vertices, [[i, (i + 1) % 8, 8] for i in range(8)])
 
 
+def square_tube():
+    ring = [[0, 0], [10, 0], [10, 10], [0, 10], [3, 3], [7, 3], [7, 7], [3, 7]]
+    vertices = [[x, y, z] for z in (0, 10) for x, y in ring]
+    faces = []
+    for a in range(4):
+        b = (a + 1) % 4
+        for quad in ([a, b, b + 8, a + 8], [b + 4, a + 4, a + 12, b + 12],
+                     [a + 8, b + 8, b + 12, a + 12], [b, a, a + 4, b + 4]):
+            faces.extend([[quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]])
+    return canonical(vertices, faces)
+
+
 class MeshOperationsTests(unittest.TestCase):
     def run_op(self, function, mesh, *args, **kwargs):
         before = copy.deepcopy(mesh)
@@ -269,7 +281,9 @@ class MeshOperationsTests(unittest.TestCase):
                      (ops.scale, (1,)), (ops.reverse_normals, ()), (ops.separate, ()),
                      (ops.remesh, (2,)), (ops.reduce, (4,)), (ops.generate_face_groups, ()),
                      (ops.create_face_group, (["t0"], "g")), (ops.combine_face_groups, (["a", "b"], "g")),
-                     (ops.measure_mesh, ())]
+                     (ops.measure_mesh, ()), (ops.plane_cut, ([0, 0, 5], [0, 0, 1])),
+                     (ops.shell, (1,)), (ops.smooth, ()), (ops.roughness, ()),
+                     (ops.repair, ()), (ops.convert_mesh, ()), (ops.combine, ([],))]
         bad_index = cube()
         bad_index["triangles"][0][0] = 99
         for mesh in (None, {}, "M-STALE", bad_index):
@@ -297,6 +311,169 @@ class MeshOperationsTests(unittest.TestCase):
         mobius = canonical(vertices, faces)
         self.assertFalse(ops.is_orientable(mobius))
         self.assertFalse(ops.is_watertight(mobius))
+
+    def test_plane_cut_cube_capped_halves(self):
+        mesh = ops.generate_face_groups(cube())
+        positive, negative = self.run_op(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 1])
+        for part in (positive, negative):
+            self.assert_cube(part, 500)
+            self.assertAlmostEqual(ops.area(part), 400)
+            self.assertEqual(ops.free_edge_count(part), 0)
+        self.assertEqual(ops.measure_mesh(positive)["bbox"], {"min": [0, 0, 5], "max": [10, 10, 10]})
+        self.assertEqual(ops.measure_mesh(negative)["bbox"], {"min": [0, 0, 0], "max": [10, 10, 5]})
+        self.assertEqual(self.run_op(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 2], keep="positive"), positive)
+        self.assertEqual(self.run_op(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 1], keep="negative"), negative)
+        opened = self.run_op(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 1], cap=False)
+        self.assertTrue(all(ops.free_edge_count(part) > 0 for part in opened))
+        self.refuse(ops.plane_cut, mesh, [0, 0, 20], [0, 0, 1])
+        self.refuse(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 0])
+        self.refuse(ops.plane_cut, mesh, [0, 0, 5], [0, 0, 1], keep="invalid")
+        self.refuse(ops.plane_cut, ops.delete_faces(mesh, ["t2", "t3"]), [0, 0, 5], [0, 0, 1])
+
+    def test_plane_cut_oblique_through_vertices_and_reject_holes(self):
+        mesh = cube()
+        halves = self.run_op(ops.plane_cut, mesh, [0, 0, 0], [1, -1, 0])
+        for part in halves:
+            self.assert_cube(part, 500)
+        tube = square_tube()
+        self.assert_cube(tube, 840)
+        self.refuse(ops.plane_cut, tube, [0, 0, 5], [0, 0, 1])
+        self.run_op(ops.plane_cut, tube, [0, 0, 5], [0, 0, 1], cap=False)
+
+    def test_shell_one_mm_open_top_cube(self):
+        mesh = ops.generate_face_groups(cube())
+        result = self.run_op(ops.shell, mesh, 1, triangle_ids=["t2", "t3"])
+        self.assert_cube(result, 424)
+        self.assertEqual(1000 - ops.signed_volume(result), 576)
+        self.assertEqual(ops.measure_mesh(result)["bbox"], {"min": [0, 0, 0], "max": [10, 10, 10]})
+        inner_points = [p for p in result["vertices"] if p[0] in (1, 9) and p[1] in (1, 9)]
+        self.assertEqual(len(inner_points), 8)
+        self.assertEqual({p[2] for p in inner_points}, {1, 10})
+        via_group = self.run_op(ops.shell, mesh, 1, open_group="fg1")
+        self.assertEqual(via_group, result)
+        for thickness in (11, 10, 6, 5, 0, -1):
+            self.refuse(ops.shell, mesh, thickness, triangle_ids=["t2", "t3"])
+        self.refuse(ops.shell, mesh, 1, open_group="stale")
+        self.refuse(ops.shell, mesh, 1, open_group="fg1", triangle_ids=["t2"])
+        self.refuse(ops.shell, ops.delete_faces(mesh, ["t2", "t3"]), 1)
+
+    def test_shell_without_opening_is_closed_hollow_material(self):
+        mesh = cube()
+        result = self.run_op(ops.shell, mesh, 1)
+        measured = ops.measure_mesh(result)
+        self.assertTrue(measured["watertight"])
+        self.assertEqual(len(measured["connected_components"]), 2)
+        self.assertAlmostEqual(measured["signed_volume"], 488)
+        self.assertEqual(measured["boundary_edge_count"], 0)
+
+    def test_smooth_bump_with_fixed_boundary_and_roughness(self):
+        flat = planar_fan()
+        mesh = ops.direct_edit(flat, "v8", [5, 5, 1])
+        before = ops.roughness(mesh)
+        result = self.run_op(ops.smooth, mesh, rate=0.4, iterations=3)
+        self.assertAlmostEqual(before, 1)
+        self.assertLess(ops.roughness(result), before)
+        self.assertAlmostEqual(result["vertices"][8][2], 0.6**3)
+        self.assertEqual(result["vertices"][:8], mesh["vertices"][:8])
+        self.assertEqual(result["triangles"], mesh["triangles"])
+        self.assertEqual(ops.boundary_edge_count(result), ops.boundary_edge_count(mesh))
+        self.refuse(ops.smooth, mesh, rate=0.5, fixed_vertices=["v0"], moved_vertices={"v0": [0, 0, 2]})
+        self.refuse(ops.smooth, mesh, moved_vertices={"v0": [0, 0, 2]})
+        self.refuse(ops.smooth, mesh, rate=-1)
+        self.refuse(ops.smooth, mesh, iterations=0)
+        moved = self.run_op(ops.smooth, mesh, fixed_vertices=[], moved_vertices={"v8": [5, 5, 2]})
+        self.assertEqual(moved["vertices"][8], [5, 5, 2])
+
+    def test_repair_exact_duplicates_degenerate_and_top_hole(self):
+        mesh = cube()
+        vertices = mesh["vertices"] + [list(mesh["vertices"][4])]
+        faces = [[8 if i == 4 else i for i in face] for j, face in enumerate(mesh["triangles"]) if j not in (2, 3)]
+        faces.append([0, 0, 1])
+        damaged = canonical(vertices, faces)
+        result = self.run_op(ops.repair, damaged, tolerance=0,
+                             merge_vertices=True, remove_degenerate=True, fill_holes=True)
+        self.assert_cube(result)
+        self.assertEqual((len(result["vertices"]), len(result["triangles"])), (8, 12))
+        self.assertEqual(result["topology_warnings"], [])
+        self.refuse(ops.repair, damaged, tolerance=-1)
+        untouched = self.run_op(ops.repair, damaged, merge_vertices=False, remove_degenerate=False, fill_holes=False)
+        self.assertEqual(untouched, damaged)
+        self.refuse(ops.repair, damaged, merge_vertices="yes")
+
+    def test_repair_nonzero_tolerance_and_group_remapping(self):
+        mesh = cube()
+        duplicate = [1e-5, 0, 10]
+        damaged = canonical(mesh["vertices"] + [duplicate],
+                            [[8 if i == 4 else i for i in face] for face in mesh["triangles"]])
+        damaged = ops.generate_face_groups(damaged)
+        result = self.run_op(ops.repair, damaged, tolerance=1e-4, fill_holes=False)
+        self.assert_cube(result)
+        self.assertEqual(len(result["vertices"]), 8)
+        self.assertEqual(len(result["face_groups"]), 6)
+
+    def test_convert_prismatic_cube_to_native_six_faces(self):
+        mesh = ops.generate_face_groups(cube())
+        before = copy.deepcopy(mesh)
+        for _ in range(2):
+            body = ops.convert_mesh(mesh)
+            self.assertEqual(body.backend, "occt")
+            self.assertTrue(body.is_manifold_solid())
+            self.assertEqual(body.face_count(), 6)
+            self.assertAlmostEqual(body.volume(), 1000, places=6)
+            lo, hi = body.bounding_box()
+            for value in lo:
+                self.assertAlmostEqual(value, 0, places=6)
+            for value in hi:
+                self.assertAlmostEqual(value, 10, places=6)
+        self.assertEqual(mesh, before)
+        self.refuse(ops.convert_mesh, ops.delete_faces(mesh, ["t2", "t3"]))
+        self.refuse(ops.convert_mesh, mesh, method="unknown")
+        crossing = ops.direct_edit(cube(), "v6", [2, 2, -2])
+        self.refuse(ops.convert_mesh, crossing)
+
+    def test_native_conversion_preserves_disconnected_solids_and_cavities(self):
+        first = cube()
+        second = ops.move_copy(first, [20, 0, 0])
+        joined = canonical(first["vertices"] + second["vertices"],
+                           first["triangles"] + [[i + 8 for i in face] for face in second["triangles"]])
+        body = ops.convert_mesh(joined)
+        self.assertEqual(body.face_count(), 12)
+        self.assertAlmostEqual(body.volume(), 2000)
+        hollow = ops.shell(first, 1)
+        body = ops.convert_mesh(hollow)
+        self.assertEqual(body.face_count(), 12)
+        self.assertAlmostEqual(body.volume(), 488)
+        result = ops.combine(first, [second], "join")
+        self.assertTrue(ops.is_watertight(result["mesh"]))
+        self.assertEqual(len(ops.connected_components(result["mesh"])), 2)
+        self.assertAlmostEqual(ops.signed_volume(result["mesh"]), 2000)
+
+    def test_mesh_booleans_disjoint_cut_and_intersecting_volumes(self):
+        target = ops.generate_face_groups(cube())
+        disjoint = ops.move_copy(target, [20, 0, 0])
+        overlapping = ops.move_copy(target, [5, 0, 0])
+        target_before, tool_before = copy.deepcopy(target), copy.deepcopy(overlapping)
+        no_op = ops.combine(target, [disjoint], "cut")
+        self.assertTrue(no_op["no_change"])
+        self.assertTrue(no_op["empty_intersection"])
+        self.assertEqual(no_op["mesh"], target)
+        self.assertIsNot(no_op["mesh"], target)
+        for operation, volume in (("cut", 500), ("intersect", 500), ("join", 1500)):
+            with self.subTest(operation=operation):
+                result = ops.combine(target, [overlapping], operation)
+                self.assertFalse(result["no_change"])
+                self.assertFalse(result["empty_intersection"])
+                self.assert_cube(result["mesh"], volume)
+                self.assertEqual(result["mesh"], validate_canonical_mesh(result["mesh"]))
+                self.assertEqual(result, ops.combine(target, [overlapping], operation))
+        self.assertEqual(target, target_before)
+        self.assertEqual(overlapping, tool_before)
+        self.refuse(ops.combine, target, ["M-STALE"], "cut")
+        self.refuse(ops.combine, target, [ops.delete_faces(overlapping, ["t2", "t3"])], "cut")
+        self.refuse(ops.combine, ops.delete_faces(target, ["t2", "t3"]), [overlapping], "join")
+        self.refuse(ops.combine, target, [], "join")
+        self.refuse(ops.combine, target, [overlapping], "invalid")
+        self.refuse(ops.combine, target, [disjoint], "intersect")
 
 
 if __name__ == "__main__":
