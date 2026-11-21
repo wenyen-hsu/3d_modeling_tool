@@ -653,8 +653,8 @@
             <label><span data-i18n="workbench.path_sketch_id">Sketch ID</span><select id="path-sketch-id"></select></label>
             <label><span data-i18n="workbench.path_curve_ref">Curve ID / ordered line IDs</span><input id="path-curve-ref" type="text" /></label>
             <label><span data-i18n="workbench.path_orientation">Orientation</span><select id="path-orientation">
-              <option value="identical" data-i18n-option="workbench.compute_identical">Identical</option>
-              <option value="path_direction" data-i18n-option="workbench.path_direction">Path direction</option>
+              <option value="identical" data-i18n-option="workbench.path_orientation_identical">Keep source orientation</option>
+              <option value="path_direction" data-i18n-option="workbench.path_orientation_direction">Follow path direction</option>
             </select></label>
             <label class="keep-tools"><input id="path-reverse" type="checkbox" /><span data-i18n="workbench.path_reverse">Reverse</span></label>
             <label><span data-i18n="workbench.path_fraction">Fraction of total length (0–1]</span><input id="path-fraction" type="number" min="0" max="1" step="any" value="1" /></label>
@@ -2262,7 +2262,7 @@
                 : key === "path_source"
                   ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
                 : key === "orientation"
-                  ? [["identical", "workbench.compute_identical"], ["path_direction", "workbench.path_direction"]]
+                  ? [["identical", "workbench.path_orientation_identical"], ["path_direction", "workbench.path_orientation_direction"]]
                 : key === "seed_kind"
                   ? [["plane", "workbench.construction_plane"], ["axis", "workbench.construction_axis"], ["point", "workbench.construction_point"]]
                 : key === "extent"
@@ -2271,7 +2271,7 @@
               options.forEach(([mode, optionKey]) => {
                 const option = document.createElement("option");
                 option.value = mode;
-                setText(option, optionKey);
+                setOptionText(option, optionKey);
                 input.appendChild(option);
               });
               input.value = value;

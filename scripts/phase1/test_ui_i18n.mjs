@@ -166,6 +166,43 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
+test("path orientation uses its own create and timeline labels without changing hole compute labels", () => {
+  const state = loadWorkbench();
+  const createSource = indexSource.match(/<select id="path-orientation">([\s\S]*?)<\/select>/)[1];
+  const createOptions = [...createSource.matchAll(/<option value="([^"]+)" data-i18n-option="([^"]+)">/g)]
+    .map(([, value, key]) => element("OPTION", { "data-i18n-option": key }, value));
+  state.elements.push(...createOptions);
+  const start = indexSource.indexOf('const options = key === "compute"');
+  const end = indexSource.indexOf("input.value = value;", start) + "input.value = value;".length;
+  assert.ok(start >= 0 && end > start);
+  const renderTimeline = (key, value) => {
+    const input = { options: [], appendChild(option) { this.options.push(option); state.elements.push(option); } };
+    const context = vm.createContext({
+      workbenchUI: state.ui, key, value, input,
+      document: { createElement(tag) { return element(tag.toUpperCase()); } },
+    });
+    vm.runInContext(declaration(indexSource, "function setOptionText(element, key, params = {}) {") + "\n"
+      + indexSource.slice(start, end), context);
+    return input;
+  };
+  const timelines = ["identical", "path_direction"].map((value) => renderTimeline("orientation", value));
+  const hole = renderTimeline("compute", "identical");
+  for (const [locale, labels, depthLabel] of [
+    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+    ["zh-TW", ["維持來源方向", "沿路徑方向"], "沿用來源深度"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+  ]) {
+    state.ui.setLocale(locale);
+    for (const options of [createOptions, ...timelines.map((input) => input.options)]) {
+      assert.deepEqual(options.map((option) => option.textContent), labels);
+      assert.deepEqual(options.map((option) => option.value), ["identical", "path_direction"]);
+    }
+    assert.deepEqual(timelines.map((input) => input.value), ["identical", "path_direction"]);
+    assert.equal(hole.options[1].textContent, depthLabel);
+    assert.equal(hole.value, "identical");
+  }
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";
