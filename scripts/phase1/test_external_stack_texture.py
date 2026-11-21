@@ -111,10 +111,13 @@ class NativeExtensionTests(unittest.TestCase):
         session.apply("cylinder", {"radius": 3, "height": 8, "origin": [5, 5, 0]})
         session.capture_component({"id": "M6"})
         for pid, height, offset in (("P1", 2, 0), ("P2", 3, 2), ("W", 1, 5), ("OVER", 3, 1)):
-            session.apply("box", {"height": height})
-            session.apply("hole", {"origin": [5, 5, -1], "diameter": 6.5, "depth": height + 2})
-            session.capture_component({
-                "id": pid, "parent": "M6", "kind": "fixed", "origin": [0, 0, offset],
+            plate = viewer.Session()
+            plate.apply("box", {"height": height})
+            plate.apply("hole", {"origin": [5, 5, -1], "diameter": 6.5, "depth": height + 2})
+            plate.assembly_action("publish_link_source")
+            session.assembly_action("insert_component", {
+                "id": pid, "parent": "M6", "origin": [0, 0, offset],
+                "source": plate.save_document(), "body_id": plate.dag.active_body_id,
             })
         before = self.state(session)
         data = {"bolt": "M6", "diameter_mm": 6, "layers": ["W", "P2", "P1"]}

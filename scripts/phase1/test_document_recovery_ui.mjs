@@ -145,6 +145,7 @@ function openSceneHarness(loaded, failure = null) {
     renderBodies: noOp, renderMeshBodies: noOp, renderMeshTools: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
     showPlane: noOp, showWorks: noOp, showSketch: noOp, renderSketchConstraints: noOp,
     fit: noOp, renderSelectionReadout: noOp, renderHistory: noOp, updateHistoryButtons: noOp,
+    renderLinkAndStackPanels: noOp,
     renderThreadCallout: (mesh) => callouts.push(mesh.thread_callouts || []),
     planeText: {}, statusText: {}, setText: noOp, operationLabel: () => "test", localized: noOp,
     renderWorkbenchState: noOp, setStatus: noOp,
