@@ -868,6 +868,9 @@
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
     window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
+    window.addEventListener("workbench:languagechange", () => {
+      if (current) renderBodies(current);
+    });
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
     updateDocumentTitle();
 
@@ -1017,7 +1020,12 @@
 
         const option = document.createElement("option");
         option.value = body.id;
-        option.textContent = `${operationLabel(body.op)} · ${body.id}`;
+        const bodyLabel = BodyCombine.formatBodyLabel(
+          operationLabel(body.op),
+          body.id,
+          (key, params) => workbenchUI.t(key, params)
+        );
+        option.textContent = bodyLabel;
         target.appendChild(option);
 
         const label = document.createElement("label");
@@ -1032,7 +1040,7 @@
           renderBodies(mesh);
         });
         const name = document.createElement("span");
-        name.textContent = `${operationLabel(body.op)} · ${body.id}`;
+        name.textContent = bodyLabel;
         label.append(checkbox, name);
         tools.appendChild(label);
       });
