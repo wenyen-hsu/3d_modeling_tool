@@ -39,10 +39,11 @@ function loadWorkbench({
   const translated = element("SPAN", { "data-i18n": "workbench.save_document" });
   const attributed = element("BUTTON", { "data-i18n-title": "workbench.new_sketch" });
   const untouched = element("INPUT", {}, "unsaved value");
+  const jointPose = element("INPUT", { "data-i18n-aria-label": "workbench.coordinate_angle" }, "23.75");
   const selector = element("SELECT");
   const model = { name: "Untitled", dimensions: [1, 2, 3] };
   const camera = { position: [4, 5, 6], target: [0, 0, 0] };
-  const elements = [translated, attributed, untouched, selector];
+  const elements = [translated, attributed, untouched, jointPose, selector];
   const events = [];
   const requests = [];
   const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
@@ -81,7 +82,7 @@ function loadWorkbench({
     };
   }
   vm.runInNewContext(moduleSource, { window });
-  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests };
+  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, jointPose, selector, model, camera, events, elements, requests };
 }
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
@@ -98,6 +99,17 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("language changes relabel typed joint coordinates without replacing their values", () => {
+  const workbench = loadWorkbench();
+  workbench.jointPose.value = "31.25";
+  workbench.ui.setLocale("zh-TW");
+  assert.equal(workbench.jointPose.value, "31.25");
+  assert.equal(
+    workbench.jointPose.getAttribute("aria-label"),
+    workbench.ui.t("workbench.coordinate_angle", {}, "workbench")
+  );
 });
 
 test("substitution, English fallback, and key fallback are safe", () => {
