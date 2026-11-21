@@ -40,14 +40,23 @@ expected values and stable history/body IDs are in
 
 ## Retained-tool active-body Save/Open replay
 
-With the local viewer running, use its JSON API to create the exact offset boxes
-(the body-creation panel does not expose an origin field):
+With the local viewer running:
 
-1. `POST /api/session/apply` with `{"op":"box","args":{"origin":[0,0,0],"length":10,"width":8,"height":6}}`.
-2. `POST /api/session/apply` with `{"op":"box","args":{"origin":[6,1,1],"length":6,"width":6,"height":4,"new_body":true}}`. Record the `active_body_id` from each response as target and tool.
-3. `POST /api/session/apply` with `{"op":"combine","args":{"operation":"intersection","target_body_id":"<target-id>","tool_body_ids":["<tool-id>"],"keep_tools":true}}`. Expect target volume 96 mm³ and centroid `(8,4,3)` mm; both body IDs remain live.
-4. `POST /api/session/active-body` with `{"body_id":"<tool-id>"}`. Expect tool volume 144 mm³ and centroid `(9,4,3)` mm. `POST /api/document/save` and keep the returned `.cadworkbench.json` document.
-5. Switch to the target with `/api/session/active-body`, then reopen the saved JSON through `POST /api/document/import`. Expect the active body to return to the tool ID with volume 144 mm³ and centroid `(9,4,3)` mm; both body IDs remain live.
+1. Under **Create independent body**, choose **Box**. Set **Origin offset (mm)**
+   X/Y/Z to `0, 0, 0` and **Length**, **Width**, **Height** to `10, 8, 6`, then
+   click **Create body**. This is the target.
+2. Set **Origin offset (mm)** X/Y/Z to `6, 1, 1` and dimensions to `6, 6, 4`,
+   then click **Create body** again. This is the tool.
+3. In **Combine**, choose the target, set **Operation** to **Intersect**, select
+   the tool under **Tool bodies**, check **Keep tools**, and click **Combine
+   selected bodies**. Expect target volume 96 mm³ and centroid `(8,4,3)` mm;
+   the tool remains at 144 mm³ with centroid `(9,4,3)` mm.
+4. In **Solid bodies**, click the tool to make it active and confirm its volume
+   and centroid in **Part properties**. Click **Save + download** and keep the
+   downloaded `.cadworkbench.json` file.
+5. Click the target in **Solid bodies**, then click **Open** and choose that
+   downloaded file. Expect the tool to be active again, with volume 144 mm³ and
+   centroid `(9,4,3)` mm; both bodies remain live.
 
 ## Expected-value derivation
 
