@@ -43,7 +43,7 @@ class SketchArcPathTests(unittest.TestCase):
         self.assertEqual(session.save_document(), before)
         session.sketch_action('line', {'a': [-6, 0], 'b': [6, 0]})
         regions = session.payload()['sketch']['regions']
-        session.apply('sketch_extrude', {'distance': 2, 'region_ids': [regions[0]['id']], 'result_mode': 'new'})
+        session.apply('sketch_extrude', {'distance': 2, 'region_ids': [regions[0]['id']], 'result_mode': 'separate'})
         arc_edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1)), 6), 0, math.pi).Edge()
         chord = BRepBuilderAPI_MakeEdge(gp_Pnt(-6, 0, 0), gp_Pnt(6, 0, 0)).Edge()
         wire = BRepBuilderAPI_MakeWire(arc_edge, chord).Wire()
