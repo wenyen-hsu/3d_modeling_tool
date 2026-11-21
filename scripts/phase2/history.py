@@ -77,11 +77,14 @@ WORK_OPS = PLANE_OPS + (
     "point_xyz",
     "point_mid",
     "point_intersect",
+    "axis_normal", "axis_analytic", "point_vertex", "point_edges",
+    "point_planes", "point_center", "point_edge_plane", "point_path", "ucs",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
+BODY_TARGET_OPS += ("axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_center", "point_edge_plane", "point_path")
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -169,6 +172,21 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "sketch_extrude": {"distance": 4.0},
     "sketch_revolve": {},
 }
+
+
+CONSTRUCTION_PARAMS = {
+    "axis_normal": {"index": 0}, "axis_analytic": {"index": 0},
+    "point_vertex": {"index": 0}, "point_edges": {"index": 0, "other_index": 1},
+    "point_planes": {"a_ref": "yz", "b_ref": "xz", "c_ref": "xy"},
+    "point_center": {"topology": "face", "index": 0},
+    "point_edge_plane": {"index": 0, "plane_ref": "xy"},
+    "point_path": {"index": 0, "distance": 4.0},
+    "ucs": {"origin": [1, 2, 3], "x": [1, 0, 0], "y": [0, 1, 0]},
+}
+for _op, _params in CONSTRUCTION_PARAMS.items():
+    DEFAULT_PARAMS[_op] = dict(_params, name=_op)
+for _op in tuple(CONSTRUCTION_PARAMS) + ("axis_points", "axis_planes", "axis_edge"):
+    EDITABLE[_op] = tuple(DEFAULT_PARAMS[_op])
 
 
 def validate_combine_params(params: dict) -> dict:
@@ -344,6 +362,7 @@ class WorkBook:
         self.planes: dict[str, dict] = {}
         self.axes: dict[str, dict] = {}
         self.points: dict[str, dict] = {}
+        self.systems: dict[str, dict] = {}
         self.plane = safe.work_plane("xy")
         self.axis = safe.work_axis("z")
         self.point = safe.work_point((0.0, 0.0, 0.0), name="origin")
@@ -406,6 +425,7 @@ class WorkBook:
             "planes": copy.deepcopy(seen_planes),
             "axes": copy.deepcopy(seen_axes),
             "points": copy.deepcopy(self.points),
+            "systems": copy.deepcopy(self.systems),
             "current": {
                 "plane": copy.deepcopy(self.plane),
                 "axis": copy.deepcopy(self.axis),
@@ -683,10 +703,40 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             )
         )
         return body, pre_fillet
+    if op in ("axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_center", "point_edge_plane", "point_path"):
+        if body is None:
+            raise HistoryReplayError(f"{op} needs a part")
+        name = p.get("name") or op
+        index = p.get("index", 0)
+        if op == "axis_normal":
+            works.put_axis(safe.axis_perpendicular_face(body, index, name))
+        elif op == "axis_analytic":
+            works.put_axis(safe.axis_analytic(body, index, name))
+        elif op == "point_vertex":
+            works.put_point(safe.point_at_vertex(body, index, name))
+        elif op == "point_edges":
+            works.put_point(safe.point_two_edges(body, index, p.get("other_index", 1), name))
+        elif op == "point_center":
+            works.put_point(safe.point_analytic_center(body, p.get("topology", "face"), index, name))
+        elif op == "point_edge_plane":
+            works.put_point(safe.point_edge_plane(body, index, works.resolve_plane(p.get("plane_ref", "xy")), name))
+        else:
+            works.put_point(safe.point_along_path(body, index, p.get("distance", 4), name))
+        return body, pre_fillet
+    if op == "point_planes":
+        works.put_point(safe.point_three_planes(*(works.resolve_plane(p.get(key, default)) for key, default in (("a_ref", "yz"), ("b_ref", "xz"), ("c_ref", "xy"))), name=p.get("name", op)))
+        return body, pre_fillet
+    if op == "ucs":
+        system = safe.user_coordinate_system(_xyz(works, p.get("origin_ref") or p.get("origin")), p.get("x", (1, 0, 0)), p.get("y", (0, 1, 0)), p.get("name", "ucs"))
+        works.systems[system["name"]] = system
+        works.put_point(safe.work_point(system["origin"], system["name"]))
+        for key in ("x", "y", "z"):
+            works.put_axis(dict(name=system["name"] + "-" + key, kind="ucs", origin=system["origin"], direction=system[key + "dir"]))
+        return body, pre_fillet
     if op == "axis_edge":
         if body is None:
             raise HistoryReplayError("axis_edge needs a part")
-        edge_id = (resolved.get("edge_ids") or [0])[0]
+        edge_id = p.get("index", (resolved.get("edge_ids") or [0])[0])
         works.put_axis(safe.axis_from_edge(body, int(edge_id), name=p.get("name") or "axis-edge"))
         return body, pre_fillet
     if op == "point_origin":
