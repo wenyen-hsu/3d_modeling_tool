@@ -175,6 +175,14 @@ class SketchToolsHTTPTests(unittest.TestCase):
             self.point(xyz, [*uv, 0])
 
         self.exercise_modifications()
+        for mode in ("project", "intersect"):
+            session = viewer.Session()
+            session.apply("cylinder", {"radius": 3, "height": 10})
+            bid = session.dag.active_body_id
+            plane = session.dag.safe.offset_work_plane(session.dag.safe.work_plane("xy"), 5)
+            session.apply("sketch", {"plane": plane, "points": {"seed": [20, 20]}, "lines": {}, "circles": {}, "constraints": []})
+            sk = self.call(session, mode, sources=[{"kind": "body", "body_id": bid}])
+            self.assertAlmostEqual(next(iter(sk["circles"].values()))["r"], 3)
         self.assertFalse(set(viewer.SKETCH_TOOL_ACTIONS)-self.covered)
 
     def exercise_modifications(self):
@@ -357,6 +365,17 @@ class SketchToolsHTTPTests(unittest.TestCase):
                 self.assertFalse(payload["ok"])
                 self.assertIn("rotation", payload["error"])
                 self.assertEqual(session.save_document(), before)
+                session.apply("cylinder", {"radius": 3, "height": 10})
+                bid = session.dag.active_body_id
+                for mode in ("project", "intersect"):
+                    session.apply("sketch", {"plane": {"origin": [0, 0, 5], "normal": [0, 0, 1], "xdir": [1, 0, 0]},
+                                             "points": {"seed": [20, 20]}, "lines": {}, "circles": {}, "constraints": []})
+                    status, payload = request({"action": mode, "sources": [{"kind": "body", "body_id": bid}]})
+                    self.assertEqual(status, 200, payload.get("error"))
+                    self.assertAlmostEqual(next(iter(payload["sketch"]["circles"].values()))["r"], 3)
+                    status, failure = request({"action": mode, "sources": []})
+                    self.assertEqual(status, 400)
+                    self.assertFalse(failure["ok"])
             finally:
                 server.shutdown()
                 thread.join(timeout=10)

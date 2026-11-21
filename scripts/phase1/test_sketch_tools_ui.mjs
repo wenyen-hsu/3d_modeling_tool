@@ -66,7 +66,7 @@ test("tool commands preserve degree angles, numeric/point/entity arguments and r
   ]) assert.throws(() => buildCommand(action, points, values), message);
 });
 
-test("browser: all 47 sketch actions, exact-curve selection and slot extrusion", { timeout: 240000 }, async (t) => {
+test("browser: all 49 sketch actions, exact-curve selection and slot extrusion", { timeout: 240000 }, async (t) => {
   const { chromium } = require("playwright");
   const THREE = require("three");
   const evidence = process.env.EVIDENCE_DIR || join(homedir(), "evidence");
@@ -287,11 +287,11 @@ test("browser: all 47 sketch actions, exact-curve selection and slot extrusion",
     if (failure) throw failure;
     return mesh.sketch;
   }
-  async function newSketch(bounds = [[-10, -10], [65, 45]]) {
+  async function newSketch(bounds = [[-10, -10], [65, 45]], plane) {
     await page.keyboard.press("Escape");
     // Only the empty fixture is API-created; every tested tool and its prerequisites use the toolbar.
     const response = await page.request.post(base + "/api/session/apply", { data: { op: "sketch", args: {
-      points: { seed0: bounds[0], seed1: bounds[1] }, lines: {}, circles: {}, constraints: [], parameters: {},
+      points: { seed0: bounds[0], seed1: bounds[1] }, lines: {}, circles: {}, constraints: [], parameters: {}, ...(plane ? { plane } : {}),
     } } });
     mesh = await response.json();
     assert.equal(mesh.ok, true, mesh.error);
@@ -585,6 +585,24 @@ test("browser: all 47 sketch actions, exact-curve selection and slot extrusion",
     near((d[0]*dd[1]-d[1]*dd[0])/Math.hypot(...d)**3, 5/9, 1e-9);
   });
   await renderedSelection("ellipse blend", "splines", blendId, 80);
+  const cylinderResponse = await page.request.post(base + "/api/session/apply", { data: { op: "cylinder", args: { radius: 3, height: 10 } } });
+  const cylinder = await cylinderResponse.json();
+  assert.equal(cylinder.ok, true, cylinder.error);
+  const sourceBody = cylinder.active_body_id;
+  const projectionPlane = { origin: [0, 0, 5], normal: [0, 0, 1], xdir: [1, 0, 0] };
+  for (const name of ["project", "intersect"]) {
+    await newSketch([[-5, -5], [5, 5]], projectionPlane);
+    await action(name, [], { sources: JSON.stringify([{ kind: "body", body_id: sourceBody }]), linked: true }, (sketch) => {
+      assert.equal(Object.keys(sketch.circles).length, 1);
+      const row = Object.values(sketch.circles)[0];
+      near(row.r, 3, 1e-10);
+      point(sketch.points[row.center], [0, 0]);
+      assert.equal(Object.values(sketch.projected)[0].mode, name);
+      assert.equal(Object.values(sketch.projected)[0].linked, true);
+      assert.ok(Object.values(sketch.circles3).every((c) => c.center[2] === 5));
+    });
+    await page.screenshot({ path: join(evidence, "sketch-" + name + ".png") });
+  }
   assert.deepEqual([...covered].sort(), Object.keys(specs).sort());
   console.log("Browser action coverage: " + covered.size + "/" + Object.keys(specs).length);
   console.log("Exact-curve screenshots: " + screenshotNames.map((name) => join(evidence, name)).join(", "));

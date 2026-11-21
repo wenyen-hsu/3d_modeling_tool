@@ -16,6 +16,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 SOLVER_PATH = Path(__file__).resolve().parent / "solver.py"
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
@@ -253,55 +254,20 @@ def project_edges(
     *,
     safe=None,
 ) -> list[str]:
-    """Project body edge polylines onto the sketch plane as sketch lines / chains.
-
-    Returns ids of created projected entities (and the lines they own).
-    """
-    sk.setdefault("projected", {})
-    sk.setdefault("lines", {})
-    plane = plane or sk.get("plane")
-    if plane is None:
-        raise SolverError("project_edges needs a sketch plane")
+    """Project native edges without a history source; HTTP requests add replay links."""
+    candidate = copy.deepcopy(sk)
+    candidate["plane"] = plane or candidate.get("plane")
     safe = safe or _load_safe()
-    mesh = safe.tessellate(body)
-    frames = mesh.get("edge_frames") or []
-    edges = mesh.get("edges") or []
-    if edge_ids is None:
-        edge_ids = list(range(min(4, len(frames))))
-    created: list[str] = []
-    for eid in edge_ids:
-        eid = int(eid)
-        if eid < 0 or eid >= len(edges):
-            raise SolverError(f"project_edges: edge {eid} out of range")
-        poly = edges[eid]
-        # edges are flat xyz triples
-        pts3 = [(poly[i], poly[i + 1], poly[i + 2]) for i in range(0, len(poly), 3)]
-        if len(pts3) < 2:
-            continue
-        # Decimate to endpoints + mid for short edges; keep denser for long.
-        if len(pts3) > 8:
-            step = max(1, len(pts3) // 6)
-            keep = pts3[::step]
-            if keep[-1] != pts3[-1]:
-                keep.append(pts3[-1])
-            pts3 = keep
-        uv_pts = [_world_to_uv(plane, p) for p in pts3]
-        line_ids: list[str] = []
-        prev = add_point(sk, uv_pts[0][0], uv_pts[0][1])
-        for uv in uv_pts[1:]:
-            if math.hypot(uv[0] - sk["points"][prev][0], uv[1] - sk["points"][prev][1]) <= 1e-10:
-                continue
-            nxt = add_point(sk, uv[0], uv[1])
-            lid = add_line(sk, prev, nxt)
-            line_ids.append(lid)
-            prev = nxt
-        pid = _nid(sk, "proj")
-        sk["projected"][pid] = {
-            "edge_id": eid,
-            "lines": line_ids,
-            "source": "body-edge",
-        }
-        created.append(pid)
+    ids = list(range(min(4, len(safe.tessellate(body)["edges"])))) if edge_ids is None else edge_ids
+    projection = _tools()._projection()
+    created = [projection.request(candidate, "project", [{"kind": "edge", "id": eid, "body_id": "body"}],
+                                  sys.modules[__name__], linked=False) for eid in ids]
+    projection.refresh(candidate, {"safe": safe, "bodies": {"body": body}, "sketches": {}, "works": SimpleNamespace()}, sys.modules[__name__])
+    solved = solve(candidate)
+    if not solved.get("ok"):
+        raise SolverError(solved.get("diagnosis"))
+    sk.clear()
+    sk.update(candidate)
     return created
 
 
@@ -574,7 +540,7 @@ def to_system(sk: dict) -> ConstraintSystem:
     for sid, spline in (sk.get("splines") or {}).items():
         sys_.add_spline(sid, spline.get("points") or [], closed=spline.get("closed", False))
         sys_.splines[sid]["kind"] = spline.get("kind", "fit")
-        for key in ("degree", "knots", "multiplicities"):
+        for key in ("degree", "knots", "multiplicities", "weights"):
             if key in spline:
                 sys_.splines[sid][key] = copy.deepcopy(spline[key])
     for con in sk["constraints"]:
@@ -757,9 +723,11 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
         degree = sp.get("degree", min(3, len(ctrl)-1))
         knots = ([k for k, n in zip(sp["knots"], sp["multiplicities"]) for _ in range(n)] if "knots" in sp else
                  [0.] * (degree+1) + [i/(len(ctrl)-degree) for i in range(1, len(ctrl)-degree)] + [1.] * (degree+1))
-        curve = BSpline(knots, ctrl, degree)
+        weights = sp.get("weights", [1.] * len(ctrl))
+        curve = BSpline(knots, [[p[axis]*w for axis in (0, 1)] for p, w in zip(ctrl, weights)], degree)
+        denominator = BSpline(knots, weights, degree)
         lower, upper = knots[degree], knots[-degree-1]
-        return [curve(lower+(upper-lower)*i/128).tolist() for i in range(129)]
+        return [(curve(t)/denominator(t)).tolist() for t in (lower+(upper-lower)*i/128 for i in range(129))]
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
 
 

@@ -61,6 +61,8 @@ _hist = _load_history()
 
 # A trailing '?' marks an optional argument. HTTP angles are degrees.
 SKETCH_TOOL_ACTIONS = {
+    "project": {"sources": "projection_sources?", "edge_ids": "indices?", "linked": "bool?", "unlink": "ids?"},
+    "intersect": {"sources": "projection_sources?", "linked": "bool?"},
     "midpoint_line": {"center": "point", "end": "point"},
     "sketch_point": {"p": "point"},
     "rectangle_two_point": {"a": "point", "b": "point"},
@@ -112,6 +114,12 @@ def _sketch_tool_value(name, value, kind):
     def invalid():
         raise ValueError(f"{name} must be {kind}")
 
+    if kind == "projection_sources":
+        return _hist._sketch._tools()._projection().sources(value, "project")
+    if kind == "indices":
+        if not isinstance(value, list) or any(type(v) is not int or v < 0 for v in value):
+            invalid()
+        return value
     if kind in ("number", "degrees", "count"):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             invalid()
@@ -952,9 +960,9 @@ class Session:
             "axis_edge",
         ):
             query = query_from_selection(self.dag.selection, self.dag.mesh)
-        if op in ("contour", "sketch"):
-            extra.setdefault("plane", dict(self.dag.plane))
-            if self.dag.plane.get("name"):
+        if op in ("contour", "sketch") and "plane" not in extra:
+            extra["plane"] = dict(self.dag.plane)
+            if self.dag.plane.get("name") in self.dag.works.planes:
                 extra.setdefault("plane_ref", self.dag.plane["name"])
         axis_name = (self.dag.axis or {}).get("name")
         if (
@@ -2178,7 +2186,7 @@ class Session:
             self.dag.nodes[nid].params = updated
             return self.payload()
 
-        if tool_arguments is not None:
+        if tool_arguments is not None and action not in ("project", "intersect"):
             tool = getattr(skmod._tools(), action)
             tool(sk, **tool_arguments)
         elif action == "line":
@@ -2220,17 +2228,31 @@ class Session:
         elif action == "delete_parameter":
             skmod.remove_parameter(sk, str(data.get("name") or ""))
             return commit(skmod.solve(sk))
-        elif action == "project":
-            if self.dag.body is None:
-                raise ValueError("project edges needs a solid body")
-            edge_ids = data.get("edge_ids")
-            skmod.project_edges(
-                sk,
-                self.dag.body,
-                edge_ids=edge_ids,
-                plane=sk.get("plane") or self.dag.plane,
-                safe=self.dag.safe,
-            )
+        elif action in ("project", "intersect"):
+            projection = skmod._tools()._projection()
+            if "unlink" in tool_arguments:
+                if set(tool_arguments) != {"unlink"}:
+                    raise ValueError("unlink cannot be combined with source arguments")
+                projection.unlink(sk, tool_arguments["unlink"])
+            else:
+                refs = tool_arguments.get("sources")
+                if refs is not None and "edge_ids" in tool_arguments:
+                    raise ValueError("use sources or edge_ids, not both")
+                body_id = sk.get("body_id")
+                if refs is None and action == "project":
+                    ids = tool_arguments.get("edge_ids")
+                    if ids is None:
+                        if self.dag.body is None:
+                            raise ValueError("project edges needs a solid body")
+                        ids = list(range(min(4, len(self.dag.mesh.get("edges", [])))))
+                    refs = [{"kind": "edge", "id": eid} for eid in ids]
+                if refs is None:
+                    refs = [{"kind": "body"}]
+                if refs:
+                    groups = [[ref] for ref in refs] if action == "project" and "sources" not in tool_arguments else [refs]
+                    for group in groups:
+                        projection.request(sk, action, group, skmod, tool_arguments.get("linked", True), body_id)
+            return self.edit(nid, sk)
         elif action == "drag":
             solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
             return commit(solved)

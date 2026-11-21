@@ -2,6 +2,8 @@
   "use strict";
 
   const specs = {
+    project: [[], ["sources", "linked", "unlink"]],
+    intersect: [[], ["sources", "linked"]],
     line: [["a", "b"]],
     circle: [["center", "rim"]],
     spline: [["points"], ["closed", "point_count"]],
@@ -51,6 +53,7 @@
     pattern_circular: [["center"], ["count", "total_angle"], ["ids"]],
   };
   const fields = {
+    sources: ["json", '[{"kind":"body"}]'], linked: ["checkbox", true], unlink: ["text", ""],
     diameter: ["number", 10, 0.001], radius: ["number", 5, 0.001],
     sides: ["number", 6, 3, 1], apothem: ["number", 5, 0.001],
     width: ["number", 3, 0.001], rho: ["number", 0.5, 0.001, 0.001, 0.999],
@@ -103,12 +106,20 @@
         if (pair.length !== 2 || pair.some((v) => !Number.isFinite(v)) ||
             (name === "tangent_sides" && pair.some((v) => ![-1, 1].includes(v)))) throw new Error("workbench.sketch_invalid_parameters");
         body[name === "center_uv" ? "center" : name === "tangent_sides" ? "sides" : name] = pair;
+      } else if (type === "json") {
+        try { body[name] = JSON.parse(String(raw)); }
+        catch (_) { throw new Error("workbench.sketch_invalid_parameters"); }
+        if (!Array.isArray(body[name]) || !body[name].length) throw new Error("workbench.sketch_invalid_parameters");
       } else body[name] = String(raw);
     }
     for (const name of spec[2] || []) {
       const raw = String(values[name] || "").trim();
       if (!raw) throw new Error("workbench.sketch_missing_entities");
       body[name] = name === "ids" ? raw.split(/[\s,]+/).filter(Boolean) : raw;
+    }
+    if (action === "project") {
+      if (body.unlink.trim()) return { action, unlink: body.unlink.trim().split(/[\s,]+/) };
+      delete body.unlink;
     }
     if (action === "circle") {
       body.radius = Math.hypot(body.center[0] - body.rim[0], body.center[1] - body.rim[1]);

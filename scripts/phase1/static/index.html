@@ -414,6 +414,10 @@
               <button type="button" data-sketch-tool="pattern_circular" data-i18n="workbench.tool_pattern_circular" data-i18n-title="workbench.hint_pattern_circular">pattern_circular</button>
               <button type="button" data-sketch-tool="construction_toggle" data-i18n="workbench.tool_construction_toggle" data-i18n-title="workbench.hint_construction_toggle">construction_toggle</button>
             </div></details>
+            <details><summary data-i18n="workbench.sketch_references">Project / Intersect</summary><div class="sketch-submenu">
+              <button type="button" data-sketch-tool="project" data-i18n="workbench.tool_project" data-i18n-title="workbench.hint_project">Project</button>
+              <button type="button" data-sketch-tool="intersect" data-i18n="workbench.tool_intersect" data-i18n-title="workbench.hint_intersect">Intersect</button>
+            </div></details>
           </div></details>
           <details class="sketch-menu"><summary data-i18n="workbench.sketch_modify">sketch_modify</summary><div class="sketch-flyout">
             <details><summary data-i18n="workbench.sketch_cut">sketch_cut</summary><div class="sketch-submenu">
@@ -2946,6 +2950,14 @@
         toolPoints.value = "";
         clearSketchToolError();
         document.getElementById("sketch-tool-points-label").hidden = !spec[0].length;
+        if (sketchTool === "project" || sketchTool === "intersect") {
+          const selection = current.selection;
+          const kind = selection && ["face", "edge", "vertex"].includes(selection.kind) ? selection.kind : "body";
+          const source = { kind: sketchTool === "intersect" && kind !== "face" ? "body" : kind };
+          if (current.active_body_id) source.body_id = current.active_body_id;
+          if (source.kind !== "body") source.id = selection.id;
+          toolFields.querySelector('[data-sketch-param="sources"]').value = JSON.stringify([source]);
+        }
         prefillSketchToolEntities();
         updateSketchToolPreview();
       });
@@ -3001,8 +3013,7 @@
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") clearSketchTool(); });
     document.getElementById("sketch-entity-ids").addEventListener("input", prefillSketchToolEntities);
     document.getElementById("sk-project").addEventListener("click", async () => {
-      await sketchPost({ action: "project", edge_ids: [0, 1, 2, 3] });
-      setStatus("workbench.status_projected");
+      document.querySelector('[data-sketch-tool="project"]').click();
     });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));

@@ -41,6 +41,16 @@ def _profiles():
     return sys.modules[name]
 
 
+def _projection():
+    name = "phase3_sketch_projection"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("sketch_projection.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
 def transactional(fn):
     @functools.wraps(fn)
     def wrapped(sk, *args, **kwargs):

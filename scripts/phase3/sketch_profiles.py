@@ -48,7 +48,7 @@ def bspline(poles, degree, knots, multiplicities, weights=None):
 
 def spline_curve(points, kind="fit", closed=False, parameters=None):
     if parameters and "knots" in parameters:
-        return bspline(points, parameters["degree"], parameters["knots"], parameters["multiplicities"])
+        return bspline(points, parameters["degree"], parameters["knots"], parameters["multiplicities"], parameters.get("weights"))
     count = len(points)
     if kind in ("bezier", "blend"):
         return bspline(points, count-1, [0., 1.], [count, count])
@@ -199,7 +199,8 @@ def segment(sketch, eid, lower, upper):
         return {"points": points, "rho": weight/(1+weight)}
     return {"points": points, "degree": curve.Degree(),
             "knots": [curve.Knot(i) for i in range(1, curve.NbKnots()+1)],
-            "multiplicities": [curve.Multiplicity(i) for i in range(1, curve.NbKnots()+1)]}
+            "multiplicities": [curve.Multiplicity(i) for i in range(1, curve.NbKnots()+1)],
+            **({"weights": [curve.Weight(i) for i in range(1, curve.NbPoles()+1)]} if curve.IsRational() else {})}
 
 
 def _wires(edges):

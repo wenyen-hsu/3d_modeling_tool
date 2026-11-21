@@ -207,11 +207,15 @@ class ConstraintSystem:
                 knots = ([k for k, n in zip(spline["knots"], spline["multiplicities"]) for _ in range(n)]
                          if "knots" in spline else
                          [0.]*(degree+1) + [i/(len(points)-degree) for i in range(1, len(points)-degree)] + [1.]*(degree+1))
-                curve = BSpline(knots, points, degree)
+                weights = spline.get("weights", [1.] * len(points))
+                curve = BSpline(knots, [[p[k]*w for k in (0, 1)] for p, w in zip(points, weights)], degree)
+                denominator = BSpline(knots, weights, degree)
                 t = knots[degree] if endpoint == "start" else knots[-degree-1]
-                pos = curve(t)
-                vx, vy = curve(t, nu=1)
-                ax, ay = curve(t, nu=2) if degree >= 2 else (0., 0.)
+                pos = curve(t)/denominator(t)
+                velocity = (curve(t, nu=1)-pos*denominator(t, nu=1))/denominator(t)
+                vx, vy = velocity
+                ax, ay = ((curve(t, nu=2)-2*velocity*denominator(t, nu=1)-pos*denominator(t, nu=2))/denominator(t)
+                          if degree >= 2 else (0., 0.))
             else:
                 degree = len(points)-1
                 p0, p1, p2 = points[:3] if t == 0 else list(reversed(points[-3:]))
