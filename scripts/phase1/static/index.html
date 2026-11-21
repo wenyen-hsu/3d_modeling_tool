@@ -2374,7 +2374,7 @@
       const designation = document.getElementById(`${prefix}-designation`);
       const selectedStandard = standard.value || "ISO metric coarse v1";
       const selectedSize = designation.value;
-      setThreadOptions(standard, holeThreadTools.seriesOptions(localized), selectedStandard);
+      setThreadOptions(standard, holeThreadTools.seriesOptions((key) => workbenchUI.t(key)), selectedStandard);
       setThreadOptions(designation, holeThreadTools.sizeOptions(standard.value), selectedSize);
     }
 
@@ -2402,8 +2402,9 @@
       if (assemblyDisplayed) setText(holeFaceReadout, "workbench.feature_assembly_unsupported");
       else if (featureSelectionInFlight) setText(holeFaceReadout, "workbench.press_pull_selecting_face");
       else if (!selection || selection.kind !== "face") setText(holeFaceReadout, "workbench.feature_pick_planar");
-      else if (kind !== "plane" || selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
-        setText(holeFaceReadout, "workbench.feature_wrong_face", { surface: featureSurfaceKey(selection.surface) });
+      else if (kind !== "plane") setText(holeFaceReadout, "workbench.hole_requires_planar_face");
+      else if (selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
+        setText(holeFaceReadout, "workbench.feature_no_face_hit");
       } else setText(holeFaceReadout, "workbench.feature_selected_face", { id: selection.id });
       const command = holeThreadTools.buildHoleCommand({
         selection,
@@ -2433,7 +2434,7 @@
       }
       const callout = callouts[callouts.length - 1];
       const params = {
-        series: (holeThreadTools.seriesOptions(localized).find((series) => series.value === callout.standard) || {}).label || callout.standard,
+        series: (holeThreadTools.seriesOptions((key) => workbenchUI.t(key)).find((series) => series.value === callout.standard) || {}).label || callout.standard,
         designation: callout.designation,
         pitch: callout.pitch,
         surface_diameter: callout.surface_diameter,

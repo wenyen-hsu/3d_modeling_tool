@@ -108,8 +108,17 @@ function selectElement(value) {
     addEventListener(event, callback) { this.events[event] = callback; },
   };
 }
-const selectorFunctions = ["setThreadOptions", "refreshThreadSelectors", "updateThreadSpecification", "bindThreadEditor"]
+const selectorFunctions = ["localized", "setText", "setOptionText", "setThreadOptions", "refreshThreadSelectors", "updateThreadSpecification", "bindThreadEditor", "appendFeatureEditorField", "renderThreadCallout"]
   .map((name) => indexSource.match(new RegExp(`    function ${name}\\([^]*?\\n    \\}`))[0]).join("\n");
+const editorMessages = ["featureFieldMessages", "featureOptionMessages"]
+  .map((name) => indexSource.match(new RegExp(`    const ${name} = \\{[^]*?\\n    \\};`))[0]).join("\n");
+function editorElement() {
+  return {
+    children: [], dataset: {}, attributes: {},
+    appendChild(child) { this.children.push(child); },
+    setAttribute(key, value) { this.attributes[key] = value; },
+  };
+}
 for (const [locale, labels] of [
   ["en", ["Metric coarse", "Metric fine", "UNC", "UNF"]],
   ["zh-TW", ["公制粗牙", "公制細牙", "統一粗牙 UNC", "統一細牙 UNF"]],
@@ -125,12 +134,30 @@ for (const [locale, labels] of [
     elements[`${prefix}-fit`] = {};
   }
   elements["hole-diameter"] = {};
-  const selectorContext = { holeThreadTools: tools, localized: i18nWindow.WorkbenchUI.t,
+  const selectorContext = { holeThreadTools: tools, workbenchUI: i18nWindow.WorkbenchUI,
     current: { selection: { internal: false } },
-    document: { createElement: () => ({}), getElementById: (id) => elements[id] } };
-  runInNewContext(selectorFunctions, selectorContext);
-  selectorContext.refreshThreadSelectors("thread");
-  assert.deepEqual(elements["thread-standard"].options.map((option) => option.textContent), labels);
+    document: { createElement: editorElement, getElementById: (id) => elements[id] } };
+  runInNewContext(`${editorMessages}\n${selectorFunctions}`, selectorContext);
+  assert.equal(typeof selectorContext.localized("workbench.thread_series_metric_coarse"), "object");
+  for (const prefix of ["thread", "hole-thread"]) {
+    selectorContext.refreshThreadSelectors(prefix);
+    assert.deepEqual(elements[`${prefix}-standard`].options.map((option) => option.textContent), labels);
+    assert.ok(elements[`${prefix}-standard`].options.every((option) => typeof option.textContent === "string"));
+  }
+  for (const op of ["thread", "hole"]) {
+    const fields = editorElement();
+    const key = op === "hole" ? "thread_standard" : "standard";
+    selectorContext.appendFeatureEditorField(fields, { op, params: { [key]: "ISO metric coarse v1" } }, key, tools.fieldSchemas[op][key]);
+    const options = fields.children[0].children[1].children;
+    assert.deepEqual(options.map((option) => option.textContent), labels);
+    assert.ok(options.every((option) => typeof option.textContent === "string"));
+  }
+  elements["thread-annotation"] = editorElement();
+  selectorContext.threadCalloutReadout = editorElement();
+  selectorContext.renderThreadCallout({ thread_callouts: [{ standard: "Unified UNC v1", designation: "1/4-20 UNC", pitch: 1.27,
+    surface_diameter: 6.35, major_diameter: 6.35, fit_class: "2A", hand: "right", mode: "cosmetic" }] });
+  assert.ok(selectorContext.threadCalloutReadout.textContent.startsWith(`${labels[2]} · 1/4-20 UNC`));
+  assert.ok(!selectorContext.threadCalloutReadout.textContent.includes("[object Object]"));
   elements["thread-standard"].value = "Unified UNC v1";
   selectorContext.refreshThreadSelectors("thread");
   elements["thread-designation"].value = "1/4-20 UNC";
@@ -203,6 +230,25 @@ for (const [locale, message] of [["en", "Thread requires a cylindrical face."], 
   assert.equal(readout.textContent, message);
   assert.equal(apply.disabled, true);
 }
+const holePanelFunction = indexSource.match(/    function renderHolePanel\(\) \{[\s\S]*?\n    \}/)[0];
+for (const [locale, message] of [["en", "Hole requires a planar face."], ["zh-TW", "孔洞需要平面。"]]) {
+  i18nWindow.WorkbenchUI.setLocale(locale);
+  const readout = {};
+  const apply = {};
+  const context = {
+    holePanel: {}, holeFaceReadout: readout, holeApplyButton: apply,
+    current: { selection: threadSelection, active_body_id: "body-a", face_surfaces: [null, null, null, null, cylinder] },
+    assemblyDisplayed: false, featureSelectionInFlight: false, featureOperationInFlight: false,
+    workbenchBusy: false, holePending: true, holeThreadTools: tools, holeFormValues: () => holeValues,
+    holeError: null, holeErrorReadout: {}, document: { getElementById: () => ({ value: "tapped" }) },
+    setText: (element, key, params) => { element.textContent = i18nWindow.WorkbenchUI.t(key, params); },
+  };
+  runInNewContext(`${holePanelFunction}\nrenderHolePanel();`, context);
+  assert.equal(readout.textContent, message);
+  assert.equal(apply.disabled, true);
+}
 console.log("PASS hole/thread payloads, typed edits, pick guards, and repeat prefill");
 console.log("PASS planar Thread pick requires cylindrical face in EN/zh-TW and disables Apply");
 console.log("PASS metric coarse/fine and UNC/UNF series, sizes, tapped payloads and repeat in EN/zh-TW");
+console.log("PASS Hole/Thread panel and timeline series labels are strings with the real localized() helper in EN/zh-TW");
+console.log("PASS cylindrical Hole pick requires planar face in EN/zh-TW and disables Apply");
