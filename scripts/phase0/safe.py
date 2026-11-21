@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import json
 import math
 import tempfile
 from pathlib import Path
@@ -21,14 +22,16 @@ PINNED_KERNEL = "1.0.0"
 VOLUME_ACCURACY = 1e-6
 ORTHOGONAL_DOT_MIN = 0.999
 THREAD_STANDARD = "ISO metric coarse v1"
+THREAD_CATALOG = json.loads(Path(__file__).with_name("thread-standards.json").read_text(encoding="utf-8"))
 THREAD_SPECIFICATIONS = {
-    "M3x0.5": {"major_diameter": 3.0, "pitch": 0.5, "tap_drill": 2.5, "external_root": 2.3866},
-    "M4x0.7": {"major_diameter": 4.0, "pitch": 0.7, "tap_drill": 3.3, "external_root": 3.1412},
-    "M5x0.8": {"major_diameter": 5.0, "pitch": 0.8, "tap_drill": 4.2, "external_root": 4.0185},
-    "M6x1": {"major_diameter": 6.0, "pitch": 1.0, "tap_drill": 5.0, "external_root": 4.7731},
-    "M8x1.25": {"major_diameter": 8.0, "pitch": 1.25, "tap_drill": 6.8, "external_root": 6.4664},
-    "M10x1.5": {"major_diameter": 10.0, "pitch": 1.5, "tap_drill": 8.5, "external_root": 8.1597},
-    "M12x1.75": {"major_diameter": 12.0, "pitch": 1.75, "tap_drill": 10.2, "external_root": 9.8530},
+    entry["designation"]: {
+        **entry,
+        "standard": series["id"],
+        "internal_fit": series["internal_fit"],
+        "external_fit": series["external_fit"],
+    }
+    for series in THREAD_CATALOG["series"]
+    for entry in series["sizes"]
 }
 MAX_THREAD_TURNS = 100
 MAX_THREAD_LENGTH = 500.0
@@ -47,8 +50,8 @@ class MeasurementUnavailable(RuntimeError):
 
 
 def thread_specification(designation: str, standard: str = THREAD_STANDARD) -> dict:
-    if standard != THREAD_STANDARD or designation not in THREAD_SPECIFICATIONS:
-        raise KernelAssertError("thread: unsupported ISO metric coarse designation")
+    if designation not in THREAD_SPECIFICATIONS or THREAD_SPECIFICATIONS[designation]["standard"] != standard:
+        raise KernelAssertError("thread: unsupported series or designation")
     spec = dict(THREAD_SPECIFICATIONS[designation])
     spec.update({"standard": standard, "designation": designation})
     return spec
@@ -1983,13 +1986,13 @@ def hole(
         out = boolean_difference(out, Solid("occt", cone))
 
     if style == "tapped":
-        if thread_fit_class != "6H" or thread_mode not in ("cosmetic", "modeled"):
-            raise KernelAssertError("tapped holes support 6H cosmetic or modeled threads")
+        spec = thread_specification(thread_designation, thread_standard)
+        if thread_fit_class != spec["internal_fit"] or thread_mode not in ("cosmetic", "modeled"):
+            raise KernelAssertError(f"tapped holes require {spec['internal_fit']} cosmetic or modeled threads")
         if thread_hand not in ("right", "left"):
             raise KernelAssertError("thread hand must be right or left")
-        spec = thread_specification(thread_designation, thread_standard)
         if thread_pitch is not None and abs(_finite_positive(thread_pitch, "thread pitch") - spec["pitch"]) > 1e-9:
-            raise KernelAssertError("tapped hole pitch must match the ISO designation")
+            raise KernelAssertError("tapped hole pitch must match the selected designation")
         if abs(diameter - spec["tap_drill"]) > 0.02:
             raise KernelAssertError("tapped hole diameter must match the selected tap-drill size")
         length = through if thread_length is None else _finite_positive(thread_length, "thread length")
@@ -2042,9 +2045,9 @@ def _validated_thread_request(
     surface = resolved["surface"]
     spec = thread_specification(designation, standard)
     if pitch is not None and abs(_finite_positive(pitch, "thread pitch") - spec["pitch"]) > 1e-9:
-        raise KernelAssertError("thread pitch must match the ISO designation")
+        raise KernelAssertError("thread pitch must match the selected designation")
     internal = resolved["internal"]
-    supported_class = "6H" if internal else "6g"
+    supported_class = spec["internal_fit"] if internal else spec["external_fit"]
     if fit_class != supported_class:
         raise KernelAssertError(f"thread fit class must be {supported_class} for this surface")
     target_diameter = spec["tap_drill"] if internal else spec["major_diameter"]
@@ -2190,10 +2193,10 @@ def hole_thread_overlay(
     radial_direction=None,
 ) -> dict:
     spec = thread_specification(designation, standard)
-    if fit_class != "6H":
-        raise KernelAssertError("tapped hole threads require fit class 6H")
+    if fit_class != spec["internal_fit"]:
+        raise KernelAssertError(f"tapped hole threads require fit class {spec['internal_fit']}")
     if pitch is not None and abs(_finite_positive(pitch, "thread pitch") - spec["pitch"]) > 1e-9:
-        raise KernelAssertError("tapped hole pitch must match the ISO designation")
+        raise KernelAssertError("tapped hole pitch must match the selected designation")
     if hand not in ("right", "left"):
         raise KernelAssertError("thread hand must be right or left")
     diameter = _finite_positive(diameter, "tapped hole diameter")

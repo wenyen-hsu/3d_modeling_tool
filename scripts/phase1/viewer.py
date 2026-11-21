@@ -4222,6 +4222,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/thread-standards":
+            self._json(200, SESSION.dag.safe.THREAD_CATALOG)
+            return
         if parsed.path in ("/", "/index.html"):
             template = (STATIC / "index.html").read_text(encoding="utf-8")
             body = _inject_optional_modules(template).encode("utf-8")

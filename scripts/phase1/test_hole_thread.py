@@ -61,6 +61,63 @@ def triangle_hit(mesh, face_id):
 
 
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_standard_catalog_spot_checks_and_basic_profiles(self):
+        cases = (
+            ("M6x1", "ISO metric coarse v1", 6, 1, 5),
+            ("M8x1", "ISO metric fine v1", 8, 1, 7),
+            ("M20x2.5", "ISO metric coarse v1", 20, 2.5, 17.5),
+            ("M20x1.5", "ISO metric fine v1", 20, 1.5, 18.5),
+            ("1/4-20 UNC", "Unified UNC v1", 6.35, 25.4 / 20, 5.1054),
+            ("1/4-28 UNF", "Unified UNF v1", 6.35, 25.4 / 28, 5.4102),
+            ("#10-24 UNC", "Unified UNC v1", 4.826, 25.4 / 24, 3.7973),
+            ("#10-32 UNF", "Unified UNF v1", 4.826, 25.4 / 32, 4.0386),
+            ("1/2-13 UNC", "Unified UNC v1", 12.7, 25.4 / 13, 10.715625),
+        )
+        for designation, standard, major, pitch, drill in cases:
+            spec = safe.thread_specification(designation, standard)
+            self.assertAlmostEqual(spec["major_diameter"], major)
+            self.assertAlmostEqual(spec["pitch"], pitch)
+            self.assertAlmostEqual(spec["tap_drill"], drill)
+        for spec in safe.THREAD_SPECIFICATIONS.values():
+            major, pitch = spec["major_diameter"], spec["pitch"]
+            self.assertAlmostEqual(spec["minor_diameter"], major - 5 * math.sqrt(3) / 8 * pitch, delta=5.1e-5)
+            self.assertAlmostEqual(spec["external_root"], major - 17 * math.sqrt(3) / 24 * pitch, delta=5.1e-5)
+            self.assertGreater(spec["tap_drill"], spec["minor_diameter"])
+            self.assertLess(spec["tap_drill"], major)
+        for key in ("M1.6x0.35", "M64x6", "M10x1.25", "M10x1", "M12x1.5", "M12x1.25", "1-8 UNC", "1-12 UNF", "#0-80 UNF"):
+            self.assertIn(key, safe.THREAD_SPECIFICATIONS)
+        for designation, standard in (("M8x1", safe.THREAD_STANDARD), ("#0-80 UNC", "Unified UNC v1"), ("M6x1", "unknown")):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.thread_specification(designation, standard)
+
+    def test_unified_and_metric_fine_geometry_and_compatibility(self):
+        for designation, standard, internal in (
+            ("1/4-20 UNC", "Unified UNC v1", False),
+            ("1/4-28 UNF", "Unified UNF v1", True),
+            ("M8x1", "ISO metric fine v1", False),
+        ):
+            spec = safe.thread_specification(designation, standard)
+            diameter = spec["tap_drill"] if internal else spec["major_diameter"]
+            cylinder = safe.cylinder((10, 10, -1 if internal else 0), diameter / 2, 14 if internal else 12)
+            body = safe.boolean_difference(safe.box((0, 0, 0), 20, 20, 12), cylinder) if internal else cylinder
+            face_id, point, _ = selected_surface(body, "cylinder")
+            query = safe.cylindrical_face_query(body, face_id, point)
+            kwargs = dict(standard=standard, designation=designation, pitch=spec["pitch"], fit_class=spec["internal_fit"] if internal else spec["external_fit"], full_length=False, length=5, offset=1)
+            cosmetic = safe.thread(body, query, mode="cosmetic", **kwargs)
+            self.assertAlmostEqual(cosmetic.volume(), body.volume(), places=8)
+            self.assertEqual(cosmetic.face_count(), body.face_count())
+            self.assertTrue(safe.thread_overlay(body, query, mode="cosmetic", **kwargs)["points"])
+            modeled = safe.thread(body, query, mode="modeled", **kwargs)
+            self.assertTrue(modeled.is_manifold_solid())
+            self.assertLess(modeled.volume(), body.volume())
+            for invalid in ({"pitch": spec["pitch"] * 2}, {"fit_class": "6H" if standard.startswith("Unified") else "2A"}):
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.thread(body, query, **{**kwargs, **invalid})
+        root_rod = safe.cylinder((0, 0, 0), safe.thread_specification("1/4-20 UNC", "Unified UNC v1")["external_root"] / 2, 12)
+        face_id, point, _ = selected_surface(root_rod, "cylinder")
+        with self.assertRaisesRegex(safe.KernelAssertError, "major-diameter"):
+            safe.thread(root_rod, safe.cylindrical_face_query(root_rod, face_id, point), standard="Unified UNC v1", designation="1/4-20 UNC", fit_class="2A")
+
     def test_source_cylinder_identity_ignores_trimming_but_not_axis_radius_or_span(self):
         body = safe.cylinder((0, 0, 0), 3, 10)
         face_id, point, _ = selected_surface(body, "cylinder")
@@ -252,6 +309,51 @@ class HoleThreadHistoryTests(unittest.TestCase):
     def setUp(self):
         self.session = Session()
         self.session.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+
+    def test_series_timeline_repeat_roundtrip_and_legacy_metric_key(self):
+        session = Session()
+        session.apply("cylinder", {"radius": 3.175, "height": 12})
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, session.dag.active_body_id, point)
+        session.apply("thread", {"standard": "Unified UNC v1", "designation": "1/4-20 UNC", "fit_class": "2A"})
+        node_id = session.dag.order[-1]
+        session.edit(node_id, {"standard": "Unified UNF v1", "designation": "1/4-28 UNF", "pitch": 25.4 / 28})
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["standard"], "Unified UNF v1")
+        for _ in range(2):
+            saved = session.save_document()
+            session = Session()
+            session.load_document(saved)
+            self.assertEqual(session.dag.nodes[node_id].params["designation"], "1/4-28 UNF")
+        session.apply("cylinder", {"origin": [20, 0, 0], "radius": 3.175, "height": 12, "new_body": True})
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, session.dag.active_body_id, point)
+        session.apply("thread", {"repeat": True})
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["designation"], "1/4-28 UNF")
+        legacy = Session()
+        legacy.apply("cylinder", {"radius": 3, "height": 12})
+        face_id, point, _ = selected_surface(legacy.dag.body, "cylinder")
+        legacy.select("face", face_id, legacy.dag.active_body_id, point)
+        legacy.apply("thread", {"standard": "ISO metric coarse v1", "designation": "M6x1", "fit_class": "6g"})
+        legacy_saved = legacy.save_document()
+        reopened = Session()
+        reopened.load_document(legacy_saved)
+        self.assertEqual(reopened.dag.mesh["thread_callouts"][-1]["designation"], "M6x1")
+        self.assertEqual(reopened.save_document(), legacy_saved)
+
+    def test_unified_tapped_hole_callout_and_typed_series_fields(self):
+        session = Session()
+        session.apply("box", {"length": 20, "width": 20, "height": 12})
+        top = next(surface for surface in session.dag.mesh["face_surfaces"] if surface["kind"] == "plane" and surface["normal"][2] > 0.9)
+        session.select("face", top["id"], session.dag.active_body_id, [10, 10, 12])
+        session.apply("hole", {"style": "tapped", "diameter": 5.4102, "depth": 8, "thread_length": 6, "thread_standard": "Unified UNF v1", "thread_designation": "1/4-28 UNF", "thread_pitch": 25.4 / 28, "thread_fit_class": "2B"})
+        callout = session.dag.mesh["thread_callouts"][-1]
+        self.assertEqual((callout["standard"], callout["designation"], callout["fit_class"]), ("Unified UNF v1", "1/4-28 UNF", "2B"))
+        fields = session.dag.to_list()[-1]["editable_fields"]
+        self.assertEqual(len(fields["thread_standard"]["options"]), 4)
+        self.assertIn("M20x1.5", fields["thread_designation"]["options"])
+        reopened = Session()
+        reopened.load_document(session.save_document())
+        self.assertAlmostEqual(reopened.dag.body.volume(), session.dag.body.volume(), places=8)
 
     def test_thread_apply_from_internal_and_external_mesh_chord_selection(self):
         for internal in (True, False):

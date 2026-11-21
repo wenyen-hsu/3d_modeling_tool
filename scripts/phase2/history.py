@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
 SKETCH_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch.py"
+THREAD_CATALOG = json.loads(SAFE_PATH.with_name("thread-standards.json").read_text(encoding="utf-8"))
+THREAD_STANDARDS = [series["id"] for series in THREAD_CATALOG["series"]]
+THREAD_DESIGNATIONS = [entry["designation"] for series in THREAD_CATALOG["series"] for entry in series["sizes"]]
 
 
 def _load_sketch():
@@ -142,19 +146,19 @@ EDITABLE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
         "counterbore_depth": {"type": "number", "default": 2.0},
         "countersink_diameter": {"type": "number", "default": 8.0},
         "countersink_angle": {"type": "number", "default": 90.0},
-        "thread_standard": {"type": "select", "default": "ISO metric coarse v1", "options": ["ISO metric coarse v1"]},
-        "thread_designation": {"type": "select", "default": "M6x1", "options": ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"]},
+        "thread_standard": {"type": "select", "default": "ISO metric coarse v1", "options": THREAD_STANDARDS},
+        "thread_designation": {"type": "select", "default": "M6x1", "options": THREAD_DESIGNATIONS},
         "thread_pitch": {"type": "number", "default": 1.0},
-        "thread_fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g"]},
+        "thread_fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g", "2B", "2A"]},
         "thread_mode": {"type": "select", "default": "cosmetic", "options": ["cosmetic", "modeled"]},
         "thread_hand": {"type": "select", "default": "right", "options": ["right", "left"]},
         "thread_length": {"type": "number", "default": 10.0},
     },
     "thread": {
-        "standard": {"type": "select", "default": "ISO metric coarse v1", "options": ["ISO metric coarse v1"]},
-        "designation": {"type": "select", "default": "M6x1", "options": ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"]},
+        "standard": {"type": "select", "default": "ISO metric coarse v1", "options": THREAD_STANDARDS},
+        "designation": {"type": "select", "default": "M6x1", "options": THREAD_DESIGNATIONS},
         "pitch": {"type": "number", "default": 1.0},
-        "fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g"]},
+        "fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g", "2B", "2A"]},
         "mode": {"type": "select", "default": "cosmetic", "options": ["cosmetic", "modeled"]},
         "hand": {"type": "select", "default": "right", "options": ["right", "left"]},
         "full_length": {"type": "boolean", "default": True},
@@ -532,6 +536,12 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     if op == "sketch_revolve" and "sketch" not in extra:
         params["sketch"] = _sketch.default_revolve_sketch(extra.get("plane"))
     params.update(extra)
+    if op == "thread" and "pitch" not in extra:
+        for series in THREAD_CATALOG["series"]:
+            if series["id"] == params["standard"]:
+                size = next((size for size in series["sizes"] if size["designation"] == params["designation"]), None)
+                if size is not None:
+                    params["pitch"] = size["pitch"]
     return params
 
 

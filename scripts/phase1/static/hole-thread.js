@@ -5,7 +5,9 @@
   const DEPTH_MODES = ["blind", "through_all"];
   const THREAD_MODES = ["cosmetic", "modeled"];
   const THREAD_HANDS = ["right", "left"];
-  const THREAD_DESIGNATIONS = ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"];
+  const THREAD_DESIGNATIONS = [];
+  const THREAD_STANDARDS = [];
+  let threadSeries = [];
   const FIELD_SCHEMAS = {
     hole: {
       diameter: { type: "number", default: 4 },
@@ -17,19 +19,19 @@
       counterbore_depth: { type: "number", default: 2 },
       countersink_diameter: { type: "number", default: 8 },
       countersink_angle: { type: "number", default: 90 },
-      thread_standard: { type: "select", default: "ISO metric coarse v1", options: ["ISO metric coarse v1"] },
+      thread_standard: { type: "select", default: "ISO metric coarse v1", options: THREAD_STANDARDS },
       thread_designation: { type: "select", default: "M6x1", options: THREAD_DESIGNATIONS },
       thread_pitch: { type: "number", default: 1 },
-      thread_fit_class: { type: "select", default: "6H", options: ["6H", "6g"] },
+      thread_fit_class: { type: "select", default: "6H", options: ["6H", "6g", "2B", "2A"] },
       thread_mode: { type: "select", default: "cosmetic", options: THREAD_MODES },
       thread_hand: { type: "select", default: "right", options: THREAD_HANDS },
       thread_length: { type: "number", default: 10 },
     },
     thread: {
-      standard: { type: "select", default: "ISO metric coarse v1", options: ["ISO metric coarse v1"] },
+      standard: { type: "select", default: "ISO metric coarse v1", options: THREAD_STANDARDS },
       designation: { type: "select", default: "M6x1", options: THREAD_DESIGNATIONS },
       pitch: { type: "number", default: 1 },
-      fit_class: { type: "select", default: "6H", options: ["6H", "6g"] },
+      fit_class: { type: "select", default: "6H", options: ["6H", "6g", "2B", "2A"] },
       mode: { type: "select", default: "cosmetic", options: THREAD_MODES },
       hand: { type: "select", default: "right", options: THREAD_HANDS },
       full_length: { type: "boolean", default: true },
@@ -37,6 +39,36 @@
       offset: { type: "number", default: 0 },
     },
   };
+
+  function configureCatalog(catalog) {
+    if (!catalog || catalog.version !== 1 || !Array.isArray(catalog.series) || !catalog.series.length) {
+      throw new Error("Unsupported thread catalog");
+    }
+    threadSeries = catalog.series;
+    THREAD_STANDARDS.splice(0, THREAD_STANDARDS.length, ...threadSeries.map((series) => series.id));
+    THREAD_DESIGNATIONS.splice(0, THREAD_DESIGNATIONS.length, ...threadSeries.flatMap((series) => series.sizes.map((size) => size.designation)));
+  }
+
+  function seriesOptions(translate) {
+    return threadSeries.map((series) => ({ value: series.id, label: translate(series.label_key) }));
+  }
+
+  function sizeOptions(standard) {
+    const series = threadSeries.find((series) => series.id === standard);
+    return series ? series.sizes.map((size) => size.designation) : [];
+  }
+
+  function threadSpecification(standard, designation) {
+    const series = threadSeries.find((series) => series.id === standard);
+    const size = series && series.sizes.find((size) => size.designation === designation);
+    return size ? { ...size, internal_fit: series.internal_fit, external_fit: series.external_fit } : null;
+  }
+
+  function threadSettings(standard, designation, internal) {
+    const size = threadSpecification(standard, designation || sizeOptions(standard)[0]);
+    return size ? { standard, designation: size.designation, pitch: size.pitch,
+      fit_class: internal ? size.internal_fit : size.external_fit, tap_drill: size.tap_drill } : null;
+  }
 
   function finiteVector3(value) {
     const vector = value && typeof value.toArray === "function" ? value.toArray() : value;
@@ -109,7 +141,11 @@
     if (!args || args.diameter <= 0 || args.depth <= 0 || !HOLE_STYLES.includes(args.style) || !DEPTH_MODES.includes(args.depth_mode)) return null;
     if (args.style === "counterbore" && (args.counterbore_diameter <= args.diameter || args.counterbore_depth <= 0)) return null;
     if (args.style === "countersink" && (args.countersink_diameter <= args.diameter || args.countersink_angle <= 0 || args.countersink_angle >= 179)) return null;
-    if (args.style === "tapped" && (!THREAD_DESIGNATIONS.includes(args.thread_designation) || args.thread_fit_class !== "6H" || !THREAD_MODES.includes(args.thread_mode) || !THREAD_HANDS.includes(args.thread_hand))) return null;
+    if (args.style === "tapped") {
+      const size = threadSpecification(args.thread_standard, args.thread_designation);
+      if (!size || args.thread_fit_class !== size.internal_fit || Math.abs(args.thread_pitch - size.pitch) > 1e-9
+        || Math.abs(args.diameter - size.tap_drill) > 0.02 || !THREAD_MODES.includes(args.thread_mode) || !THREAD_HANDS.includes(args.thread_hand)) return null;
+    }
     return { op: "hole", args };
   }
 
@@ -118,7 +154,8 @@
     if (busy || !picked || typeof selection.internal !== "boolean") return null;
     const args = readTypedFields(fields, values);
     if (!args || !THREAD_DESIGNATIONS.includes(args.designation) || !THREAD_MODES.includes(args.mode) || !THREAD_HANDS.includes(args.hand)) return null;
-    if (args.fit_class !== (selection.internal ? "6H" : "6g")) return null;
+    const size = threadSpecification(args.standard, args.designation);
+    if (!size || Math.abs(args.pitch - size.pitch) > 1e-9 || args.fit_class !== (selection.internal ? size.internal_fit : size.external_fit)) return null;
     if (args.full_length !== true && args.length <= 0) return null;
     if (args.offset < 0) return null;
     return { op: "thread", args };
@@ -138,6 +175,11 @@
   }
 
   root.HoleThread = Object.freeze({
+    configureCatalog,
+    seriesOptions,
+    sizeOptions,
+    threadSpecification,
+    threadSettings,
     fieldSchemas: FIELD_SCHEMAS,
     finiteVector3,
     readTypedFields,

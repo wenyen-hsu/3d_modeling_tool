@@ -5,6 +5,8 @@ import { runInNewContext } from "node:vm";
 const window = {};
 runInNewContext(readFileSync(new URL("./static/hole-thread.js", import.meta.url), "utf8"), { window });
 const tools = window.HoleThread;
+const catalog = JSON.parse(readFileSync(new URL("../phase0/thread-standards.json", import.meta.url), "utf8"));
+tools.configureCatalog(catalog);
 
 const holeFields = {
   diameter: { type: "number" },
@@ -98,6 +100,89 @@ assert.equal(tools.validFaceSelection(threadSelection, "body-a", [], "cylinder",
 const indexSource = readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
 const i18nWindow = {};
 runInNewContext(readFileSync(new URL("./static/ui-i18n.js", import.meta.url), "utf8"), { window: i18nWindow });
+function selectElement(value) {
+  return {
+    value, options: [], events: {},
+    set innerHTML(_value) { this.options = []; this.value = ""; },
+    appendChild(option) { this.options.push(option); if (this.options.length === 1) this.value = option.value; },
+    addEventListener(event, callback) { this.events[event] = callback; },
+  };
+}
+const selectorFunctions = ["setThreadOptions", "refreshThreadSelectors", "updateThreadSpecification", "bindThreadEditor"]
+  .map((name) => indexSource.match(new RegExp(`    function ${name}\\([^]*?\\n    \\}`))[0]).join("\n");
+for (const [locale, labels] of [
+  ["en", ["Metric coarse", "Metric fine", "UNC", "UNF"]],
+  ["zh-TW", ["公制粗牙", "公制細牙", "統一粗牙 UNC", "統一細牙 UNF"]],
+]) {
+  i18nWindow.WorkbenchUI.setLocale(locale);
+  const series = tools.seriesOptions(i18nWindow.WorkbenchUI.t);
+  assert.deepEqual(Array.from(series, (option) => option.label), labels);
+  const elements = {};
+  for (const prefix of ["thread", "hole-thread"]) {
+    elements[`${prefix}-standard`] = selectElement("ISO metric coarse v1");
+    elements[`${prefix}-designation`] = selectElement("M6x1");
+    elements[`${prefix}-pitch`] = {};
+    elements[`${prefix}-fit`] = {};
+  }
+  elements["hole-diameter"] = {};
+  const selectorContext = { holeThreadTools: tools, localized: i18nWindow.WorkbenchUI.t,
+    current: { selection: { internal: false } },
+    document: { createElement: () => ({}), getElementById: (id) => elements[id] } };
+  runInNewContext(selectorFunctions, selectorContext);
+  selectorContext.refreshThreadSelectors("thread");
+  assert.deepEqual(elements["thread-standard"].options.map((option) => option.textContent), labels);
+  elements["thread-standard"].value = "Unified UNC v1";
+  selectorContext.refreshThreadSelectors("thread");
+  elements["thread-designation"].value = "1/4-20 UNC";
+  selectorContext.updateThreadSpecification("thread");
+  assert.equal(elements["thread-pitch"].value, 1.27);
+  assert.equal(elements["thread-fit"].value, "2A");
+  elements["hole-thread-standard"].value = "Unified UNF v1";
+  selectorContext.refreshThreadSelectors("hole-thread");
+  elements["hole-thread-designation"].value = "1/4-28 UNF";
+  selectorContext.updateThreadSpecification("hole-thread");
+  assert.equal(elements["hole-diameter"].value, 5.4102);
+  assert.equal(elements["hole-thread-fit"].value, "2B");
+  const editor = { standard: selectElement("ISO metric coarse v1"), designation: selectElement("M6x1"), pitch: {}, fit_class: {} };
+  selectorContext.bindThreadEditor({ querySelector: (selector) => editor[selector.match(/data-field="([^"]+)"/)[1]] }, { op: "thread", query: { internal: false } });
+  editor.standard.value = "ISO metric fine v1";
+  editor.standard.events.change();
+  assert.ok(editor.designation.options.some((option) => option.value === "M8x1"));
+  assert.ok(!editor.designation.options.some((option) => option.value === "M6x1"));
+  editor.designation.value = "M8x1";
+  editor.designation.events.change();
+  assert.equal(editor.pitch.value, 1);
+  assert.equal(editor.fit_class.value, "6g");
+  for (const [index, designation] of [[0, "M20x2.5"], [1, "M8x1"], [2, "1/4-20 UNC"], [3, "1/4-28 UNF"]]) {
+    const standard = series[index].value;
+    assert.ok(tools.sizeOptions(standard).includes(designation));
+    const settings = tools.threadSettings(standard, designation, false);
+    const values = { ...threadValues, ...settings };
+    const payload = tools.buildThreadCommand({ selection: { ...threadSelection, internal: false }, activeBodyId: "body-a",
+      faceSurfaces: [null, null, null, null, cylinder], fields: tools.fieldSchemas.thread, values });
+    assert.equal(payload.args.standard, standard);
+    assert.equal(payload.args.designation, designation);
+    assert.equal(payload.args.fit_class, index < 2 ? "6g" : "2A");
+    const repeatedSettings = tools.repeatThreadSettings([{ op: "thread", params: payload.args }]);
+    assert.equal(repeatedSettings.standard, standard);
+    assert.equal(repeatedSettings.designation, designation);
+    assert.equal(repeatedSettings.pitch, settings.pitch);
+    const holeDefaults = Object.fromEntries(Object.entries(tools.fieldSchemas.hole).map(([key, field]) => [key, field.default]));
+    const internal = tools.threadSettings(standard, designation, true);
+    const holePayload = tools.buildHoleCommand({ selection: planarSelection, activeBodyId: "body-a", faceSurfaces: [null, null, planar],
+      fields: tools.fieldSchemas.hole, values: { ...holeDefaults, style: "tapped", diameter: internal.tap_drill,
+        thread_standard: standard, thread_designation: designation, thread_pitch: internal.pitch, thread_fit_class: internal.fit_class } });
+    assert.equal(holePayload.args.thread_fit_class, index < 2 ? "6H" : "2B");
+  }
+}
+assert.equal(tools.threadSpecification("ISO metric coarse v1", "M8x1"), null);
+assert.equal(tools.threadSettings("unknown", "missing", true), null);
+assert.equal(tools.sizeOptions("unknown").length, 0);
+assert.throws(() => tools.configureCatalog({ version: 2, series: [] }));
+const mismatchedSeries = tools.buildThreadCommand({ selection: threadSelection, activeBodyId: "body-a",
+  faceSurfaces: [null, null, null, null, cylinder], fields: tools.fieldSchemas.thread,
+  values: { ...threadValues, standard: "Unified UNC v1" } });
+assert.equal(mismatchedSeries, null);
 const panelFunction = indexSource.match(/    function renderThreadPanel\(\) \{[\s\S]*?\n    \}/)[0];
 for (const [locale, message] of [["en", "Thread requires a cylindrical face."], ["zh-TW", "螺紋需要圓柱面。"]]) {
   i18nWindow.WorkbenchUI.setLocale(locale);
@@ -120,3 +205,4 @@ for (const [locale, message] of [["en", "Thread requires a cylindrical face."], 
 }
 console.log("PASS hole/thread payloads, typed edits, pick guards, and repeat prefill");
 console.log("PASS planar Thread pick requires cylindrical face in EN/zh-TW and disables Apply");
+console.log("PASS metric coarse/fine and UNC/UNF series, sizes, tapped payloads and repeat in EN/zh-TW");
