@@ -34,6 +34,17 @@ class UndoRedoTests(unittest.TestCase):
 
     def test_three_edits_two_undo_one_redo_and_roundtrip(self) -> None:
         session = self.session
+        before_invalid_press_pull = self.state()
+        with self.assertRaises(HistoryReplayError):
+            session.apply(
+                "press_pull",
+                {
+                    "distance": 0.0,
+                    "query": {"kind": "face", "near": [4.0, 1.5, 1.0], "normal": [1.0, 0.0, 0.0]},
+                },
+            )
+        self.assertEqual(self.state(), before_invalid_press_pull)
+
         recorded = [(1, 24.0)]
         for operation, expected_count, expected_volume in (
             (lambda: session.edit("n1", {"length": 5.0}), 1, 30.0),

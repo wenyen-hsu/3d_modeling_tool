@@ -85,6 +85,40 @@ test("undo/redo buttons follow availability and busy state", () => {
   assert.equal(redo.disabled, true);
 });
 
+test("busy state restores buttons and refreshes history and Press/Pull controls", () => {
+  const busyStart = indexSource.indexOf("function setWorkbenchBusy(busy) {");
+  const busyEnd = indexSource.indexOf("const operationMessages", busyStart);
+  assert.ok(busyStart >= 0 && busyEnd > busyStart);
+  const busySource = indexSource.slice(busyStart, busyEnd);
+
+  assert.equal((indexSource.match(/let workbenchBusy = false;/g) || []).length, 1);
+  assert.match(busySource, /workbenchBusy = !!busy/);
+  assert.match(busySource, /busyButtonStates\.set\([\s\S]*?busyButtonStates\.delete/);
+  assert.match(busySource, /updateHistoryButtons\(\);\s*renderPressPullPanel\(\);/);
+
+  const showStart = indexSource.indexOf("function show(mesh) {");
+  const showEnd = indexSource.indexOf("\n    function ", showStart + 1);
+  const showSource = indexSource.slice(showStart, showEnd);
+  assert.match(showSource, /cancelPressPull\(false\)/);
+  assert.match(showSource, /updateHistoryButtons\(mesh\)/);
+});
+
+test("history and sketch/model actions cancel drafts after busy guards", () => {
+  const assertGuardedCancellation = (startMarker, endMarker) => {
+    const start = indexSource.indexOf(startMarker);
+    const end = indexSource.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `handler exists: ${startMarker}`);
+    const handler = indexSource.slice(start, end);
+    assert.match(handler, /if \(workbenchBusy\) return;\s*cancelPressPull\(false\);\s*setWorkbenchBusy\(true\);/);
+    assert.doesNotMatch(handler, /buildPressPullCommand\(/);
+  };
+
+  assertGuardedCancellation("async function runHistoryAction(action) {", '\n    document.getElementById("undo")');
+  assertGuardedCancellation("async function sketchPost(body) {", "\n    async function constrain(kind)");
+  assertGuardedCancellation('document.getElementById("replay").addEventListener("click", async () => {', "\n    document.getElementById(\"reset\")");
+  assertGuardedCancellation('document.getElementById("reset").addEventListener("click", async () => {', "\n\n    let pointerDown");
+});
+
 test("keyboard shortcuts dispatch undo and redo when available", () => {
   const { api, document, listeners } = loadHistoryShortcuts();
   let busy = false;
