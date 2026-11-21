@@ -1,0 +1,94 @@
+const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path"]);
+
+function fail(key) {
+  throw new TypeError(key);
+}
+
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function count(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 100;
+}
+
+function vector(value) {
+  return Array.isArray(value) && value.length === 3 && value.every(finiteNumber);
+}
+
+function nonzero(value) {
+  return Math.hypot(...value) > 1e-12;
+}
+
+export function validateSolidPatternCommand(op, args) {
+  if (!solidPatternOps.has(op) || !args || typeof args !== "object" || Array.isArray(args)) {
+    fail("workbench.solid_pattern_invalid_number");
+  }
+  if (!["separate", "fused"].includes(args.result_mode)) {
+    fail("workbench.solid_pattern_invalid_number");
+  }
+  if (op === "pattern_rect") {
+    if (!count(args.count_u) || !count(args.count_v) || args.count_u * args.count_v > 100) {
+      fail("workbench.solid_pattern_invalid_count");
+    }
+    if (!finiteNumber(args.spacing_u) || !finiteNumber(args.spacing_v)) {
+      fail("workbench.solid_pattern_invalid_spacing");
+    }
+    if (!vector(args.dir_u) || !vector(args.dir_v)
+        || (args.count_u > 1 && !nonzero(args.dir_u))
+        || (args.count_v > 1 && !nonzero(args.dir_v))) {
+      fail("workbench.solid_pattern_invalid_direction");
+    }
+  } else if (op === "pattern_circ") {
+    if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
+    if (!finiteNumber(args.angle_deg) || args.angle_deg === 0 || Math.abs(args.angle_deg) > 360) {
+      fail("workbench.solid_pattern_invalid_angle");
+    }
+    if (!vector(args.axis_origin) || !vector(args.axis_dir)
+        || (args.count > 1 && !nonzero(args.axis_dir))) {
+      fail("workbench.solid_pattern_invalid_direction");
+    }
+  } else if (op === "pattern_path") {
+    if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
+    const validEndpoints = vector(args.path_start) && vector(args.path_end);
+    const delta = validEndpoints ? args.path_end.map((value, index) => value - args.path_start[index]) : [];
+    if (!validEndpoints || !delta.every(finiteNumber) || Math.hypot(...delta) <= 1e-9) {
+      fail("workbench.solid_pattern_invalid_path");
+    }
+  } else {
+    if (!vector(args.point) || !vector(args.normal) || !nonzero(args.normal)) {
+      fail("workbench.solid_pattern_invalid_direction");
+    }
+    if (typeof args.keep_original !== "boolean") {
+      fail("workbench.solid_pattern_invalid_number");
+    }
+    if (args.result_mode === "fused" && !args.keep_original) {
+      fail("workbench.solid_pattern_invalid_number");
+    }
+  }
+  return args;
+}
+
+export function createSolidPatternController(applyOperation) {
+  if (typeof applyOperation !== "function") throw new TypeError("applyOperation must be a function");
+  let operation = null;
+  return {
+    get operation() {
+      return operation;
+    },
+    open(op) {
+      if (!solidPatternOps.has(op)) fail("workbench.solid_pattern_invalid_number");
+      operation = op;
+    },
+    cancel() {
+      operation = null;
+    },
+    async apply(args) {
+      if (!operation) fail("workbench.solid_pattern_invalid_number");
+      validateSolidPatternCommand(operation, args);
+      const result = await applyOperation(operation, args);
+      if (result && result.ok === true) operation = null;
+      return result;
+    },
+  };
+}

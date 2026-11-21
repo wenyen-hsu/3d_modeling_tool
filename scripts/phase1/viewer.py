@@ -808,6 +808,8 @@ class Session:
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
+        if op in ("mirror", "pattern_rect", "pattern_circ", "pattern_path") and self.assembly is not None:
+            raise HistoryReplayError(f"{op} is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":
             if self.assembly is not None:
@@ -1900,7 +1902,7 @@ class Session:
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id].op,
+                "op": self.dag.nodes[body_id].op if body_id in self.dag.nodes else self.dag.body_ops[body_id],
                 "mesh": copy.deepcopy(body_mesh),
             }
             for body_id, body_mesh in self.dag.body_meshes.items()
@@ -3149,7 +3151,10 @@ def check_demos() -> int:
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         print("FAIL  viewport missing sketch spline/project tools")
         return 1
-    for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole", "pattern_rect", "pattern_circ"):
+    for needed in (
+        "press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole",
+        "mirror", "pattern_rect", "pattern_circ", "pattern_path",
+    ):
         if f'data-op="{needed}"' not in html:
             print(f"FAIL  viewport missing work feature {needed}")
             return 1
@@ -3171,8 +3176,10 @@ def check_demos() -> int:
         "planar_cut",
         "translate",
         "hole",
+        "mirror",
         "pattern_rect",
         "pattern_circ",
+        "pattern_path",
     ):
         session = Session()
         if op in MODIFY_OPS:

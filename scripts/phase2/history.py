@@ -12,6 +12,7 @@ Sketch is a replay node, so the viewer list may be labeled 時間軸.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import re
 from pathlib import Path
@@ -44,7 +45,6 @@ CREATE_OPS = (
     "loft",
     "contour",
     "boolean",
-    "mirror",
     "sketch_extrude",
     "sketch_revolve",
 )
@@ -57,8 +57,10 @@ MODIFY_OPS = (
     "translate",
     "press_pull",
     "hole",
+    "mirror",
     "pattern_rect",
     "pattern_circ",
+    "pattern_path",
     "unfillet_recognized",
     "unfillet_replay",
 )
@@ -82,6 +84,12 @@ ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
+PATTERN_MIRROR_OPS = ("mirror", "pattern_rect", "pattern_circ", "pattern_path")
+
+
+def _generated_body_id(node_id: str, instance: int) -> str:
+    digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:16]
+    return f"copy-{digest}-{instance}"
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -97,8 +105,12 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "sketch_extrude": ("distance",),
     "press_pull": ("distance",),
     "hole": ("diameter", "depth"),
-    "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
-    "pattern_circ": ("count", "angle_deg"),
+    "mirror": ("point", "normal", "result_mode", "keep_original"),
+    "pattern_rect": (
+        "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
+    ),
+    "pattern_circ": ("count", "angle_deg", "axis_origin", "axis_dir", "result_mode"),
+    "pattern_path": ("count", "path_start", "path_end", "result_mode"),
     "point_xyz": ("origin",),
 }
 
@@ -116,7 +128,12 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "contour": {"distance": 4.0},
     "boolean": {},
     "combine": {},
-    "mirror": {},
+    "mirror": {
+        "point": [0.0, 0.0, 0.0],
+        "normal": [1.0, 0.0, 0.0],
+        "result_mode": "fused",
+        "keep_original": True,
+    },
     "fillet": {"radius": 1.0},
     "chamfer": {"distance": 1.0},
     "shell": {"distance": -1.0},
@@ -133,12 +150,22 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "count_v": 2,
         "spacing_u": 12.0,
         "spacing_v": 12.0,
+        "dir_u": [1.0, 0.0, 0.0],
+        "dir_v": [0.0, 1.0, 0.0],
+        "result_mode": "fused",
     },
     "pattern_circ": {
         "count": 4,
         "angle_deg": 360.0,
         "axis_origin": [0.0, 0.0, 0.0],
         "axis_dir": [0.0, 0.0, 1.0],
+        "result_mode": "fused",
+    },
+    "pattern_path": {
+        "count": 3,
+        "path_start": [0.0, 0.0, 0.0],
+        "path_end": [24.0, 0.0, 0.0],
+        "result_mode": "separate",
     },
     "unfillet_recognized": {},
     "unfillet_replay": {},
@@ -501,15 +528,40 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         hole = safe.cylinder((10.0, 10.0, 0.0), 2.0, 10.0)
         return safe.boolean_difference(slab, hole), None
     if op == "mirror":
-        if body is not None and p.get("plane_ref"):
+        result_mode = p.get("result_mode", "fused")
+        if result_mode not in ("separate", "fused"):
+            raise HistoryReplayError("mirror result_mode must be 'separate' or 'fused'")
+        keep_original = p.get("keep_original", True)
+        if type(keep_original) is not bool:
+            raise HistoryReplayError("mirror keep_original must be a boolean")
+        if result_mode == "fused" and not keep_original:
+            raise HistoryReplayError("fused mirror requires keep_original=true")
+        if body is None:
+            if "body_id" not in p:
+                return (
+                    safe.mirror_union(
+                        safe.official_symmetric_part(),
+                        (0.0, 0.0, 0.0),
+                        (1.0, 0.0, 0.0),
+                    ),
+                    None,
+                )
+            raise HistoryReplayError("mirror needs a part")
+        if p.get("plane_ref"):
             pl = works.resolve_plane(p["plane_ref"])
-            return safe.mirror_union(body, pl["origin"], pl["normal"]), None
-        return (
-            safe.mirror_union(
-                safe.official_symmetric_part(), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)
-            ),
-            None,
-        )
+            point, normal = pl["origin"], pl["normal"]
+        else:
+            point = p.get("point", (0.0, 0.0, 0.0))
+            normal = p.get("normal", (1.0, 0.0, 0.0))
+        if result_mode == "fused":
+            result = safe.mirror_union(body, point, normal)
+            previous = safe.mirror_union(pre_fillet, point, normal) if pre_fillet is not None else None
+            return result, previous
+        reflected = safe.mirror(body, point, normal)
+        if keep_original:
+            return [reflected], pre_fillet
+        previous = safe.mirror(pre_fillet, point, normal) if pre_fillet is not None else None
+        return reflected, previous
     if op == "fillet":
         if body is None:
             raise HistoryReplayError("fillet needs a part")
@@ -574,31 +626,52 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "pattern_rect":
         if body is None:
             raise HistoryReplayError("pattern_rect needs a part")
+        result_mode = p.get("result_mode", "fused")
+        if result_mode not in ("separate", "fused"):
+            raise HistoryReplayError("pattern result_mode must be 'separate' or 'fused'")
+        options = {
+            "count_u": p.get("count_u", 3),
+            "count_v": p.get("count_v", 2),
+            "spacing_u": p.get("spacing_u", 12.0),
+            "spacing_v": p.get("spacing_v", 12.0),
+            "dir_u": p.get("dir_u", (1.0, 0.0, 0.0)),
+            "dir_v": p.get("dir_v", (0.0, 1.0, 0.0)),
+        }
+        if result_mode == "separate":
+            return safe.pattern_rectangular_copies(body, **options), pre_fillet
         return (
-            safe.pattern_rectangular(
-                body,
-                count_u=int(p.get("count_u", 3)),
-                count_v=int(p.get("count_v", 2)),
-                spacing_u=float(p.get("spacing_u", 12.0)),
-                spacing_v=float(p.get("spacing_v", 12.0)),
-                dir_u=_vec(p.get("dir_u") or (1.0, 0.0, 0.0)),
-                dir_v=_vec(p.get("dir_v") or (0.0, 1.0, 0.0)),
-            ),
+            safe.pattern_rectangular(body, **options),
             pre_fillet,
         )
     if op == "pattern_circ":
         if body is None:
             raise HistoryReplayError("pattern_circ needs a part")
-        return (
-            safe.pattern_circular(
-                body,
-                count=int(p.get("count", 4)),
-                angle_deg=float(p.get("angle_deg", 360.0)),
-                axis_origin=_vec(p.get("axis_origin") or (0.0, 0.0, 0.0)),
-                axis_dir=_vec(p.get("axis_dir") or (0.0, 0.0, 1.0)),
-            ),
-            pre_fillet,
-        )
+        result_mode = p.get("result_mode", "fused")
+        if result_mode not in ("separate", "fused"):
+            raise HistoryReplayError("pattern result_mode must be 'separate' or 'fused'")
+        options = {
+            "count": p.get("count", 4),
+            "angle_deg": p.get("angle_deg", 360.0),
+            "axis_origin": p.get("axis_origin", (0.0, 0.0, 0.0)),
+            "axis_dir": p.get("axis_dir", (0.0, 0.0, 1.0)),
+        }
+        if result_mode == "separate":
+            return safe.pattern_circular_copies(body, **options), pre_fillet
+        return safe.pattern_circular(body, **options), pre_fillet
+    if op == "pattern_path":
+        if body is None:
+            raise HistoryReplayError("pattern_path needs a part")
+        result_mode = p.get("result_mode", "separate")
+        if result_mode not in ("separate", "fused"):
+            raise HistoryReplayError("pattern result_mode must be 'separate' or 'fused'")
+        options = {
+            "count": p.get("count", 3),
+            "path_start": p.get("path_start", (0.0, 0.0, 0.0)),
+            "path_end": p.get("path_end", (24.0, 0.0, 0.0)),
+        }
+        if result_mode == "separate":
+            return safe.pattern_path_copies(body, **options), pre_fillet
+        return safe.pattern_path(body, **options), pre_fillet
     if op == "unfillet_recognized":
         if body is None:
             raise HistoryReplayError("unfillet needs a part")
@@ -814,6 +887,7 @@ class HistoryDAG:
         self._next_id = 1
         self.body = None
         self.bodies: dict[str, Any] = {}
+        self.body_ops: dict[str, str] = {}
         self.body_meshes: dict[str, dict] = {}
         self.active_body_id: str | None = None
         self.scene_bbox: dict | None = None
@@ -940,6 +1014,7 @@ class HistoryDAG:
             "next_id": self._next_id,
             "body": self.body,
             "bodies": dict(self.bodies),
+            "body_ops": dict(self.body_ops),
             "body_meshes": copy.deepcopy(self.body_meshes),
             "active_body_id": self.active_body_id,
             "scene_bbox": copy.deepcopy(self.scene_bbox),
@@ -967,6 +1042,7 @@ class HistoryDAG:
         self._next_id = snap["next_id"]
         self.body = snap["body"]
         self.bodies = snap["bodies"]
+        self.body_ops = snap["body_ops"]
         self.body_meshes = snap["body_meshes"]
         self.active_body_id = snap["active_body_id"]
         self.scene_bbox = snap["scene_bbox"]
@@ -993,6 +1069,7 @@ class HistoryDAG:
         self._validate_source_sketch_references()
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
+        body_ops: dict[str, str] = {}
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
@@ -1009,13 +1086,19 @@ class HistoryDAG:
                     if not params["keep_tools"]:
                         for tool_id in params["tool_body_ids"]:
                             del bodies[tool_id]
+                            body_ops.pop(tool_id, None)
                             pre_fillets.pop(tool_id, None)
                     replay_active = target_id
                     continue
 
                 target_id = node.params.get("body_id", replay_active)
                 target_body = bodies.get(target_id) if target_id is not None else None
-                if node.op in MODIFY_OPS and target_body is None:
+                legacy_sample_mirror = (
+                    node.op == "mirror"
+                    and "body_id" not in node.params
+                    and replay_active is None
+                )
+                if node.op in MODIFY_OPS and target_body is None and not legacy_sample_mirror:
                     raise HistoryReplayError(
                         f"{node.op} references missing body id {target_id!r}"
                     )
@@ -1029,11 +1112,48 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if legacy_sample_mirror:
+                    bodies[nid] = result
+                    body_ops[nid] = node.op
+                    pre_fillets[nid] = pre_fillet
+                    replay_active = nid
+                    continue
+                if node.op in PATTERN_MIRROR_OPS and isinstance(result, list):
+                    source_id = node.params.get("body_id", replay_active)
+                    if source_id not in bodies:
+                        raise HistoryReplayError(
+                            f"{node.op} references missing body id {source_id!r}"
+                        )
+                    copied_pre = []
+                    source_pre = pre_fillets.get(source_id)
+                    if source_pre is not None:
+                        pre_result, _ = run_node(
+                            self.safe, node, resolved, source_pre, None, works
+                        )
+                        if isinstance(pre_result, list):
+                            copied_pre = pre_result
+                    for instance, copied_body in enumerate(result, 1):
+                        copied_id = _generated_body_id(nid, instance)
+                        if copied_id in bodies:
+                            raise HistoryReplayError(
+                                f"generated body id {copied_id!r} is already in use"
+                            )
+                        bodies[copied_id] = copied_body
+                        body_ops[copied_id] = node.op
+                        pre_fillets[copied_id] = (
+                            copied_pre[instance - 1]
+                            if instance <= len(copied_pre)
+                            else None
+                        )
+                    replay_active = source_id
+                    continue
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
+                        body_ops.clear()
                         pre_fillets.clear()
                     bodies[nid] = result
+                    body_ops[nid] = node.op
                     pre_fillets[nid] = pre_fillet
                     replay_active = nid
                 elif node.op in MODIFY_OPS:
@@ -1067,6 +1187,7 @@ class HistoryDAG:
                 "max": [max(box["max"][axis] for box in boxes) for axis in range(3)],
             }
         self.bodies = bodies
+        self.body_ops = body_ops
         self._pre_fillets = pre_fillets
         self.active_body_id = active_body_id
         self.body = bodies.get(active_body_id)
@@ -1189,6 +1310,12 @@ class HistoryDAG:
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)
         merged.update(params)
+        if (
+            self.nodes[node_id].op == "mirror"
+            and any(key in params for key in ("point", "normal"))
+            and "plane_ref" not in params
+        ):
+            merged.pop("plane_ref", None)
         self.nodes[node_id].params = merged
         try:
             if self.nodes[node_id].op == "sketch":
@@ -1205,6 +1332,7 @@ class HistoryDAG:
         self.order = []
         self.selection = None
         self.bodies = {}
+        self.body_ops = {}
         self.body_meshes = {}
         self.active_body_id = None
         self.scene_bbox = None

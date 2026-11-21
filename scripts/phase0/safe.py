@@ -259,6 +259,47 @@ def _unit(v: Sequence[float]) -> tuple[float, float, float]:
     return (x / n, y / n, z / n)
 
 
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise KernelAssertError(f"{label} must be a finite number")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise KernelAssertError(f"{label} must be a finite number") from None
+    if not math.isfinite(result):
+        raise KernelAssertError(f"{label} must be a finite number")
+    return result
+
+
+def _strict_vector(
+    value, label: str, *, nonzero: bool = False
+) -> tuple[float, float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise KernelAssertError(f"{label} must have three numeric components")
+    result = tuple(_finite_number(component, label) for component in value)
+    if nonzero and math.hypot(*result) <= 1e-12:
+        raise KernelAssertError(f"{label} must be non-zero")
+    return result
+
+
+def _strict_unit(value, label: str) -> tuple[float, float, float]:
+    vector = _strict_vector(value, label, nonzero=True)
+    scale = max(abs(component) for component in vector)
+    scaled = tuple(component / scale for component in vector)
+    length = math.hypot(*scaled)
+    return tuple(component / length for component in scaled)
+
+
+def _pattern_count(value, label: str) -> int:
+    number = _finite_number(value, label)
+    if not number.is_integer():
+        raise KernelAssertError(f"{label} must be a positive integer")
+    count = int(number)
+    if count < 1 or count > 100:
+        raise KernelAssertError(f"{label} must be between 1 and 100")
+    return count
+
+
 def reflect_point(
     p: Sequence[float], point: Sequence[float], normal: Sequence[float]
 ) -> tuple[float, float, float]:
@@ -1185,9 +1226,11 @@ def mirror(
     normal: Sequence[float] = (1.0, 0.0, 0.0),
 ) -> Solid:
     """Reflect a solid across an arbitrary plane. Never usd-brep scale-mirror."""
+    point = _strict_vector(point, "mirror point")
+    normal = _strict_unit(normal, "mirror normal")
     src = _as_occt(body)
     raw = _occt_mirror_shape(src.raw, point, normal)
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     vol = assert_solid(out, label="mirror")
     if abs(vol - src.volume()) > 0.5:
         raise KernelAssertError(f"mirror: volume {vol} != source {src.volume()}")
@@ -1200,20 +1243,26 @@ def mirror_union(
     normal: Sequence[float] = (1.0, 0.0, 0.0),
 ) -> Solid:
     """True Mirror: union the body with its reflection across the plane."""
+    point = _strict_vector(point, "mirror point")
+    normal = _strict_unit(normal, "mirror normal")
     if body is None:
         body = official_symmetric_part()
     src = _as_occt(body)
     mirrored = _occt_mirror_shape(src.copy().raw, point, normal)
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
-    fused = BRepAlgoAPI_Fuse(src.copy().raw, mirrored).Shape()
-    out = Solid("occt", fused).to_usd_brep()
+    fuse = BRepAlgoAPI_Fuse(src.copy().raw, mirrored)
+    if not fuse.IsDone():
+        raise KernelAssertError("mirror_union: native OCCT fuse failed")
+    out = Solid("occt", fuse.Shape())
     assert_solid(out, label="mirror_union")
-    lo, hi = out.bounding_box(True)
-    if not bbox_symmetric(lo, hi, point, normal):
-        raise KernelAssertError(
-            f"mirror_union: bbox {lo}..{hi} is not symmetric across {point} {normal}"
-        )
+    # An oblique reflection need not preserve its axis-aligned bounding box.
+    if sum(abs(component) > 1e-12 for component in normal) == 1:
+        lo, hi = out.bounding_box(True)
+        if not bbox_symmetric(lo, hi, point, normal):
+            raise KernelAssertError(
+                f"mirror_union: bbox {lo}..{hi} is not symmetric across {point} {normal}"
+            )
     return out
 
 
@@ -1839,6 +1888,66 @@ def _transform_solid(body: Solid, trsf) -> Solid:
     return Solid("occt", BRepBuilderAPI_Transform(src.raw, trsf, True).Shape())
 
 
+def _fuse_occt(left: Solid, right: Solid, label: str) -> Solid:
+    _require_occt()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+
+    fuse = BRepAlgoAPI_Fuse(_as_occt(left).raw, _as_occt(right).raw)
+    if not fuse.IsDone():
+        raise KernelAssertError(f"{label}: native OCCT fuse failed")
+    out = Solid("occt", fuse.Shape())
+    assert_solid(out, label=label)
+    return out
+
+
+def pattern_rectangular_copies(
+    body: Solid,
+    *,
+    count_u: int = 3,
+    count_v: int = 2,
+    spacing_u: float = 12.0,
+    spacing_v: float = 12.0,
+    dir_u: Sequence[float] = (1.0, 0.0, 0.0),
+    dir_v: Sequence[float] = (0.0, 1.0, 0.0),
+) -> list[Solid]:
+    """Return transformed copies, excluding the unchanged seed body."""
+    count_u = _pattern_count(count_u, "pattern_rectangular count_u")
+    count_v = _pattern_count(count_v, "pattern_rectangular count_v")
+    if count_u * count_v > 100:
+        raise KernelAssertError("pattern_rectangular: total copies must not exceed 100")
+    spacing_u = _finite_number(spacing_u, "pattern_rectangular spacing_u")
+    spacing_v = _finite_number(spacing_v, "pattern_rectangular spacing_v")
+    raw_u = _strict_vector(dir_u, "pattern_rectangular dir_u", nonzero=count_u > 1)
+    raw_v = _strict_vector(dir_v, "pattern_rectangular dir_v", nonzero=count_v > 1)
+    uu = _strict_unit(raw_u, "pattern_rectangular dir_u") if count_u > 1 else raw_u
+    vv = _strict_unit(raw_v, "pattern_rectangular dir_v") if count_v > 1 else raw_v
+    if count_u * count_v == 1:
+        return []
+
+    _require_occt()
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    copies = []
+    for i in range(count_u):
+        for j in range(count_v):
+            if i == 0 and j == 0:
+                continue
+            dx = i * spacing_u
+            dy = j * spacing_v
+            offset = (
+                uu[0] * dx + vv[0] * dy,
+                uu[1] * dx + vv[1] * dy,
+                uu[2] * dx + vv[2] * dy,
+            )
+            offset = _strict_vector(offset, "pattern_rectangular offset")
+            tr = gp_Trsf()
+            tr.SetTranslation(gp_Vec(*offset))
+            moved = _transform_solid(body, tr)
+            assert_solid(moved, label="pattern_rectangular copy")
+            copies.append(moved)
+    return copies
+
+
 def pattern_rectangular(
     body: Solid,
     *,
@@ -1849,33 +1958,56 @@ def pattern_rectangular(
     dir_u: Sequence[float] = (1.0, 0.0, 0.0),
     dir_v: Sequence[float] = (0.0, 1.0, 0.0),
 ) -> Solid:
-    """Rectangular feature pattern: fuse translated copies of ``body``."""
-    if int(count_u) < 1 or int(count_v) < 1:
-        raise KernelAssertError("pattern_rectangular: counts must be ≥1")
-    if int(count_u) * int(count_v) == 1:
+    """Rectangular whole-solid pattern: fuse translated copies of ``body``."""
+    copies = pattern_rectangular_copies(
+        body,
+        count_u=count_u,
+        count_v=count_v,
+        spacing_u=spacing_u,
+        spacing_v=spacing_v,
+        dir_u=dir_u,
+        dir_v=dir_v,
+    )
+    if not copies:
         return body.copy()
-    _require_occt()
-    from OCP.gp import gp_Trsf, gp_Vec
-
-    uu, vv = _unit(dir_u), _unit(dir_v)
     acc = _as_occt(body).copy()
-    for i in range(int(count_u)):
-        for j in range(int(count_v)):
-            if i == 0 and j == 0:
-                continue
-            dx = i * float(spacing_u)
-            dy = j * float(spacing_v)
-            offset = (
-                uu[0] * dx + vv[0] * dy,
-                uu[1] * dx + vv[1] * dy,
-                uu[2] * dx + vv[2] * dy,
-            )
-            tr = gp_Trsf()
-            tr.SetTranslation(gp_Vec(*offset))
-            moved = _transform_solid(body, tr)
-            acc = boolean_union(acc, moved)
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_rectangular")
     assert_solid(acc, label="pattern_rectangular")
     return acc
+
+
+def pattern_circular_copies(
+    body: Solid,
+    *,
+    count: int = 4,
+    angle_deg: float = 360.0,
+    axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
+) -> list[Solid]:
+    """Return rotated copies, excluding the unchanged seed body."""
+    count = _pattern_count(count, "pattern_circular count")
+    span = _finite_number(angle_deg, "pattern_circular angle_deg")
+    if span == 0 or abs(span) > 360:
+        raise KernelAssertError("pattern_circular: angle must be non-zero and within -360..360")
+    origin = _strict_vector(axis_origin, "pattern_circular axis_origin")
+    raw_axis = _strict_vector(axis_dir, "pattern_circular axis_dir", nonzero=count > 1)
+    if count == 1:
+        return []
+
+    _require_occt()
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
+
+    axis = gp_Ax1(gp_Pnt(*origin), gp_Dir(*_strict_unit(raw_axis, "pattern_circular axis_dir")))
+    step = span / count if abs(span) == 360 else span / (count - 1)
+    copies = []
+    for i in range(1, count):
+        tr = gp_Trsf()
+        tr.SetRotation(axis, math.radians(step * i))
+        moved = _transform_solid(body, tr)
+        assert_solid(moved, label="pattern_circular copy")
+        copies.append(moved)
+    return copies
 
 
 def pattern_circular(
@@ -1886,28 +2018,72 @@ def pattern_circular(
     axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
     axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
 ) -> Solid:
-    """Circular feature pattern about an axis. ``count`` includes the seed."""
-    if int(count) < 1:
-        raise KernelAssertError("pattern_circular: count must be ≥1")
-    if int(count) == 1:
+    """Circular whole-solid pattern about an axis. ``count`` includes the seed."""
+    copies = pattern_circular_copies(
+        body,
+        count=count,
+        angle_deg=angle_deg,
+        axis_origin=axis_origin,
+        axis_dir=axis_dir,
+    )
+    if not copies:
         return body.copy()
-    _require_occt()
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
-
-    span = float(angle_deg)
-    # Full circle: step = 360/count; partial: divide (count-1) spans.
-    if abs(span - 360.0) < 1e-9:
-        step = span / float(count)
-    else:
-        step = span / float(max(count - 1, 1))
-    ax = gp_Ax1(gp_Pnt(*_vec3(axis_origin)), gp_Dir(*_unit(axis_dir)))
     acc = _as_occt(body).copy()
-    for i in range(1, int(count)):
-        tr = gp_Trsf()
-        tr.SetRotation(ax, math.radians(step * i))
-        moved = _transform_solid(body, tr)
-        acc = boolean_union(acc, moved)
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_circular")
     assert_solid(acc, label="pattern_circular")
+    return acc
+
+
+def pattern_path_copies(
+    body: Solid,
+    *,
+    count: int = 3,
+    path_start: Sequence[float] = (0.0, 0.0, 0.0),
+    path_end: Sequence[float] = (24.0, 0.0, 0.0),
+) -> list[Solid]:
+    """Return fixed-orientation copies along a straight segment, excluding the seed."""
+    count = _pattern_count(count, "pattern_path count")
+    start = _strict_vector(path_start, "pattern_path path_start")
+    end = _strict_vector(path_end, "pattern_path path_end")
+    delta = _strict_vector(tuple(end[i] - start[i] for i in range(3)), "pattern_path segment")
+    if math.hypot(*delta) <= 1e-9:
+        raise KernelAssertError("pattern_path: path endpoints must be distinct")
+    if count == 1:
+        return []
+
+    _require_occt()
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    copies = []
+    for i in range(1, count):
+        fraction = i / (count - 1)
+        offset = tuple(component * fraction for component in delta)
+        tr = gp_Trsf()
+        tr.SetTranslation(gp_Vec(*offset))
+        moved = _transform_solid(body, tr)
+        assert_solid(moved, label="pattern_path copy")
+        copies.append(moved)
+    return copies
+
+
+def pattern_path(
+    body: Solid,
+    *,
+    count: int = 3,
+    path_start: Sequence[float] = (0.0, 0.0, 0.0),
+    path_end: Sequence[float] = (24.0, 0.0, 0.0),
+) -> Solid:
+    """Fuse fixed-orientation copies along a straight user-defined segment."""
+    copies = pattern_path_copies(
+        body, count=count, path_start=path_start, path_end=path_end
+    )
+    if not copies:
+        return body.copy()
+    acc = _as_occt(body).copy()
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_path")
+    assert_solid(acc, label="pattern_path")
     return acc
 
 

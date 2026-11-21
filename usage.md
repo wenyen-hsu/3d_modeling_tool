@@ -36,7 +36,9 @@ Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
-**Create / Modify (design-modeling v1):** Loft (ThruSections), Hole (oriented cylinder cut), rectangular + circular Pattern (fuse copies), Chamfer. Via `safe.py` and history ops `loft` / `hole` / `pattern_rect` / `pattern_circ` / `chamfer`.
+**Create / Modify (solid-body cohort):** Loft (ThruSections), Hole (oriented cylinder cut), rectangular, circular, and straight-segment Pattern, Mirror, and Chamfer. Pattern and Mirror operate on the active whole solid; they do not pattern holes, features, faces, or sketch geometry. The UI defaults to separate live bodies; legacy rectangular/circular pattern history without a `result_mode` retains fused-composite behavior. Mirror supports a user plane and separate, reflected-only, or fused results.
+
+Pattern counts include the unchanged seed and are limited to 100 total instances. Rectangular patterns accept two arbitrary directions and signed spacing. Circular patterns accept signed spans from -360° to 360°; full circles omit the duplicate endpoint. Pattern on Path supports only a user-defined straight segment with fixed source orientation: stations are distributed from `path_start` to `path_end`, while translations are relative to `path_start` and the source body stays in place. Curved or edge-linked paths, path orientation modes, feature compute modes, and construction-geometry patterns remain unimplemented. These whole-solid commands do not claim full Fusion command parity.
 
 **Joints** (UsdPhysics prims + Pinocchio `forwardKinematics`; Drive sweeps `q`, not PhysX force):
 
