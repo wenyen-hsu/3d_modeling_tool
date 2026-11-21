@@ -7,6 +7,13 @@ import sys
 import unittest
 from pathlib import Path
 
+from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+from OCP.TopAbs import TopAbs_VERTEX
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
@@ -60,7 +67,181 @@ def triangle_hit(mesh, face_id):
     return [sum(mesh["positions"][node * 3 + axis] for node in nodes) / 3 for axis in range(3)]
 
 
+def axial_section_vertices(body, angle, radial_limit=math.inf):
+    radial = (math.cos(angle), math.sin(angle))
+    section = BRepAlgoAPI_Section(
+        body.raw, gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(-radial[1], radial[0], 0))
+    )
+    if not section.IsDone():
+        raise AssertionError("native axial section failed")
+    vertices = []
+    explorer = TopExp_Explorer(section.Shape(), TopAbs_VERTEX)
+    while explorer.More():
+        point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(explorer.Current()))
+        radius = point.X() * radial[0] + point.Y() * radial[1]
+        value = (point.Z(), radius)
+        if 1e-4 < radius <= radial_limit and not any(
+            abs(value[0] - other[0]) < 1e-6 and abs(value[1] - other[1]) < 1e-6
+            for other in vertices
+        ):
+            vertices.append(value)
+        explorer.Next()
+    return sorted(vertices)
+
+
+def section_groove_roots(body, angle, internal, start, end):
+    vertices = axial_section_vertices(body, angle, 5.001)
+    roots = []
+    for index in range(1, len(vertices) - 1):
+        z, radius = vertices[index]
+        before, after = vertices[index - 1][1], vertices[index + 1][1]
+        extremum = radius > max(before, after) + 1e-4 if internal else radius < min(before, after) - 1e-4
+        if start + 1e-4 < z < end - 1e-4 and extremum:
+            roots.append((z, radius))
+    return roots
+
+
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_m10_modeled_thread_axial_section_metrology(self):
+        spec = safe.thread_specification("M10x1.5")
+        for internal, length, offset, hand in (
+            (False, 6, 0, "right"),
+            (False, 10, 0, "right"),
+            (False, 6, 1, "left"),
+            (True, 6, 1, "right"),
+            (True, 6, 1, "left"),
+            (True, 10, 0, "right"),
+            (True, 9, 1, "left"),
+            (False, 1.5, 2, "right"),
+        ):
+            with self.subTest(internal=internal, length=length, offset=offset, hand=hand):
+                blank = safe.cylinder((0, 0, 0), 8 if internal else 5, 10)
+                if internal:
+                    blank = safe.boolean_difference(
+                        blank, safe.cylinder((0, 0, -1), spec["tap_drill"] / 2, 12)
+                    )
+                surface = next(
+                    face for face in safe.tessellate(blank)["face_surfaces"]
+                    if face["kind"] == "cylinder"
+                    and abs(face["radius"] - (spec["tap_drill"] / 2 if internal else 5)) < 1e-6
+                )
+                query = safe.cylindrical_face_query(
+                    blank, surface["id"], [surface["radius"], 0, 5]
+                )
+                result = safe.thread(
+                    blank, query, designation="M10x1.5", pitch=1.5,
+                    fit_class="6H" if internal else "6g", mode="modeled", hand=hand,
+                    full_length=length == 10, length=length, offset=offset,
+                )
+                self.assertTrue(result.is_manifold_solid())
+                self.assertLess(result.volume(), blank.volume())
+                removed = safe.boolean_difference(blank, result)
+                section_points = []
+                all_roots = []
+                for angle in (0, math.pi / 2):
+                    roots = section_groove_roots(result, angle, internal, offset, offset + length)
+                    phase = offset + 0.75 + (1 if hand == "right" else -1) * 1.5 * angle / (2 * math.pi)
+                    expected = [
+                        phase + turn * 1.5 for turn in range(-2, 10)
+                        if offset + 1e-4 < phase + turn * 1.5 < offset + length - 1e-4
+                    ]
+                    self.assertEqual(len(roots), len(expected))
+                    for (z, radius), target in zip(roots, expected):
+                        self.assertAlmostEqual(z, target, delta=2e-4)
+                        self.assertAlmostEqual(2 * radius, 10 if internal else spec["external_root"], delta=2e-4)
+                    for first, second in zip(roots, roots[1:]):
+                        self.assertAlmostEqual(second[0] - first[0], 1.5, delta=2e-4)
+                    all_roots.append(roots)
+                    section_points.extend(axial_section_vertices(removed, angle))
+                if all_roots[0] and all_roots[1]:
+                    shift = (1 if hand == "right" else -1) * 0.375
+                    for z, _radius in all_roots[0]:
+                        if offset + 1e-4 < z + shift < offset + length - 1e-4:
+                            self.assertLess(min(abs(other[0] - z - shift) for other in all_roots[1]), 2e-4)
+                self.assertTrue(section_points)
+                self.assertAlmostEqual(min(z for z, _radius in section_points), offset, delta=2e-5)
+                self.assertAlmostEqual(max(z for z, _radius in section_points), offset + length, delta=2e-5)
+                window = safe.cylinder((0, 0, offset), 9, length)
+                self.assertAlmostEqual(safe.native_intersection_volume(removed, window), removed.volume(), delta=1e-5)
+                spacings = [second[0] - first[0] for roots in all_roots for first, second in zip(roots, roots[1:])]
+                diameters = [2 * radius for roots in all_roots for _z, radius in roots]
+                print("METROLOGY " + json.dumps({
+                    "designation": "M10x1.5", "internal": internal, "hand": hand,
+                    "length": length, "offset": offset,
+                    "root_counts": [len(roots) for roots in all_roots],
+                    "pitch_range": [min(spacings), max(spacings)] if spacings else None,
+                    "root_diameter_range": [min(diameters), max(diameters)],
+                    "cut_span": [min(z for z, _radius in section_points), max(z for z, _radius in section_points)],
+                    "quarter_turn_shift": all_roots[1][0][0] - all_roots[0][0][0],
+                }), flush=True)
+
+    def test_internal_m6_full_length_has_complete_native_section_grooves(self):
+        blank = safe.boolean_difference(
+            safe.box((-10, -10, 0), 20, 20, 12), safe.cylinder((0, 0, -1), 2.5, 14)
+        )
+        face_id, point, _ = selected_surface(blank, "cylinder")
+        query = safe.cylindrical_face_query(blank, face_id, point)
+        for hand, shift in (("right", 0.25), ("left", -0.25)):
+            with self.subTest(hand=hand):
+                result = safe.thread(
+                    blank, query, designation="M6x1", pitch=1, fit_class="6H",
+                    mode="modeled", hand=hand, full_length=True, offset=1,
+                )
+                self.assertTrue(result.is_manifold_solid())
+                self.assertGreater(blank.volume() - result.volume(), 20)
+                all_roots = []
+                for angle in (0, math.pi / 2):
+                    roots = section_groove_roots(result, angle, True, 1, 12)
+                    self.assertEqual(len(roots), 11)
+                    for turn, (z, radius) in enumerate(roots):
+                        expected = 1.5 + turn + (shift if angle else 0)
+                        self.assertAlmostEqual(z, expected, delta=2e-4)
+                        self.assertAlmostEqual(2 * radius, 6, delta=2e-4)
+                    all_roots.append(roots)
+                removed = safe.boolean_difference(blank, result)
+                vertices = [point for angle in (0, math.pi / 2) for point in axial_section_vertices(removed, angle)]
+                self.assertAlmostEqual(min(z for z, _radius in vertices), 1, delta=2e-5)
+                self.assertAlmostEqual(max(z for z, _radius in vertices), 12, delta=2e-5)
+                spacings = [second[0] - first[0] for roots in all_roots for first, second in zip(roots, roots[1:])]
+                diameters = [2 * radius for roots in all_roots for _z, radius in roots]
+                print("METROLOGY " + json.dumps({
+                    "designation": "M6x1", "internal": True, "hand": hand,
+                    "length": 11, "offset": 1, "root_counts": [len(roots) for roots in all_roots],
+                    "pitch_range": [min(spacings), max(spacings)],
+                    "root_diameter_range": [min(diameters), max(diameters)],
+                    "cut_span": [min(z for z, _radius in vertices), max(z for z, _radius in vertices)],
+                    "quarter_turn_shift": all_roots[1][0][0] - all_roots[0][0][0],
+                    "removed_volume": blank.volume() - result.volume(),
+                }), flush=True)
+
+    def test_thread_body_boundary_extension_does_not_cut_a_shoulder(self):
+        blank = safe.boolean_union(
+            safe.cylinder((0, 0, 0), 5, 6), safe.cylinder((0, 0, 6), 7, 4)
+        )
+        surface = next(
+            face for face in safe.tessellate(blank)["face_surfaces"]
+            if face["kind"] == "cylinder" and abs(face["radius"] - 5) < 1e-6
+        )
+        query = safe.cylindrical_face_query(blank, surface["id"], [5, 0, 3])
+        result = safe.thread(
+            blank, query, designation="M10x1.5", pitch=1.5, fit_class="6g",
+            mode="modeled", full_length=True,
+        )
+        self.assertTrue(result.is_manifold_solid())
+        self.assertLess(result.volume(), blank.volume())
+        shoulder = safe.cylinder((0, 0, 6), 7, 4)
+        removed = safe.boolean_difference(blank, result)
+        self.assertAlmostEqual(safe.native_intersection_volume(removed, shoulder), 0, delta=1e-8)
+        window = safe.cylinder((0, 0, 0), 8, 6)
+        self.assertAlmostEqual(safe.native_intersection_volume(removed, window), removed.volume(), delta=1e-5)
+
+    def test_thread_tool_rejects_empty_and_negative_volume_shapes(self):
+        valid = safe.cylinder((0, 0, 0), 2, 3)
+        safe._assert_thread_tool(valid)
+        for invalid in (TopoDS_Shape(), valid.raw.Reversed()):
+            with self.assertRaises(safe.KernelAssertError):
+                safe._assert_thread_tool(safe.Solid("occt", invalid))
+
     def test_standard_catalog_spot_checks_and_basic_profiles(self):
         cases = (
             ("M6x1", "ISO metric coarse v1", 6, 1, 5),

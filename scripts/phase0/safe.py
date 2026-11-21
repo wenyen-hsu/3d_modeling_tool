@@ -1845,6 +1845,28 @@ def _finite_positive(value, label: str) -> float:
     return value
 
 
+def _assert_thread_tool(tool: Solid) -> None:
+    from OCP.BRepCheck import BRepCheck_NoError, BRepCheck_Shell
+    from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    native = tool if tool.backend == "occt" else _occt_primitive_or_convert(tool)
+    if native.raw.IsNull() or not native.is_manifold_solid():
+        raise KernelAssertError("thread tool is not a valid positive-volume solid")
+    volume = native.volume()
+    if not math.isfinite(volume) or volume <= 1e-10:
+        raise KernelAssertError("thread tool is not a valid positive-volume solid")
+    solids = TopExp_Explorer(native.raw, TopAbs_SOLID)
+    if not solids.More():
+        raise KernelAssertError("thread tool has no solid")
+    shells = TopExp_Explorer(native.raw, TopAbs_SHELL)
+    while shells.More():
+        if BRepCheck_Shell(TopoDS.Shell_s(shells.Current())).Closed() != BRepCheck_NoError:
+            raise KernelAssertError("thread tool has an open shell")
+        shells.Next()
+
+
 def _thread_tool(
     axis_origin,
     axis_direction,
@@ -1856,20 +1878,22 @@ def _thread_tool(
     hand: str,
     *,
     inward: bool = False,
+    body: Solid | None = None,
 ) -> Solid:
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire
     from OCP.BRepLib import BRepLib
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
     from OCP.Geom import Geom_CylindricalSurface
     from OCP.Geom2d import Geom2d_Line
-    from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
 
     axis = _unit(axis_direction)
     radial = [float(radial_direction[i]) - _dot3(radial_direction, axis) * axis[i] for i in range(3)]
     radial = _unit(radial)
     if hand not in ("right", "left"):
         raise KernelAssertError("thread hand must be right or left")
-    start = [float(axis_origin[i]) + axis[i] * pitch / 2.0 for i in range(3)]
+    start = [float(axis_origin[i]) - axis[i] * pitch / 2.0 for i in range(3)]
     xdir = gp_Dir(*radial)
     zdir = gp_Dir(*axis)
     surface = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(*start), zdir, xdir), surface_radius)
@@ -1881,10 +1905,13 @@ def _thread_tool(
     axial_per_parameter = abs(float(direction2d.Y()))
     if axial_per_parameter <= 1e-12:
         raise KernelAssertError("thread helix has an invalid pitch")
-    spine_length = max(length - pitch, 1e-3)
-    end_parameter = spine_length / axial_per_parameter
-    edge = BRepBuilderAPI_MakeEdge(curve2d, surface, 0.0, end_parameter).Edge()
-    spine = BRepBuilderAPI_MakeWire(edge).Wire()
+    spine_length = length + pitch
+    spine_builder = BRepBuilderAPI_MakeWire()
+    for turn in range(int(math.ceil(spine_length / pitch))):
+        first = turn * pitch / axial_per_parameter
+        last = min((turn + 1) * pitch, spine_length) / axial_per_parameter
+        spine_builder.Add(BRepBuilderAPI_MakeEdge(curve2d, surface, first, last).Edge())
+    spine = spine_builder.Wire()
     if not BRepLib.BuildCurves3d_s(spine):
         raise KernelAssertError("thread helix could not be constructed")
 
@@ -1893,15 +1920,18 @@ def _thread_tool(
     tip_radius = surface_radius - radial_height if inward else surface_radius + radial_height
     if base_radius <= 0.0 or tip_radius <= 0.0 or radial_height <= 0.0:
         raise KernelAssertError("thread profile has impossible dimensions")
-    p1 = [start[i] + radial[i] * base_radius - axis[i] * pitch / 2.0 for i in range(3)]
+    half_width = (radial_height + overlap) / math.sqrt(3.0)
+    p1 = [start[i] + radial[i] * base_radius - axis[i] * half_width for i in range(3)]
     p2 = [start[i] + radial[i] * tip_radius for i in range(3)]
-    p3 = [start[i] + radial[i] * base_radius + axis[i] * pitch / 2.0 for i in range(3)]
+    p3 = [start[i] + radial[i] * base_radius + axis[i] * half_width for i in range(3)]
     section = BRepBuilderAPI_MakePolygon()
     section.Add(gp_Pnt(*p1))
     section.Add(gp_Pnt(*p2))
     section.Add(gp_Pnt(*p3))
     section.Close()
     pipe = BRepOffsetAPI_MakePipeShell(spine)
+    pipe.SetMode(gp_Dir(*axis))
+    pipe.SetTolerance(1e-7, 1e-7, 1e-7)
     pipe.Add(section.Wire())
     pipe.Build()
     if not pipe.IsDone():
@@ -1910,8 +1940,36 @@ def _thread_tool(
     if not pipe.IsDone() or pipe.Shape().IsNull():
         raise KernelAssertError("thread helical sweep did not produce a solid")
     tool = Solid("occt", pipe.Shape())
-    if not tool.is_manifold_solid() or tool.volume() <= 1e-10:
-        raise KernelAssertError("thread helical sweep is not a valid solid")
+    _assert_thread_tool(tool)
+    window_radius = max(base_radius, tip_radius) + pitch
+    extensions = [0.0, 0.0]
+    if body is not None:
+        native_body = _occt_primitive_or_convert(body)
+        clearance_tolerance = max(1e-10, math.pi * window_radius ** 2 * pitch * 1e-12)
+        for index, axial in enumerate((-pitch, length)):
+            probe_origin = [axis_origin[i] + axis[i] * axial for i in range(3)]
+            probe = Solid(
+                "occt",
+                BRepPrimAPI_MakeCylinder(
+                    gp_Ax2(gp_Pnt(*probe_origin), zdir, xdir), window_radius, pitch
+                ).Shape(),
+            )
+            try:
+                if native_intersection_volume(native_body, probe) <= clearance_tolerance:
+                    extensions[index] = pitch
+            except MeasurementUnavailable as exc:
+                raise KernelAssertError("thread-end material clearance is unavailable") from exc
+    if all(extensions):
+        return tool
+    window_origin = [axis_origin[i] - axis[i] * extensions[0] for i in range(3)]
+    window = Solid(
+        "occt",
+        BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(*window_origin), zdir, xdir), window_radius, length + sum(extensions)
+        ).Shape(),
+    )
+    tool = boolean_intersection(tool, window)
+    _assert_thread_tool(tool)
     return tool
 
 
@@ -2012,6 +2070,7 @@ def hole(
                 length,
                 (spec["major_diameter"] - diameter) / 2.0,
                 thread_hand,
+                body=out,
             )
             out = boolean_difference(out, tool)
 
@@ -2135,11 +2194,12 @@ def thread(
         radial_height,
         hand,
         inward=not resolved["internal"],
+        body=body,
     )
     before = body.volume()
     out = boolean_difference(body, tool)
     assert_solid(out, label="thread")
-    if abs(out.volume() - before) <= max(1e-8, before * 1e-10):
+    if before - out.volume() <= max(1e-8, before * 1e-10):
         raise KernelAssertError("modeled thread did not change the body")
     return out
 
