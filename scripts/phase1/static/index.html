@@ -169,6 +169,7 @@
     .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel [data-sk3d-field][hidden] { display: none; }
     #sk3d-list li { font-size: 11px; word-break: break-word; }
+    #sk3d-status.error { color: #c62828; border-color: #c62828; }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -2815,13 +2816,20 @@
         const item = document.createElement("li");
         item.dataset.sk3dId = entity.id;
         item.dataset.sk3dKind = entity.kind;
-        const label = localized(SK3D_KIND_KEYS[entity.kind] || "workbench.operation_raw", { value: entity.kind });
-        item.textContent = entity.id + " · " + label + (entity.reference ? " · " + localized("workbench.sk3d_reference", {}) : "") + " · " + sk3dMetricText(entity);
+        const kindLabel = document.createElement("span");
+        setText(kindLabel, SK3D_KIND_KEYS[entity.kind] || "workbench.operation_raw", { value: entity.kind });
+        item.append(entity.id + " · ", kindLabel);
+        if (entity.reference) {
+          const ref = document.createElement("span");
+          setText(ref, "workbench.sk3d_reference", {});
+          item.append(" · ", ref);
+        }
+        item.append(" · " + sk3dMetricText(entity));
         const del = document.createElement("button");
         del.type = "button";
         del.className = "sk3d-delete";
         del.textContent = "×";
-        del.title = localized("workbench.sk3d_delete", {});
+        setTranslatedAttribute(del, "title", "workbench.sk3d_delete", {});
         del.addEventListener("click", () => sketch3dPost({ action: "delete", entity_id: entity.id }));
         item.appendChild(del);
         list.appendChild(item);
@@ -2840,13 +2848,14 @@
         const entities = (result.sketch3d && result.sketch3d.entities) || [];
         const last = entities[entities.length - 1];
         status.dataset.state = "ok";
-        status.textContent = body.action === "add" && last
-          ? localized("workbench.sk3d_added", { id: last.id, metrics: sk3dMetricText(last) })
-          : localized("workbench.sk3d_updated", { count: entities.length });
+        status.classList.remove("error");
+        if (body.action === "add" && last) setText(status, "workbench.sk3d_added", { id: last.id, metrics: sk3dMetricText(last) });
+        else setText(status, "workbench.sk3d_updated", { count: entities.length });
       }
       catch (err) {
         status.dataset.state = "error";
-        status.textContent = localized("workbench.sk3d_rejected", { error: (err.payload && err.payload.error) || err.message });
+        status.classList.add("error");
+        setText(status, "workbench.sk3d_rejected", { error: (err.payload && err.payload.error) || err.message });
         surfaceFailure(err.payload, err.message);
       }
       finally { setWorkbenchBusy(false); }
