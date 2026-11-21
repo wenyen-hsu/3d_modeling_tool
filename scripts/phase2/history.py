@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,14 @@ def _load_sketch():
 
 
 _sketch = _load_sketch()
+
+
+def _load_sheet_metal():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "phase6"))
+    return importlib.import_module("history_adapter")
+
+
+_sheet = _load_sheet_metal()
 
 CREATE_OPS = (
     "box",
@@ -80,6 +89,7 @@ WORK_OPS = PLANE_OPS + (
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
+ALL_OPS += _sheet.OPS
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
@@ -101,6 +111,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "pattern_circ": ("count", "angle_deg"),
     "point_xyz": ("origin",),
 }
+EDITABLE.update({op: tuple(sorted(required | optional)) for op, (required, optional) in _sheet.SCHEMAS.items()})
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
@@ -826,6 +837,8 @@ class HistoryDAG:
         self.last_error: str | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
+        self.sheet_metal = _sheet.empty_state()
+        self.sheet_metal_payload = {"rules": {}, "tables": {}, "sheets": [], "flat_patterns": []}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -950,6 +963,8 @@ class HistoryDAG:
             "selection": copy.deepcopy(self.selection),
             "pre_fillet": self._pre_fillet,
             "pre_fillets": dict(self._pre_fillets),
+            "sheet_metal": copy.deepcopy(self.sheet_metal),
+            "sheet_metal_payload": copy.deepcopy(self.sheet_metal_payload),
             "works": copy.deepcopy({
                 "planes": self.works.planes,
                 "axes": self.works.axes,
@@ -977,6 +992,8 @@ class HistoryDAG:
         self.selection = snap["selection"]
         self._pre_fillet = snap["pre_fillet"]
         self._pre_fillets = snap["pre_fillets"]
+        self.sheet_metal = snap["sheet_metal"]
+        self.sheet_metal_payload = snap["sheet_metal_payload"]
         work_snap = snap["works"]
         self.works.planes = work_snap["planes"]
         self.works.axes = work_snap["axes"]
@@ -996,19 +1013,30 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
+        sheet_state = _sheet.empty_state()
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op in _sheet.OPS:
+                    if node.query is not None:
+                        raise HistoryReplayError("sheet-metal operations do not accept selection queries")
+                    changed_body = _sheet.replay(node.op, node.params, nid, sheet_state, bodies, self.safe)
+                    if changed_body is not None:
+                        pre_fillets[changed_body] = None
+                        replay_active = changed_body
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
                     target_id = params["target_body_id"]
                     bodies[target_id] = result
+                    sheet_state["sheets"].pop(target_id, None)
                     pre_fillets[target_id] = None
                     if not params["keep_tools"]:
                         for tool_id in params["tool_body_ids"]:
                             del bodies[tool_id]
+                            sheet_state["sheets"].pop(tool_id, None)
                             pre_fillets.pop(tool_id, None)
                     replay_active = target_id
                     continue
@@ -1033,6 +1061,7 @@ class HistoryDAG:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
                         pre_fillets.clear()
+                        sheet_state["sheets"].clear()
                     bodies[nid] = result
                     pre_fillets[nid] = pre_fillet
                     replay_active = nid
@@ -1043,6 +1072,7 @@ class HistoryDAG:
                             f"{node.op} references missing body id {body_id!r}"
                         )
                     bodies[body_id] = result
+                    sheet_state["sheets"].pop(body_id, None)
                     pre_fillets[body_id] = pre_fillet
                     replay_active = body_id
                 elif target_id in bodies:
@@ -1053,6 +1083,8 @@ class HistoryDAG:
                 raise HistoryReplayError(
                     _exc_text(exc, f"replay failed at {node.op} ({nid})")
                 ) from exc
+        sheet_state["sheets"] = {key: value for key, value in sheet_state["sheets"].items() if key in bodies}
+        sheet_payload = _sheet.payload(sheet_state)
         active_body_id = requested_active if requested_active in bodies else replay_active
         body_meshes = {
             body_id: self.safe.tessellate(body)
@@ -1078,18 +1110,27 @@ class HistoryDAG:
         self.body_meshes = body_meshes
         self.mesh = mesh
         self.scene_bbox = scene_bbox
+        self.sheet_metal = sheet_state
+        self.sheet_metal_payload = sheet_payload
         self.last_error = None
         return self.mesh
 
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
+        if op in _sheet.OPS:
+            if query is not None:
+                raise HistoryReplayError("sheet-metal operations do not accept selection queries")
+            try:
+                params = _sheet.prepare(op, {} if params is None else params, self.sheet_metal)
+            except Exception as exc:
+                raise HistoryReplayError(str(exc)) from exc
         params = dict(params or {})
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
             raise HistoryReplayError("source_sketch_id is only valid for sketch features")
-        if params.get("new_body") and op not in CREATE_OPS:
+        if params.get("new_body") and op not in CREATE_OPS + _sheet.CREATE_OPS:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
@@ -1138,10 +1179,12 @@ class HistoryDAG:
         )
         self.nodes[node.id] = node
         self.order.append(node.id)
-        if op in CREATE_OPS:
+        if op in CREATE_OPS + _sheet.CREATE_OPS:
             self.active_body_id = node.id
         elif op == "combine":
             self.active_body_id = node.params["target_body_id"]
+        elif op in _sheet.BODY_OPS and node.params.get("body_id"):
+            self.active_body_id = node.params["body_id"]
         elif op in BODY_TARGET_OPS + MODIFY_OPS and node.params.get("body_id"):
             self.active_body_id = node.params["body_id"]
         try:
@@ -1185,6 +1228,9 @@ class HistoryDAG:
     def edit(self, node_id: str, params: dict) -> dict:
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
+        if self.nodes[node_id].op in _sheet.OPS:
+            if type(params) is not dict or set(params) - set(EDITABLE[self.nodes[node_id].op]):
+                raise HistoryReplayError("unsupported sheet-metal edit fields")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)
