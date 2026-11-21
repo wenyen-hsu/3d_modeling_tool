@@ -408,6 +408,8 @@
           <button data-op="axis_points" data-i18n-title="workbench.axis_two_points" title="Axis from 2 points"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.axis_2pt">2-pt</span></button>
           <button data-op="axis_planes" data-i18n-title="workbench.axis_two_planes" title="Axis from 2 planes"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.axis_2pl">2-pl</span></button>
           <button data-op="axis_edge" data-i18n-title="workbench.axis_from_edge" title="Axis from edge"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.edge">Edge</span></button>
+          <button data-op="axis_normal"><span data-i18n="construction.axis_normal">Axis perpendicular to face</span></button>
+          <button data-op="axis_analytic"><span data-i18n="construction.axis_analytic">Axis through cylinder / cone / torus</span></button>
         </div>
       </div>
       <div class="tg">
@@ -417,6 +419,13 @@
           <button data-op="point_xyz" data-i18n-title="workbench.point_xyz" title="Point XYZ"><svg><use href="#i-point"/></svg><span data-i18n="workbench.point_xyz">XYZ</span></button>
           <button data-op="point_mid" data-i18n-title="workbench.midpoint" title="Midpoint"><svg><use href="#i-point"/></svg><span data-i18n="workbench.midpoint">Mid</span></button>
           <button data-op="point_intersect" data-i18n-title="workbench.axis_plane" title="Axis ∩ plane"><svg><use href="#i-point"/></svg><span>∩</span></button>
+          <button data-op="point_vertex"><span data-i18n="construction.point_vertex">Point at vertex</span></button>
+          <button data-op="point_edges"><span data-i18n="construction.point_edges">Point through two edges</span></button>
+          <button data-op="point_planes"><span data-i18n="construction.point_planes">Point through three planes</span></button>
+          <button data-op="point_center"><span data-i18n="construction.point_center">Center of circle / sphere / torus</span></button>
+          <button data-op="point_edge_plane"><span data-i18n="construction.point_edge_plane">Point at edge and plane</span></button>
+          <button data-op="point_path"><span data-i18n="construction.point_path">Point along path</span></button>
+          <button data-op="ucs"><span data-i18n="construction.ucs">User coordinate system</span></button>
         </div>
       </div>
       <div class="tg">
@@ -593,6 +602,7 @@
       <div class="tree-meta">
         <div id="sel" class="hint"><span id="sel-text" data-i18n="workbench.nothing_picked">Nothing picked</span></div>
         <div id="plane" class="hint"><span id="plane-text"></span></div>
+        <ul id="construction-features"></ul>
       </div>
       <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
       <ol id="history"></ol>
@@ -846,6 +856,10 @@
       axis_z: "workbench.world_z", axis_points: "workbench.axis_two_points", axis_planes: "workbench.axis_two_planes",
       axis_edge: "workbench.axis_from_edge", point_origin: "workbench.origin", point_xyz: "workbench.point_xyz",
       point_mid: "workbench.midpoint", point_intersect: "workbench.axis_plane",
+      axis_normal: "construction.axis_normal", axis_analytic: "construction.axis_analytic",
+      point_vertex: "construction.point_vertex", point_edges: "construction.point_edges",
+      point_planes: "construction.point_planes", point_center: "construction.point_center",
+      point_edge_plane: "construction.point_edge_plane", point_path: "construction.point_path", ucs: "construction.ucs",
     };
     const actionMessages = {
       capture_component: "workbench.capture_part", drive: "workbench.drive_selected_short",
@@ -1621,6 +1635,15 @@
     }
 
     function showWorks(works) {
+      const list = document.getElementById("construction-features");
+      list.replaceChildren();
+      ["axes", "points", "systems"].forEach((kind) => {
+        Object.values((works || {})[kind] || {}).forEach((feature) => {
+          const item = document.createElement("li");
+          item.textContent = `${feature.name}: (${feature.origin.join(", ")})`;
+          list.appendChild(item);
+        });
+      });
       if (workGroup) scene.remove(workGroup);
       workGroup = new THREE.Group();
       if (!works) {
@@ -1634,7 +1657,8 @@
         const a = o.clone().addScaledVector(d, -12);
         const b = o.clone().addScaledVector(d, 12);
         geo.setAttribute("position", new THREE.Float32BufferAttribute([...a.toArray(), ...b.toArray()], 3));
-        workGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xc47ad0 })));
+        const color = axis.kind === "ucs" ? ({ x: 0xff5555, y: 0x55cc55, z: 0x5588ff }[axis.name.slice(-1)]) : 0xc47ad0;
+        workGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color })));
       });
       Object.values(works.points || {}).forEach((pt) => {
         const mark = new THREE.Mesh(
@@ -1930,6 +1954,19 @@
           li.appendChild(q);
         }
         if ((node.editable || []).length) {
+          if (["axis_normal", "axis_analytic", "axis_points", "axis_planes", "axis_edge", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"].includes(node.op)) {
+            const replay = document.createElement("button");
+            setText(replay, "workbench.replay");
+            replay.addEventListener("click", () => {
+              const input = window.prompt(workbenchUI.t("construction.inputs"), JSON.stringify(node.params));
+              if (input === null) return;
+              try { editNode(node.id, JSON.parse(input)); }
+              catch (error) { window.alert(error.message); }
+            });
+            li.appendChild(replay);
+            list.appendChild(li);
+            return;
+          }
           const fields = document.createElement("div");
           fields.className = "fields";
           const keys = node.editable;
@@ -2596,7 +2633,28 @@
     });
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
-      if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
+      if (b.dataset.op !== "press_pull") b.addEventListener("click", () => {
+        const recipes = {
+          axis_normal: { index: 0 }, axis_analytic: { index: 0 },
+          axis_points: { a: [0, 0, 0], b: [0, 0, 10] },
+          axis_planes: { a_ref: "yz", b_ref: "xz" }, axis_edge: { index: 0 },
+          point_vertex: { index: 0 }, point_edges: { index: 0, other_index: 1 },
+          point_planes: { a_ref: "yz", b_ref: "xz", c_ref: "xy" },
+          point_center: { topology: "face", index: 0 },
+          point_edge_plane: { index: 0, plane_ref: "xy" }, point_path: { index: 0, distance: 4 },
+          ucs: { origin: [1, 2, 3], x: [1, 0, 0], y: [0, 1, 0] },
+        };
+        const recipe = recipes[b.dataset.op];
+        if (!recipe) return apply(b.dataset.op);
+        const selection = current && current.selection;
+        const topologyKind = b.dataset.op === "point_vertex" ? "vertex"
+          : (["axis_normal", "axis_analytic"].includes(b.dataset.op) || recipe.topology === "face") ? "face" : "edge";
+        if (Object.hasOwn(recipe, "index") && selection && selection.kind === topologyKind) recipe.index = selection.id;
+        const input = window.prompt(workbenchUI.t("construction.inputs"), JSON.stringify({ ...recipe, name: b.dataset.op }));
+        if (input === null) return;
+        try { apply(b.dataset.op, JSON.parse(input)); }
+        catch (error) { window.alert(error.message); }
+      });
     });
     document.getElementById("open-combine-panel").addEventListener("click", () => {
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });

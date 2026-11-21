@@ -17,6 +17,19 @@ const indexSource = readFileSync(
   "utf8"
 );
 
+test("construction commands and parameter dialogs resolve in both locales", () => {
+  const { ui } = loadWorkbench();
+  const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale);
+    for (const command of commands) {
+      assert.ok(indexSource.includes(`data-op="${command}"`));
+      assert.notEqual(ui.t(`construction.${command}`), `construction.${command}`);
+    }
+    assert.notEqual(ui.t("construction.inputs"), "construction.inputs");
+  }
+});
+
 function element(tagName, attributes = {}, value = "") {
   const attrs = new Map(Object.entries(attributes));
   return {
