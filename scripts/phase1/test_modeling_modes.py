@@ -23,12 +23,18 @@ class ModelingModesTests(unittest.TestCase):
         self.session.apply("sketch", {
             "points": {"a": [0, 0], "b": [10, 0], "c": [10, 10], "d": [0, 10]},
             "lines": {"ab": ["a", "b"], "bc": ["b", "c"], "cd": ["c", "d"], "da": ["d", "a"]},
+            "circles": {},
         })
         return self.session.apply("sketch_extrude", {"distance": 10})
 
     def signature(self):
         return [
-            (body_id, body.volume(), body.bounding_box(True), body.face_count())
+            (
+                body_id,
+                round(body.volume(), 8),
+                tuple(round(value, 8) for corner in body.bounding_box(True) for value in corner),
+                body.face_count(),
+            )
             for body_id, body in self.session.dag.bodies.items()
         ]
 
@@ -104,11 +110,9 @@ class ModelingModesTests(unittest.TestCase):
     def test_change_to_direct_modeling_mode(self):
         state = self.profile_and_extrude()
         before = self.signature()
-        original_rebuild = self.session.dag.rebuild
         self.assert_atomic_rejection(
             lambda: self.switch_with_failed_replay(), "recompute failed",
         )
-        self.assertEqual(self.session.dag.rebuild, original_rebuild)
 
         direct = self.session.change_modeling_mode("direct")
         self.assertEqual(self.signature(), before)

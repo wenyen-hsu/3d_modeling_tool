@@ -437,7 +437,7 @@
     <section id="logpane">
       <section class="workbench-panel" aria-labelledby="modeling-mode-heading">
         <h2 id="modeling-mode-heading"><span data-i18n="workbench.modeling_mode">Modeling mode</span></h2>
-        <div class="hint" id="modeling-mode-current" aria-live="polite"></div>
+        <div class="hint" aria-live="polite"><span id="modeling-mode-current"></span></div>
         <button type="button" data-modeling-mode="direct" data-parametric-only disabled><span data-i18n="workbench.change_to_direct">Change to Direct Modeling Mode</span></button>
         <button type="button" data-modeling-mode="parametric" data-direct-only hidden disabled><span data-i18n="workbench.change_to_parametric">Change to Parametric Modeling Mode</span></button>
         <button type="button" data-modeling-mode="create_base_feature" data-direct-only hidden disabled><span data-i18n="workbench.create_base_feature">Create Base Feature</span></button>
@@ -835,8 +835,8 @@
         .find((item) => item.id === document.getElementById("drive-joint").value);
       updateJointControlDisabledState(selectedJoint);
       updateHistoryButtons();
-      updateModelingModeControls();
       renderPressPullPanel();
+      updateModelingModeControls();
     }
 
     const operationMessages = {
