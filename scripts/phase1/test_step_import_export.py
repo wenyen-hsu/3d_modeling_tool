@@ -1,0 +1,622 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import sys
+import tempfile
+import threading
+import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import viewer
+from viewer import Session, StepError
+
+
+def _write_independent_step(shapes, unit="MM") -> bytes:
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.Interface import Interface_Static
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Controller, STEPControl_Writer
+
+    STEPControl_Controller.Init_s()
+    previous_unit = Interface_Static.CVal_s("write.step.unit")
+    if not Interface_Static.SetCVal_s("write.step.unit", unit):
+        raise AssertionError(f"OCCT does not support STEP unit {unit!r}")
+    try:
+        writer = STEPControl_Writer()
+        for shape in shapes:
+            if writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone:
+                raise AssertionError("independent OCCT fixture transfer failed")
+        stream = io.BytesIO()
+        if writer.WriteStream(stream) != IFSelect_RetDone:
+            raise AssertionError("independent OCCT fixture write failed")
+        return stream.getvalue()
+    finally:
+        if previous_unit:
+            Interface_Static.SetCVal_s("write.step.unit", previous_unit)
+
+
+def _read_step_solids(data: bytes):
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    reader = STEPControl_Reader()
+    if reader.ReadStream("independent.step", io.BytesIO(data)) != IFSelect_RetDone:
+        raise AssertionError("direct OCCT Reader could not parse STEP bytes")
+    reader.SetSystemLengthUnit(1.0)
+    roots = reader.NbRootsForTransfer()
+    transferred = reader.TransferRoots()
+    if roots <= 0 or transferred != roots:
+        raise AssertionError("direct OCCT Reader could not transfer every STEP root")
+    result = []
+    explorer = TopExp_Explorer(reader.OneShape(), TopAbs_SOLID)
+    while explorer.More():
+        result.append(explorer.Current())
+        explorer.Next()
+    return result
+
+
+def _metrics(shape):
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.Bnd import Bnd_Box
+    from OCP.GProp import GProp_GProps
+
+    bounds = Bnd_Box()
+    BRepBndLib.Add_s(shape, bounds)
+    properties = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, properties)
+    center = properties.CentreOfMass()
+    return {
+        "bbox": bounds.Get(),
+        "volume": float(properties.Mass()),
+        "centroid": (float(center.X()), float(center.Y()), float(center.Z())),
+        "valid": BRepCheck_Analyzer(shape, True).IsValid(),
+    }
+
+
+def _box(length, width, height, origin=(0.0, 0.0, 0.0)):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+
+    return BRepPrimAPI_MakeBox(gp_Pnt(*origin), length, width, height).Shape()
+
+
+def _translated(shape, offset):
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    transform = gp_Trsf()
+    transform.SetTranslation(gp_Vec(*offset))
+    return shape.Moved(TopLoc_Location(transform))
+
+
+def _open_face():
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
+    plane = gp_Pln(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0))
+    return BRepBuilderAPI_MakeFace(plane, -5.0, 5.0, -5.0, 5.0).Face()
+
+
+def _mechanical_cut():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    block = _box(20.0, 20.0, 10.0)
+    cutter = BRepPrimAPI_MakeCylinder(
+        gp_Ax2(gp_Pnt(10.0, 10.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), 3.0, 10.0
+    ).Shape()
+    return BRepAlgoAPI_Cut(block, cutter).Shape()
+
+
+@unittest.skipUnless(viewer._hist._load_safe().occt_available(), "OCP is required")
+class StepImportExportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        backup = Path(self.temporary.name) / "last-saved-document.cadworkbench.json"
+        self.session = Session(document_backup_path=backup)
+        self.safe = self.session.dag.safe
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def test_independent_box_cylinder_and_cut_import_as_valid_native_solids(self) -> None:
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+
+        cylinder = BRepPrimAPI_MakeCylinder(3.0, 8.0).Shape()
+        fixtures = (
+            (_box(10.0, 20.0, 30.0), 6000.0, (0.0, 0.0, 0.0, 10.0, 20.0, 30.0)),
+            (cylinder, 72.0 * math.pi, (-3.0, -3.0, 0.0, 3.0, 3.0, 8.0)),
+            (_mechanical_cut(), 4000.0 - 90.0 * math.pi, (0.0, 0.0, 0.0, 20.0, 20.0, 10.0)),
+        )
+        for shape, expected_volume, expected_bbox in fixtures:
+            with self.subTest(shape=shape.ShapeType()):
+                source = _write_independent_step([shape])
+                encoded = self.safe.import_step_breps(source)
+                self.assertEqual(len(encoded), 1)
+                body = self.safe.deserialize_native_brep(encoded[0], "mm")
+                self.assertEqual(body.backend, "occt")
+                self.assertTrue(body.native_exact)
+                self.assertTrue(body.is_manifold_solid())
+                self.assertAlmostEqual(body.volume(), expected_volume, delta=1e-4)
+                lo, hi = body.bounding_box()
+                actual_bbox = (*lo, *hi)
+                for actual, expected in zip(actual_bbox, expected_bbox):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+    def test_translated_multi_solids_and_true_inch_units_normalize_to_mm(self) -> None:
+        first = _box(10.0, 20.0, 30.0)
+        second = _translated(first, (100.0, -20.0, 5.0))
+        self.assertFalse(second.Location().IsIdentity())
+        source = _write_independent_step([first, second])
+        encoded = self.safe.import_step_breps(source)
+        self.assertEqual(len(encoded), 2)
+        solids = [self.safe.deserialize_native_brep(item, "mm") for item in encoded]
+        self.assertTrue(all(body.raw.Location().IsIdentity() for body in solids))
+        boxes = [body.bounding_box() for body in solids]
+        expected = [
+            ((0.0, 0.0, 0.0), (10.0, 20.0, 30.0)),
+            ((100.0, -20.0, 5.0), (110.0, 0.0, 35.0)),
+        ]
+        for actual, wanted in zip(boxes, expected):
+            for actual_point, wanted_point in zip(actual, wanted):
+                for actual_value, wanted_value in zip(actual_point, wanted_point):
+                    self.assertAlmostEqual(actual_value, wanted_value, delta=1e-5)
+
+        inch_source = _write_independent_step([_box(1.0, 1.0, 1.0)], "INCH")
+        self.assertIn(b"CONVERSION_BASED_UNIT('INCH'", inch_source)
+        inch_brep = self.safe.deserialize_native_brep(
+            self.safe.import_step_breps(inch_source)[0], "mm"
+        )
+        self.assertAlmostEqual(inch_brep.volume(), 25.4**3, delta=1e-3)
+        lo, hi = inch_brep.bounding_box()
+        for actual, expected_value in zip((*lo, *hi), (0.0, 0.0, 0.0, 25.4, 25.4, 25.4)):
+            self.assertAlmostEqual(actual, expected_value, delta=1e-5)
+
+    def test_modeling_capture_save_reopen_and_undo_keep_native_shapes_and_ids(self) -> None:
+        raw_step = _write_independent_step(
+            [_box(10.0, 10.0, 10.0), _box(10.0, 10.0, 10.0, origin=(5.0, 0.0, 0.0))]
+        )
+        self.session.open_step(raw_step)
+        del raw_step
+        creator_ids = list(self.session.dag.bodies)
+        self.assertEqual(creator_ids, ["n1", "n2"])
+        self.assertEqual([self.session.dag.nodes[nid].op for nid in creator_ids], ["import_step"] * 2)
+
+        with patch.object(self.safe, "usd_brep_available", return_value=True), patch.object(
+            self.safe, "require_kernel", side_effect=AssertionError("native STEP body was converted")
+        ):
+            self.session.apply("translate", {"offset": [2.0, 0.0, 0.0]})
+            moved = self.session.dag.bodies["n2"]
+            self.assertEqual(moved.backend, "occt")
+            self.assertTrue(moved.native_exact)
+            self.assertAlmostEqual(moved.bounding_box()[0][0], 7.0, delta=1e-5)
+            self.session.undo()
+            self.assertAlmostEqual(self.session.dag.bodies["n2"].bounding_box()[0][0], 5.0, delta=1e-5)
+            self.session.redo()
+            self.assertAlmostEqual(self.session.dag.bodies["n2"].bounding_box()[0][0], 7.0, delta=1e-5)
+            self.session.apply(
+                "combine",
+                {
+                    "operation": "union",
+                    "target_body_id": "n1",
+                    "tool_body_ids": ["n2"],
+                    "keep_tools": True,
+                },
+            )
+        combined = self.session.dag.bodies["n1"]
+        self.assertEqual(combined.backend, "occt")
+        self.assertTrue(combined.native_exact)
+        self.assertAlmostEqual(combined.volume(), 1700.0, delta=1e-4)
+        self.session.capture_component({"id": "captured", "body_id": "n1"})
+        document = self.session.save_document()
+        self.assertEqual([row["id"] for row in document["history"][:2]], creator_ids)
+        self.assertTrue(all(row["op"] == "import_step" for row in document["history"][:2]))
+        self.assertEqual(document["components"][0]["body_id"], "n1")
+        self.assertTrue(all("brep" in row["params"] for row in document["history"][:2]))
+        self.assertFalse(any("path" in row["params"] for row in document["history"][:2]))
+
+        reopened = Session(document_backup_path=Path(self.temporary.name) / "other-backup.json")
+        reopened.load_document(json.loads(json.dumps(document)))
+        self.assertEqual(list(reopened.dag.bodies), ["n1", "n2"])
+        self.assertEqual(reopened.components["captured"]["body_id"], "n1")
+        self.assertEqual(reopened.dag.bodies["n1"].backend, "occt")
+        self.assertTrue(reopened.dag.bodies["n1"].native_exact)
+
+    def test_export_after_imported_union_handles_connected_and_disjoint_solids(self) -> None:
+        from OCP.TopAbs import TopAbs_ShapeEnum
+
+        cases = (
+            (
+                5.0,
+                (TopAbs_ShapeEnum.TopAbs_SOLID, TopAbs_ShapeEnum.TopAbs_COMPOUND, TopAbs_ShapeEnum.TopAbs_COMPSOLID),
+                1,
+                1500.0,
+                (0.0, 0.0, 0.0, 15.0, 10.0, 10.0),
+                7.5,
+            ),
+            (
+                20.0,
+                (TopAbs_ShapeEnum.TopAbs_COMPOUND, TopAbs_ShapeEnum.TopAbs_COMPSOLID),
+                2,
+                2000.0,
+                (0.0, 0.0, 0.0, 30.0, 10.0, 10.0),
+                15.0,
+            ),
+        )
+        for offset, expected_types, expected_count, expected_volume, expected_bbox, expected_x in cases:
+            with self.subTest(offset=offset):
+                session = Session(
+                    document_backup_path=Path(self.temporary.name) / f"union-{offset}-backup.json"
+                )
+                session.open_step(
+                    _write_independent_step(
+                        [
+                            _box(10.0, 10.0, 10.0),
+                            _box(10.0, 10.0, 10.0, origin=(offset, 0.0, 0.0)),
+                        ]
+                    )
+                )
+                session.apply(
+                    "combine",
+                    {
+                        "operation": "union",
+                        "target_body_id": "n1",
+                        "tool_body_ids": ["n2"],
+                        "keep_tools": False,
+                    },
+                )
+                combined = session.dag.bodies["n1"]
+                self.assertIn(combined.raw.ShapeType(), expected_types)
+
+                exported = session.export_step("active")
+                self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported)
+                shapes = _read_step_solids(exported)
+                self.assertEqual(len(shapes), expected_count)
+                metrics = [_metrics(shape) for shape in shapes]
+                self.assertTrue(all(metric["valid"] for metric in metrics))
+                self.assertAlmostEqual(
+                    sum(metric["volume"] for metric in metrics), expected_volume, delta=1e-4
+                )
+                actual_bbox = (
+                    min(metric["bbox"][0] for metric in metrics),
+                    min(metric["bbox"][1] for metric in metrics),
+                    min(metric["bbox"][2] for metric in metrics),
+                    max(metric["bbox"][3] for metric in metrics),
+                    max(metric["bbox"][4] for metric in metrics),
+                    max(metric["bbox"][5] for metric in metrics),
+                )
+                for actual, expected in zip(actual_bbox, expected_bbox):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+                weighted_x = sum(metric["volume"] * metric["centroid"][0] for metric in metrics)
+                self.assertAlmostEqual(weighted_x / expected_volume, expected_x, delta=1e-5)
+
+    def test_app_export_preserves_count_bbox_volume_centroid_validity_and_mm(self) -> None:
+        self.session.open_step(
+            _write_independent_step(
+                [_box(10.0, 10.0, 10.0), _box(10.0, 10.0, 10.0, origin=(20.0, 0.0, 0.0))]
+            )
+        )
+        self.session.capture_component({"id": "assembly_only"})
+        self.assertIsNotNone(self.session.assembly)
+        self.session.select_body("n1")
+        active_step = self.session.export_step("active")
+        active_solids = _read_step_solids(active_step)
+        self.assertEqual(len(active_solids), 1)
+        self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", active_step)
+        active_metrics = _metrics(active_solids[0])
+        self.assertTrue(active_metrics["valid"])
+        self.assertAlmostEqual(active_metrics["volume"], 1000.0, delta=1e-4)
+        for actual, expected in zip(active_metrics["bbox"], (0.0, 0.0, 0.0, 10.0, 10.0, 10.0)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+        for actual, expected in zip(active_metrics["centroid"], (5.0, 5.0, 5.0)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+        all_step = self.session.export_step("all")
+        all_solids = _read_step_solids(all_step)
+        self.assertEqual(len(all_solids), 2)
+        self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", all_step)
+        metrics = sorted((_metrics(shape) for shape in all_solids), key=lambda item: item["bbox"][0])
+        for actual, origin_x in zip(metrics, (0.0, 20.0)):
+            self.assertTrue(actual["valid"])
+            self.assertAlmostEqual(actual["volume"], 1000.0, delta=1e-4)
+            expected_bbox = (origin_x, 0.0, 0.0, origin_x + 10.0, 10.0, 10.0)
+            for value, expected in zip(actual["bbox"], expected_bbox):
+                self.assertAlmostEqual(value, expected, delta=1e-5)
+            for value, expected in zip(actual["centroid"], (origin_x + 5.0, 5.0, 5.0)):
+                self.assertAlmostEqual(value, expected, delta=1e-5)
+
+    def test_app_export_roundtrips_cylinder_cut_and_inch_import_in_mm(self) -> None:
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+
+        cases = (
+            (
+                BRepPrimAPI_MakeCylinder(3.0, 8.0).Shape(),
+                72.0 * math.pi,
+                (-3.0, -3.0, 0.0, 3.0, 3.0, 8.0),
+                (0.0, 0.0, 4.0),
+            ),
+            (
+                _mechanical_cut(),
+                4000.0 - 90.0 * math.pi,
+                (0.0, 0.0, 0.0, 20.0, 20.0, 10.0),
+                (10.0, 10.0, 5.0),
+            ),
+        )
+        for shape, expected_volume, expected_bbox, expected_centroid in cases:
+            with self.subTest(shape=shape.ShapeType()):
+                self.session.open_step(_write_independent_step([shape]))
+                exported = self.session.export_step("active")
+                self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported)
+                solids = _read_step_solids(exported)
+                self.assertEqual(len(solids), 1)
+                metrics = _metrics(solids[0])
+                self.assertTrue(metrics["valid"])
+                self.assertAlmostEqual(metrics["volume"], expected_volume, delta=1e-4)
+                for actual, expected in zip(metrics["bbox"], expected_bbox):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+                for actual, expected in zip(metrics["centroid"], expected_centroid):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+        inch_source = _write_independent_step([_box(1.0, 1.0, 1.0)], "INCH")
+        self.session.open_step(inch_source)
+        exported_inches = self.session.export_step("active")
+        self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported_inches)
+        inch_shapes = _read_step_solids(exported_inches)
+        self.assertEqual(len(inch_shapes), 1)
+        inch_metrics = _metrics(inch_shapes[0])
+        self.assertTrue(inch_metrics["valid"])
+        self.assertAlmostEqual(inch_metrics["volume"], 25.4**3, delta=1e-3)
+        for actual, expected in zip(inch_metrics["bbox"], (0.0, 0.0, 0.0, 25.4, 25.4, 25.4)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+    def test_open_step_marks_imported_document_modified(self) -> None:
+        opened = self.session.open_step(_write_independent_step([_box(2.0, 3.0, 4.0)]))
+        self.assertEqual(opened["document_status"]["state"], "modified")
+        self.assertIsNone(opened["document_status"]["checksum"])
+
+    def test_failed_parse_replay_surface_and_oversize_are_atomic_with_backup(self) -> None:
+        self.session.apply(
+            "box",
+            {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
+        )
+        self.session.apply("translate", {"offset": [2.0, 0.0, 0.0]})
+        self.session.undo()
+        self.session.assembly_action("revolute")
+        self.session.save_document_to_backup()
+        before = self.session.save_document()
+        backup_before = self.session.document_backup_path.read_bytes()
+        surface_step = _write_independent_step([_box(1.0, 1.0, 1.0), _open_face()])
+        bad_inputs = (
+            (b"not a STEP file", "malformed"),
+            (surface_step, "open surface"),
+            (b"x" * (8 * 1024 * 1024 + 1), "oversize"),
+        )
+        self.assertTrue(before["components"])
+        self.assertIsNotNone(before["assembly"])
+        self.assertTrue(before["undo_redo"]["undo"])
+        self.assertTrue(before["undo_redo"]["redo"])
+        for data, label in bad_inputs:
+            with self.subTest(input=label), self.assertRaises(StepError):
+                self.session.open_step(data)
+            self.assertEqual(self.session.save_document(), before)
+            self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+        count_limited_step = _write_independent_step(
+            [_box(1.0, 1.0, 1.0), _box(1.0, 1.0, 1.0, origin=(2.0, 0.0, 0.0))]
+        )
+        with patch.object(self.safe, "MAX_STEP_SOLIDS", 1):
+            with self.assertRaises(self.safe.StepImportError):
+                self.safe.import_step_breps(count_limited_step)
+        self.assertEqual(self.session.save_document(), before)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+        valid_step = _write_independent_step([_box(2.0, 2.0, 2.0)])
+        with patch.object(viewer, "_fresh_dag", side_effect=RuntimeError("candidate replay failed")):
+            with self.assertRaises(StepError):
+                self.session.open_step(valid_step)
+        self.assertEqual(self.session.save_document(), before)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+    def test_invalid_embedded_import_history_is_rejected_atomically(self) -> None:
+        self.session.apply(
+            "box",
+            {"origin": [0.0, 0.0, 0.0], "length": 3.0, "width": 4.0, "height": 5.0},
+        )
+        self.session.save_document_to_backup()
+        before = self.session.save_document()
+        backup_before = self.session.document_backup_path.read_bytes()
+
+        def node(node_id, payload, units="mm", parents=None):
+            return {
+                "id": node_id,
+                "op": "import_step",
+                "params": {"brep": payload, "units": units, "new_body": True},
+                "query": None,
+                "parents": parents or [],
+            }
+
+        def document(history):
+            encoded, _ = viewer._encode_document_v2(
+                {
+                    "format": viewer.DOCUMENT_FORMAT,
+                    "name": "Invalid embedded STEP",
+                    "units": "mm",
+                    "material": dict(viewer.DEFAULT_MATERIAL),
+                    "history": history,
+                    "components": [],
+                    "assembly": None,
+                    "undo_redo": {"version": 1, "undo": [], "redo": []},
+                }
+            )
+            return encoded
+
+        oversized = self.safe.MAX_EMBEDDED_BREP_BYTES + 1
+        aggregate_part = self.safe.MAX_EMBEDDED_BREP_BYTES // 2 + 1
+        cases = (
+            ("wrong units", [node("n1", "dGVzdA==", units="inch")]),
+            ("invalid base64", [node("n1", "%%%not-base64%%")]),
+            ("invalid BRep", [node("n1", base64.b64encode(b"not a BRep").decode("ascii"))]),
+            (
+                "per-body size",
+                [node("n1", base64.b64encode(b"x" * oversized).decode("ascii"))],
+            ),
+            (
+                "total embedded size",
+                [
+                    node("n1", base64.b64encode(b"x" * aggregate_part).decode("ascii")),
+                    node(
+                        "n2",
+                        base64.b64encode(b"x" * aggregate_part).decode("ascii"),
+                        parents=["n1"],
+                    ),
+                ],
+            ),
+            (
+                "body count",
+                [
+                    node(f"n{index}", "dGVzdA==", parents=[] if index == 1 else [f"n{index - 1}"])
+                    for index in range(1, self.safe.MAX_STEP_SOLIDS + 2)
+                ],
+            ),
+        )
+        for label, history in cases:
+            with self.subTest(history=label), self.assertRaises(viewer._hist.HistoryReplayError):
+                self.session.load_document(document(history))
+            self.assertEqual(self.session.save_document(), before)
+            self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+    def test_export_empty_and_non_native_shapes_fail_without_tessellation(self) -> None:
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+        with self.assertRaises(self.safe.StepExportError):
+            self.safe.export_step_bytes([])
+        with self.assertRaisesRegex(self.safe.StepExportError, "not a native OCCT shape"):
+            self.safe.export_step_bytes([self.safe.Solid("usd-brep", object())])
+        native = self.safe.Solid("occt", BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape())
+        exported = self.safe.export_step_bytes([native])
+        self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported)
+
+
+@unittest.skipUnless(viewer._hist._load_safe().occt_available(), "OCP is required")
+class StepHttpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.session = Session(
+            document_backup_path=Path(self.temporary.name) / "last-saved-document.cadworkbench.json"
+        )
+        self.session_patch = patch.object(viewer, "SESSION", self.session)
+        self.session_patch.start()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.session_patch.stop()
+        self.temporary.cleanup()
+
+    def test_raw_import_and_scoped_export_mime_length_and_solid_counts(self) -> None:
+        raw_step = _write_independent_step(
+            [_box(10.0, 10.0, 10.0), _box(10.0, 10.0, 10.0, origin=(20.0, 0.0, 0.0))]
+        )
+        request = Request(
+            f"{self.base_url}/api/step/import",
+            data=raw_step,
+            headers={"Content-Type": "application/step"},
+            method="POST",
+        )
+        with urlopen(request, timeout=15) as response:
+            imported = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+        self.assertEqual(imported["document_status"]["feature_count"], 2)
+        self.assertEqual(list(self.session.dag.bodies), ["n1", "n2"])
+
+        for suffix, count in (("", 1), ("?scope=active", 1), ("?scope=all", 2)):
+            with urlopen(f"{self.base_url}/api/step/export{suffix}", timeout=15) as response:
+                exported = response.read()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers.get_content_type(), "application/step")
+                self.assertEqual(int(response.headers["Content-Length"]), len(exported))
+                self.assertIn("attachment; filename=", response.headers["Content-Disposition"])
+            self.assertEqual(len(_read_step_solids(exported)), count)
+
+        try:
+            urlopen(f"{self.base_url}/api/step/export?scope=assembly", timeout=15)
+        except HTTPError as response:
+            failure = json.loads(response.read())
+            self.assertEqual(response.code, 400)
+            self.assertEqual(failure["code"], "invalid_step_scope")
+        else:
+            self.fail("unsupported STEP export scope was accepted")
+
+    def test_invalid_import_mime_empty_and_oversize_requests_leave_state_intact(self) -> None:
+        self.session.apply(
+            "box",
+            {"origin": [0.0, 0.0, 0.0], "length": 2.0, "width": 2.0, "height": 2.0},
+        )
+        self.session.save_document_to_backup()
+        before = self.session.save_document()
+        backup_before = self.session.document_backup_path.read_bytes()
+        cases = (
+            ("invalid MIME", b"not a step", "text/plain", 400, "invalid_step_request", None),
+            ("empty", b"", "application/step", 400, "invalid_step", None),
+            (
+                "oversize",
+                None,
+                "application/step",
+                413,
+                "step_too_large",
+                viewer.MAX_STEP_UPLOAD_BYTES + 1,
+            ),
+        )
+        for label, body, content_type, status, code, declared_length in cases:
+            with self.subTest(request=label):
+                if body is None:
+                    connection = HTTPConnection(
+                        "127.0.0.1", self.server.server_port, timeout=30
+                    )
+                    connection.putrequest("POST", "/api/step/import")
+                    connection.putheader("Content-Type", content_type)
+                    connection.putheader("Content-Length", str(declared_length))
+                    connection.endheaders()
+                    response = connection.getresponse()
+                    response_body = response.read()
+                    response_status = response.status
+                    connection.close()
+                else:
+                    request = Request(
+                        f"{self.base_url}/api/step/import",
+                        data=body,
+                        headers={"Content-Type": content_type},
+                        method="POST",
+                    )
+                    with self.assertRaises(HTTPError) as error:
+                        urlopen(request, timeout=30)
+                    response_body = error.exception.read()
+                    response_status = error.exception.code
+                payload = json.loads(response_body)
+                self.assertEqual(response_status, status)
+                self.assertEqual(payload["code"], code)
+                self.assertEqual(self.session.save_document(), before)
+                self.assertEqual(self.session.document_backup_path.read_bytes(), backup_before)
+
+
+if __name__ == "__main__":
+    unittest.main()
