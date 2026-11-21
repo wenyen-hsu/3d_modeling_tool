@@ -251,6 +251,171 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
     return abs(volume)
 
 
+def native_fastener_stack(bolt: Solid, layers: dict[str, Solid], diameter: float) -> dict:
+    """Measure contiguous through-bores along a native cylindrical shank."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_OUT, TopAbs_REVERSED
+
+    tol = 1e-5
+
+    def cylinders(body, inward):
+        for face in _occt_faces(body.raw):
+            surface = BRepAdaptor_Surface(face)
+            if (
+                (face.Orientation() == TopAbs_REVERSED) == inward
+                and surface.GetType() == GeomAbs_Cylinder
+                and abs(surface.LastUParameter() - surface.FirstUParameter() - math.tau) < tol
+            ):
+                cylinder = surface.Cylinder()
+                yield (cylinder.Axis(), cylinder.Radius(),
+                       surface.FirstVParameter(), surface.LastVParameter())
+
+    shafts = [row for row in cylinders(bolt, False) if abs(row[1] * 2 - diameter) < tol]
+    if len(shafts) != 1:
+        raise ValueError("fastener must have one full cylindrical shank of the nominal diameter")
+    axis, radius, start, end = shafts[0]
+    direction = axis.Direction()
+    location = axis.Location()
+
+    def project(point):
+        return sum((a - b) * c for a, b, c in zip(point.Coord(), location.Coord(), direction.Coord()))
+
+    intervals = []
+    for ident, body in layers.items():
+        classifier = BRepClass3d_SolidClassifier(body.raw)
+        matches = []
+        for hole, hole_radius, lo, hi in cylinders(body, True):
+            if (
+                hole_radius + tol < radius
+                or not direction.IsParallel(hole.Direction(), tol)
+                or location.Distance(hole.Location().Translated(
+                    _axis_offset(direction, -project(hole.Location()))
+                )) > tol
+            ):
+                continue
+            endpoints = [
+                hole.Location().Translated(_axis_offset(hole.Direction(), distance))
+                for distance in (lo - tol, hi + tol)
+            ]
+            for point in endpoints:
+                classifier.Perform(point, tol / 10)
+                if classifier.State() != TopAbs_OUT:
+                    break
+            else:
+                matches.append(sorted(project(point) for point in [
+                    hole.Location().Translated(_axis_offset(hole.Direction(), distance))
+                    for distance in (lo, hi)
+                ]))
+        if len(matches) != 1:
+            raise ValueError(f"{ident}: expected one coaxial through-bore that fits the shank")
+        intervals.append((*matches[0], ident))
+    intervals.sort()
+    if abs(intervals[0][0] - start) <= tol:
+        exposed = end - intervals[-1][1]
+    elif abs(intervals[-1][1] - end) <= tol:
+        exposed = intervals[0][0] - start
+    else:
+        raise ValueError("stack must start at one end of the fastener shank")
+    if any(abs(left[1] - right[0]) > tol for left, right in zip(intervals, intervals[1:])):
+        raise ValueError("stack has missing or overlapping thickness layers")
+    if exposed < -tol:
+        raise ValueError("fastener shank does not span the stack")
+    if abs(intervals[-1][1] - end) <= tol and abs(intervals[0][0] - start) > tol:
+        intervals.reverse()
+    return {
+        "layers": [{"id": ident, "thickness_mm": hi - lo} for lo, hi, ident in intervals],
+        "thickness_mm": sum(hi - lo for lo, hi, _ in intervals),
+        "exposed_mm": max(0.0, exposed),
+        "shank_length_mm": end - start,
+        "nominal_diameter_mm": diameter,
+        "coaxial": True,
+    }
+
+
+def _axis_offset(direction, distance):
+    from OCP.gp import gp_Vec
+
+    return gp_Vec(*(value * distance for value in direction.Coord()))
+
+
+def texture_extrude(body: Solid, heights: list) -> Solid:
+    """Build a watertight, +Z raster relief on a native rectangular base."""
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakeFace,
+        BRepBuilderAPI_MakePolygon,
+        BRepBuilderAPI_MakeSolid,
+        BRepBuilderAPI_Sewing,
+    )
+    from OCP.Bnd import Bnd_Box
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopoDS import TopoDS
+
+    if type(heights) is not list or not 2 <= len(heights) <= 16:
+        raise ValueError("height raster must contain 2–16 rows")
+    if type(heights[0]) is not list or not 2 <= len(heights[0]) <= 16:
+        raise ValueError("height raster must contain 2–16 columns")
+    ny, nx = len(heights), len(heights[0])
+    if any(type(row) is not list or len(row) != nx for row in heights) or any(
+        type(h) not in (int, float) or not 0.001 <= h <= 10000
+        for row in heights for h in row
+    ):
+        raise ValueError("height raster must be rectangular with finite heights in [0.001, 10000] mm")
+    base_volume = validate_native_solid(body)
+    bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(body.raw, bounds, False, False)
+    x0, y0, bottom, x1, y1, top = bounds.Get()
+    dx, dy = x1 - x0, y1 - y0
+    if body.face_count() != 6 or not math.isclose(
+        dx * dy * (top - bottom), base_volume, rel_tol=1e-9, abs_tol=1e-8
+    ):
+        raise ValueError("texture extrude requires an axis-aligned, native rectangular solid base")
+    points = [[
+        (x0 + dx * i / (nx - 1), y0 + dy * j / (ny - 1), top + h)
+        for i, h in enumerate(row)
+    ] for j, row in enumerate(heights)]
+    sewing = BRepBuilderAPI_Sewing(1e-7)
+
+    def face(vertices):
+        polygon = BRepBuilderAPI_MakePolygon()
+        for vertex in vertices:
+            polygon.Add(gp_Pnt(*vertex))
+        polygon.Close()
+        sewing.Add(BRepBuilderAPI_MakeFace(polygon.Wire()).Face())
+
+    total_cell_height = 0.0
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            a, b, c, d = points[j][i], points[j][i + 1], points[j + 1][i + 1], points[j + 1][i]
+            center = tuple((p + q + r + s) / 4 for p, q, r, s in zip(a, b, c, d))
+            total_cell_height += center[2] - top
+            for left, right in ((a, b), (b, c), (c, d), (d, a)):
+                face((left, right, center))
+    boundary = (points[0][:-1] + [row[-1] for row in points[:-1]]
+                + points[-1][:0:-1] + [row[0] for row in points[:0:-1]])
+    lower = [(x, y, bottom) for x, y, _ in boundary]
+    for i in range(len(boundary)):
+        j = (i + 1) % len(boundary)
+        face((lower[i], lower[j], boundary[j], boundary[i]))
+    face(list(reversed(lower)))
+    sewing.Perform()
+    shell = sewing.SewedShape()
+    if shell.ShapeType() != TopAbs_SHELL or sewing.NbFreeEdges() != 0:
+        raise KernelAssertError("texture extrude did not produce a closed shell")
+    native = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shell)).Solid()
+    if not BRepLib.OrientClosedSolid_s(native):
+        raise KernelAssertError("texture extrude could not orient the closed shell")
+    result = Solid("occt", native)
+    expected = base_volume + total_cell_height * dx * dy / ((nx - 1) * (ny - 1))
+    if not math.isclose(validate_native_solid(result), expected, rel_tol=1e-8, abs_tol=1e-8):
+        raise KernelAssertError("texture extrude volume does not match the height raster")
+    return result
+
+
 def _unit(v: Sequence[float]) -> tuple[float, float, float]:
     x, y, z = (float(v[0]), float(v[1]), float(v[2]))
     n = math.sqrt(x * x + y * y + z * z)
