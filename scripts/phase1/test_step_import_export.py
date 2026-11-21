@@ -86,6 +86,15 @@ def _metrics(shape):
     }
 
 
+def _native_bbox(shape):
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.Bnd import Bnd_Box
+
+    bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+    return bounds.Get()
+
+
 def _box(length, width, height, origin=(0.0, 0.0, 0.0)):
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
     from OCP.gp import gp_Pnt
@@ -531,6 +540,134 @@ class StepHttpTests(unittest.TestCase):
         self.thread.join(timeout=5)
         self.session_patch.stop()
         self.temporary.cleanup()
+
+    def _post_http(
+        self,
+        path: str,
+        body: bytes = b"{}",
+        content_type: str = "application/json",
+    ) -> bytes:
+        request = Request(
+            f"{self.base_url}{path}",
+            data=body,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
+        with urlopen(request, timeout=15) as response:
+            self.assertEqual(response.status, 200)
+            return response.read()
+
+    def _save_step_bodies_with_cylinder_selected(self):
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+
+        raw_step = _write_independent_step(
+            [
+                BRepPrimAPI_MakeCylinder(3.0, 8.0).Shape(),
+                _box(10.0, 10.0, 10.0, origin=(20.0, 0.0, 0.0)),
+            ]
+        )
+        imported = json.loads(
+            self._post_http("/api/step/import", raw_step, "application/step")
+        )
+        cylinder_id, box_id = "n1", "n2"
+        self.assertEqual(list(self.session.dag.bodies), [cylinder_id, box_id])
+        self.assertEqual(imported["active_body_id"], box_id)
+        self.assertAlmostEqual(
+            self.session.dag.bodies[cylinder_id].volume(), 72.0 * math.pi, delta=1e-5
+        )
+        self.assertAlmostEqual(
+            self.session.dag.bodies[box_id].volume(), 1000.0, delta=1e-5
+        )
+
+        selected = json.loads(
+            self._post_http(
+                "/api/session/active-body",
+                json.dumps({"body_id": cylinder_id}).encode("utf-8"),
+            )
+        )
+        self.assertEqual(selected["active_body_id"], cylinder_id)
+        saved_bytes = self._post_http("/api/document/save")
+        saved_document_path = Path(self.temporary.name) / "selected-cylinder.cadworkbench.json"
+        saved_document_path.write_bytes(saved_bytes)
+        saved_file_bytes = saved_document_path.read_bytes()
+        self.assertEqual(saved_file_bytes, saved_bytes)
+        backup_bytes = self.session.document_backup_path.read_bytes()
+        self.assertEqual(backup_bytes, saved_bytes)
+        return cylinder_id, box_id, saved_file_bytes, backup_bytes
+
+    def _assert_active_cylinder_and_step_export(self, payload: dict, cylinder_id: str) -> None:
+        expected_bbox = (-3.0, -3.0, 0.0, 3.0, 3.0, 8.0)
+        expected_volume = 72.0 * math.pi
+        self.assertEqual(payload["active_body_id"], cylinder_id)
+        self.assertEqual(self.session.dag.active_body_id, cylinder_id)
+
+        body = self.session.dag.bodies[cylinder_id]
+        self.assertAlmostEqual(body.volume(), expected_volume, delta=1e-5)
+        for actual, expected in zip(_native_bbox(body.raw), expected_bbox):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+        part = payload["physical"]["part"]
+        self.assertTrue(part["available"])
+        self.assertAlmostEqual(part["volume_mm3"], expected_volume, delta=1e-5)
+        for actual, expected in zip(part["centroid_mm"], (0.0, 0.0, 4.0)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+        with urlopen(f"{self.base_url}/api/step/export?scope=active", timeout=15) as response:
+            exported = response.read()
+            self.assertEqual(response.status, 200)
+        solids = _read_step_solids(exported)
+        self.assertEqual(len(solids), 1)
+        metrics = _metrics(solids[0])
+        self.assertTrue(metrics["valid"])
+        self.assertAlmostEqual(metrics["volume"], expected_volume, delta=1e-5)
+        for actual, expected in zip(metrics["bbox"], expected_bbox):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+        for actual, expected in zip(metrics["centroid"], (0.0, 0.0, 4.0)):
+            self.assertAlmostEqual(actual, expected, delta=1e-5)
+
+    def test_selected_step_cylinder_survives_json_file_open_and_active_export(self) -> None:
+        cylinder_id, box_id, saved_bytes, backup_bytes = self._save_step_bodies_with_cylinder_selected()
+        selected_box = json.loads(
+            self._post_http(
+                "/api/session/active-body",
+                json.dumps({"body_id": box_id}).encode("utf-8"),
+            )
+        )
+        self.assertEqual(selected_box["active_body_id"], box_id)
+
+        reopened = json.loads(self._post_http("/api/document/import", saved_bytes))
+        self._assert_active_cylinder_and_step_export(reopened, cylinder_id)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_bytes)
+
+    def test_recovery_restores_selected_step_cylinder_and_active_export_after_replacement(self) -> None:
+        cylinder_id, box_id, _, backup_bytes = self._save_step_bodies_with_cylinder_selected()
+        selected_box = json.loads(
+            self._post_http(
+                "/api/session/active-body",
+                json.dumps({"body_id": box_id}).encode("utf-8"),
+            )
+        )
+        self.assertEqual(selected_box["active_body_id"], box_id)
+
+        replacement = Session(
+            document_backup_path=Path(self.temporary.name) / "replacement-backup.json"
+        )
+        replacement.apply(
+            "box",
+            {"origin": [40.0, 0.0, 0.0], "length": 2.0, "width": 3.0, "height": 4.0},
+        )
+        replacement_bytes = json.dumps(replacement.save_document()).encode("utf-8")
+        replaced = json.loads(self._post_http("/api/document/import", replacement_bytes))
+        self.assertEqual(len(self.session.dag.bodies), 1)
+        replacement_id = next(iter(self.session.dag.bodies))
+        self.assertAlmostEqual(
+            self.session.dag.bodies[replacement_id].volume(), 24.0, delta=1e-5
+        )
+        self.assertEqual(replaced["active_body_id"], replacement_id)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_bytes)
+
+        recovered = json.loads(self._post_http("/api/document/recover"))
+        self._assert_active_cylinder_and_step_export(recovered, cylinder_id)
+        self.assertEqual(self.session.document_backup_path.read_bytes(), backup_bytes)
 
     def test_raw_import_and_scoped_export_mime_length_and_solid_counts(self) -> None:
         raw_step = _write_independent_step(
