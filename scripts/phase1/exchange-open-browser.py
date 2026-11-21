@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -18,6 +19,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--chrome", default="google-chrome")
     args = parser.parse_args()
+    executable = shutil.which(args.chrome)
+    if not executable:
+        parser.error(f"Chrome executable not found: {args.chrome}")
     root = Path(__file__).resolve().parents[2]
     def git(*command):
         return subprocess.check_output(["git", "-C", root, *command], text=True).strip()
@@ -39,7 +43,7 @@ def main():
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
-                executable_path=args.chrome, args=["--enable-unsafe-swiftshader"],
+                executable_path=executable, args=["--enable-unsafe-swiftshader"],
             )
             evidence["chrome"] = browser.version
             page = browser.new_page(viewport={"width": 1500, "height": 960})
