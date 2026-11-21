@@ -72,6 +72,29 @@ SCHEMAS = {
 }
 
 
+FACE = field("integer", 0, "Face", "面", reference="face", minimum=0)
+PLANE_PARAMS = {
+    "plane_origin": field("vector3", [5, 0, 0], "Plane origin", "平面原點"),
+    "plane_normal": field("vector3", [1, 0, 0], "Plane normal", "平面法向"),
+}
+MODIFY_SCHEMAS = {
+    "press_pull": ("Press/Pull", "按拉", {"distance": field("number", 2, "Distance", "距離"), "face_id": FACE}),
+    "fillet": ("Fillet", "圓角", {"radius": field("number", 2, "Radius", "半徑", **POSITIVE), "edge_id": field("integer", 0, "Edge", "邊", reference="edge", minimum=0)}),
+    "chamfer": ("Chamfer", "倒角", {"distance": field("number", 2, "Distance", "距離", **POSITIVE), "edge_id": field("integer", 0, "Edge", "邊", reference="edge", minimum=0)}),
+    "shell": ("Shell", "抽殼", {"distance": field("number", -1, "Signed thickness", "帶符號壁厚"), "open_top": field("boolean", True, "Remove selected face", "移除選取面"), "face_id": FACE}),
+    "draft": ("Fixed-plane Draft", "固定平面拔模", {"angle_deg": field("number", 5, "Angle", "角度"), "plane_origin": ORIGIN, "plane_normal": field("vector3", [0, 0, 1], "Pull direction", "拔模方向")}),
+    "scale": ("Scale", "縮放", {"factor": field("number", 2, "Factor", "比例", **POSITIVE), "origin": ORIGIN}),
+    "offset_face": ("Offset Face", "偏移面", {"face_id": FACE, "distance": field("number", 2, "Distance", "距離")}),
+    "split_face": ("Split Face", "分割面", {"face_id": FACE, **PLANE_PARAMS}),
+    "split_body": ("Split Body", "分割本體", PLANE_PARAMS),
+    "align": ("Align", "對齊", {"source_origin": ORIGIN, "source_normal": field("vector3", [0, 0, 1], "Source direction", "來源方向"), "target_origin": field("vector3", [0, 0, 20], "Target origin", "目標原點"), "target_normal": field("vector3", [0, 0, 1], "Target direction", "目標方向")}),
+    "move_copy": ("Move / Copy", "移動／複製", {"source_body_id": field("string", "", "Source body", "來源本體", reference="body"), "offset": field("vector3", [20, 0, 0], "Translation", "平移"), "copy": field("boolean", True, "Copy", "複製")}),
+    "delete_feature": ("Delete Feature", "刪除特徵", {"feature_id": field("string", "", "Feature ID", "特徵 ID")}),
+}
+SCHEMAS.update({op: {"label": {"en": en, "zh-TW": zh}, "params": params}
+                for op, (en, zh, params) in MODIFY_SCHEMAS.items()})
+
+
 def schemas():
     return copy.deepcopy(SCHEMAS)
 
@@ -258,6 +281,154 @@ def validate_shape(shape):
         if not BRep_Tool.IsClosed_s(shells.Current()):
             raise ValueError("native feature has an open shell")
         shells.Next()
+
+
+def subshapes(shape, kind):
+    from OCP.TopExp import TopExp_Explorer
+
+    exp = TopExp_Explorer(shape, kind)
+    result = []
+    while exp.More():
+        result.append(exp.Current())
+        exp.Next()
+    return result
+
+
+def compound(shapes):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    builder = BRep_Builder()
+    result = TopoDS_Compound()
+    builder.MakeCompound(result)
+    for shape in shapes:
+        builder.Add(result, shape)
+    return result
+
+
+def face_by_id(shape, ident):
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopoDS import TopoDS
+
+    faces = subshapes(shape, TopAbs_FACE)
+    if type(ident) is not int or not 0 <= ident < len(faces):
+        raise ValueError("stale face reference")
+    return TopoDS.Face_s(faces[ident])
+
+
+def modify(op, p, shape, edges=()):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Section, BRepAlgoAPI_Splitter
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
+    from OCP.BRepFeat import BRepFeat_SplitShape
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle, BRepOffsetAPI_MakeThickSolid
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
+
+    validate_params(op, p)
+    if op in ("fillet", "chamfer"):
+        value = number(p["radius" if op == "fillet" else "distance"], "blend size", positive=True)
+        builder = BRepFilletAPI_MakeFillet(shape) if op == "fillet" else BRepFilletAPI_MakeChamfer(shape)
+        if not edges:
+            raise ValueError("select an edge")
+        for edge in edges:
+            builder.Add(value, edge)
+        builder.Build()
+    elif op == "shell":
+        distance = number(p["distance"], "thickness")
+        if distance >= 0:
+            raise ValueError("open shell requires inward thickness")
+        faces = TopTools_ListOfShape()
+        faces.Append(face_by_id(shape, p["face_id"]))
+        builder = BRepOffsetAPI_MakeThickSolid()
+        builder.MakeThickSolidByJoin(shape, faces, distance, 1e-7)
+    elif op in ("press_pull", "offset_face"):
+        face = face_by_id(shape, p["face_id"])
+        surface = BRepAdaptor_Surface(face)
+        if surface.GetType() != GeomAbs_Plane:
+            raise ValueError("selected face must be planar")
+        direction = surface.Plane().Axis().Direction()
+        sign = -1 if face.Orientation() == TopAbs_REVERSED else 1
+        distance = number(p["distance"], "distance")
+        if abs(distance) < 1e-6:
+            raise ValueError("nonzero offset required")
+        prism_shape = BRepPrimAPI_MakePrism(face, gp_Vec(direction).Multiplied(sign * distance)).Shape()
+        result = boolean(shape, prism_shape, "union" if distance > 0 else "difference")
+        unify = ShapeUpgrade_UnifySameDomain(result)
+        unify.Build()
+        return unify.Shape()
+    elif op == "draft":
+        angle = number(p["angle_deg"], "draft angle")
+        if not 0 < abs(angle) < 90:
+            raise ValueError("draft angle must be between zero and 90 degrees")
+        direction = gp_Dir(*vector(p["plane_normal"], "plane normal"))
+        plane = gp_Pln(gp_Pnt(*vector(p["plane_origin"], "plane origin")), direction)
+        builder = BRepOffsetAPI_DraftAngle(shape)
+        count = 0
+        for raw in subshapes(shape, TopAbs_FACE):
+            face = TopoDS.Face_s(raw)
+            surface = BRepAdaptor_Surface(face)
+            if surface.GetType() == GeomAbs_Plane and abs(surface.Plane().Axis().Direction().Dot(direction)) < 1e-8:
+                builder.Add(face, direction, -math.radians(angle), plane)
+                if not builder.AddDone():
+                    raise ValueError("draft face failed")
+                count += 1
+        if not count:
+            raise ValueError("no side faces for draft")
+        builder.Build()
+    elif op in ("scale", "align", "move_copy"):
+        transform = gp_Trsf()
+        if op == "scale":
+            transform.SetScale(gp_Pnt(*vector(p["origin"], "origin")), number(p["factor"], "scale", positive=True))
+        elif op == "move_copy":
+            offset = vector(p["offset"], "offset")
+            if p.get("copy", True) and math.sqrt(sum(x*x for x in offset)) < 1e-7:
+                raise ValueError("copy must not coincide with source")
+            transform.SetTranslation(gp_Vec(*offset))
+        else:
+            source = gp_Ax3(gp_Pnt(*vector(p["source_origin"], "source origin")), gp_Dir(*vector(p["source_normal"], "source normal")))
+            target = gp_Ax3(gp_Pnt(*vector(p["target_origin"], "target origin")), gp_Dir(*vector(p["target_normal"], "target normal")))
+            transform.SetDisplacement(source, target)
+        return BRepBuilderAPI_Transform(shape, transform, True).Shape()
+    elif op in ("split_face", "split_body"):
+        plane = gp_Pln(gp_Pnt(*vector(p["plane_origin"], "plane origin")), gp_Dir(*vector(p["plane_normal"], "plane normal")))
+        if op == "split_face":
+            face = face_by_id(shape, p["face_id"])
+            section = BRepAlgoAPI_Section(face, plane, False)
+            section.ComputePCurveOn1(True)
+            section.Build()
+            edges = subshapes(section.Shape(), TopAbs_EDGE)
+            if not edges:
+                raise ValueError("split plane does not cross face")
+            builder = BRepFeat_SplitShape(shape)
+            for edge in edges:
+                builder.Add(TopoDS.Edge_s(edge), face)
+            builder.Build()
+            if len(subshapes(builder.Shape(), TopAbs_FACE)) <= len(subshapes(shape, TopAbs_FACE)):
+                raise ValueError("face was not split")
+        else:
+            args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+            args.Append(shape)
+            tools.Append(BRepBuilderAPI_MakeFace(plane).Face())
+            builder = BRepAlgoAPI_Splitter()
+            builder.SetArguments(args)
+            builder.SetTools(tools)
+            builder.Build()
+            solids = subshapes(builder.Shape(), TopAbs_SOLID)
+            if len(solids) < 2:
+                raise ValueError("split plane does not cross body")
+            return solids
+    else:
+        raise ValueError(f"unknown native modification {op!r}")
+    if not builder.IsDone():
+        raise ValueError(f"{op} failed")
+    return builder.Shape()
 
 
 def build(op, params, bodies=None):

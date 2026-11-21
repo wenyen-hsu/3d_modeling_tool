@@ -57,6 +57,47 @@ def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid"
     return out
 
 
+def native_compound(bodies, ids):
+    if not ids or any(ident not in bodies or bodies[ident].backend != "occt" for ident in ids):
+        raise KernelAssertError("component references missing native bodies")
+    shape = _brep_features().compound([bodies[ident].copy().raw for ident in ids])
+    _brep_features().validate_shape(shape)
+    out = Solid("occt", shape)
+    assert_solid(out, label="native component")
+    return out
+
+
+def native_modify(op: str, params: dict, body: "Solid", resolved=None):
+    _require_occt()
+    if body.backend != "occt":
+        raise KernelAssertError("native modification requires retained OCCT geometry")
+    source = body.copy()
+    edges = []
+    if op in ("fillet", "chamfer"):
+        ids = (resolved or {}).get("edge_ids")
+        if "edge_id" in params:
+            ids = [params["edge_id"]]
+        if ids is not None:
+            _, own = _unique_edge_polylines(source.raw, 0.2)
+            if any(type(i) is not int or not 0 <= i < len(own) for i in ids):
+                raise KernelAssertError("stale edge reference")
+            edges = [own[i] for i in ids]
+        else:
+            edges = _occt_vertical_edges(source.raw)
+    raw = _brep_features().modify(op, params, source.raw, edges)
+    results = raw if isinstance(raw, list) else [raw]
+    solids = []
+    for shape in results:
+        _brep_features().validate_shape(shape)
+        solid = Solid("occt", shape)
+        assert_solid(solid, label=op)
+        solids.append(solid)
+    if op == "split_body":
+        solids.sort(key=lambda solid: sum(solid.bounding_box(), ()))
+        return solids
+    return solids[0]
+
+
 def usd_brep_available() -> bool:
     try:
         import usd_brep as sm

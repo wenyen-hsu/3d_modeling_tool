@@ -724,6 +724,9 @@ class Session:
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
+            "components": copy.deepcopy(self.components),
+            "component_bodies": dict(self.component_bodies),
+            "assembly": self.assembly,
         }
         self._modeling_command_depth = 1
         try:
@@ -740,6 +743,7 @@ class Session:
                 return failed
             definitions = _history_definitions(self.dag)
             if definitions != snapshot["definitions"]:
+                self._sync_native_components()
                 self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
@@ -768,6 +772,9 @@ class Session:
         self._surface_measurement = snapshot["surface_measurement"]
         self._measurement_cache = snapshot["measurement_cache"]
         self._document_integrity_state = snapshot["document_integrity_state"]
+        self.components = snapshot["components"]
+        self.component_bodies = snapshot["component_bodies"]
+        self.assembly = snapshot["assembly"]
         if error is not None:
             self.dag.last_error = error
 
@@ -806,11 +813,12 @@ class Session:
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
-        if op == "combine" and self.assembly is not None:
+        native_assembly = any(node.params.get("output_mode") == "new_component" for node in self.dag.nodes.values())
+        if op == "combine" and self.assembly is not None and not native_assembly:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":
-            if self.assembly is not None:
+            if self.assembly is not None and not native_assembly:
                 raise HistoryReplayError("press_pull is unavailable while an assembly is displayed")
             distance = extra.get("distance")
             if isinstance(distance, bool) or not isinstance(distance, (int, float)):
@@ -824,7 +832,13 @@ class Session:
             if abs(distance) < 1e-6:
                 raise HistoryReplayError("press_pull distance must have magnitude at least 1e-6 mm")
             extra["distance"] = distance
-            query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
+            selection = self.dag.selection
+            if "face_id" in extra:
+                ident = extra["face_id"]
+                if type(ident) is not int or not 0 <= ident < len(self.dag.mesh.get("face_frames", [])):
+                    raise HistoryReplayError("stale face reference")
+                selection = {"kind": "face", "id": ident}
+            query = _press_pull_face_query(self.dag.mesh, selection, query)
         elif query is None and op in (
             "fillet",
             "chamfer",
@@ -890,6 +904,7 @@ class Session:
     @_session_locked
     def replay(self) -> dict:
         self.dag.rebuild()
+        self._sync_native_components()
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
@@ -921,6 +936,7 @@ class Session:
         destination.append(current)
         self._trim_undo_redo_stacks()
         self.dag = candidate
+        self._sync_native_components()
         self._surface_measurement = None
         self._measurement_cache = {}
         self._mark_document_modified()
@@ -1400,6 +1416,54 @@ class Session:
                 else:
                     assembly.set_q(jid, target)
         return assembly
+
+    def _body_component(self, body_id):
+        return self.dag.body_component(body_id)
+
+    def _sync_native_components(self):
+        managed = {pid for pid, component in self.components.items()
+                   if any(row["id"] == pid and row["op"] == "native_extrude"
+                          and row["params"].get("output_mode") == "new_component"
+                          for row in component["history"])}
+        owners = {self._body_component(ident) for ident in self.dag.bodies} - {"root"}
+        if not managed and not owners:
+            return
+        components = {pid: copy.deepcopy(value) for pid, value in self.components.items() if pid not in managed}
+        bodies = {pid: body for pid, body in self.component_bodies.items() if pid not in managed}
+        for pid in sorted(owners):
+            owned = [ident for ident in self.dag.bodies if self._body_component(ident) == pid]
+            body_id = "owned_" + hashlib.sha256(pid.encode()).hexdigest()[:32]
+            history = _history_definitions(self.dag)
+            history.append({"id": body_id, "op": "native_compound", "params": {"body_ids": owned},
+                            "query": None, "parents": [history[-1]["id"]]})
+            previous = self.components.get(pid, {})
+            components[pid] = {"id": pid, "name": previous.get("name", pid),
+                               "material": copy.deepcopy(previous.get("material", self.material)),
+                               "history": history, "body_id": body_id}
+            bodies[pid] = self.dag.safe.native_compound(self.dag.bodies, owned)
+        if len(components) > MAX_COMPONENTS:
+            raise ValueError("too many components")
+        if not components:
+            self.components, self.component_bodies, self.assembly = {}, {}, None
+            return
+        identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
+        definition = self.assembly.definition() if self.assembly else {"name": "Assembly", "root": None, "parts": [], "joints": []}
+        definition["parts"] = [row for row in definition["parts"] if row["id"] in components]
+        existing = {row["id"] for row in definition["parts"]}
+        definition["parts"].extend({"id": pid, "local_from_joint": identity} for pid in components if pid not in existing)
+        if definition["root"] not in components:
+            definition["root"] = next(iter(components))
+        root = definition["root"]
+        definition["joints"] = [row for row in definition["joints"]
+                                if row["parent"] in components and row["child"] in components and row["child"] != root]
+        children = {row["child"] for row in definition["joints"]}
+        for pid in components:
+            if pid != root and pid not in children:
+                definition["joints"].append({"id": "native_" + hashlib.sha256(pid.encode()).hexdigest()[:24], "kind": "fixed", "parent": root, "child": pid,
+                                             "origin": [0, 0, 0], "axis": [0, 0, 1], "lower": None, "upper": None,
+                                             "target": 0, "slide": 0, "slide_y": 0})
+        assembly = self._build_assembly(definition, components, bodies)
+        self.components, self.component_bodies, self.assembly = components, bodies, assembly
 
     @_session_locked
     def capture_component(self, data: dict) -> dict:
@@ -1900,15 +1964,14 @@ class Session:
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id].op,
+                "op": self.dag.nodes[body_id.split(":result:")[0]].op,
                 "mesh": copy.deepcopy(body_mesh),
             }
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
         mesh["active_body_id"] = self.dag.active_body_id
         mesh["body_components"] = {
-            body_id: body_id if self.dag.nodes[body_id].params.get("output_mode") == "new_component"
-            else self.dag.nodes[body_id].params.get("component_id", "root")
+            body_id: self._body_component(body_id)
             for body_id in self.dag.bodies
         }
         mesh["active_component_id"] = mesh["body_components"].get(self.dag.active_body_id, "root")
