@@ -5,6 +5,21 @@
   const STORAGE_KEY = "cadworkbench.locale";
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
   const messages = Object.create(null);
+  const documentErrorKeys = Object.freeze({
+    invalid_json: "workbench.document_error_invalid_json",
+    duplicate_key: "workbench.document_error_invalid_json",
+    invalid_document: "workbench.document_error_invalid_json",
+    invalid_request: "workbench.document_error_invalid_json",
+    unsupported_fields: "workbench.document_error_invalid_json",
+    integrity_mismatch: "workbench.document_error_integrity",
+    invalid_integrity: "workbench.document_error_integrity",
+    invalid_version: "workbench.document_error_version",
+    unsupported_version: "workbench.document_error_version",
+    document_too_large: "workbench.document_error_too_large",
+    backup_missing: "workbench.document_error_backup_missing",
+    backup_corrupt: "workbench.document_error_backup_corrupt",
+    backup_write_failed: "workbench.document_error_backup_write",
+  });
   let currentLocale;
 
   function isPlainObject(value) {
@@ -93,6 +108,16 @@
 
   function t(key, params) {
     return translate(key, params, 0);
+  }
+
+  function documentFailureStatus(data, fallback) {
+    const errorKey = data && typeof data.code === "string" && own(documentErrorKeys, data.code)
+      ? documentErrorKeys[data.code]
+      : null;
+    const message = errorKey
+      ? { $message: errorKey, params: {} }
+      : String((data && data.error) || fallback || "Replay failed");
+    return { key: "workbench.status_error", params: { message } };
   }
 
   function currentDocument() {
@@ -215,6 +240,7 @@
     getLocale: () => currentLocale,
     setLocale,
     t,
+    documentFailureStatus,
     registerMessages,
     applyTranslations,
     getMessageKeys,
@@ -224,7 +250,24 @@
   registerMessages("workbench", {
     en: {
       language_label: "Language / 語言", part_tab: "Part 1", meta: "mm · solids via safe.py",
-      save_document: "Save .cadworkbench.json", open_document: "Open",
+      save_document: "Save + download", open_document: "Open",
+      recover_document: "Recover last saved",
+      document_backup_scope: "Only the latest explicit Save is kept on this device; Open does not overwrite it.",
+      document_backup_available: "Last saved backup: {name} · {features} features · SHA-256 {checksum}",
+      document_backup_none: "No last-saved backup is available on this device.",
+      document_status_saved: "Local backup saved (v2): {name} · {features} features · SHA-256 {checksum}",
+      document_status_migrated: "Migrated v1 → v2: {name} · {features} features · SHA-256 {checksum}",
+      document_status_verified: "Verified v2: {name} · {features} features · SHA-256 {checksum}",
+      document_status_recovered: "Recovered saved backup: {name} · {features} features · SHA-256 {checksum}",
+      document_status_recovered_migrated: "Recovered and migrated v1 → v2: {name} · {features} features · SHA-256 {checksum}",
+      document_status_modified: "Modified; Save to refresh the checksum and local backup.",
+      document_error_invalid_json: "The document is truncated, invalid, or contains unsupported fields. Active document and backup were not changed.",
+      document_error_integrity: "Document integrity verification failed. Active document and backup were not changed.",
+      document_error_version: "This document version is not supported. Active document and backup were not changed.",
+      document_error_too_large: "The document exceeds the 16 MiB limit. Active document and backup were not changed.",
+      document_error_backup_missing: "No saved backup is available to recover.",
+      document_error_backup_corrupt: "The saved backup is corrupt and was not recovered.",
+      document_error_backup_write: "The saved backup could not be written; the previous backup was preserved.",
       sketch_group: "Sketch", create_group: "Create", modify_group: "Modify", planes_group: "Planes",
       axes_group: "Axes", points_group: "Points", joints_group: "Joints",
       new_sketch: "New sketch", sketch: "Sketch", line: "Line", circle: "Circle",
@@ -309,6 +352,9 @@
       status_summary: "{operation} · Volume {volume} mm³ · {faces} faces · {topology} · {backend}{details}",
       status_sketch_diagnosis: " · {diagnosis}", status_running_op: "Running {operation} via safe.py…",
       status_replaying: "Replaying from root via safe.py…", status_saved: "Document downloaded as .cadworkbench.json",
+      status_document_saved: "Local backup saved; download started: {name} · {features} features · SHA-256 {checksum}",
+      status_document_opened: "Opened {name} · {features} features · SHA-256 {checksum}",
+      status_document_recovered: "Recovered {name} · {features} features · SHA-256 {checksum}",
       status_opened: "Opened {name}", status_select_joint: "Select a joint before driving",
       status_running_assembly: "Running {action} via Pinocchio FK…",
       status_checking_interference: "Checking sampled joint travel…",
@@ -354,7 +400,24 @@
     },
     "zh-TW": {
       language_label: "Language / 語言", part_tab: "零件 1", meta: "mm · 透過 safe.py 建立實體",
-      save_document: "儲存 .cadworkbench.json", open_document: "開啟",
+      save_document: "儲存並下載", open_document: "開啟",
+      recover_document: "復原最近儲存",
+      document_backup_scope: "此裝置只保留最近一次明確儲存的備份；開啟文件不會覆寫它。",
+      document_backup_available: "最近儲存的備份：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_backup_none: "此裝置沒有可用的最近儲存備份。",
+      document_status_saved: "本機備份已儲存（v2）：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_migrated: "已從 v1 遷移至 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_verified: "已驗證 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_recovered: "已復原儲存的備份：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_recovered_migrated: "已復原並將 v1 遷移至 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_modified: "文件已修改；請儲存以更新校驗碼與本機備份。",
+      document_error_invalid_json: "文件已截斷、格式錯誤或含不支援欄位。現有文件與備份均未變更。",
+      document_error_integrity: "文件完整性驗證失敗。現有文件與備份均未變更。",
+      document_error_version: "不支援此文件版本。現有文件與備份均未變更。",
+      document_error_too_large: "文件超過 16 MiB 限制。現有文件與備份均未變更。",
+      document_error_backup_missing: "沒有可復原的儲存備份。",
+      document_error_backup_corrupt: "儲存備份已損毀，未進行復原。",
+      document_error_backup_write: "無法寫入儲存備份；先前的備份已保留。",
       sketch_group: "草圖", create_group: "建立", modify_group: "修改", planes_group: "基準面",
       axes_group: "軸線", points_group: "點", joints_group: "接頭",
       new_sketch: "新增草圖", sketch: "草圖", line: "直線", circle: "圓", closed_spline: "閉合樣條曲線",
@@ -434,6 +497,9 @@
       status_summary: "{operation} · 體積 {volume} mm³ · {faces} 個面 · {topology} · {backend}{details}",
       status_sketch_diagnosis: " · {diagnosis}", status_running_op: "透過 safe.py 執行 {operation}…",
       status_replaying: "透過 safe.py 從根節點重播…", status_saved: "文件已下載為 .cadworkbench.json",
+      status_document_saved: "本機備份已儲存；已開始下載：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      status_document_opened: "已開啟 {name} · {features} 個特徵 · SHA-256 {checksum}",
+      status_document_recovered: "已復原 {name} · {features} 個特徵 · SHA-256 {checksum}",
       status_opened: "已開啟 {name}", status_select_joint: "請先選取要驅動的接頭",
       status_running_assembly: "透過 Pinocchio FK 執行 {action}…",
       status_checking_interference: "正在檢查接頭取樣行程…",

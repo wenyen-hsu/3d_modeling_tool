@@ -127,6 +127,51 @@ test("substitution, English fallback, and key fallback are safe", () => {
   assert.equal(ui.t("missing.key"), "missing.key");
 });
 
+test("document failure status retranslates truncation and integrity errors", () => {
+  const state = loadWorkbench({ language: "en" });
+  const statusElement = element("SPAN");
+  statusElement.innerHTML = "";
+  state.elements.push(statusElement);
+
+  function renderFailure(data, fallback) {
+    const status = state.ui.documentFailureStatus(data, fallback);
+    statusElement.setAttribute("data-i18n", status.key);
+    statusElement.setAttribute("data-i18n-params", JSON.stringify(status.params));
+    statusElement.textContent = state.ui.t(status.key, status.params);
+    return status;
+  }
+
+  const truncated = renderFailure({ code: "invalid_json" }, "file could not be read");
+  assert.equal(truncated.params.message.$message, "workbench.document_error_invalid_json");
+  assert.equal(statusElement.textContent,
+    "Error: The document is truncated, invalid, or contains unsupported fields. Active document and backup were not changed.");
+  assert.ok(indexSource.includes(
+    "const failureStatus = workbenchUI.documentFailureStatus(data, fallback);\n      setStatus(failureStatus.key, failureStatus.params);"
+  ));
+
+  state.ui.setLocale("zh-TW");
+  assert.equal(statusElement.textContent,
+    "錯誤：文件已截斷、格式錯誤或含不支援欄位。現有文件與備份均未變更。");
+  state.ui.setLocale("en");
+  assert.equal(statusElement.textContent,
+    "Error: The document is truncated, invalid, or contains unsupported fields. Active document and backup were not changed.");
+
+  state.ui.setLocale("zh-TW");
+  const integrity = renderFailure({ code: "integrity_mismatch" }, "file could not be verified");
+  assert.equal(integrity.params.message.$message, "workbench.document_error_integrity");
+  assert.equal(statusElement.textContent,
+    "錯誤：文件完整性驗證失敗。現有文件與備份均未變更。");
+  state.ui.setLocale("en");
+  assert.equal(statusElement.textContent,
+    "Error: Document integrity verification failed. Active document and backup were not changed.");
+
+  const untrustedError = "<img src=x onerror=alert(1)>";
+  const fallback = renderFailure({ code: "future_error", error: untrustedError }, "safe fallback");
+  assert.equal(fallback.params.message, untrustedError);
+  assert.equal(statusElement.textContent, `Error: ${untrustedError}`);
+  assert.equal(statusElement.innerHTML, "");
+});
+
 test("registration rejects unsafe namespaces, invalid locale tables, and prototype keys", () => {
   const { ui } = loadWorkbench();
   const tables = { en: { valid: "ok" }, "zh-TW": { valid: "好" } };
@@ -159,7 +204,7 @@ test("locale selection persists, updates DOM translations, lang, selector, and e
   assert.equal(state.ui.getLocale(), "zh-TW");
   assert.equal(state.document.documentElement.lang, "zh-TW");
   state.ui.setLocale("en");
-  assert.equal(state.translated.textContent, "Save .cadworkbench.json");
+  assert.equal(state.translated.textContent, "Save + download");
   assert.equal(state.attributed.getAttribute("title"), "New sketch");
   assert.equal(state.selector.value, "en");
   assert.equal(state.events.at(-1).type, "workbench:languagechange");
@@ -200,7 +245,7 @@ test("storage write failures do not block an in-page locale change", () => {
   state.window.localStorage.setItem = () => { throw new Error("quota exceeded"); };
   assert.doesNotThrow(() => state.ui.setLocale("zh-TW"));
   assert.equal(state.ui.getLocale(), "zh-TW");
-  assert.equal(state.translated.textContent, "儲存 .cadworkbench.json");
+  assert.equal(state.translated.textContent, "儲存並下載");
 });
 
 test("server persistence failure does not block an in-page locale change", async () => {
