@@ -250,7 +250,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         a, b, out = self.continuity_pair("g1", curvature=0.04)
         self.assertLessEqual(out["max"]["tangent_angle_rad"], 1e-4)
         self.close(out["max"]["curvature_vector_difference_mm^-1"], 0.02)
-        self.assertEqual(out["samples"][5]["curvature_vector_b"][2], 0.04 if abs(out["samples"][5]["curvature_vector_b"][2] - 0.04) < 1e-9 else None)
+        self.assertEqual(out["seam_samples"][5]["curvature_vector_b"][2], 0.04 if abs(out["seam_samples"][5]["curvature_vector_b"][2] - 0.04) < 1e-9 else None)
         self.assertEqual(out["achieved"], "g1")
         self.rejected(lambda: self.session.apply("surface_continuity_patch", {"source_body_ids": [a], "continuity": "g1", "curvature": 0.02}))
         self.roundtrip()
@@ -258,7 +258,7 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_continuity_g2(self):
         a, b, out = self.continuity_pair("g2")
         self.assertLessEqual(out["max"]["curvature_vector_difference_mm^-1"], 1e-5)
-        self.close(out["samples"][0]["curvature_vector_a"][2], 0.02)
+        self.close(out["seam_samples"][0]["curvature_vector_a"][2], 0.02)
         self.assertEqual(out["achieved"], "g2")
         g1 = self.op("surface_continuity_patch", source_body_ids=[a], continuity="g1", curvature=0.04)
         failed = self.read_only("surface_continuity", {"body_id": a, "other_body_id": g1})
@@ -285,7 +285,7 @@ class SurfacePatchRowTests(unittest.TestCase):
                 out = self.read_only(analysis, {"body_id": ident, "face_id": 0, "mode": mode})
                 self.assertEqual(out.get("mode"), mode)
         seam = self.read_only("surface_continuity", {"body_id": a, "other_body_id": b})
-        self.close(seam["samples"][0]["curvature_vector_b"][2], 0.02)
+        self.close(seam["seam_samples"][0]["curvature_vector_b"][2], 0.02)
         self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"body_id": a, "face_id": 99, "mode": "zebra"}))
         self.roundtrip()
 

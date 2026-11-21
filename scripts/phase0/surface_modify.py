@@ -721,8 +721,8 @@ def analysis(op, p, shapes, kinds):
         ok = {name: g[name] <= LIMITS[name] for name in g}
         achieved = "g2" if all(ok.values()) else "g1" if ok["position_gap_mm"] and ok["tangent_angle_rad"] else "g0" if ok["position_gap_mm"] else "none"
         failing = [name for name, good in ok.items() if not good]
-        return {"ok": True, "op": op, "read_only": True, "max": g, "limits": LIMITS, "pass": ok,
-                "achieved": achieved, "failing": failing, "samples": rows}
+        return {"ok": True, "op": op, "analysis": op, "read_only": True, "max": g, "limits": LIMITS, "pass": ok,
+                "achieved": achieved, "failing": failing, "seam_samples": rows}
     if op == "surface_validate":
         from OCP.TopoDS import TopoDS_Compound
         from OCP.BRep import BRep_Builder
@@ -752,7 +752,7 @@ def analysis(op, p, shapes, kinds):
             from OCP.BRepTools import BRepTools
             from OCP.TopAbs import TopAbs_WIRE
             report.append({"area_mm2": _area(f), "normal": nrm, "loops": len(subshapes(f, TopAbs_WIRE))})
-        return {"ok": True, "op": op, "read_only": True, "auto_repair": False, "body_count": len(shapes),
+        return {"ok": True, "op": op, "analysis": op, "read_only": True, "auto_repair": False, "body_count": len(shapes),
                 "face_count": len(faces), "free_edge_count": len(free), "free_boundary_length_mm": props["free_boundary_length_mm"],
                 "closed_solid": not free and len(faces) > 0,
                 "gap_count": len(gaps), "gaps": gaps, "faces": report, "area_mm2": props["area_mm2"]}
