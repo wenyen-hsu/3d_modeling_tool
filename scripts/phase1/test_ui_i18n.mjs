@@ -186,6 +186,19 @@ test("Combine target and tool labels render localized body text across locale sw
     assert.deepEqual(labels.map((label) => label.textContent), [expected, expected]);
   }
 });
+test("sketch sidebar status interpolates the translated state and DOF", () => {
+  const { ui } = loadWorkbench();
+  const summary = ui.t("workbench.sketch_status_summary", {
+    status: ui.t("workbench.sketch_underconstrained"),
+    dof: 2,
+    residual: "—",
+  });
+  assert.equal(summary, "Under-constrained · DOF 2 · residual —");
+  assert.notEqual(summary, "[object Object]");
+  assert.match(indexSource, /const summaryLines = \[workbenchUI\.t\("workbench\.sketch_status_summary"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_conflict_ids"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_redundancy_ids"/);
+});
 test("substitution, English fallback, and key fallback are safe", () => {
   const state = loadWorkbench();
   const { ui } = state;
