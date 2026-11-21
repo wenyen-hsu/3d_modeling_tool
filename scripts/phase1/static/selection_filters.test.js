@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { createState, isDefault, resolveHits } from "./selection_filters.js";
 
-const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component"]
+const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component", "mesh_body", "mesh_face"]
   .map((id) => ({ id, labels: { en: id, "zh-TW": id } }));
 const state = (enabled_kinds, select_through = false) => createState({ kinds: registry, enabled_kinds, select_through });
 const hit = (kind, id, distance, occludes = true) => ({ kind, id, distance, occludes });
@@ -45,7 +45,7 @@ test("non-occluding overlays in front participate without hiding the solid", () 
 });
 
 test("select through reaches the far body/component and preserves kind", () => {
-  for (const kind of ["body", "component"]) {
+  for (const kind of ["body", "component", "mesh_body", "mesh_face"]) {
     const hits = [hit(kind, "BACK", 8), hit(kind, "FRONT", 2)];
     assert.equal(resolveHits(hits, state([kind]))?.id, "FRONT");
     assert.deepEqual(resolveHits(hits, state([kind], true)), hits[0]);
@@ -56,6 +56,32 @@ test("malformed hits are ignored and equal distance ordering is stable", () => {
   const first = hit("body", "A", 1);
   const hits = [null, {}, hit("body", "bad", NaN), hit("body", "bad", -1), first, hit("body", "B", 1)];
   assert.equal(resolveHits(hits, state(["body"])), first);
+});
+
+test("imported meshes occlude solid picks unless selecting through", () => {
+  const hits = [hit("body", "SOLID", 8), hit("mesh_body", "CUBE", 2)];
+  assert.equal(resolveHits(hits, state(["body"])), null);
+  assert.equal(resolveHits(hits, state(["body"], true))?.id, "SOLID");
+});
+
+test("viewport mesh hits map canonical triangle indices and remain occluders when disabled", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const source = html.slice(html.indexOf("function viewportSelectionHits()"), html.indexOf("async function pickFilteredFromViewport()"));
+  const meshes = [];
+  const context = {
+    partGroup: { children: meshes }, selectionOverlayGroup: { children: [] }, workGroup: null, sketchGroup: null,
+    filterState: { enabled_kinds: ["mesh_body"] },
+    raycaster: { intersectObjects: (objects) => objects === meshes
+      ? [{ object: { isMesh: true, userData: { meshBodyId: "CUBE" } }, faceIndex: 0, distance: 2 }] : [] },
+  };
+  const hits = runInNewContext(`${source}; viewportSelectionHits`, context);
+  assert.equal(hits()[0].id, "CUBE");
+  assert.equal(hits()[0].kind, "mesh_body");
+  context.filterState.enabled_kinds = ["mesh_face"];
+  assert.equal(hits()[0].id, "CUBE:mesh_face:t0");
+  assert.equal(hits()[0].triangleIndex, 0);
+  context.filterState.enabled_kinds = [];
+  assert.equal(hits()[0].occludes, true);
 });
 
 test("workbench wires filter endpoints, metadata and localized rendering", () => {
@@ -91,9 +117,11 @@ test("viewport routing sends empty hits to the server for a localized rejection"
 });
 
 test("viewport routing uses rays for through-body picks and preserves legacy face picks", async () => {
-  const body = viewportRouter({ kind: "body", id: "BACK" });
-  await body.route();
-  assert.equal(body.requests[0].ray, true);
+  for (const kind of ["body", "mesh_body", "mesh_face"]) {
+    const body = viewportRouter({ kind, id: "BACK" });
+    await body.route();
+    assert.equal(body.requests[0].ray, true);
+  }
   const face = viewportRouter({ kind: "body_face", id: "A:body_face:4", owner: "A", localId: 4 });
   await face.route();
   assert.equal(face.requests[0].ray, false);

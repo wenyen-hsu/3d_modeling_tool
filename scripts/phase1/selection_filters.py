@@ -211,17 +211,30 @@ def _catalog(session):
         for jid, joint in assembly.joints.items():
             add("joint", jid, joint_kind=joint.kind, parent=joint.parent, child=joint.child,
                 xyz=list(joint.origin), axis=list(joint.axis))
-    mesh_bodies = getattr(dag, "mesh_bodies", None)
-    if mesh_bodies:
-        for mid, body in mesh_bodies.items():
-            add("mesh_body", mid)
-            mesh = body if isinstance(body, dict) else vars(body)
-            faces = mesh.get("face_frames")
-            if faces is None:
-                faces = [{"id": i} for i in range(len(mesh.get("indices", [])) // 3)]
-            for face in faces:
-                add("mesh_face", f"{mid}:mesh_face:{face['id']}", owner=mid, local_id=face["id"])
     return result
+
+
+def _resolve_mesh(bodies, kind, ident):
+    if kind == "mesh_body":
+        if ident in bodies:
+            return {"kind": kind, "id": ident}
+    else:
+        owner, separator, local = ident.rpartition(":mesh_face:")
+        body = bodies.get(owner)
+        if (separator and body and local.startswith("t") and local[1:].isascii() and local[1:].isdigit()
+                and len(local) <= len(str(len(body["triangles"]))) + 1):
+            index = int(local[1:])
+            if local == f"t{index}" and index < len(body["triangles"]):
+                indices = body["triangles"][index]
+                points = np.asarray([body["vertices"][i] for i in indices], dtype=float)
+                normal = np.cross(points[1] - points[0], points[2] - points[0])
+                length = float(np.linalg.norm(normal))
+                if length:
+                    normal /= length
+                return {"kind": kind, "id": ident, "owner": owner, "local_id": local,
+                        "vertex_ids": [f"v{i}" for i in indices], "vertices": points.tolist(),
+                        "normal": normal.tolist()}
+    raise SelectionRejected("entity_not_found")
 
 
 def resolve(session, kind, ident, state: FilterState | None = None) -> dict:
@@ -234,6 +247,8 @@ def resolve(session, kind, ident, state: FilterState | None = None) -> dict:
         raise SelectionRejected("kind_unavailable")
     if type(ident) is not str or not ident:
         raise SelectionRejected("invalid_id")
+    if kind.startswith("mesh_"):
+        return _resolve_mesh(session.dag.mesh_bodies, kind, ident)
     entity = _catalog(session)[kind].get(ident)
     if entity is None:
         raise SelectionRejected("entity_not_found")
@@ -297,6 +312,14 @@ def pick_ray(session, origin, direction, state: FilterState | None = None) -> li
             else:
                 kind = "body_face"
                 ident = f"{owner}:body_face:{mesh['tri_face_ids'][triangle]}"
+            hits.append({"kind": kind, "id": ident, "distance": distance,
+                         "xyz": (origin + distance * direction).tolist()})
+    for owner, mesh in getattr(session.dag, "mesh_bodies", {}).items():
+        hit = _ray_hit({"positions": mesh["vertices"], "indices": mesh["triangles"]}, origin, direction)
+        if hit:
+            distance, triangle = hit
+            kind = "mesh_body" if "mesh_body" in state.enabled_kinds else "mesh_face"
+            ident = owner if kind == "mesh_body" else f"{owner}:mesh_face:t{triangle}"
             hits.append({"kind": kind, "id": ident, "distance": distance,
                          "xyz": (origin + distance * direction).tolist()})
     hits.sort(key=lambda hit: (hit["distance"], hit["id"]))

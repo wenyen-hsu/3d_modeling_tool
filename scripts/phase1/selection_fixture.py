@@ -1,4 +1,4 @@
-"""Load FX-SELECTION or FX-F7-SELECTION into a local running viewer."""
+"""Load a selection acceptance fixture into a local running viewer."""
 
 from __future__ import annotations
 
@@ -38,11 +38,28 @@ def selection_fixture(backup_path: Path | None = None):
 
 
 def build_fixture(name, backup_path=None):
-    if name not in ("FX-SELECTION", "FX-F7-SELECTION"):
+    if name not in ("FX-SELECTION", "FX-F7-SELECTION", "FX-F5-CLOSED-MESH"):
         raise ValueError("unknown selection fixture")
     session = selection_fixture(backup_path)
     session.document_name = name
     session.select_body("BODY_A")
+    if name == "FX-F5-CLOSED-MESH":
+        vertices = [(40, 0, 14), (42, 0, 14), (42, 2, 14), (40, 2, 14),
+                    (40, 0, 16), (42, 0, 16), (42, 2, 16), (40, 2, 16)]
+        triangles = [(4, 5, 6), (4, 6, 7), (0, 2, 1), (0, 3, 2),
+                     (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+                     (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+        obj = "\n".join(["v " + " ".join(map(str, point)) for point in vertices]
+                        + ["f " + " ".join(str(i + 1) for i in face) for face in triangles])
+        session.import_mesh(obj.encode(), "closed_cube.obj", "mm")
+        facets = []
+        for face in (((60, 0, 5), (62, 0, 5), (62, 2, 5)),
+                     ((60, 0, 5), (62, 2, 5), (60, 2, 5))):
+            facets.append("facet normal 0 0 1\nouter loop\n"
+                          + "\n".join("vertex " + " ".join(map(str, point)) for point in face)
+                          + "\nendloop\nendfacet")
+        stl = "solid open_patch\n" + "\n".join(facets) + "\nendsolid open_patch\n"
+        session.import_mesh(stl.encode(), "open_patch.stl", "mm")
     if name == "FX-F7-SELECTION":
         session.capture_component({"id": "C_BASE", "body_id": "BODY_A"})
         session.capture_component({"id": "C_LINK", "body_id": "BODY_A", "parent": "C_BASE",
@@ -53,7 +70,7 @@ def build_fixture(name, backup_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fixture", choices=("FX-SELECTION", "FX-F7-SELECTION"))
+    parser.add_argument("fixture", choices=("FX-SELECTION", "FX-F7-SELECTION", "FX-F5-CLOSED-MESH"))
     parser.add_argument("--url", default="http://127.0.0.1:8765")
     args = parser.parse_args()
     session = build_fixture(args.fixture)
@@ -72,6 +89,8 @@ def main():
     with urlopen(request, timeout=10) as response:
         json.load(response)
     print(f"Loaded {args.fixture}: {len(payload['bodies'])} bodies, {len(payload['history'])} history nodes. Refresh the browser.")
+    for mid, mesh in payload.get("mesh_bodies", {}).items():
+        print(f"Mesh {mesh['source_name']}: {mid} ({mesh['triangle_count']} triangles)")
     print("This replaces the active document; it does not overwrite the last-saved backup.")
 
 

@@ -1449,6 +1449,7 @@
         })
       );
       rendered.userData.meshBodyId = body.id;
+      annotate(rendered, "mesh_body", body.id);
       group.add(rendered);
       return rendered;
     }
@@ -1597,7 +1598,12 @@
       const hits = [];
       raycaster.intersectObjects(partGroup.children, false).forEach((hit) => {
         const data = hit.object.userData;
-        if (data.componentId && hit.object.isMesh) {
+        if (data.meshBodyId && hit.object.isMesh) {
+          const bodyKind = filterState.enabled_kinds.includes("mesh_body");
+          hits.push({ kind: bodyKind ? "mesh_body" : "mesh_face",
+            id: bodyKind ? data.meshBodyId : `${data.meshBodyId}:mesh_face:t${hit.faceIndex}`,
+            triangleIndex: hit.faceIndex, distance: hit.distance, occludes: true });
+        } else if (data.componentId && hit.object.isMesh) {
           hits.push({ kind: "component", id: data.componentId, distance: hit.distance, occludes: true });
         } else if (data.bodyId && hit.object.isMesh) {
           const bodyKind = filterState.enabled_kinds.includes("body");
@@ -1627,7 +1633,7 @@
         await pickFiltered(null, true);
         return;
       }
-      const throughRay = filterState.select_through && ["body", "component"].includes(chosen.kind);
+      const throughRay = filterState.select_through && ["body", "component", "mesh_body", "mesh_face"].includes(chosen.kind);
       if (!await pickFiltered(chosen, throughRay)) return;
       if ((chosen.kind === "body_face" || chosen.kind === "body_edge") && chosen.owner === current.active_body_id) {
         await selectFromPointer({ kind: chosen.kind === "body_face" ? "face" : "edge", id: chosen.localId });
@@ -1775,11 +1781,11 @@
         });
       }
       Object.values(mesh.mesh_bodies || {}).forEach((body) => {
-        addImportedMesh(
+        bodyFaceMeshes.push(addImportedMesh(
           partGroup,
           body,
           mesh.selection && mesh.selection.kind === "mesh_body" && mesh.selection.id === body.id,
-        );
+        ));
       });
       scene.add(partGroup);
       paintSelection(mesh.selection);
@@ -3455,6 +3461,11 @@
       raycaster.setFromCamera(pointer, camera);
       if (!selectionLogic.isDefault(filterState)) {
         await pickFilteredFromViewport();
+        return;
+      }
+      const frontSolid = raycaster.intersectObjects(partGroup.children, false).find((hit) => hit.object.isMesh);
+      if (frontSolid?.object.userData.meshBodyId) {
+        await pickFiltered({ kind: "mesh_body", id: frontSolid.object.userData.meshBodyId });
         return;
       }
       if (sketchGroup) {

@@ -13,11 +13,13 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import selection_filters as filters
 import viewer
-from selection_fixture import selection_fixture
+from selection_fixture import build_fixture, selection_fixture
 
 
 class SelectionFilterTests(unittest.TestCase):
@@ -41,6 +43,10 @@ class SelectionFilterTests(unittest.TestCase):
         return {
             "document": viewer._document_content_digest(self.session.save_document()),
             "meshes": copy.deepcopy(self.session.dag.body_meshes),
+            "mesh_bodies": copy.deepcopy(getattr(self.session.dag, "mesh_bodies", {})),
+            "mesh_normals": {mid: np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]).tolist()
+                             for mid, body in getattr(self.session.dag, "mesh_bodies", {}).items()
+                             for points in [np.asarray(body["vertices"])[body["triangles"]]]},
             "works": self.session.dag.works.as_dict(),
             "legacy_selection": copy.deepcopy(self.session.dag.selection),
             "assembly": assembly.snapshot() if assembly else None,
@@ -202,12 +208,56 @@ class SelectionFilterTests(unittest.TestCase):
                 self.session.pick_selection({"kind": kind, "id": "missing"})
             self.unchanged()
 
-    def test_mesh_extension(self):
-        self.session.dag.mesh_bodies = {"M1": {"face_frames": [{"id": 0}]}}
-        for kind, ident in (("mesh_body", "M1"), ("mesh_face", "M1:mesh_face:0")):
-            self.enable(kind)
-            self.pick(kind, ident)
-            self.reject(kind, "BODY_A")
+    def mesh_fixture(self):
+        self.session = build_fixture("FX-F5-CLOSED-MESH", self.session.document_backup_path)
+        self.session.save_document_to_backup()
+        self.before, self.saved_hash = self.signature(), self.backup_hash()
+        return {body["source_name"]: mid for mid, body in self.session.dag.mesh_bodies.items()}
+
+    def test_mesh_bodies_closed_and_open(self):
+        ids = self.mesh_fixture()
+        self.enable("mesh_body")
+        for source, count in (("closed_cube.obj", 12), ("open_patch.stl", 2)):
+            mid = ids[source]
+            self.assertEqual(len(self.session.dag.mesh_bodies[mid]["triangles"]), count)
+            self.assertEqual(self.pick("mesh_body", mid), {"kind": "mesh_body", "id": mid})
+        self.assertEqual(self.session.dag.mesh_bodies[ids["closed_cube.obj"]]["topology_warnings"], [])
+        self.assertEqual(self.session.dag.mesh_bodies[ids["open_patch.stl"]]["topology_warnings"][0]["code"], "open_surface")
+        self.reject("mesh_body", "BODY_A")
+
+    def test_mesh_triangle_vertices_normal_and_invalid_group(self):
+        ids = self.mesh_fixture()
+        self.enable("mesh_face")
+        face = self.pick("mesh_face", f"{ids['closed_cube.obj']}:mesh_face:t0")
+        self.assertEqual(face["local_id"], "t0")
+        self.assertEqual(face["vertex_ids"], ["v4", "v5", "v6"])
+        self.assertEqual(face["normal"], [0, 0, 1])
+        self.reject("mesh_face", f"{ids['closed_cube.obj']}:mesh_face:G_TOP")
+        self.reject("mesh_face", f"{ids['closed_cube.obj']}:mesh_face:t12")
+        self.reject("mesh_face", f"{ids['closed_cube.obj']}:mesh_face:t00")
+
+    def test_mesh_rays_occlude_solids_and_select_through(self):
+        ids = self.mesh_fixture()
+        ray = {"ray": {"origin": [41.5, 0.5, 30], "direction": [0, 0, -1]}}
+        self.enable("mesh_body")
+        self.assertEqual(self.session.pick_selection(ray)["selection"]["id"], ids["closed_cube.obj"])
+        self.unchanged()
+        patch_ray = {"ray": {"origin": [61.5, 0.5, 30], "direction": [0, 0, -1]}}
+        self.assertEqual(self.session.pick_selection(patch_ray)["selection"]["id"], ids["open_patch.stl"])
+        self.unchanged()
+        self.enable("body")
+        with self.assertRaisesRegex(filters.SelectionRejected, "occluder_filtered_out"):
+            self.session.pick_selection(ray)
+        self.unchanged()
+        self.enable("body", through=True)
+        self.assertEqual(self.session.pick_selection(ray)["selection"]["id"], "B_BACK")
+        self.unchanged()
+        self.enable("mesh_face")
+        self.assertEqual(self.session.pick_selection(ray)["selection"]["id"], f"{ids['closed_cube.obj']}:mesh_face:t0")
+        self.unchanged()
+        with self.assertRaisesRegex(filters.SelectionRejected, "no_hit"):
+            self.session.pick_selection({"ray": {"origin": [100, 100, 30], "direction": [0, 0, -1]}})
+        self.unchanged()
 
     def test_invalid_requests_and_empty_filters(self):
         original = self.session.selection_filter_payload()
