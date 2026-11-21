@@ -893,21 +893,36 @@ class StepHttpTests(unittest.TestCase):
 
         assert_geometry(2., 1.)
         self.session.select_body(root_id)
-        for name, diameter, depth in (("SMALL", 1.6, .75), ("LARGE", 2.5, 1.5)):
-            self.session.parameters_action("add_configuration", {"id": name, "rows": rows(diameter, depth)})
+        for name in ("SMALL", "LARGE"):
+            self.session.parameters_action("add_configuration", {"id": name, "rows": rows(2., 1.)})
+        for target, values in (("bore", {"SMALL": "1.6", "LARGE": "2.5"}),
+                               ("drill_depth", {"SMALL": ".75", "LARGE": "1.5"})):
+            self.session.parameters_action("configure_column", {
+                "kind": "user", "target": target, "unit": "mm", "values": values,
+            })
+        self.session.parameters_action("configure_column", {
+            "kind": "feature", "target": {"node_id": hole_id, "field": "depth"}, "unit": "mm",
+            "values": {"SMALL": ".5", "LARGE": "drill_depth"},
+        })
         self.session.parameters_action("activate_configuration", {"id": "SMALL"})
-        assert_geometry(1.6, .75)
+        assert_geometry(1.6, .5)
         self.session.parameters_action("activate_configuration", {"id": "LARGE"})
         assert_geometry(2.5, 1.5)
         self.session.undo()
         self.assertEqual(self.session.dag.configurations()["active_id"], "SMALL")
-        assert_geometry(1.6, .75)
+        assert_geometry(1.6, .5)
         self.session.redo()
         self.assertEqual(self.session.dag.active_body_id, root_id)
         assert_geometry(2.5, 1.5)
         before = self.session.save_document()
         with self.assertRaises((ValueError, RuntimeError)):
             self.session.parameters_action("add_configuration", {"id": "INVALID", "rows": rows(0., 1.)})
+        self.assertEqual(self.session.save_document(), before)
+        with self.assertRaises((ValueError, RuntimeError)):
+            self.session.parameters_action("configure_column", {
+                "kind": "feature", "target": {"node_id": hole_id, "field": "depth"}, "unit": "mm",
+                "values": {"SMALL": 0},
+            })
         self.assertEqual(self.session.save_document(), before)
 
         self.session.select_body(plate_id)
@@ -944,13 +959,14 @@ class StepHttpTests(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self._post_http("/api/step/import", b"invalid STEP", content_type="application/step")
         after = self.session.payload()
-        for key in ("bodies", "history", "works", "parameters", "configurations", "active_body_id", "undo_redo"):
+        for key in ("bodies", "history", "works", "parameters", "configurations", "configuration_columns", "active_body_id", "undo_redo"):
             self.assertEqual(after[key], before[key], key)
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
         self._post_http("/api/step/import", exported, content_type="application/step")
         self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
         self.assertEqual(len(self.session.dag.bodies), 2)
         self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
+        self.assertEqual(self.session.payload()["configuration_columns"], {"user": [], "feature": []})
         for mesh in self.session.dag.body_meshes.values():
             self.assertFalse(mesh["thread_callouts"])
             self.assertFalse(mesh["thread_overlays"])
