@@ -2667,21 +2667,32 @@ def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.
     return {"face_id": surface["id"], "point": point, "surface": surface, "radial": radial, "internal": internal}
 
 
-def same_surface_query(left: dict, right: dict) -> bool:
+def same_cylinder_source(left: dict, right: dict) -> bool:
     left_surface = left.get("surface") if type(left) is dict else None
     right_surface = right.get("surface") if type(right) is dict else None
     if (
         type(left_surface) is not dict
         or type(right_surface) is not dict
-        or not _surface_identity_matches(left_surface, right_surface)
-        or not _surface_identity_matches(right_surface, left_surface)
+        or left_surface.get("kind") != "cylinder"
+        or right_surface.get("kind") != "cylinder"
+        or left.get("internal") != right.get("internal")
     ):
         return False
-    if left_surface["kind"] == "plane":
-        return _distance3(left_surface["anchor"], right_surface["anchor"]) <= 1e-5
-    delta = [left_surface["axis_origin"][i] - right_surface["axis_origin"][i] for i in range(3)]
-    radial_delta = [delta[i] - _dot3(delta, left_surface["axis_direction"]) * left_surface["axis_direction"][i] for i in range(3)]
-    return _distance3(radial_delta, (0.0, 0.0, 0.0)) <= 1e-5
+    if abs(left_surface["radius"] - right_surface["radius"]) > 1e-5:
+        return False
+    axis = left_surface["axis_direction"]
+    alignment = _dot3(axis, right_surface["axis_direction"])
+    if abs(alignment) < 0.999999:
+        return False
+    delta = [right_surface["axis_origin"][i] - left_surface["axis_origin"][i] for i in range(3)]
+    axial = _dot3(delta, axis)
+    radial_delta = [delta[i] - axial * axis[i] for i in range(3)]
+    if _distance3(radial_delta, (0.0, 0.0, 0.0)) > 1e-5:
+        return False
+    right_min, right_max = sorted(
+        axial + alignment * right_surface[key] for key in ("v_min", "v_max")
+    )
+    return min(left_surface["v_max"], right_max) - max(left_surface["v_min"], right_min) > 1e-5
 
 
 def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> dict:

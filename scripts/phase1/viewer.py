@@ -852,9 +852,9 @@ class Session:
                         raise HistoryReplayError("repeat thread requires a previous successful thread")
                     if (
                         previous.params.get("body_id") == body_id
-                        and self.dag.safe.same_surface_query(previous.query or {}, query)
+                        and self.dag.safe.same_cylinder_source(previous.query or {}, query)
                     ):
-                        raise HistoryReplayError("repeat thread requires a different cylindrical face")
+                        raise HistoryReplayError("repeat thread requires a different source cylinder")
                     for key in (
                         "standard", "designation", "pitch", "fit_class", "mode", "hand",
                         "full_length", "length", "offset",

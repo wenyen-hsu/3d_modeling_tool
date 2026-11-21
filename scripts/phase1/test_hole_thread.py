@@ -61,6 +61,27 @@ def triangle_hit(mesh, face_id):
 
 
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_source_cylinder_identity_ignores_trimming_but_not_axis_radius_or_span(self):
+        body = safe.cylinder((0, 0, 0), 3, 10)
+        face_id, point, _ = selected_surface(body, "cylinder")
+        source = safe.cylindrical_face_query(body, face_id, point)
+        residual = copy.deepcopy(source)
+        residual["surface"].update({"id": 99, "area": 1, "wire_count": 7, "edge_lengths": [], "v_min": 2, "v_max": 4})
+        self.assertTrue(safe.same_cylinder_source(source, residual))
+        reversed_axis = copy.deepcopy(residual)
+        reversed_axis["surface"].update({"axis_origin": [0, 0, 10], "axis_direction": [0, 0, -1]})
+        self.assertTrue(safe.same_cylinder_source(source, reversed_axis))
+        for changes in (
+            {"radius": 2.9},
+            {"axis_origin": [20, 0, 0]},
+            {"axis_direction": [1, 0, 0]},
+            {"axis_origin": [0, 0, 20]},
+        ):
+            different = copy.deepcopy(residual)
+            different["surface"].update(changes)
+            self.assertFalse(safe.same_cylinder_source(source, different))
+        self.assertFalse(safe.same_cylinder_source({}, source))
+
     def test_cylindrical_triangle_hits_project_to_trimmed_analytic_faces(self):
         for body, internal in ((internal_m6_body(), True), (safe.cylinder((0, 0, 0), 3, 12), False)):
             mesh = safe.tessellate(body)
@@ -450,6 +471,44 @@ class HoleThreadHistoryTests(unittest.TestCase):
             for previous_id, volume in volumes.items():
                 self.assertAlmostEqual(session.dag.bodies[previous_id].volume(), volume, places=6)
             volumes[body_id] = session.dag.body.volume()
+
+    def test_modeled_repeat_rejects_all_residual_source_faces_with_changed_settings(self):
+        session = Session()
+        session.apply("cylinder", {"radius": 3, "height": 10})
+        body_id = session.dag.active_body_id
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, body_id, point)
+        session.apply("thread", {
+            "designation": "M6x1", "pitch": 1, "fit_class": "6g", "mode": "modeled",
+            "hand": "left", "full_length": False, "length": 6, "offset": 2,
+        })
+        previous = session.dag.nodes[session.dag.order[-1]]
+        mesh = session.dag.mesh
+        residuals = [surface for surface in mesh["face_surfaces"] if surface["kind"] == "cylinder" and abs(surface["radius"] - 3) < 1e-6]
+        self.assertTrue(residuals)
+        volume = session.dag.body.volume()
+        for residual in residuals:
+            self.assertLess(residual["area"], previous.query["surface"]["area"])
+            session.select("face", residual["id"], body_id, triangle_hit(mesh, residual["id"]))
+            before = session.save_document()
+            selection = copy.deepcopy(session.dag.selection)
+            undo_depth = len(session.undo_stack)
+            for settings in ({}, {"length": 1, "offset": 0}):
+                with self.assertRaisesRegex(HistoryReplayError, "different source cylinder"):
+                    session.apply("thread", {"repeat": True, **settings})
+                self.assertEqual(session.save_document(), before)
+                self.assertEqual(session.dag.selection, selection)
+                self.assertEqual(len(session.undo_stack), undo_depth)
+                self.assertAlmostEqual(session.dag.body.volume(), volume, places=8)
+        session.apply("cylinder", {"origin": [20, 0, 0], "radius": 3, "height": 10, "new_body": True})
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, session.dag.active_body_id, point)
+        blank_volume = session.dag.body.volume()
+        session.apply("thread", {"repeat": True})
+        self.assertLess(session.dag.body.volume(), blank_volume)
+        self.assertAlmostEqual(session.dag.bodies[body_id].volume(), volume, places=8)
+        repeated = session.dag.nodes[session.dag.order[-1]].params
+        self.assertEqual((repeated["hand"], repeated["length"], repeated["offset"]), ("left", 6, 2))
 
 
 if __name__ == "__main__":
