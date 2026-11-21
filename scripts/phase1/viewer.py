@@ -1922,6 +1922,7 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
+        mesh["sketch3d"] = self._sketch3d_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
@@ -1987,6 +1988,71 @@ class Session:
         }
 
     @_session_locked
+    def _sketch3d_node_id(self) -> str | None:
+        for nid in reversed(self.dag.order):
+            if self.dag.nodes[nid].op == "sketch3d":
+                return nid
+        return None
+
+    def _sketch3d_payload(self) -> dict | None:
+        nid = self._sketch3d_node_id()
+        if nid is None:
+            return None
+        results = getattr(self.dag.works, "sketch3d", {}).get(nid, {})
+        entities = []
+        for entity in self.dag.nodes[nid].params.get("entities", []):
+            out = results.get(entity.get("id"), {})
+            entities.append({
+                "id": entity.get("id"),
+                "kind": entity.get("kind"),
+                "definition": copy.deepcopy(out.get("definition")),
+                "points": copy.deepcopy(out.get("points", [])),
+                "curves": copy.deepcopy(out.get("curves", [])),
+                "length": out.get("length", 0.0),
+                "reference": bool(out.get("reference")),
+                "metrics": copy.deepcopy(out.get("metrics", {})),
+            })
+        return {"node_id": nid, "body_id": self.dag.nodes[nid].params.get("body_id"), "entities": entities}
+
+    @_session_locked
+    def sketch3d_action(self, action: str, data: dict) -> dict:
+        return self._run_modeling_command(lambda: self._sketch3d_action(action, data))
+
+    def _sketch3d_action(self, action: str, data: dict) -> dict:
+        sk3 = _hist._sketch3d
+        if self.assembly is not None:
+            raise HistoryReplayError("3D sketch is unavailable while an assembly is displayed")
+        if action == "new":
+            return self._apply("sketch3d", {"entities": []})
+        nid = self._sketch3d_node_id()
+        entities = copy.deepcopy(self.dag.nodes[nid].params.get("entities", [])) if nid else []
+        if action == "add":
+            entity = data.get("entity")
+            if not isinstance(entity, dict):
+                raise HistoryReplayError("3D sketch add needs an entity object")
+            entity = {k: v for k, v in entity.items() if k != "id"}
+            body_id = self.dag.nodes[nid].params.get("body_id") if nid else self.dag.active_body_id
+            body = self.dag.bodies.get(body_id) if body_id else None
+            try:
+                out = sk3.evaluate(
+                    entity, body, edge_lister=lambda raw: self.dag.safe._unique_edge_polylines(raw, 0.2)[1]
+                )
+            except sk3.Sketch3DError as exc:
+                raise HistoryReplayError(f"3D sketch {entity.get('kind')}: {exc}") from exc
+            row = {"id": sk3.next_entity_id(entities, str(entity.get("kind"))), **out["definition"]}
+            entities.append(row)
+            if nid is None:
+                return self._apply("sketch3d", {"entities": entities})
+            self.dag.edit(nid, {"entities": entities})
+            return self.payload()
+        if action == "delete":
+            entity_id = data.get("entity_id")
+            if nid is None or not any(e.get("id") == entity_id for e in entities):
+                raise HistoryReplayError(f"unknown 3D sketch entity {entity_id!r}")
+            self.dag.edit(nid, {"entities": [e for e in entities if e.get("id") != entity_id]})
+            return self.payload()
+        raise HistoryReplayError(f"unknown 3D sketch action {action!r}")
+
     def sketch_action(self, action: str, data: dict) -> dict:
         return self._run_modeling_command(lambda: self._sketch_action(action, data))
 
@@ -4282,6 +4348,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/document/open":
                 self._json(200, SESSION.load_document(data.get("document")))
+                return
+            if parsed.path == "/api/sketch3d":
+                result = SESSION.sketch3d_action(str(data.get("action") or ""), data)
+                self._json(400 if result.get("ok") is False else 200, result)
                 return
             if parsed.path == "/api/sketch":
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)
