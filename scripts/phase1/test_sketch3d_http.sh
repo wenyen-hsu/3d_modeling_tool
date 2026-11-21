@@ -54,7 +54,7 @@ for attempt in range(200):
         if attempt == 199:
             raise RuntimeError(f"viewer failed to start:\n{Path(log_path).read_text(encoding='utf-8')}")
         time.sleep(0.05)
-assert b'id="sketch3d-panel"' in page and b'id="sk3d-add"' in page
+assert b'id="sketch3d-panel"' in page and b'id="sk3d-add"' in page and b'id="sk3d-element"' in page and b'id="sk3d-face-id"' in page
 print("PASS GET / exposes the 3D sketch panel")
 
 Q = 5 / math.sqrt(2)
