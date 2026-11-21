@@ -1034,7 +1034,7 @@ class HistoryDAG:
             if node.op == "sketch":
                 latest_sketch_id = node_id
 
-    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None, *, use_cache: bool = False) -> dict:
+    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None, *, use_cache: bool = False, validate_only: bool = False, replay_artifact=None) -> dict:
         if not isinstance(definitions, list):
             raise HistoryReplayError("history must be a list")
         if len(definitions) > 1000:
@@ -1080,8 +1080,13 @@ class HistoryDAG:
         self.selection = None
         self.active_body_id = active_body_id
         self.last_error = None
+        if validate_only:
+            return empty_mesh()
         key = _replay_cache.key_for(self) if use_cache else None
         if _replay_cache.restore(self, key):
+            return self.mesh
+        if _replay_cache.restore_embed(self, replay_artifact):
+            _replay_cache.store(self, key)
             return self.mesh
         mesh = self.rebuild()
         _replay_cache.store(self, key)

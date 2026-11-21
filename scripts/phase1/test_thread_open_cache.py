@@ -81,6 +81,7 @@ class ReplayCacheTests(unittest.TestCase):
     def test_corruption_tampering_and_wrong_key_fall_back(self):
         original, document = self.modeled_document()
         viewer.Session().load_document(document)
+        viewer.Session().load_document(viewer.Session().save_document())
         for damage in ("bitflip", "truncated", "swapped"):
             with self.subTest(damage=damage):
                 paths = list(Path(self.directory.name).glob("*.cache"))

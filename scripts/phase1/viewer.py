@@ -295,7 +295,7 @@ def _document_content_digest(document: dict) -> str:
     content = {
         key: value
         for key, value in document.items()
-        if key not in {"version", "integrity"}
+        if key not in {"version", "integrity", "replay_artifact"}
     }
     if (
         "undo_redo" not in content
@@ -352,6 +352,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
         raise DocumentError("unsupported_version", f"unsupported document version {version!r}")
     required = {"format", "version", "name", "units", "material", "history", "components", "assembly"}
     allowed = required.copy()
+    allowed.add("replay_artifact")
     if version == LEGACY_DOCUMENT_VERSION:
         allowed.add("undo_redo")
     else:
@@ -538,9 +539,9 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
     ]
 
 
-def _fresh_dag(definitions: list[dict], body_id: str | None = None) -> HistoryDAG:
+def _fresh_dag(definitions: list[dict], body_id: str | None = None, *, replay_artifact=None) -> HistoryDAG:
     dag = HistoryDAG()
-    dag.load_definitions(definitions, use_cache=True)
+    dag.load_definitions(definitions, use_cache=True, replay_artifact=replay_artifact)
     if body_id is not None:
         if type(body_id) is not str or body_id not in dag.bodies:
             raise HistoryReplayError(f"component references missing body id {body_id!r}")
@@ -577,7 +578,8 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
             if any(not isinstance(node, dict) or set(node) != allowed_node_keys for node in definitions):
                 raise ValueError(f"{label} has an invalid history node shape")
             try:
-                candidate = _fresh_dag(definitions)
+                candidate = HistoryDAG()
+                candidate.load_definitions(definitions, validate_only=True)
             except Exception as exc:
                 raise ValueError(f"{label} is invalid: {exc}") from exc
             validated.append(_history_definitions(candidate))
@@ -1580,7 +1582,7 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def _document_bytes(self) -> tuple[dict, bytes]:
+    def _document_bytes(self, *, include_replay: bool = False) -> tuple[dict, bytes]:
         undo_redo = {
             "version": 1,
             "undo": copy.deepcopy(self.undo_stack),
@@ -1598,16 +1600,25 @@ class Session:
         }
         if self._persist_active_body_selection:
             document["active_body_id"] = self.dag.active_body_id
-        return _encode_document_v2(document)
+        if include_replay:
+            artifact = _hist._replay_cache.embed(self.dag)
+            if artifact is not None:
+                document["replay_artifact"] = artifact
+        try:
+            return _encode_document_v2(document)
+        except DocumentError as exc:
+            if exc.code != "document_too_large" or document.pop("replay_artifact", None) is None:
+                raise
+            return _encode_document_v2(document)
 
     @_session_locked
-    def save_document(self) -> dict:
-        _, encoded = self._document_bytes()
+    def save_document(self, *, include_replay: bool = False) -> dict:
+        _, encoded = self._document_bytes(include_replay=include_replay)
         return json.loads(encoded.decode("utf-8"), object_pairs_hook=_unique_json_object)
 
     @_session_locked
     def save_document_to_backup(self) -> bytes:
-        _, encoded = self._document_bytes()
+        _, encoded = self._document_bytes(include_replay=True)
         document = _parse_document_bytes(encoded)
         _validate_document_envelope(document)
         _validate_document_shapes(document)
@@ -1689,7 +1700,7 @@ class Session:
         material = _material(document.get("material"))
         history = document.get("history")
         undo_stack, redo_stack = _validated_undo_redo(document)
-        candidate_dag = _fresh_dag(history)
+        candidate_dag = _fresh_dag(history, replay_artifact=document.get("replay_artifact"))
         has_active_body_id = "active_body_id" in document
         if has_active_body_id:
             active_body_id = document["active_body_id"]
