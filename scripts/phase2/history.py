@@ -119,7 +119,8 @@ EDITABLE: dict[str, tuple[str, ...]] = {
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
     ),
     "pattern_circ": ("count", "angle_deg", "axis_origin", "axis_dir", "result_mode"),
-    "pattern_path": ("count", "path_start", "path_end", "result_mode"),
+    "pattern_path": ("count", "path_start", "path_end", "result_mode", "path_source", "path_body_id",
+                     "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
     "point_xyz": ("origin",),
 }
 
@@ -717,6 +718,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             "count": p.get("count", 3),
             "path_start": p.get("path_start", (0.0, 0.0, 0.0)),
             "path_end": p.get("path_end", (24.0, 0.0, 0.0)),
+            "curve": resolved.get("path_wire"),
+            "orientation": p.get("orientation", "identical"),
+            "reverse": p.get("reverse", False),
+            "path_fraction": p.get("path_fraction", 1.0),
         }
         if result_mode == "separate":
             return safe.pattern_path_copies(body, **options), pre_fillet
@@ -1121,6 +1126,7 @@ class HistoryDAG:
         body_ops: dict[str, str] = {}
         pre_fillets: dict[str, Any] = {}
         hole_seeds: dict[str, tuple] = {}
+        path_sketches: dict[str, dict] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
@@ -1169,6 +1175,22 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                if node.op == "pattern_path":
+                    source = node.params.get("path_source", "segment")
+                    if source == "edge":
+                        path_body = bodies.get(node.params.get("path_body_id"))
+                        if path_body is None:
+                            raise HistoryReplayError("path references a missing body")
+                        resolved["path_wire"] = self.safe.edge_path_wire(path_body, node.params.get("path_edge_ref"))
+                    elif source == "sketch":
+                        sketch = path_sketches.get(node.params.get("path_sketch_id"))
+                        ref = node.params.get("path_curve_ref")
+                        if sketch is None or not isinstance(ref, str) or not ref:
+                            raise HistoryReplayError("path references a missing earlier sketch curve")
+                        polyline = _sketch.sample_spline_uv(sketch, ref) if ref in sketch.get("splines", {}) else None
+                        resolved["path_wire"] = self.safe.sketch_path_wire(sketch, ref, polyline)
+                    elif source != "segment":
+                        raise HistoryReplayError("path_source must be segment, edge, or sketch")
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1177,6 +1199,9 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "sketch":
+                    path_sketches[nid] = copy.deepcopy(node.params)
+                    path_sketches[nid]["plane"] = copy.deepcopy(works.plane)
                 if node.op == "hole":
                     seed_params = copy.deepcopy(node.params)
                     if resolved.get("point"):

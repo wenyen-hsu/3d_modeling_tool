@@ -82,6 +82,20 @@ export function validateSolidPatternCommand(op, args) {
     }
   } else if (op === "pattern_path") {
     if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
+    const source = args.path_source === undefined ? "segment" : args.path_source;
+    const orientation = args.orientation === undefined ? "identical" : args.orientation;
+    const fraction = args.path_fraction === undefined ? 1 : args.path_fraction;
+    if (!["segment", "edge", "sketch"].includes(source)
+        || !["identical", "path_direction"].includes(orientation)
+        || (args.reverse !== undefined && typeof args.reverse !== "boolean")
+        || !finiteNumber(fraction) || fraction <= 0 || fraction > 1) {
+      fail("workbench.solid_pattern_invalid_path");
+    }
+    if (source !== "segment") {
+      const refs = source === "edge" ? [args.path_body_id, args.path_edge_ref] : [args.path_sketch_id, args.path_curve_ref];
+      if (refs.some((ref) => typeof ref !== "string" || !ref.trim())) fail("workbench.solid_pattern_invalid_path");
+      return args;
+    }
     const validEndpoints = vector(args.path_start) && vector(args.path_end);
     const delta = validEndpoints ? args.path_end.map((value, index) => value - args.path_start[index]) : [];
     if (!validEndpoints || !delta.every(finiteNumber) || Math.hypot(...delta) <= 1e-9) {

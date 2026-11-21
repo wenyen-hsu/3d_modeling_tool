@@ -131,3 +131,15 @@ test("construction patterns validate seeds, default directions, and geometry-fre
   await controller.apply(args);
   assert.deepEqual(calls, [{ op: "pattern_construction", params: args }]);
 });
+
+test("linked paths require stable references and validate orientation and partial distance", () => {
+  const args = { count: 3, path_source: "edge", path_body_id: "n1", path_edge_ref: "fingerprint",
+    orientation: "path_direction", reverse: true, path_fraction: 0.25, result_mode: "separate" };
+  assert.doesNotThrow(() => validateSolidPatternCommand("pattern_path", args));
+  assert.doesNotThrow(() => validateSolidPatternCommand("pattern_path", { ...args, path_source: "sketch", path_sketch_id: "n2", path_curve_ref: "l1,l2" }));
+  for (const invalid of [{ path_edge_ref: "" }, { path_body_id: "" }, { orientation: "roll" },
+    { path_fraction: 0 }, { path_fraction: Infinity }, { path_fraction: 2 }, { reverse: 1 }, { count: 1.5 },
+    { path_fraction: null }, { orientation: null }, { path_source: null }]) {
+    assert.throws(() => validateSolidPatternCommand("pattern_path", { ...args, ...invalid }));
+  }
+});

@@ -13,6 +13,7 @@ No sketch solver, feature tree, or joints.
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 import tempfile
 from pathlib import Path
@@ -2146,32 +2147,153 @@ def pattern_circular(
     return acc
 
 
+def edge_path_reference(edge) -> str:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    curve = BRepAdaptor_Curve(edge)
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(curve, first, last)
+    if not math.isfinite(length) or length <= 1e-9:
+        return ""
+    samples = tuple(tuple(round(v, 8) for v in curve.Value(first + (last - first) * i / 8).Coord()) for i in range(9))
+    signature = (str(curve.GetType()), round(length, 8), samples)
+    return hashlib.sha256(repr(signature).encode()).hexdigest()
+
+
+def edge_path_wire(body: Solid, reference: str):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
+    from OCP.TopAbs import TopAbs_FORWARD
+    from OCP.TopoDS import TopoDS
+
+    if body.backend != "occt":
+        raise KernelAssertError("linked edge paths require a retained native OCCT body")
+    if not isinstance(reference, str) or not reference:
+        raise KernelAssertError("path requires an existing edge reference")
+    _, edges = _unique_edge_polylines(_as_occt(body).raw, 0.2)
+    matches = [edge for edge in edges if edge_path_reference(edge) == reference]
+    if len(matches) != 1:
+        raise KernelAssertError("path edge reference is missing, ambiguous, or stale")
+    return BRepBuilderAPI_MakeWire(TopoDS.Edge_s(matches[0].Oriented(TopAbs_FORWARD))).Wire()
+
+
+def sketch_path_wire(sketch: dict, reference: str, polyline=None):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    plane = sketch["plane"]
+    def point(ref):
+        uv = sketch["points"][ref]
+        return gp_Pnt(*plane_point_uv(plane, uv[0], uv[1]))
+
+    wire = BRepBuilderAPI_MakeWire()
+    if polyline is not None:
+        for a, b in zip(polyline, polyline[1:]):
+            edge = BRepBuilderAPI_MakeEdge(gp_Pnt(*plane_point_uv(plane, *a)), gp_Pnt(*plane_point_uv(plane, *b)))
+            if not edge.IsDone():
+                raise KernelAssertError("sketch path contains a zero-length segment")
+            wire.Add(edge.Edge())
+    elif reference in sketch.get("circles", {}):
+        circle = sketch["circles"][reference]
+        axis = gp_Ax2(point(circle["center"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"]))
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(axis, circle["r"])).Edge())
+    else:
+        lines = reference.split(",")
+        for ref in lines:
+            line = sketch.get("lines", {}).get(ref.strip())
+            if line is None:
+                raise KernelAssertError("sketch path requires existing ordered line IDs or a circle ID")
+            edge = BRepBuilderAPI_MakeEdge(point(line[0]), point(line[1]))
+            if not edge.IsDone():
+                raise KernelAssertError("sketch path contains a zero-length curve")
+            wire.Add(edge.Edge())
+            if not wire.IsDone():
+                raise KernelAssertError("sketch path lines must form a connected ordered polyline")
+    if not wire.IsDone():
+        raise KernelAssertError("sketch path is empty")
+    return wire.Wire()
+
+
 def pattern_path_copies(
     body: Solid,
     *,
     count: int = 3,
     path_start: Sequence[float] = (0.0, 0.0, 0.0),
     path_end: Sequence[float] = (24.0, 0.0, 0.0),
+    curve=None,
+    orientation: str = "identical",
+    reverse: bool = False,
+    path_fraction: float = 1.0,
 ) -> list[Solid]:
-    """Return fixed-orientation copies along a straight segment, excluding the seed."""
+    """Equal OCCT arc-length stations; tangent alignment uses shortest-arc rotation."""
     count = _pattern_count(count, "pattern_path count")
-    start = _strict_vector(path_start, "pattern_path path_start")
-    end = _strict_vector(path_end, "pattern_path path_end")
-    delta = _strict_vector(tuple(end[i] - start[i] for i in range(3)), "pattern_path segment")
-    if math.hypot(*delta) <= 1e-9:
-        raise KernelAssertError("pattern_path: path endpoints must be distinct")
+    if orientation not in ("identical", "path_direction") or type(reverse) is not bool:
+        raise KernelAssertError("invalid path orientation or reverse flag")
+    fraction = _finite_number(path_fraction, "path fraction")
+    if not 0 < fraction <= 1:
+        raise KernelAssertError("path fraction must be greater than zero and at most one")
+    if curve is None:
+        start = _strict_vector(path_start, "pattern_path path_start")
+        end = _strict_vector(path_end, "pattern_path path_end")
+        delta = _strict_vector(tuple(end[i] - start[i] for i in range(3)), "pattern_path segment")
+        if math.hypot(*delta) <= 1e-9:
+            raise KernelAssertError("pattern_path: path endpoints must be distinct")
+        if count == 1:
+            return []
+        from OCP.gp import gp_Trsf, gp_Vec
+
+        copies = []
+        for i in range(1, count):
+            offset = tuple(component * (i / (count - 1)) * fraction * (-1 if reverse else 1) for component in delta)
+            tr = gp_Trsf()
+            tr.SetTranslation(gp_Vec(*offset))
+            moved = _transform_solid(body, tr)
+            assert_solid(moved, label="pattern_path copy")
+            copies.append(moved)
+        return copies
+    if body.backend != "occt":
+        raise KernelAssertError("linked paths require a retained native OCCT seed body")
+    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
+
+    adaptor = BRepAdaptor_CompCurve(curve, True)
+    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(adaptor, first, last, 1e-9)
+    if not math.isfinite(length) or length <= 1e-9:
+        raise KernelAssertError("path curve must have nonzero finite length")
     if count == 1:
         return []
-
-    _require_occt()
-    from OCP.gp import gp_Trsf, gp_Vec
-
+    start_u = last if reverse else first
+    start_point, start_tangent = gp_Pnt(), gp_Vec()
+    adaptor.D1(start_u, start_point, start_tangent)
+    _strict_unit(start_tangent.Coord(), "path start tangent")
+    turn_axis = gp_Vec(*_arbitrary_xdir(_strict_unit(start_tangent.Coord(), "path start tangent")))
+    try:
+        acceleration = gp_Vec()
+        adaptor.D2(start_u, gp_Pnt(), gp_Vec(), acceleration)
+        binormal = start_tangent.Crossed(acceleration)
+        if binormal.Magnitude() > 1e-12:
+            turn_axis = binormal
+    except Exception:
+        pass
     copies = []
     for i in range(1, count):
-        fraction = i / (count - 1)
-        offset = tuple(component * fraction for component in delta)
+        distance = length * fraction * i / (count - 1)
+        station = GCPnts_AbscissaPoint(1e-9, adaptor, -distance if reverse else distance, start_u)
+        if not station.IsDone():
+            raise KernelAssertError("path arc-length station failed")
+        point, tangent = gp_Pnt(), gp_Vec()
+        adaptor.D1(station.Parameter(), point, tangent)
+        _strict_unit(tangent.Coord(), "path station tangent")
         tr = gp_Trsf()
-        tr.SetTranslation(gp_Vec(*offset))
+        if orientation == "path_direction":
+            if start_tangent.Normalized().Dot(tangent.Normalized()) < -1 + 1e-12:
+                tr.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(turn_axis)), math.pi)
+            else:
+                tr.SetRotation(gp_Quaternion(start_tangent, tangent))
+        rotated_start = start_point.Transformed(tr)
+        tr.SetTranslationPart(gp_Vec(rotated_start, point))
         moved = _transform_solid(body, tr)
         assert_solid(moved, label="pattern_path copy")
         copies.append(moved)
@@ -2184,10 +2306,11 @@ def pattern_path(
     count: int = 3,
     path_start: Sequence[float] = (0.0, 0.0, 0.0),
     path_end: Sequence[float] = (24.0, 0.0, 0.0),
+    **options,
 ) -> Solid:
-    """Fuse fixed-orientation copies along a straight user-defined segment."""
+    """Fuse copies along a segment or a linked native path."""
     copies = pattern_path_copies(
-        body, count=count, path_start=path_start, path_end=path_end
+        body, count=count, path_start=path_start, path_end=path_end, **options
     )
     if not copies:
         return body.copy()
@@ -2296,6 +2419,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
                 "end": list(end),
                 "direction": direction,
                 "npoints": len(pts) // 3,
+                "path_ref": edge_path_reference(_raw[i]) if body.backend == "occt" else "",
             }
         )
 

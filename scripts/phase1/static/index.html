@@ -180,7 +180,7 @@
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
     .workbench-panel [data-pattern-vector] label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-    #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label, [data-pattern-fields="pattern_construction"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label, [data-pattern-fields="pattern_construction"] > label, [data-pattern-fields="pattern_path"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     #solid-pattern-result-row[hidden] { display: none; }
     .workbench-panel .joint-drive-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
     .workbench-panel .joint-drive-controls > * { min-width: 0; width: 100%; }
@@ -386,7 +386,7 @@
           <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
-          <button data-op="pattern_path" data-i18n-title="workbench.pattern_path" title="Pattern on straight path"><svg><use href="#i-move"/></svg><span data-i18n="workbench.pattern_path_short">Pat path</span></button>
+          <button data-op="pattern_path" data-i18n-title="workbench.pattern_path" title="Pattern on path"><svg><use href="#i-move"/></svg><span data-i18n="workbench.pattern_path_short">Pat path</span></button>
           <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Hole feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Hole pattern</span></button>
           <button data-op="pattern_construction" data-i18n-title="workbench.construction_pattern" title="Construction geometry pattern"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_pattern">Construction pattern</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
@@ -606,6 +606,22 @@
             </div>
           </div>
           <div data-pattern-fields="pattern_path" hidden>
+            <label><span data-i18n="workbench.path_source">Path source</span><select id="path-source">
+              <option value="segment" data-i18n-option="workbench.path_segment">Segment</option>
+              <option value="edge" data-i18n-option="workbench.path_edge">Body edge</option>
+              <option value="sketch" data-i18n-option="workbench.path_sketch">Sketch curve</option>
+            </select></label>
+            <button id="path-use-selected-edge" type="button"><span data-i18n="workbench.path_use_edge">Use selected edge</span></button>
+            <label><span data-i18n="workbench.path_body_id">Path body ID</span><input id="path-body-id" type="text" /></label>
+            <label><span data-i18n="workbench.path_edge_ref">Stable edge reference</span><input id="path-edge-ref" type="text" /></label>
+            <label><span data-i18n="workbench.path_sketch_id">Sketch ID</span><select id="path-sketch-id"></select></label>
+            <label><span data-i18n="workbench.path_curve_ref">Curve ID / ordered line IDs</span><input id="path-curve-ref" type="text" /></label>
+            <label><span data-i18n="workbench.path_orientation">Orientation</span><select id="path-orientation">
+              <option value="identical" data-i18n-option="workbench.compute_identical">Identical</option>
+              <option value="path_direction" data-i18n-option="workbench.path_direction">Path direction</option>
+            </select></label>
+            <label class="keep-tools"><input id="path-reverse" type="checkbox" /><span data-i18n="workbench.path_reverse">Reverse</span></label>
+            <label><span data-i18n="workbench.path_fraction">Fraction of total length (0–1]</span><input id="path-fraction" type="number" min="0" max="1" step="any" value="1" /></label>
             <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count" value="3" /></label>
             <div class="hint"><span data-i18n="workbench.pattern_path_start">Path start (X, Y, Z)</span></div>
             <div class="field-row" data-pattern-vector="path_start">
@@ -619,7 +635,7 @@
               <label><span>Y</span><input type="number" step="any" required value="0" /></label>
               <label><span>Z</span><input type="number" step="any" required value="0" /></label>
             </div>
-            <div class="hint"><span data-i18n="workbench.pattern_path_seed_hint">Count includes the unchanged source at station zero. Copies use offsets from path_start; the source stays in place. Straight segments only.</span></div>
+            <div class="hint"><span data-i18n="workbench.pattern_path_seed_hint">Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch circles, ordered lines and sampled splines are supported.</span></div>
           </div>
           <div data-pattern-fields="mirror" hidden>
             <div class="hint"><span data-i18n="workbench.mirror_plane_point">Plane point (X, Y, Z)</span></div>
@@ -1007,6 +1023,9 @@
       extent: "workbench.hole_extent", target_point: "workbench.hole_target_point",
       target_normal: "workbench.hole_target_normal",
       seed_kind: "workbench.construction_seed_kind", seed_ref: "workbench.construction_seed_ref",
+      path_source: "workbench.path_source", path_body_id: "workbench.path_body_id", path_edge_ref: "workbench.path_edge_ref",
+      path_sketch_id: "workbench.path_sketch_id", path_curve_ref: "workbench.path_curve_ref", orientation: "workbench.path_orientation",
+      reverse: "workbench.path_reverse", path_fraction: "workbench.path_fraction",
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
@@ -2044,6 +2063,8 @@
       },
       pattern_path: {
         path_start: [0, 0, 0], path_end: [24, 0, 0], result_mode: "separate",
+        path_source: "segment", path_body_id: "", path_edge_ref: "", path_sketch_id: "", path_curve_ref: "",
+        orientation: "identical", reverse: false, path_fraction: 1,
       },
     };
 
@@ -2168,10 +2189,14 @@
             else labelText.textContent = key;
             label.appendChild(labelText);
             let input;
-            if (["result_mode", "compute", "extent", "seed_kind"].includes(key)) {
+            if (["result_mode", "compute", "extent", "seed_kind", "path_source", "orientation"].includes(key)) {
               input = document.createElement("select");
               const options = key === "compute"
                 ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"]]
+                : key === "path_source"
+                  ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
+                : key === "orientation"
+                  ? [["identical", "workbench.compute_identical"], ["path_direction", "workbench.path_direction"]]
                 : key === "seed_kind"
                   ? [["plane", "workbench.construction_plane"], ["axis", "workbench.construction_axis"], ["point", "workbench.construction_point"]]
                 : key === "extent"
@@ -2496,6 +2521,14 @@
       document.getElementById("solid-pattern-result-row").hidden = feature || construction;
       document.getElementById("solid-pattern-mode-hint").hidden = feature || construction;
       populateConstructionSeeds();
+      const sketches = document.getElementById("path-sketch-id");
+      sketches.replaceChildren();
+      ((current && current.history) || []).filter((node) => node.op === "sketch").forEach((node) => {
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = `${node.id}: ${[...Object.keys(node.params.circles || {}), ...Object.keys(node.params.lines || {}), ...Object.keys(node.params.splines || {})].join(", ")}`;
+        sketches.appendChild(option);
+      });
       const seeds = document.getElementById("feature-pattern-seed");
       seeds.replaceChildren();
       ((current && current.history) || []).filter((node) => node.op === "hole"
@@ -2598,9 +2631,18 @@
       }
       if (solidPatternOperation === "pattern_path") {
         const count = solidPatternNumber("count");
-        const path_start = solidPatternVector("path_start");
-        const path_end = solidPatternVector("path_end");
-        return { count, path_start, path_end, result_mode };
+        const linked = document.getElementById("path-source").value !== "segment";
+        const path_start = linked ? [0, 0, 0] : solidPatternVector("path_start");
+        const path_end = linked ? [24, 0, 0] : solidPatternVector("path_end");
+        return { count, path_start, path_end, result_mode,
+          path_source: document.getElementById("path-source").value,
+          path_body_id: document.getElementById("path-body-id").value,
+          path_edge_ref: document.getElementById("path-edge-ref").value,
+          path_sketch_id: document.getElementById("path-sketch-id").value,
+          path_curve_ref: document.getElementById("path-curve-ref").value,
+          orientation: document.getElementById("path-orientation").value,
+          reverse: document.getElementById("path-reverse").checked,
+          path_fraction: document.getElementById("path-fraction").valueAsNumber };
       }
       if (solidPatternOperation === "mirror") {
         const point = solidPatternVector("point");
@@ -2635,6 +2677,20 @@
     document.getElementById("construction-pattern-kind").addEventListener("change", populateConstructionSeeds);
     document.getElementById("construction-pattern-seed").addEventListener("change", updateConstructionDirection);
     document.getElementById("construction-pattern-auto-direction").addEventListener("change", updateConstructionDirection);
+    document.getElementById("path-use-selected-edge").addEventListener("click", () => {
+      const selection = current && current.selection;
+      const bodyId = selection && (selection.body_id || current.active_body_id);
+      const body = ((current && current.bodies) || []).find((item) => item.id === bodyId);
+      const frame = body && body.mesh.edge_frames[selection.id];
+      if (!selection || selection.kind !== "edge" || !frame || !frame.path_ref) {
+        setText(solidPatternError, "workbench.solid_pattern_invalid_path");
+        return;
+      }
+      document.getElementById("path-source").value = "edge";
+      document.getElementById("path-body-id").value = bodyId;
+      document.getElementById("path-edge-ref").value = frame.path_ref;
+      solidPatternError.textContent = "";
+    });
     window.addEventListener("workbench:languagechange", () => {
       if (solidPatternOperation) {
         setText(document.getElementById("solid-pattern-title"), operationMessages[solidPatternOperation]);
