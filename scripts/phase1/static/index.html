@@ -1597,7 +1597,36 @@
       combineButton.disabled = bodies.length < 2 || !combineToolSelection.size || !!mesh.assembly;
     }
 
+    function creationPanelSource(mesh) {
+      return JSON.stringify({
+        history: (mesh?.history || []).map((node) => [node.id, node.op, node.params, node.query, node.parents, node.suppressed]),
+        sketch: mesh?.sketch?.node_id || null,
+        body: mesh?.active_body_id || null,
+        assembly: !!mesh?.assembly,
+      });
+    }
+
+    function closeCreationPanels({ preserveSketchTool = false } = {}) {
+      closeSolidPatternPanel();
+      document.getElementById("sketch-pattern-panel").hidden = true;
+      document.getElementById("profile-panel").hidden = true;
+      document.getElementById("profile-regions").replaceChildren();
+      profileNode = null;
+      cancelArc(); arcEditNode = null;
+      if (!preserveSketchTool) { sketchTool = null; sketchPending = []; }
+      sketchPick = [];
+      clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
+      clearModelingFailures();
+    }
+
+    function invalidateCreationPanels(mesh) {
+      if (current && creationPanelSource(current) !== creationPanelSource(mesh)) {
+        closeCreationPanels({ preserveSketchTool: !!current.sketch?.node_id && current.sketch.node_id === mesh.sketch?.node_id });
+      }
+    }
+
     function show(mesh) {
+      invalidateCreationPanels(mesh);
       clearArcPreview();
       cancelPressPull(false);
       clearInterferenceResult();
@@ -3090,6 +3119,7 @@
       setWorkbenchBusy(true);
       try {
         const loaded = await postRawDocument("/api/document/import", await file.arrayBuffer());
+        closeCreationPanels();
         show(loaded);
         renderDocumentStatus(loaded.document_status);
         setStatus("workbench.status_document_opened", {
@@ -3110,6 +3140,7 @@
       setWorkbenchBusy(true);
       try {
         const loaded = await post("/api/document/recover", {});
+        closeCreationPanels();
         show(loaded);
         renderDocumentStatus(loaded.document_status);
         setStatus("workbench.status_document_recovered", {
@@ -3854,7 +3885,11 @@
       if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
-      try { show(await post("/api/session/reset", {})); }
+      try {
+        const loaded = await post("/api/session/reset", {});
+        closeCreationPanels();
+        show(loaded);
+      }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
     });

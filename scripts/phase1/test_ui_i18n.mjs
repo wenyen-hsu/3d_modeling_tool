@@ -219,6 +219,84 @@ test("constraint panel exposes and submits tangent line side for arcs in either 
   }
 });
 
+test("document replacement and changed sources invalidate creation panels, not unchanged refreshes or failed opens", async () => {
+  const nodes = new Map();
+  const get = (id) => {
+    if (!nodes.has(id)) nodes.set(id, { hidden: false, value: '', options: [],
+      replaceChildren() { this.options = []; }, addEventListener(event, listener) { this[event] = listener; } });
+    return nodes.get(id);
+  };
+  const base = { active_body_id: 'body1', sketch: { node_id: 'sketch1' }, history: [{ id: 'sketch1', op: 'sketch', params: { points: { p: [0, 0] } } }],
+    document_status: { name: 'same IDs', feature_count: 1 } };
+  let failOpen = false;
+  let response = base;
+  const state = vm.createContext({ current: structuredClone(base), sketchEditorNodeId: 'sketch1', workbenchBusy: false, backupAvailable: true,
+    profileNode: null, arcEditNode: null, sketchPick: [], sketchTool: null, sketchPending: [],
+    document: { getElementById: get }, documentRecoveryButton: get('recover'),
+    closeSolidPatternPanel() { get('solid-pattern-panel').hidden = true; },
+    clearArcPreview() {}, cancelPressPull() {}, clearInterferenceResult() {}, clearStaticInterferenceResult() {},
+    clearSketchConstraintEditor() {}, clearModelingFailures() {}, renderDocumentStatus() {}, setStatus() {}, surfaceFailure() {}, refreshBackupMetadata() {},
+    setWorkbenchBusy(busy) { state.workbenchBusy = busy; },
+    post: async () => structuredClone(response),
+    postRawDocument: async () => { if (failOpen) throw new Error('invalid document'); return structuredClone(base); } });
+  const show = declaration(indexSource, 'function show(mesh) {');
+  const openPrefix = 'document.getElementById("open-document").addEventListener("change", async (event) => {';
+  const resetPrefix = 'document.getElementById("reset").addEventListener("click", async () => {';
+  const recoverPrefix = 'documentRecoveryButton.addEventListener("click", async () => {';
+  vm.runInContext([
+    declaration(indexSource, 'function creationPanelSource(mesh) {'),
+    declaration(indexSource, 'function closeCreationPanels({ preserveSketchTool = false } = {}) {'),
+    declaration(indexSource, 'function invalidateCreationPanels(mesh) {'),
+    declaration(indexSource, 'function cancelArc() {'),
+    declaration(indexSource, 'async function runHistoryAction(action) {'),
+    show.slice(0, show.indexOf('renderBodies(mesh);')) + '}',
+    ...[openPrefix, resetPrefix, recoverPrefix].map((prefix) => declaration(indexSource, prefix) + ');'),
+  ].join('\n'), state);
+  const panels = ['profile-panel', 'solid-pattern-panel', 'sketch-pattern-panel', 'arc-panel'];
+  const reopen = () => {
+    for (const id of panels) get(id).hidden = false;
+    get('profile-regions').options = [{ value: 'old-region', selected: true }];
+    state.profileNode = { id: 'old-extrude' }; state.arcEditNode = 'old-sketch';
+    state.sketchTool = 'arc'; state.sketchPending = [[1, 2]];
+  };
+  const assertClosed = () => {
+    for (const id of panels) assert.equal(get(id).hidden, true, id);
+    assert.equal(get('profile-regions').options.length, 0);
+    assert.equal(state.profileNode, null); assert.equal(state.arcEditNode, null);
+    assert.equal(state.sketchTool, null); assert.equal(state.sketchPending.length, 0);
+  };
+  reopen();
+  state.show({ ...structuredClone(base), document_status: { name: 'renamed' } });
+  assert.equal(get('profile-panel').hidden, false);
+  assert.equal(state.sketchTool, 'arc');
+  for (const mesh of [
+    { ...structuredClone(base), sketch: { node_id: 'sketch2' } },
+    { ...structuredClone(base), history: [{ ...base.history[0], params: { points: { p: [5, 0] } } }] },
+    { ...structuredClone(base), history: [{ ...base.history[0], query: { kind: 'changed-reference' } }] },
+    { ...structuredClone(base), history: [], sketch: null },
+    structuredClone(base),
+  ]) {
+    reopen(); state.show(mesh); assertClosed();
+  }
+  const event = () => ({ target: { files: [{ size: 10, arrayBuffer: async () => new ArrayBuffer(0) }], value: 'file' } });
+  for (const action of [() => get('open-document').change(event()), () => get('reset').click(), () => get('recover').click()]) {
+    state.current = structuredClone(base);
+    reopen(); await action(); assertClosed();
+  }
+  for (const action of ['undo', 'redo']) {
+    response = action === 'undo' ? { ...structuredClone(base), history: [], sketch: null } : base;
+    reopen(); await state.runHistoryAction(action); assertClosed();
+  }
+  reopen(); failOpen = true;
+  await get('open-document').change(event());
+  assert.equal(get('profile-panel').hidden, false);
+  assert.equal(state.profileNode.id, 'old-extrude');
+  assert.equal(get('profile-regions').options[0].value, 'old-region');
+  state.current = structuredClone(base); state.sketchTool = 'line'; state.sketchPending = [[1, 2]];
+  state.show({ ...structuredClone(base), history: [{ ...base.history[0], params: { points: { p: [1, 0] } } }] });
+  assert.equal(state.sketchTool, 'line'); assert.equal(state.sketchPending.length, 1);
+});
+
 test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
   const state = loadWorkbench();
   const regions = [
