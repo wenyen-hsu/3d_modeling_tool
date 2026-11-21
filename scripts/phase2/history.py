@@ -1056,6 +1056,7 @@ class HistoryDAG:
     def _retain(self, pred) -> None:
         kept = [nid for nid in self.order if pred(self.nodes[nid])]
         referenced = set()
+        dependent_indexes = []
         for nid in kept:
             node = self.nodes[nid]
             if node.op == "combine" and isinstance(node.params, dict):
@@ -1065,7 +1066,12 @@ class HistoryDAG:
                     referenced.add(target)
                 if isinstance(tools, list):
                     referenced.update(tool for tool in tools if isinstance(tool, str))
+            body_id = node.params.get("body_id") if isinstance(node.params, dict) else None
+            if node.query is not None and isinstance(body_id, str):
+                referenced.add(body_id)
+                dependent_indexes.append(self.order.index(nid))
         indexes = [self.order.index(body_id) for body_id in referenced if body_id in self.order]
+        indexes.extend(dependent_indexes)
         if indexes:
             protected = set(self.order[: max(indexes) + 1])
             kept_ids = set(kept) | protected
