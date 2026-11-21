@@ -529,6 +529,8 @@
         <label><span data-i18n="workbench.density">Density</span><input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
         <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
+        <div class="readout"><span id="part-inertia-text"></span></div>
+        <div class="readout"><span id="model-physical-text"></span></div>
         <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
       </section>
       <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
@@ -1472,7 +1474,7 @@
         setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
           shape: operationLabel(body.op),
           id: body.id,
-          volume: Number(body.mesh.volume || 0).toFixed(3),
+          volume: (body.mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(body.mesh.volume || 0).toFixed(3),
         });
         entry.addEventListener("click", () => selectBody(body.id));
         list.appendChild(entry);
@@ -1690,8 +1692,27 @@
           density: part.material.density_kg_m3,
         });
       } else {
-        setText(partReadoutText, "workbench.unavailable", {
+        setText(partReadoutText, part.accuracy === "approximate" ? "workbench.approximate_mass_unavailable" : "workbench.unavailable", {
           reason: part.reason || localized("workbench.unsupported_measurement"),
+        });
+      }
+
+      const inertia = document.getElementById("part-inertia-text");
+      if (part.available && part.inertia_kg_mm2) {
+        setText(inertia, "workbench.exact_inertia_readout", {
+          inertia: part.inertia_kg_mm2.map((row) => row.map((v) => Number(v).toPrecision(6)).join(", ")).join("\n"),
+        });
+      } else inertia.textContent = "";
+      const model = properties.model || {};
+      const modelReadout = document.getElementById("model-physical-text");
+      if (model.available) {
+        setText(modelReadout, "workbench.model_mass_readout", {
+          volume: model.volume_mm3.toPrecision(8), mass: model.mass_kg.toPrecision(6),
+          centroid: model.centroid_mm.map((v) => Number(v).toPrecision(7)).join(", "),
+        });
+      } else {
+        setText(modelReadout, model.accuracy === "approximate" ? "workbench.approximate_mass_unavailable" : "workbench.unavailable", {
+          reason: model.reason || localized("workbench.unsupported_measurement"),
         });
       }
 
