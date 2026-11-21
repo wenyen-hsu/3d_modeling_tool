@@ -495,15 +495,15 @@
         <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
       </section>
       <section class="workbench-panel" id="profile-panel" hidden>
-        <h2 data-i18n="workbench.profile_regions">Sketch regions</h2>
-        <p class="hint" data-i18n="workbench.profile_hint">Select one or more bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.</p>
+        <h2><span data-i18n="workbench.profile_regions">Sketch regions</span></h2>
+        <p class="hint"><span data-i18n="workbench.profile_hint">Select one or more bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.</span></p>
         <label><span data-i18n="workbench.profile_regions">Sketch regions</span><select id="profile-regions" multiple size="5"></select></label>
         <label><span data-i18n="workbench.profile_depth_angle">Distance / angle</span><input id="profile-depth-angle" type="number" step="any" value="4" /></label>
         <label><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="profile-result-mode">
           <option value="separate" data-i18n-option="workbench.result_separate">Separate bodies</option>
           <option value="fused" data-i18n-option="workbench.result_fused">Fused composite</option>
         </select></label>
-        <div id="profile-error" class="hint" aria-live="polite"></div>
+        <div class="hint" aria-live="polite"><span id="profile-error"></span></div>
         <button type="button" id="profile-apply"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button>
         <button type="button" id="profile-cancel"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
       </section>
@@ -3375,6 +3375,24 @@
         select.appendChild(option);
       });
     }
+    function renderProfileError(sketch) {
+      const error = document.getElementById("profile-error");
+      error.removeAttribute("data-i18n");
+      error.removeAttribute("data-i18n-params");
+      error.textContent = "";
+      if (!sketch) {
+        setText(error, "workbench.profile_missing_sketch");
+        return true;
+      }
+      if (!sketch.region_error) return false;
+      const key = {
+        "sketch has an open contour or zero-area profile": "workbench.profile_open_contour",
+        "sketch has no closed profile regions": "workbench.profile_no_closed_regions",
+      }[sketch.region_error];
+      if (key) setText(error, key);
+      else error.textContent = sketch.region_error;
+      return true;
+    }
     function openProfilePanel(op, node = null) {
       if (workbenchBusy || current?.assembly) return;
       profileOperation = op;
@@ -3386,15 +3404,13 @@
       populateRegionOptions(select, sketch?.regions || [], selected);
       document.getElementById("profile-depth-angle").value = op === "sketch_extrude" ? node?.params?.distance ?? 4 : node?.params?.angle_deg ?? 360;
       document.getElementById("profile-result-mode").value = node?.params?.result_mode || "separate";
-      const error = document.getElementById("profile-error");
-      error.textContent = sketch?.region_error || "";
-      error.removeAttribute("data-i18n");
-      if (!sketch) setText(error, "workbench.profile_missing_sketch");
+      renderProfileError(sketch);
       panel.hidden = false;
     }
     document.getElementById("profile-cancel").addEventListener("click", () => { document.getElementById("profile-panel").hidden = true; });
-    document.getElementById("profile-apply").addEventListener("click", async () => {
+    async function submitProfile() {
       if (workbenchBusy || current?.assembly) return;
+      if (renderProfileError(profileNode?.profile_summary || current?.sketch)) return;
       const region_ids = Array.from(document.getElementById("profile-regions").selectedOptions, (option) => option.value);
       const error = document.getElementById("profile-error");
       if (!region_ids.length) { setText(error, "workbench.profile_select_region"); return; }
@@ -3403,7 +3419,8 @@
         [profileOperation === "sketch_extrude" ? "distance" : "angle_deg"]: value };
       if (profileNode) await editNode(profileNode.id, args);
       else await apply(profileOperation, args);
-    });
+    }
+    document.getElementById("profile-apply").addEventListener("click", submitProfile);
     const sketchPatternPanel = document.getElementById("sketch-pattern-panel");
     const sketchPatternForm = document.getElementById("sketch-pattern-form");
     let sketchPatternKind = "rect";

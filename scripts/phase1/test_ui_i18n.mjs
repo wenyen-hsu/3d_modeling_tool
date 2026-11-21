@@ -179,7 +179,7 @@ test("profile region picker preserves selected fingerprints and translates creat
     current: { sketch: { regions } }, document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
   });
   vm.runInContext(["function setOptionText(element, key, params = {}) {", "function setText(element, key, params = {}) {",
-    "function populateRegionOptions(select, regions, selected) {", "function openProfilePanel(op, node = null) {"].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+    "function populateRegionOptions(select, regions, selected) {", "function renderProfileError(sketch) {", "function openProfilePanel(op, node = null) {"].map((signature) => declaration(indexSource, signature)).join('\n'), context);
   vm.runInContext("openProfilePanel('sketch_extrude')", context);
   assert.deepEqual(select.options.map((option) => [option.value, option.selected]), [["outer", true], ["inner", false]]);
   context.node = { id: "feature", params: { region_ids: ["inner"], distance: 2, result_mode: "fused" }, profile_summary: { regions } };
@@ -194,6 +194,68 @@ test("profile region picker preserves selected fingerprints and translates creat
   vm.runInContext("openProfilePanel('sketch_revolve')", context);
   assert.equal(select.options.length, 0);
   assert.equal(selectors.get('profile-error').textContent, 'open contour');
+});
+
+test("Sketch Regions heading, hint and specific contour errors translate live and survive Apply rejection", async () => {
+  const state = loadWorkbench({ language: "zh-TW" });
+  const markup = indexSource.match(/<section\b[^>]*id="profile-panel"[\s\S]*?<\/section>/)[0];
+  assert.match(markup, /<h2>\s*<span data-i18n="workbench.profile_regions">/);
+  assert.match(markup, /<p class="hint">\s*<span data-i18n="workbench.profile_hint">/);
+  assert.match(markup, /<span id="profile-error"><\/span>/);
+  const labels = Array.from(markup.matchAll(/<span data-i18n="(workbench\.profile_[^"]+)">/g),
+    (match) => element("SPAN", { "data-i18n": match[1] }));
+  const error = element("SPAN");
+  state.elements.push(...labels, error);
+  const select = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); },
+    get selectedOptions() { return this.options.filter((option) => option.selected); } };
+  const selectors = new Map([['profile-regions', select], ['profile-error', error],
+    ...['panel', 'depth-angle', 'result-mode'].map((key) => [`profile-${key}`, element('DIV')])]);
+  selectors.get('profile-depth-angle').valueAsNumber = 4;
+  const requests = [];
+  const invalid = { regions: [], region_error: 'sketch has an open contour or zero-area profile' };
+  const context = vm.createContext({ workbenchUI: state.ui, workbenchBusy: false, profileOperation: 'sketch_extrude', profileNode: null,
+    current: { sketch: invalid }, node: { id: 'feature', params: {}, profile_summary: invalid },
+    document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+    apply: async (op, args) => requests.push({ op, args }), editNode: async (id, args) => requests.push({ id, args }),
+  });
+  vm.runInContext(['function setOptionText(element, key, params = {}) {', 'function setText(element, key, params = {}) {',
+    'function populateRegionOptions(select, regions, selected) {', 'function renderProfileError(sketch) {',
+    'function openProfilePanel(op, node = null) {', 'async function submitProfile() {'].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+  for (const editing of [false, true]) {
+    vm.runInContext(`openProfilePanel('sketch_extrude', ${editing ? 'node' : 'null'})`, context);
+    for (const locale of ['zh-TW', 'en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      for (const label of labels) assert.equal(label.textContent, state.ui.t(label.getAttribute('data-i18n')));
+      assert.equal(labels[0].textContent, locale === 'zh-TW' ? '草圖區域' : 'Sketch regions');
+      assert.equal(error.textContent, locale === 'zh-TW' ? '草圖含有未封閉的輪廓或零面積的輪廓。' : 'Sketch has an open contour or zero-area profile.');
+      const reason = error.textContent;
+      await vm.runInContext('submitProfile()', context);
+      assert.equal(error.textContent, reason);
+      assert.equal(requests.length, 0);
+    }
+  }
+  for (const [sketch, key] of [[undefined, 'profile_missing_sketch'],
+    [{ regions: [], region_error: 'sketch has no closed profile regions' }, 'profile_no_closed_regions'],
+    [{ regions: [], region_error: null }, 'profile_select_region']]) {
+    context.current = { sketch };
+    vm.runInContext("openProfilePanel('sketch_extrude')", context);
+    await vm.runInContext('submitProfile()', context);
+    for (const locale of ['en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      assert.equal(error.textContent, state.ui.t(`workbench.${key}`));
+    }
+    assert.equal(requests.length, 0);
+  }
+  context.current = { sketch: { regions: [], region_error: 'native diagnostic' } };
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  await vm.runInContext('submitProfile()', context);
+  state.ui.setLocale('en');
+  assert.equal(error.textContent, 'native diagnostic');
+  context.current = { sketch: { regions: [{ id: 'region-1', area: 1, centroid_uv: [0, 0], default_selected: true }] } };
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  await vm.runInContext('submitProfile()', context);
+  assert.equal(error.textContent, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ op: 'sketch_extrude', args: { region_ids: ['region-1'], result_mode: 'separate', distance: 4 } }]);
 });
 
 test("feature panel filters eligible same-body seeds and switches layouts with translated options", () => {
