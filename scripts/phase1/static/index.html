@@ -26,23 +26,24 @@
       letter-spacing: 0.01em; overflow: hidden; }
     #app {
       display: grid;
-      grid-template-rows: 30px auto 1fr 22px;
+      grid-template-rows: minmax(30px, max-content) auto 1fr 22px;
       grid-template-columns: minmax(190px, 248px) minmax(0, 1fr);
       height: 100%;
     }
     #docbar {
       grid-column: 1 / -1;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
-      padding: 0 10px;
+      padding: 4px 10px;
       background: var(--docbar);
       border-bottom: 1px solid var(--line);
       color: var(--text);
       min-width: 0;
-      overflow-x: auto;
       white-space: nowrap;
     }
+    #docbar > * { flex-shrink: 0; }
     #docbar .mark {
       width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto;
     }
