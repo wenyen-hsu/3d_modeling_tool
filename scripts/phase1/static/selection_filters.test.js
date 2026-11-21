@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { createState, isDefault, resolveHits } from "./selection_filters.js";
 
-const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component", "mesh_body", "mesh_face"]
+const registry = ["body", "body_face", "sketch_point", "dimension", "work_geometry", "component", "mesh_body", "mesh_face", "text", "joint_origin"]
   .map((id) => ({ id, labels: { en: id, "zh-TW": id } }));
 const state = (enabled_kinds, select_through = false) => createState({ kinds: registry, enabled_kinds, select_through });
 const hit = (kind, id, distance, occludes = true) => ({ kind, id, distance, occludes });
@@ -82,6 +82,41 @@ test("viewport mesh hits map canonical triangle indices and remain occluders whe
   assert.equal(hits()[0].triangleIndex, 0);
   context.filterState.enabled_kinds = [];
   assert.equal(hits()[0].occludes, true);
+});
+
+test("text and joint origins remain distinct from dimensions, joints and components", () => {
+  const text = hit("text", "TEXT_T1", 2, false);
+  const origin = hit("joint_origin", "JO_A", 3, false);
+  const hits = [hit("dimension", "DIM_D1", 1, false), text, hit("joint", "J_REV", 2, false),
+    origin, hit("component", "C_LINK", 4)];
+  assert.equal(resolveHits(hits, state(["text"])), text);
+  assert.equal(resolveHits(hits, state(["joint_origin"])), origin);
+  assert.equal(resolveHits([hits[0]], state(["text"])), null);
+  assert.equal(resolveHits([], state(["joint_origin"])), null);
+});
+
+test("annotation overlays use text payloads and origin IDs at their authored anchors", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const source = html.slice(html.indexOf("function showSelectionOverlays(mesh)"), html.indexOf("function viewportSelectionHits()"));
+  const markers = [];
+  const context = {
+    scene: { remove() {}, add() {} }, selectionOverlayGroup: { traverse() {} },
+    THREE: { Group: class {} }, filterState: { enabled_kinds: ["text", "joint_origin"] },
+    highlightFilteredSelection() {},
+    addSelectionMarker: (group, kind, id, xyz, color, label) => {
+      markers.push({ kind, id, xyz, label });
+      return { scale: { set() {} }, userData: { baseScale: { copy() {} } } };
+    },
+  };
+  const show = runInNewContext(`${source}; showSelectionOverlays`, context);
+  show({ sketch: { texts: { TEXT_T1: { payload: "A1", xyz: [28, 6, 0], height: 2 } },
+    constraint_anchors: [{ id: "DIM_D1", kind: "dimension" }] },
+  assembly: { joint_origins: [{ id: "JO_A", xyz: [10, 0, 0] }, { id: "JO_B", xyz: [20, 0, 0] }] } });
+  assert.deepEqual(markers.map(({ kind, id }) => ({ kind, id })), [
+    { kind: "text", id: "TEXT_T1" }, { kind: "joint_origin", id: "JO_A" }, { kind: "joint_origin", id: "JO_B" },
+  ]);
+  assert.equal(markers[0].label, "A1");
+  assert.deepEqual(markers[2].xyz, [20, 0, 0]);
 });
 
 test("workbench wires filter endpoints, metadata and localized rendering", () => {

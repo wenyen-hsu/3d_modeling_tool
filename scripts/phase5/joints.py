@@ -201,6 +201,7 @@ class Assembly:
         self.name = name
         self.parts: dict[str, Part] = {}
         self.joints: dict[str, Joint] = {}
+        self.joint_origins: dict[str, list[float]] = {}
         self.order: list[str] = []
         self.root: str | None = None
         self.model: pin.Model | None = None
@@ -221,6 +222,13 @@ class Assembly:
         if self.root is None:
             self.root = pid
         return part
+
+    def add_joint_origin(self, ident: str, xyz) -> None:
+        if not isinstance(ident, str) or not ident or len(ident) > 100:
+            raise JointError("joint origin ID must contain 1–100 characters")
+        if ident in self.joint_origins:
+            raise JointError(f"duplicate joint origin {ident}")
+        self.joint_origins[ident] = _finite_vector(xyz, 3, "joint origin")
 
     def add_joint(self, jid: str, kind: str, parent: str, child: str, **kwargs) -> Joint:
         if jid in self.joints:
@@ -360,6 +368,8 @@ class Assembly:
 
     def definition(self) -> dict:
         return {
+            **({"joint_origins": [{"id": ident, "xyz": list(xyz)} for ident, xyz in self.joint_origins.items()]}
+               if self.joint_origins else {}),
             "name": self.name,
             "root": self.root,
             "parts": [
@@ -956,6 +966,7 @@ class Assembly:
             "grounded": self.root,
             "parts": parts,
             "joints": joints,
+            "joint_origins": [{"id": ident, "xyz": list(xyz)} for ident, xyz in self.joint_origins.items()],
             "q": [float(v) for v in self.q],
             "solver": "pinocchio",
             "open_chain": True,

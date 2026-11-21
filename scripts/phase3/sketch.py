@@ -70,7 +70,7 @@ DIMENSION_KINDS = {
     "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"
 }
 PARAMETER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "projected")
+ENTITY_COLLECTIONS = ("points", "lines", "circles", "splines", "projected", "texts")
 MAX_EXPRESSION_EVALUATION_NODES = 4096
 
 
@@ -82,6 +82,7 @@ def empty_sketch(plane: dict | None = None) -> dict:
         "circles": {},
         "splines": {},
         "projected": {},
+        "texts": {},
         "constraints": [],
         "parameters": {},
         "_next": 1,
@@ -107,6 +108,27 @@ def _validate_entity_ids(sk: dict) -> None:
                     f"entity ID {entity_id!r} is ambiguous between {seen[entity_id]} and {collection}"
                 )
             seen[entity_id] = collection
+    texts = sk.get("texts", {})
+    if not isinstance(texts, dict):
+        raise SolverError("sketch texts must be an object")
+    for entry in texts.values():
+        if (not isinstance(entry, dict) or set(entry) != {"payload", "anchor", "height"}
+                or not isinstance(entry["payload"], str) or not 1 <= len(entry["payload"]) <= 4096
+                or not isinstance(entry["anchor"], (list, tuple)) or len(entry["anchor"]) != 2
+                or any(type(v) not in (int, float) or not math.isfinite(v) for v in entry["anchor"])
+                or type(entry["height"]) not in (int, float) or not math.isfinite(entry["height"])
+                or entry["height"] <= 0):
+            raise SolverError("invalid sketch text")
+
+
+def add_text(sk: dict, tid: str, payload: str, anchor, height: float) -> dict:
+    _ensure_entity_id_available(sk, tid, "texts")
+    candidate = copy.deepcopy(sk)
+    entry = {"payload": payload, "anchor": list(anchor), "height": height}
+    candidate.setdefault("texts", {})[tid] = entry
+    _validate_entity_ids(candidate)
+    sk.setdefault("texts", {})[tid] = entry
+    return {"id": tid, **copy.deepcopy(entry)}
 
 
 def _ensure_entity_id_available(sk: dict, entity_id: str, collection: str) -> None:
@@ -841,6 +863,7 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
         "circles": copy.deepcopy(sk["circles"]),
         "splines": splines,
         "projected": copy.deepcopy(sk.get("projected") or {}),
+        "texts": copy.deepcopy(sk.get("texts") or {}),
         "constraints": copy.deepcopy(sk["constraints"]),
         "status": solved.get("status"),
         "dof": solved.get("dof"),
