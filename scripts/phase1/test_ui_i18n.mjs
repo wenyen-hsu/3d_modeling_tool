@@ -6,6 +6,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { validateSketchPattern } from "./static/sketch-pattern-controls.js";
 import { createSolidPatternController } from "./static/solid-pattern-controls.js";
+import { arcDefinition } from "./static/sketch-arc-controls.js";
 
 const require = createRequire(import.meta.url);
 const BodyCombine = require("./static/body-combine.js");
@@ -165,6 +166,135 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("linked sketch path hints include both arc modes and sketch choices list arc IDs", () => {
+  const state = loadWorkbench();
+  const hint = element('SPAN', { 'data-i18n': 'workbench.pattern_path_seed_hint' });
+  state.elements.push(hint);
+  for (const locale of ['en', 'zh-TW', 'en']) {
+    state.ui.setLocale(locale);
+    assert.match(hint.textContent, locale === 'en' ? /arcs \(both modes\)/ : /兩種模式的草圖圓弧/);
+  }
+  const panel = declaration(indexSource, 'function openSolidPatternPanel(op) {');
+  const label = panel.match(/option.textContent = (.*);/)[1];
+  const text = vm.runInNewContext(label, { node: { id: 'sketch1', params: { arcs: { 'quarter-arc': {} } } } });
+  assert.equal(text, 'sketch1: quarter-arc');
+});
+
+test("constraint panel exposes and submits tangent line side for arcs in either selection order", async () => {
+  const nodes = new Map();
+  const get = (id) => { if (!nodes.has(id)) nodes.set(id, { value: '', addEventListener(_event, listener) { this.click = listener; } }); return nodes.get(id); };
+  const fields = ['line-side', 'tangent-mode', 'dimension'].map((key) => ({ dataset: { sketchField: key }, hidden: true }));
+  const calls = [];
+  const state = vm.createContext({ document: { getElementById: get, querySelectorAll() { return fields; } },
+    current: { sketch: { points: {}, lines: { line: {} }, circles: { circle: {} }, arcs: { arc: {}, otherArc: {} } } },
+    sketchIds: () => get('sketch-entity-ids').value.split(',').filter(Boolean), sketchPick: [],
+    sketchPost: async (payload) => calls.push(payload) });
+  const prefix = 'document.getElementById("sketch-apply-constraint").addEventListener("click", async () => {';
+  vm.runInContext(declaration(indexSource, 'function updateSketchConstraintFields() {') + '\n' + declaration(indexSource, prefix) + ');', state);
+  get('sketch-constraint-kind').value = 'tangent';
+  for (const pair of [['line', 'arc'], ['arc', 'line'], ['line', 'circle']]) {
+    get('sketch-entity-ids').value = pair.join(',');
+    state.updateSketchConstraintFields();
+    assert.equal(fields[0].hidden, false); assert.equal(fields[1].hidden, true);
+    for (const side of ['left', 'right']) {
+      get('sketch-line-side').value = side;
+      await get('sketch-apply-constraint').click();
+      assert.equal(calls.at(-1).line_side, side);
+      assert.equal(calls.at(-1).a, pair[0]); assert.equal(calls.at(-1).b, pair[1]);
+    }
+  }
+  get('sketch-entity-ids').value = 'arc,otherArc';
+  get('sketch-tangent-mode').value = 'internal';
+  get('sketch-constraint-id').value = 'existing-tangent';
+  state.updateSketchConstraintFields();
+  assert.equal(fields[0].hidden, true); assert.equal(fields[1].hidden, false);
+  await get('sketch-apply-constraint').click();
+  assert.equal(calls.at(-1).mode, 'internal'); assert.equal(calls.at(-1).action, 'update_constraint');
+  for (const ids of ['', 'line', 'line,missing']) {
+    get('sketch-entity-ids').value = ids;
+    state.updateSketchConstraintFields();
+    assert.equal(fields[0].hidden, true);
+  }
+});
+
+test("document replacement and changed sources invalidate creation panels, not unchanged refreshes or failed opens", async () => {
+  const nodes = new Map();
+  const get = (id) => {
+    if (!nodes.has(id)) nodes.set(id, { hidden: false, value: '', options: [],
+      replaceChildren() { this.options = []; }, addEventListener(event, listener) { this[event] = listener; } });
+    return nodes.get(id);
+  };
+  const base = { active_body_id: 'body1', sketch: { node_id: 'sketch1' }, history: [{ id: 'sketch1', op: 'sketch', params: { points: { p: [0, 0] } } }],
+    document_status: { name: 'same IDs', feature_count: 1 } };
+  let failOpen = false;
+  let response = base;
+  const state = vm.createContext({ current: structuredClone(base), sketchEditorNodeId: 'sketch1', workbenchBusy: false, backupAvailable: true,
+    profileNode: null, arcEditNode: null, sketchPick: [], sketchTool: null, sketchPending: [],
+    document: { getElementById: get }, documentRecoveryButton: get('recover'),
+    closeSolidPatternPanel() { get('solid-pattern-panel').hidden = true; },
+    clearArcPreview() {}, cancelPressPull() {}, clearInterferenceResult() {}, clearStaticInterferenceResult() {},
+    clearSketchConstraintEditor() {}, clearModelingFailures() {}, renderDocumentStatus() {}, setStatus() {}, surfaceFailure() {}, refreshBackupMetadata() {},
+    setWorkbenchBusy(busy) { state.workbenchBusy = busy; },
+    post: async () => structuredClone(response),
+    postRawDocument: async () => { if (failOpen) throw new Error('invalid document'); return structuredClone(base); } });
+  const show = declaration(indexSource, 'function show(mesh) {');
+  const openPrefix = 'document.getElementById("open-document").addEventListener("change", async (event) => {';
+  const resetPrefix = 'document.getElementById("reset").addEventListener("click", async () => {';
+  const recoverPrefix = 'documentRecoveryButton.addEventListener("click", async () => {';
+  vm.runInContext([
+    declaration(indexSource, 'function creationPanelSource(mesh) {'),
+    declaration(indexSource, 'function closeCreationPanels({ preserveSketchTool = false } = {}) {'),
+    declaration(indexSource, 'function invalidateCreationPanels(mesh) {'),
+    declaration(indexSource, 'function cancelArc() {'),
+    declaration(indexSource, 'async function runHistoryAction(action) {'),
+    show.slice(0, show.indexOf('renderBodies(mesh);')) + '}',
+    ...[openPrefix, resetPrefix, recoverPrefix].map((prefix) => declaration(indexSource, prefix) + ');'),
+  ].join('\n'), state);
+  const panels = ['profile-panel', 'solid-pattern-panel', 'sketch-pattern-panel', 'arc-panel'];
+  const reopen = () => {
+    for (const id of panels) get(id).hidden = false;
+    get('profile-regions').options = [{ value: 'old-region', selected: true }];
+    state.profileNode = { id: 'old-extrude' }; state.arcEditNode = 'old-sketch';
+    state.sketchTool = 'arc'; state.sketchPending = [[1, 2]];
+  };
+  const assertClosed = () => {
+    for (const id of panels) assert.equal(get(id).hidden, true, id);
+    assert.equal(get('profile-regions').options.length, 0);
+    assert.equal(state.profileNode, null); assert.equal(state.arcEditNode, null);
+    assert.equal(state.sketchTool, null); assert.equal(state.sketchPending.length, 0);
+  };
+  reopen();
+  state.show({ ...structuredClone(base), document_status: { name: 'renamed' } });
+  assert.equal(get('profile-panel').hidden, false);
+  assert.equal(state.sketchTool, 'arc');
+  for (const mesh of [
+    { ...structuredClone(base), sketch: { node_id: 'sketch2' } },
+    { ...structuredClone(base), history: [{ ...base.history[0], params: { points: { p: [5, 0] } } }] },
+    { ...structuredClone(base), history: [{ ...base.history[0], query: { kind: 'changed-reference' } }] },
+    { ...structuredClone(base), history: [], sketch: null },
+    structuredClone(base),
+  ]) {
+    reopen(); state.show(mesh); assertClosed();
+  }
+  const event = () => ({ target: { files: [{ size: 10, arrayBuffer: async () => new ArrayBuffer(0) }], value: 'file' } });
+  for (const action of [() => get('open-document').change(event()), () => get('reset').click(), () => get('recover').click()]) {
+    state.current = structuredClone(base);
+    reopen(); await action(); assertClosed();
+  }
+  for (const action of ['undo', 'redo']) {
+    response = action === 'undo' ? { ...structuredClone(base), history: [], sketch: null } : base;
+    reopen(); await state.runHistoryAction(action); assertClosed();
+  }
+  reopen(); failOpen = true;
+  await get('open-document').change(event());
+  assert.equal(get('profile-panel').hidden, false);
+  assert.equal(state.profileNode.id, 'old-extrude');
+  assert.equal(get('profile-regions').options[0].value, 'old-region');
+  state.current = structuredClone(base); state.sketchTool = 'line'; state.sketchPending = [[1, 2]];
+  state.show({ ...structuredClone(base), history: [{ ...base.history[0], params: { points: { p: [1, 0] } } }] });
+  assert.equal(state.sketchTool, 'line'); assert.equal(state.sketchPending.length, 1);
 });
 
 test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
@@ -735,6 +865,66 @@ test("module namespaces accept camelCase and dotted message keys", () => {
   assert.equal(ui.t("guide.startHeading"), "Getting started");
   assert.equal(ui.t("guide.section.introTitle"), "Introduction");
   assert.equal(ui.t("assistant.questionLabel"), "Question");
+});
+
+test("arc toolbar controller creates, edits and cancels both modes with localized failures", async () => {
+  const workbench = loadWorkbench();
+  const nodes = new Map();
+  const get = (id) => {
+    if (!nodes.has(id)) {
+      const node = element('INPUT', {}, ''); node.hidden = false; node.children = [];
+      node.replaceChildren = (...children) => { node.children = children; }; node.appendChild = (child) => node.children.push(child);
+      nodes.set(id, node); workbench.elements.push(node);
+    }
+    return nodes.get(id);
+  };
+  const calls = [];
+  const state = vm.createContext({ document: { getElementById: get }, workbenchUI: workbench.ui, arcDefinition,
+    Option: function (text, value) { Object.assign(this, element('OPTION', {}, value)); this.textContent = text; },
+    sketchPost: async (body) => { calls.push(body); return { ok: true }; },
+    setStatus() {}, localized: (key, params = {}) => ({ key, params }),
+    workbenchBusy: false, current: { sketch: { points: {}, arcs: {} } }, arcPreview: null, arcEditNode: null, sketchPending: [], sketchTool: null,
+    modelingFailures: new Map(), renderHistory() {} });
+  vm.runInContext([declaration(indexSource, 'function setText(element, key, params = {}) {'),
+    declaration(indexSource, 'function renderModelingFailure(data) {'),
+    ...['function clearArcPreview() {', 'function arcLabels() {', 'function arcSketch() {', 'function loadArcDefinition() {', 'function openArcEditor(node) {', 'function renderArcTools(mesh) {', 'function startArc(mode) {', 'async function submitArc(points) {', 'function cancelArc() {'].map((prefix) => declaration(indexSource, prefix))].join('\n'), state);
+  for (const mode of ['three_point', 'center_start_end']) {
+    state.startArc(mode);
+    assert.equal(state.sketchTool, 'arc');
+    assert.equal(get('arc-panel').hidden, false);
+    const points = mode === 'three_point' ? [[5, 0], [0, 5], [-5, 0]] : [[0, 0], [5, 0], [0, 5]];
+    await state.submitArc(points);
+    assert.equal(calls.at(-1).action, 'arc'); assert.equal(calls.at(-1).mode, mode);
+    get('arc-edit').value = 'saved-arc';
+    await state.submitArc(points);
+    assert.equal(calls.at(-1).action, 'update_arc'); assert.equal(calls.at(-1).id, 'saved-arc');
+    state.cancelArc(); assert.equal(state.sketchTool, null); assert.equal(get('arc-panel').hidden, true);
+  }
+  for (const locale of ['en', 'zh-TW']) {
+    workbench.ui.setLocale(locale); state.startArc('three_point');
+    await state.submitArc([[0, 0], [1, 1], [2, 2]]);
+    assert.equal(get('arc-error').textContent, workbench.ui.t('workbench.modeling_reason_invalid_arc'));
+    assert.equal(get('arc-point-0').textContent, workbench.ui.t('workbench.arc_start'));
+    for (const [code, reason] of [['sketch_arc_rejected', 'invalid_arc'], ['path_pattern_rejected', 'invalid_banking']]) {
+      const message = workbench.ui.modelingFailureMessage({ code, params: { reason_code: reason } });
+      const text = workbench.ui.t(message.key, message.params);
+      assert.ok(!text.includes('[object Object]')); assert.ok(text.includes(workbench.ui.t(`workbench.modeling_reason_${reason}`)));
+    }
+  }
+  const source = { id: 'historic-sketch', op: 'sketch', params: { points: { a: [0, 0], b: [5, 0], c: [0, 5] }, arcs: { saved: { points: ['a', 'b', 'c'], mode: 'center_start_end' } } } };
+  state.current.history = [source]; state.openArcEditor(source);
+  assert.equal(get('arc-mode').value, 'center_start_end'); assert.equal(get('arc-1-u').value, 5);
+  await state.submitArc([[0, 0], [6, 0], [0, 6]]);
+  assert.equal(calls.at(-1).node_id, source.id);
+  state.renderModelingFailure({ code: 'sketch_region_rejected', params: { edit_node_id: source.id, editor: 'sketch_arc', reason_code: 'open_profile' } });
+  assert.ok(get('arc-error').textContent.includes(workbench.ui.t('workbench.modeling_reason_open_profile')));
+  assert.ok(state.modelingFailures.has(source.id));
+  state.workbenchBusy = true; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, true);
+  state.workbenchBusy = false; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, false);
+  state.current = { assembly: {} }; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, true);
 });
 
 test("locale selection persists, updates DOM translations, lang, selector, and event", () => {

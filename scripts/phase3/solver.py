@@ -48,6 +48,28 @@ def _oriented_angle(ax: float, ay: float, bx: float, by: float, orientation: flo
     )
 
 
+def arc_circle(points, mode="three_point"):
+    if len(points) != 3 or any(len(p) != 2 or any(not math.isfinite(float(v)) for v in p) for p in points):
+        raise SolverError("arc requires three finite points")
+    a, b, c = points
+    if mode == "center_start_end":
+        center = a
+        radius = math.hypot(b[0]-a[0], b[1]-a[1])
+    elif mode == "three_point":
+        bx, by, cx, cy = b[0]-a[0], b[1]-a[1], c[0]-a[0], c[1]-a[1]
+        det = 2*(bx*cy-by*cx)
+        if abs(det) <= GEOMETRY_TOL * max(1, math.hypot(bx, by)*math.hypot(cx, cy)):
+            raise SolverError("arc points are coincident or collinear")
+        u, v = bx*bx+by*by, cx*cx+cy*cy
+        center = [a[0]+(cy*u-by*v)/det, a[1]+(bx*v-cx*u)/det]
+        radius = math.hypot(a[0]-center[0], a[1]-center[1])
+    else:
+        raise SolverError("unknown arc mode")
+    if radius <= GEOMETRY_TOL or math.dist(b, c) <= GEOMETRY_TOL:
+        raise SolverError("arc radius and sweep must be nonzero")
+    return center[0], center[1], radius
+
+
 class ConstraintSystem:
     """Points, lines, circles, Catmull-Rom splines, and residual constraints."""
 
@@ -55,6 +77,7 @@ class ConstraintSystem:
         self.points: dict[str, list[float]] = {}
         self.lines: dict[str, tuple[str, str]] = {}
         self.circles: dict[str, dict[str, Any]] = {}
+        self.arcs: dict[str, dict[str, Any]] = {}
         self.splines: dict[str, dict[str, Any]] = {}
         self.constraints: list[dict[str, Any]] = []
         self._pins: list[tuple[str, float, float]] = []
@@ -86,6 +109,16 @@ class ConstraintSystem:
             raise SolverError(f"spline {sid} references missing or insufficient control points")
         self.splines[sid] = {"points": list(points), "closed": bool(closed)}
         return sid
+
+    @property
+    def rounds(self):
+        return self.circles.keys() | self.arcs.keys()
+
+    def add_arc(self, aid, points, mode="three_point"):
+        if len(points) != 3 or any(pid not in self.points for pid in points):
+            raise SolverError("arc requires three existing points")
+        arc_circle([self.points[pid] for pid in points], mode)
+        self.arcs[aid] = {"points": list(points), "mode": mode}
 
     def add_constraint(self, kind: str, **kwargs) -> dict:
         if kind not in SUPPORTED_CONSTRAINTS:
@@ -168,6 +201,10 @@ class ConstraintSystem:
         return a, b, ax, ay, bx, by, ux, uy, length
 
     def _circle(self, x: list[float], index: dict[str, int], cid: str):
+        if cid in self.arcs:
+            arc = self.arcs[cid]
+            cx, cy, radius = arc_circle([self._pt(x, index, pid) for pid in arc["points"]], arc["mode"])
+            return None, cx, cy, radius
         if cid not in self.circles:
             raise SolverError(f"constraint references missing circle {cid!r}")
         center = self.circles[cid]["center"]
@@ -235,11 +272,9 @@ class ConstraintSystem:
             else:
                 point = a if a in self.points else b if b in self.points else None
                 circle = b if point == a else a
-                if point is not None and circle in self.circles:
-                    pid = self.circles[circle]["center"]
+                if point is not None and circle in self.rounds:
                     px, py = self._pt(x, index, point)
-                    cx, cy = self._pt(x, index, pid)
-                    _, _, _, radius = self._circle(x, index, circle)
+                    _, cx, cy, radius = self._circle(x, index, circle)
                     distance = _len2(px - cx, py - cy)
                     if distance <= GEOMETRY_TOL:
                         raise SolverError(f"{cid}: point-circle coincidence is degenerate")
@@ -288,7 +323,7 @@ class ConstraintSystem:
                 *_, ux, uy, lu = self._line(x, index, a)
                 *_, vx, vy, lv = self._line(x, index, b)
                 return [lu - lv]
-            if a in self.circles and b in self.circles:
+            if a in self.rounds and b in self.rounds:
                 return [self._circle(x, index, a)[3] - self._circle(x, index, b)[3]]
             raise SolverError(f"{cid}: equal needs two lines or two circles")
 
@@ -298,9 +333,9 @@ class ConstraintSystem:
                 mode = "internal" if con.get("inner") else "external"
             if mode not in ("external", "internal"):
                 raise SolverError(f"{cid}: tangent mode must be external or internal")
-            if a in self.lines and b in self.circles:
+            if a in self.lines and b in self.rounds:
                 lid, circle = a, b
-            elif b in self.lines and a in self.circles:
+            elif b in self.lines and a in self.rounds:
                 lid, circle = b, a
             else:
                 lid = circle = None
@@ -312,7 +347,7 @@ class ConstraintSystem:
                 if line_side not in (1, -1, 1.0, -1.0):
                     raise SolverError(f"{cid}: line-circle tangent side must be +1 or -1")
                 return [_cross2(ux, uy, cx - ax, cy - ay) / length - float(line_side) * radius]
-            if a in self.circles and b in self.circles:
+            if a in self.rounds and b in self.rounds:
                 _p1, ax, ay, r1 = self._circle(x, index, a)
                 _p2, bx, by, r2 = self._circle(x, index, b)
                 distance = _len2(bx - ax, by - ay)
@@ -331,7 +366,7 @@ class ConstraintSystem:
             return [px - (ax + bx) * 0.5, py - (ay + by) * 0.5]
 
         if kind == "concentric":
-            if a not in self.circles or b not in self.circles:
+            if a not in self.rounds or b not in self.rounds:
                 raise SolverError(f"{cid}: concentric needs two circles")
             ca, ax, ay, _ra = self._circle(x, index, a)
             cb, bx, by, _rb = self._circle(x, index, b)
@@ -444,6 +479,11 @@ class ConstraintSystem:
             values = self._constraint_values(con, x, index)
             residuals.extend(values)
             owners.extend([con["id"]] * len(values))
+        for aid, arc in self.arcs.items():
+            if arc["mode"] == "center_start_end":
+                center, start, end = [self._pt(x, index, pid) for pid in arc["points"]]
+                residuals.append(math.dist(center, start)-math.dist(center, end))
+                owners.append(f"arc:{aid}")
         if include_pins:
             for pid, px, py in self._pins:
                 ax, ay = self._pt(x, index, pid)
@@ -463,6 +503,8 @@ class ConstraintSystem:
         _names, index = self._var_index()
         for lid in self.lines:
             self._line(x, index, lid)
+        for aid in self.arcs:
+            self._circle(x, index, aid)
         for sid, spline in self.splines.items():
             points = spline.get("points") or []
             if len(points) < 2 or len(set(points)) < 2:
@@ -541,11 +583,13 @@ class ConstraintSystem:
             by_constraint[owner] = max(by_constraint.get(owner, 0.0), abs(residual))
             row_groups.setdefault(owner, []).append(row)
         persistent_rows = [row for con in self.constraints for row in row_groups.get(con["id"], [])]
+        intrinsic_rows = [row for owner, rows in row_groups.items() if owner.startswith("arc:") for row in rows]
+        persistent_rows.extend(intrinsic_rows)
         rank = _rank(persistent_rows)
         n = len(x)
         redundant: list[str] = []
-        cumulative: list[list[float]] = []
-        prior_rank = 0
+        cumulative: list[list[float]] = list(intrinsic_rows)
+        prior_rank = _rank(cumulative)
         for con in self.constraints:
             group = row_groups.get(con["id"], [])
             next_rows = cumulative + group
@@ -663,6 +707,7 @@ class ConstraintSystem:
         probe.points = copy.deepcopy(self.points)
         probe.lines = copy.deepcopy(self.lines)
         probe.circles = copy.deepcopy(self.circles)
+        probe.arcs = copy.deepcopy(self.arcs)
         probe.splines = copy.deepcopy(self.splines)
         probe.constraints = copy.deepcopy(self.constraints)
         probe._pins = list(self._pins)

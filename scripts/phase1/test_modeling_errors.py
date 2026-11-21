@@ -115,6 +115,38 @@ class ModelingErrorTests(unittest.TestCase):
         status, payload = self.post("/api/session/apply", {"op": "sketch_extrude"})
         self.assertEqual(payload["params"]["reason_code"], "open_profile")
 
+    def test_arc_and_banking_structured_rejections(self):
+        session = viewer.SESSION
+        session.apply('box')
+        session.apply('sketch', viewer._hist._sketch.empty_sketch())
+        status, payload = self.post('/api/sketch', {'action': 'arc', 'mode': 'center_start_end', 'points': [[0, 0], [5, 0], [0, 5]], 'id': 'arc'})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload['sketch']['arcs']['arc']['circle'], [0, 0, 5])
+        before = session.save_document()
+        status, payload = self.post('/api/sketch', {'action': 'update_arc', 'id': 'arc', 'points': [[0, 0], [1, 1], [2, 2]], 'node_id': session.dag.sketch_node_id()})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload['params']['editor'], 'sketch_arc')
+        self.assertEqual(payload['params']['edit_node_id'], session.dag.sketch_node_id())
+        for points in ([], [[0, 0], [1, 1], [2, 2]]):
+            status, payload = self.post('/api/sketch', {'action': 'arc', 'points': points})
+            self.assertEqual(status, 400)
+            self.assertEqual(payload['code'], 'sketch_arc_rejected')
+            self.assertEqual(payload['params']['reason_code'], 'invalid_arc')
+            self.assertTrue(payload['error'])
+            self.assertEqual(session.save_document(), before)
+        for op, args in (('pattern_path', {}), ('pattern_construction', {'layout': 'path'})):
+            status, payload = self.post('/api/session/apply', {'op': op, 'args': {**args, 'orientation': 'path_direction', 'banking': 'fixed_up', 'up_vector': [1, 0, 0]}})
+            self.assertEqual(status, 400)
+            self.assertEqual(payload['params']['reason_code'], 'invalid_banking')
+            self.assertEqual(session.save_document(), before)
+        session.apply('pattern_path', {'orientation': 'path_direction'})
+        node = session.dag.order[-1]
+        status, payload = self.post('/api/session/edit', {'id': node, 'params': {'bank_deg': float('inf')}})
+        self.assertEqual(status, 400)
+        self.assertEqual(payload['code'], 'path_pattern_rejected')
+        self.assertEqual(payload['params']['reason_code'], 'invalid_number')
+        self.assertEqual(payload['params']['edit_node_id'], node)
+
     def test_unknown_and_malformed_requests_keep_legacy_error_fallback(self):
         for data in ({"op": "not_an_operation"}, {"op": []}, []):
             status, payload = self.post("/api/session/apply", data)

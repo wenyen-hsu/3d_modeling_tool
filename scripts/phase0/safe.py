@@ -39,7 +39,8 @@ class MeasurementUnavailable(RuntimeError):
 def modeling_error_details(exc, operation):
     codes = {"pattern_feature": "feature_pattern_rejected", "pattern_construction": "construction_pattern_rejected",
              "sketch_extrude": "sketch_region_rejected", "sketch_revolve": "sketch_region_rejected",
-             "sketch_profile": "sketch_region_rejected", "sketch_pattern": "sketch_pattern_rejected"}
+             "sketch_profile": "sketch_region_rejected", "sketch_pattern": "sketch_pattern_rejected",
+             "pattern_path": "path_pattern_rejected", "sketch_arc": "sketch_arc_rejected"}
     cause, seen = exc, set()
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
@@ -50,11 +51,14 @@ def modeling_error_details(exc, operation):
         cause = cause.__cause__
     if not isinstance(operation, str) or operation not in codes:
         return {}
+    if operation == "sketch_arc":
+        return {"code": codes[operation], "params": {"operation": operation, "reason_code": "invalid_arc"}}
     text = str(cause).lower()
     reason = "invalid_geometry"
     for phrase, value in (("edge fingerprint", "edge_fingerprint_stale"), ("open contour", "open_profile"),
             ("no closed profile", "no_closed_regions"), ("region", "invalid_region_selection"),
             ("compute", "invalid_compute"), ("count", "invalid_count"), ("finite", "invalid_number"),
+            ("collinear", "invalid_arc"), ("bank", "invalid_banking"),
             ("axis", "invalid_direction"), ("direction", "invalid_direction"),
             ("path", "stale_path"), ("reference", "invalid_reference"), ("seed", "invalid_reference")):
         if phrase in text:
@@ -1321,7 +1325,7 @@ def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> 
 def pattern_construction_copies(seed: dict, *, count: int, spacing: float = 5, direction=None,
                                 layout="linear", axis_origin=(0, 0, 0), axis_dir=(0, 0, 1),
                                 angle_deg=360, curve=None, path_start=(0, 0, 0), path_end=(24, 0, 0),
-                                orientation="identical", reverse=False, path_fraction=1) -> list[dict]:
+                                orientation="identical", reverse=False, path_fraction=1, banking="minimal", up_vector=(0, 0, 1), bank_deg=0) -> list[dict]:
     """Transform construction definitions only; count includes the unchanged seed."""
     count = _pattern_count(count, "construction pattern count")
     origin = _strict_vector(seed["origin"], "construction seed origin")
@@ -1333,7 +1337,7 @@ def pattern_construction_copies(seed: dict, *, count: int, spacing: float = 5, d
             axis_origin=axis_origin, axis_dir=_strict_unit(axis_dir, "construction rotation axis"))
     elif layout == "path":
         transforms = _path_transforms(count=count, curve=curve, path_start=path_start, path_end=path_end,
-            orientation=orientation, reverse=reverse, path_fraction=path_fraction)
+            orientation=orientation, reverse=reverse, path_fraction=path_fraction, banking=banking, up_vector=up_vector, bank_deg=bank_deg)
     elif layout != "linear":
         raise KernelAssertError("construction layout must be linear, circular, or path")
     else:
@@ -1658,6 +1662,19 @@ def _sketch_profile_edges(sk):
     for ident, arc in sk.get("arcs", {}).items():
         if len(arc["points"]) != 3:
             raise KernelAssertError("profile arc requires start, middle and end points")
+        if arc.get("mode") == "center_start_end":
+            center, start, end = [point(pid) for pid in arc["points"]]
+            radius = center.Distance(start)
+            if radius <= 1e-9 or start.Distance(end) <= 1e-9:
+                raise KernelAssertError("arc radius and sweep must be nonzero")
+            a = math.atan2(start.Y()-center.Y(), start.X()-center.X())
+            b = math.atan2(end.Y()-center.Y(), end.X()-center.X())
+            if arc.get("clockwise"):
+                a, b = b, a
+            while b <= a:
+                b += 2*math.pi
+            edges.append((ident, BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(center, gp_Dir(0, 0, 1)), radius), a, b).Edge()))
+            continue
         curve = GC_MakeArcOfCircle(*(point(pid) for pid in arc["points"]))
         if not curve.IsDone():
             raise KernelAssertError("profile arc points are coincident or collinear")
@@ -2257,7 +2274,7 @@ def feature_layout_transforms(params, curve=None):
             ("count", "angle_deg", "axis_origin", "axis_dir") if key in params})
     if layout == "path":
         return _path_transforms(curve=curve, **{key: params[key] for key in
-            ("count", "path_start", "path_end", "orientation", "reverse", "path_fraction") if key in params})
+            ("count", "path_start", "path_end", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg") if key in params})
     raise KernelAssertError("feature layout must be linear, rectangular, circular, or path")
 
 
@@ -2666,8 +2683,9 @@ def edge_path_wire(body: Solid, reference: str):
 
 
 def sketch_path_wire(sketch: dict, reference: str, polyline=None):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
-    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Transform
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Pnt, gp_Trsf
 
     plane = sketch["plane"]
     def point(ref):
@@ -2685,12 +2703,21 @@ def sketch_path_wire(sketch: dict, reference: str, polyline=None):
         circle = sketch["circles"][reference]
         axis = gp_Ax2(point(circle["center"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"]))
         wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(axis, circle["r"])).Edge())
+    elif reference in sketch.get("arcs", {}):
+        arc = sketch["arcs"][reference]
+        edge = _sketch_profile_edges({"points": sketch["points"], "arcs": {reference: arc}})[0][1]
+        transform = gp_Trsf()
+        transform.SetDisplacement(gp_Ax3(), gp_Ax3(gp_Pnt(*plane["origin"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"])))
+        edge = TopoDS.Edge_s(BRepBuilderAPI_Transform(edge, transform, True).Shape())
+        if arc.get("mode") == "center_start_end" and arc.get("clockwise"):
+            edge = TopoDS.Edge_s(edge.Reversed())
+        wire.Add(edge)
     else:
         lines = reference.split(",")
         for ref in lines:
             line = sketch.get("lines", {}).get(ref.strip())
             if line is None:
-                raise KernelAssertError("sketch path requires existing ordered line IDs or a circle ID")
+                raise KernelAssertError("sketch path requires an existing arc, circle, spline, or ordered line IDs")
             edge = BRepBuilderAPI_MakeEdge(point(line[0]), point(line[1]))
             if not edge.IsDone():
                 raise KernelAssertError("sketch path contains a zero-length curve")
@@ -2703,80 +2730,105 @@ def sketch_path_wire(sketch: dict, reference: str, polyline=None):
 
 
 def _path_transforms(
-    *,
-    count: int = 3,
-    path_start: Sequence[float] = (0.0, 0.0, 0.0),
-    path_end: Sequence[float] = (24.0, 0.0, 0.0),
-    curve=None,
-    orientation: str = "identical",
-    reverse: bool = False,
-    path_fraction: float = 1.0,
-) -> list:
-    """Return native transforms, excluding the seed instance."""
+    *, count=3, path_start=(0, 0, 0), path_end=(24, 0, 0), curve=None,
+    orientation="identical", reverse=False, path_fraction=1.0,
+    banking="minimal", up_vector=(0, 0, 1), bank_deg=0,
+):
+    """Native stations with seed-relative frames and optional terminal twist."""
+    from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
+
     count = _pattern_count(count, "pattern_path count")
     if orientation not in ("identical", "path_direction") or type(reverse) is not bool:
         raise KernelAssertError("invalid path orientation or reverse flag")
+    if banking not in ("minimal", "frenet", "fixed_up"):
+        raise KernelAssertError("unknown path banking mode")
+    bank = _finite_number(bank_deg, "path bank angle")
+    if orientation != "path_direction" and (banking != "minimal" or bank != 0):
+        raise KernelAssertError("path banking requires follow orientation")
+    up = _strict_unit(up_vector, "banking up vector") if banking == "fixed_up" else None
     fraction = _finite_number(path_fraction, "path fraction")
     if not 0 < fraction <= 1:
         raise KernelAssertError("path fraction must be greater than zero and at most one")
     if curve is None:
         start = _strict_vector(path_start, "pattern_path path_start")
         end = _strict_vector(path_end, "pattern_path path_end")
-        delta = _strict_vector(tuple(end[i] - start[i] for i in range(3)), "pattern_path segment")
+        delta = [end[i]-start[i] for i in range(3)]
         if math.hypot(*delta) <= 1e-9:
             raise KernelAssertError("pattern_path: path endpoints must be distinct")
-        if count == 1:
-            return []
-        from OCP.gp import gp_Trsf, gp_Vec
 
-        copies = []
-        for i in range(1, count):
-            offset = tuple(component * (i / (count - 1)) * fraction * (-1 if reverse else 1) for component in delta)
-            tr = gp_Trsf()
-            tr.SetTranslation(gp_Vec(*offset))
-            copies.append(tr)
-        return copies
-    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
-    from OCP.GCPnts import GCPnts_AbscissaPoint
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
+        def sample(progress):
+            sign = -1 if reverse else 1
+            return gp_Pnt(*(start[j]+sign*delta[j]*progress*fraction for j in range(3))), gp_Vec(*(sign*v for v in delta)), gp_Vec()
+    else:
+        from OCP.BRepAdaptor import BRepAdaptor_CompCurve
+        from OCP.GCPnts import GCPnts_AbscissaPoint
 
-    adaptor = BRepAdaptor_CompCurve(curve, True)
-    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
-    length = GCPnts_AbscissaPoint.Length_s(adaptor, first, last, 1e-9)
-    if not math.isfinite(length) or length <= 1e-9:
-        raise KernelAssertError("path curve must have nonzero finite length")
-    if count == 1:
-        return []
-    start_u = last if reverse else first
-    start_point, start_tangent = gp_Pnt(), gp_Vec()
-    adaptor.D1(start_u, start_point, start_tangent)
-    _strict_unit(start_tangent.Coord(), "path start tangent")
-    turn_axis = gp_Vec(*_arbitrary_xdir(_strict_unit(start_tangent.Coord(), "path start tangent")))
-    try:
-        acceleration = gp_Vec()
-        adaptor.D2(start_u, gp_Pnt(), gp_Vec(), acceleration)
-        binormal = start_tangent.Crossed(acceleration)
-        if binormal.Magnitude() > 1e-12:
-            turn_axis = binormal
-    except Exception:
-        pass
+        adaptor = BRepAdaptor_CompCurve(curve, True)
+        first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+        length = GCPnts_AbscissaPoint.Length_s(adaptor, first, last, 1e-9)
+        if not math.isfinite(length) or length <= 1e-9:
+            raise KernelAssertError("path curve must have nonzero finite length")
+        start_u = last if reverse else first
+
+        def sample(progress):
+            parameter = start_u
+            if progress:
+                station = GCPnts_AbscissaPoint(1e-9, adaptor, (-1 if reverse else 1)*length*fraction*progress, start_u)
+                if not station.IsDone():
+                    raise KernelAssertError("path arc-length station failed")
+                parameter = station.Parameter()
+            point, tangent, acceleration = gp_Pnt(), gp_Vec(), gp_Vec()
+            adaptor.D1(parameter, point, tangent)
+            try:
+                adaptor.D2(parameter, gp_Pnt(), gp_Vec(), acceleration)
+            except Exception:
+                pass
+            if reverse:
+                tangent.Reverse()
+            return point, tangent, acceleration
+
+    start_point, start_tangent, start_acceleration = sample(0)
+    start_tangent = gp_Vec(*_strict_unit(start_tangent.Coord(), "path start tangent"))
+    turn_axis = start_tangent.Crossed(start_acceleration)
+    if turn_axis.Magnitude() <= 1e-12:
+        turn_axis = gp_Vec(*_arbitrary_xdir(start_tangent.Coord()))
+
+    def minimal(tangent):
+        rotation = gp_Trsf()
+        if start_tangent.Dot(tangent) < -1+1e-12:
+            rotation.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(turn_axis)), math.pi)
+        else:
+            rotation.SetRotation(gp_Quaternion(start_tangent, tangent))
+        return rotation
+
+    def normal(tangent, acceleration, fallback):
+        candidate = gp_Vec(*up) if banking == "fixed_up" else acceleration
+        candidate = candidate.Subtracted(tangent.Multiplied(candidate.Dot(tangent)))
+        if candidate.Magnitude() <= 1e-10:
+            if banking == "fixed_up":
+                raise KernelAssertError("banking up vector is parallel to path tangent")
+            return fallback
+        return candidate.Normalized()
+
+    initial_normal = normal(start_tangent, start_acceleration, gp_Vec(*_arbitrary_xdir(start_tangent.Coord()))) if banking != "minimal" else None
     copies = []
     for i in range(1, count):
-        distance = length * fraction * i / (count - 1)
-        station = GCPnts_AbscissaPoint(1e-9, adaptor, -distance if reverse else distance, start_u)
-        if not station.IsDone():
-            raise KernelAssertError("path arc-length station failed")
-        point, tangent = gp_Pnt(), gp_Vec()
-        adaptor.D1(station.Parameter(), point, tangent)
-        _strict_unit(tangent.Coord(), "path station tangent")
+        progress = i/(count-1)
+        point, tangent, acceleration = sample(progress)
+        tangent = gp_Vec(*_strict_unit(tangent.Coord(), "path station tangent"))
         tr = gp_Trsf()
         if orientation == "path_direction":
-            if start_tangent.Normalized().Dot(tangent.Normalized()) < -1 + 1e-12:
-                tr.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(turn_axis)), math.pi)
-            else:
-                tr.SetRotation(gp_Quaternion(start_tangent, tangent))
-        rotated_start = start_point.Transformed(tr)
-        tr.SetTranslationPart(gp_Vec(rotated_start, point))
+            tr = minimal(tangent)
+            if banking != "minimal":
+                fallback = initial_normal.Transformed(tr)
+                n = normal(tangent, acceleration, fallback)
+                tr.SetDisplacement(gp_Ax3(gp_Pnt(), gp_Dir(start_tangent.Crossed(initial_normal)), gp_Dir(start_tangent)),
+                                   gp_Ax3(gp_Pnt(), gp_Dir(tangent.Crossed(n)), gp_Dir(tangent)))
+            if bank:
+                twist = gp_Trsf()
+                twist.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(tangent)), math.radians(bank)*progress)
+                tr = twist.Multiplied(tr)
+        tr.SetTranslationPart(gp_Vec(start_point.Transformed(tr), point))
         copies.append(tr)
     return copies
 
@@ -2791,10 +2843,11 @@ def pattern_path_copies(
     orientation: str = "identical",
     reverse: bool = False,
     path_fraction: float = 1.0,
+    banking="minimal", up_vector=(0, 0, 1), bank_deg=0,
 ) -> list[Solid]:
     if curve is not None and body.backend != "occt":
         raise KernelAssertError("linked paths require a retained native OCCT seed body")
-    return _pattern_copies(body, _path_transforms(count=count, path_start=path_start, path_end=path_end, curve=curve, orientation=orientation, reverse=reverse, path_fraction=path_fraction))
+    return _pattern_copies(body, _path_transforms(count=count, path_start=path_start, path_end=path_end, curve=curve, orientation=orientation, reverse=reverse, path_fraction=path_fraction, banking=banking, up_vector=up_vector, bank_deg=bank_deg))
 
 
 def pattern_path(
