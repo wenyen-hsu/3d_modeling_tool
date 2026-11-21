@@ -232,7 +232,7 @@ def main():
                 assert len(sides)==8 and all(math.isclose(angle,5,rel_tol=1e-6) for angle in sides)
                 source=apply("24-silhouette-source","sphere",{"radius":5},500*math.pi/3)
                 host=apply("25-silhouette-target","box",{"origin":[-10,-10,-10],"length":20,"width":20,"height":20,"new_body":True},8000)
-                split=apply("26-native-silhouette","silhouette_split",{"source_body_id":source["active_body_id"],"body_id":host["active_body_id"],"view_direction":[0,0,1]},lambda value:any(math.isclose(value,want,rel_tol=1e-6) for want in (500*math.pi,8000-500*math.pi)))
+                split=apply("26-native-silhouette","silhouette_split",{"source_body_id":source["active_body_id"],"view_direction":[0,0,1]},lambda value:any(math.isclose(value,want,rel_tol=1e-6) for want in (500*math.pi,8000-500*math.pi)))
                 volumes=sorted(body["mesh"]["volume"] for body in split["bodies"] if body["id"]!=source["active_body_id"])
                 assert len(volumes)==2
                 assert all(math.isclose(actual,want,rel_tol=1e-6) for actual,want in zip(volumes,sorted([500*math.pi,8000-500*math.pi])))
