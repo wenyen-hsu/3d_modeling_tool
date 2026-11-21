@@ -787,6 +787,103 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
 
+    def test_widen_loft_polygon_and_oblique_circles(self):
+        self.create("box")
+        sections = [{"id": "a", "points": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]},
+                    {"id": "b", "points": [[4,0,10],[14,0,10],[14,10,10],[4,10,10],[4,0,10]]}]
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": sections, "mode": "g1"}))
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": [sections[0], {"id": "b", "points": [[0,0,1],[1,0,1]]}]}))
+        self.create("native_loft", sections=sections)
+        self.volume(1000)
+        self.bbox([0,0,0], [14,10,10])
+        self.roundtrip()
+        sections = [{"id": "a", "radius": 2, "center": [0,0,0], "normal": [1,0,0]},
+                    {"id": "b", "radius": 2, "center": [10,0,0], "normal": [1,0,0]}]
+        self.create("native_loft", sections=sections)
+        self.volume(40*math.pi)
+        self.bbox([0,-2,-2], [10,2,2])
+        self.roundtrip()
+
+    def test_widen_sweep_polyline_polygon_and_curved_guide(self):
+        self.create("box")
+        self.rejected(lambda: self.session.apply("native_sweep", {"path_mode": "polyline", "path_points": []}))
+        self.create("native_sweep", path_mode="polyline", path_points=[[1,2,3],[4,6,3],[7,10,3]], radius=1)
+        self.volume(10*math.pi)
+        self.roundtrip()
+        self.create("native_sweep", path_mode="line", length=10, profile_points=[[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0],[-1,-1,0]])
+        self.volume(40)
+        self.roundtrip()
+        guide = self.create("cylinder", radius=10, height=10)
+        params = {"guide_mode": "surface", "guide_body_id": guide, "guide_face_id": 0, "path_uv": [[0,5],[math.pi/2,5]], "radius": 1}
+        self.rejected(lambda: self.session.apply("native_sweep", {**params, "guide_body_id": "STALE"}))
+        self.rejected(lambda: self.session.apply("native_sweep", {**params, "path_uv": [[0,5],[0,20]]}))
+        self.create("native_sweep", **params)
+        self.volume(5*math.pi**2)
+        self.roundtrip()
+
+    def test_widen_surface_sweep_polyline(self):
+        self.open_create("surface_sweep", path_points=[[0,0,0],[0,0,10]], profile_points=[[0,0,0],[3,0,0],[3,4,0]])
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 70)
+        self.rejected(lambda: self.session.apply("surface_sweep", {"path_points": [[0,0,0],[0,0,0]], "profile_points": [[0,0,0],[1,0,0]]}))
+        self.roundtrip()
+
+    def test_widen_replace_face_cylindrical_target(self):
+        target = self.create("cylinder", radius=6, height=10)
+        self.create("align", target_normal=[1,0,0], target_origin=[0,0,0])
+        host = self.create("box", origin=[0,-2,0], length=10, width=4, height=5, new_body=True)
+        params = {"body_id": host, "face_id": self.face_at(host,5), "replacement_body_id": target, "replacement_face_id": 0}
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_body_id": "STALE"}))
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_keep_point": [100,100,100]}))
+        self.rejected(lambda: self.session.apply("replace_face", {**params, "replacement_face_id": 99}))
+        self.create("replace_face", **params)
+        self.volume(10*(2*math.sqrt(32)+36*math.asin(1/3)))
+        self.bbox([0,-2,0],[10,2,6])
+        self.assertTrue(any(BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder
+                            for face in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_FACE)))
+        self.roundtrip()
+
+    def test_widen_surface_loft_open_and_polygon(self):
+        self.open_create("surface_loft", sections=[{"points": [[0,0,0],[10,0,0]]}, {"points": [[0,0,10],[10,0,10]]}])
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 100)
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("surface_loft", {"sections": []}))
+        sections = [{"points": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]},
+                    {"points": [[4,0,10],[14,0,10],[14,10,10],[4,10,10],[4,0,10]]}]
+        self.open_create("surface_loft", sections=sections)
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 200+20*math.sqrt(116))
+        self.roundtrip()
+
+    def test_widen_surface_patch_nonplanar_and_native_boundary(self):
+        edges = [[[0,0,0],[10,0,0]], [[10,0,0],[10,10,5]], [[10,10,5],[0,10,0]], [[0,10,0],[0,0,0]]]
+        self.open_create("surface_patch", edges=edges)
+        metrics = self.session.payload()["geometry_measurement"]
+        self.assertGreater(metrics["area_mm2"], 100)
+        self.assertLess(metrics["area_mm2"], 125)
+        self.sheet_metrics(metrics["area_mm2"], 20+2*math.sqrt(125), 1)
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": []}))
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": edges[:-1]}))
+        self.roundtrip()
+        host = self.create("box")
+        curve = self.open_create("project_to_surface", target_body_id=host, face_id=self.face_at(host,10),
+                                 direction=[0,0,-1], points=[[0,0,20],[10,0,20],[10,10,20],[0,10,20],[0,0,20]])
+        self.rejected(lambda: self.session.apply("surface_patch", {"boundary_curve_ids": ["STALE"]}))
+        self.open_create("surface_patch", boundary_curve_ids=[curve])
+        self.sheet_metrics(100,40,1)
+        self.roundtrip()
+
+    def test_widen_revolve_native_curve_and_independent_ruled_edges(self):
+        host = self.create("cylinder")
+        curve = self.open_create("project_to_surface", target_body_id=host, face_id=0, direction=[0,1,0], points=[[0,-10,0],[0,-10,10]])
+        self.rejected(lambda: self.session.apply("surface_revolve", {"source_curve_id": "STALE"}))
+        self.open_create("surface_revolve", source_curve_id=curve)
+        self.sheet_metrics(100*math.pi,20*math.pi,2)
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("ruled_surface", {"second_points": [[0,5,0],[5,5,0],[10,5,0]]}))
+        self.open_create("ruled_surface", points=[[0,0,0],[10,0,0]], second_points=[[0,5,0],[10,5,5]])
+        area = 50*sum(math.sqrt(1+((i+.5)/400)**2+((j+.5)/400)**2/4) for i in range(400) for j in range(400))/400**2
+        self.sheet_metrics(area,15+math.sqrt(125)+math.sqrt(50),1)
+        self.roundtrip()
+
     def test_surface_extrude(self):
         self.open_create("surface_extrude")
         self.sheet_metrics(100, 40, 1)

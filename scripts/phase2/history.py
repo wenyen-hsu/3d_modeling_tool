@@ -1235,7 +1235,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             or op in ("fillet", "chamfer") and "edge_id" in p
             or op == "shell" and p.get("open_top")
             or op == "press_pull" and "face_id" in p):
-        return safe.native_modify(op, p, body, resolved), body.copy() if op == "fillet" else pre_fillet
+        return safe.native_modify(op, p, body, resolved, bodies), body.copy() if op == "fillet" else pre_fillet
     if op in NATIVE_CREATE_OPS or op in ("box", "cylinder", "revolve"):
         if op == "project_to_surface" and "project_points" in resolved:
             p = {**p, "points": resolved["project_points"]}
@@ -2673,9 +2673,9 @@ class HistoryDAG:
             for node in self.nodes.values()
         )
         if op in BODY_CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body and not modifying_extrusion:
-            if not ((op == "native_sweep" and params.get("source_mode") == "solid")
+            if not ((op == "native_sweep" and (params.get("source_mode") == "solid" or params.get("guide_body_id")))
                     or (op == "native_loft" and params.get("mode") in ("g1", "g2"))
-                    or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id")))):
+                    or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id") or params.get("boundary_curve_ids")))):
                 self._retain(lambda n: n.op in WORK_OPS + INSERT_SKETCH_OPS + CANVAS_OPS + MESH_OPS or n.op == PARAMETER_NODE)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
@@ -2761,11 +2761,12 @@ class HistoryDAG:
         if node_id not in self.nodes:
             raise HistoryReplayError("unknown feature to delete")
         index = self.order.index(node_id)
-        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id")
+        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id", "guide_body_id", "replacement_body_id")
         for ident in self.order[index + 1:]:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]
             refs.extend(node.params.get("tool_body_ids", []))
+            refs.extend(node.params.get("boundary_curve_ids", []))
             if node_id in refs or any(isinstance(ref, str) and ref.startswith(f"{node_id}:result:") for ref in refs):
                 raise HistoryReplayError(f"feature {node_id} has dependent {ident}")
             if node_id in node.parents:
