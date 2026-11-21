@@ -136,6 +136,7 @@ function openSceneHarness(loaded, failure = null) {
     cancelPressPull: noOp, cancelFeaturePanels: noOp, clearInterferenceResult: noOp,
     clearStaticInterferenceResult: noOp, clearSketchConstraintEditor: noOp,
     invalidateCreationPanels: noOp, clearArcPreview: noOp, closeCreationPanels: noOp,
+    clearNativeAnalysis: noOp, window: { dispatchEvent: noOp }, CustomEvent: class {},
     selectionLogic: { createState: (state) => state }, filterState: {}, renderFilterControls: noOp,
     renderSolidPatternActiveBody: noOp, syncConstructionPlanePicker: noOp, constructionPickSlot: null,
     showSelectionOverlays: noOp, showSketch3d: noOp, exchangeUI: { update: noOp },

@@ -999,6 +999,8 @@ class Session:
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
             "validated_document_digest": self._validated_document_digest,
             "persist_active_body_selection": self._persist_active_body_selection,
+            "components": copy.deepcopy(self.components),
+            "component_bodies": dict(self.component_bodies),
         }
         self._modeling_command_depth = 1
         try:
@@ -1015,6 +1017,7 @@ class Session:
                 return failed
             definitions = _history_definitions(self.dag)
             if record_history and definitions != snapshot["definitions"]:
+                self._sync_native_components()
                 self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
@@ -1058,6 +1061,8 @@ class Session:
         self._document_integrity_state = snapshot["document_integrity_state"]
         self._validated_document_digest = snapshot["validated_document_digest"]
         self._persist_active_body_selection = snapshot["persist_active_body_selection"]
+        self.components = snapshot["components"]
+        self.component_bodies = snapshot["component_bodies"]
         if error is not None:
             self.dag.last_error = error
 
@@ -1133,7 +1138,8 @@ class Session:
         if op in _hist.MESH_PROCESSING_OPS:
             raise HistoryReplayError("use mesh_operation for mesh-processing commands")
         extra = dict(extra or {})
-        if op == "combine" and self.assembly is not None:
+        native_assembly = any(node.params.get("output_mode") == "new_component" for node in self.dag.nodes.values())
+        if op == "combine" and self.assembly is not None and not native_assembly:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         if op in ("mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature", "pattern_construction") and self.assembly is not None:
             raise HistoryReplayError(f"{op} is unavailable while an assembly is displayed")
@@ -1197,7 +1203,7 @@ class Session:
                             extra[key] = copy.deepcopy(previous.params[key])
             extra.pop("query", None)
         elif op == "press_pull":
-            if self.assembly is not None:
+            if self.assembly is not None and not native_assembly:
                 raise HistoryReplayError("press_pull is unavailable while an assembly is displayed")
             distance = extra.get("distance")
             if isinstance(distance, bool) or not isinstance(distance, (int, float)):
@@ -1211,7 +1217,13 @@ class Session:
             if abs(distance) < 1e-6:
                 raise HistoryReplayError("press_pull distance must have magnitude at least 1e-6 mm")
             extra["distance"] = distance
-            query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
+            selection = self.dag.selection
+            if "face_id" in extra:
+                ident = extra["face_id"]
+                if type(ident) is not int or not 0 <= ident < len(self.dag.mesh.get("face_frames", [])):
+                    raise HistoryReplayError("stale face reference")
+                selection = {"kind": "face", "id": ident}
+            query = _press_pull_face_query(self.dag.mesh, selection, query)
         elif query is None and op in (
             "fillet", "chamfer", "planar_cut", "plane_offset", "plane_tangent",
             "plane_perpendicular", "axis_edge",
@@ -1402,6 +1414,7 @@ class Session:
         else:
             self.dag.update_parameters(rows, model_edits)
         self.assembly = candidate_assembly
+        self._sync_native_components()
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
@@ -1516,6 +1529,7 @@ class Session:
         destination.append(current)
         self._trim_undo_redo_stacks()
         self.dag = candidate
+        self._sync_native_components()
         self._surface_measurement = None
         self._measurement_cache = {}
         self._mark_document_modified()
@@ -2220,6 +2234,56 @@ class Session:
                     assembly.set_q(jid, target)
         return assembly
 
+    def _body_component(self, body_id):
+        return self.dag.body_component(body_id)
+
+    def _sync_native_components(self):
+        managed = {pid for pid, component in self.components.items()
+                   if any(row["id"] == pid and row["op"] == "native_extrude"
+                          and row["params"].get("output_mode") == "new_component"
+                          for row in component["history"])}
+        owners = {self._body_component(ident) for ident in self.dag.bodies} - {"root"}
+        if not managed and not owners:
+            return
+        components = {pid: copy.deepcopy(value) for pid, value in self.components.items() if pid not in managed}
+        bodies = {pid: body for pid, body in self.component_bodies.items() if pid not in managed}
+        for pid in sorted(owners):
+            owned = [ident for ident in self.dag.bodies if self._body_component(ident) == pid]
+            if any(self.dag.bodies[ident].kind != "solid" for ident in owned):
+                raise ValueError(f"component {pid} requires solid bodies; sheet/curve conversion is not an assembly solid")
+            body_id = "owned_" + hashlib.sha256(pid.encode()).hexdigest()[:32]
+            history = _history_definitions(self.dag)
+            history.append({"id": body_id, "op": "native_compound", "params": {"body_ids": owned},
+                            "query": None, "parents": [history[-1]["id"]]})
+            previous = self.components.get(pid, {})
+            components[pid] = {"id": pid, "name": previous.get("name", pid),
+                               "material": copy.deepcopy(previous.get("material", self.material)),
+                               "history": history, "body_id": body_id}
+            bodies[pid] = self.dag.safe.native_compound(self.dag.bodies, owned)
+        if len(components) > MAX_COMPONENTS:
+            raise ValueError("too many components")
+        if not components:
+            self.components, self.component_bodies, self.assembly = {}, {}, None
+            return
+        identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
+        definition = self.assembly.definition() if self.assembly else {"name": "Assembly", "root": None, "parts": [], "joints": []}
+        definition["parts"] = [row for row in definition["parts"] if row["id"] in components]
+        existing = {row["id"] for row in definition["parts"]}
+        definition["parts"].extend({"id": pid, "local_from_joint": identity} for pid in components if pid not in existing)
+        if definition["root"] not in components:
+            definition["root"] = next(iter(components))
+        root = definition["root"]
+        definition["joints"] = [row for row in definition["joints"]
+                                if row["parent"] in components and row["child"] in components and row["child"] != root]
+        children = {row["child"] for row in definition["joints"]}
+        for pid in components:
+            if pid != root and pid not in children:
+                definition["joints"].append({"id": "native_" + hashlib.sha256(pid.encode()).hexdigest()[:24], "kind": "fixed", "parent": root, "child": pid,
+                                             "origin": [0, 0, 0], "axis": [0, 0, 1], "lower": None, "upper": None,
+                                             "target": 0, "slide": 0, "slide_y": 0})
+        assembly = self._build_assembly(definition, components, bodies)
+        self.components, self.component_bodies, self.assembly = components, bodies, assembly
+
     @_session_locked
     def capture_component(self, data: dict) -> dict:
         if len(self.components) >= MAX_COMPONENTS:
@@ -2242,6 +2306,8 @@ class Session:
         source.select_body(body_id)
         if source.body is None:
             raise ValueError("the current part has no solid to capture")
+        if source.body.kind != "solid":
+            raise ValueError("capture component requires a solid; sheets and curves are not assembly solids")
         proposed_components = copy.deepcopy(self.components)
         component = {
             "id": pid,
@@ -2780,8 +2846,10 @@ class Session:
         material = self.dag.active_aspects().get("material", self.material)
         surface = self._measure_part(self.dag.body, material) if self.dag.body is not None else {
             "available": False, "exact": False, "accuracy": "unavailable", "reason": "no modeled solid"}
+        if self.dag.body is not None and self.dag.body.kind != "solid":
+            surface = self._measure_body(self.dag.body)
         model = self._material_properties(self.dag.safe.sum_mass_properties([
-            self._measure_body(body) for body in self.dag.bodies.values()
+            self._measure_body(body) for body in self.dag.bodies.values() if body.kind == "solid"
         ]), material)
         model["method"] = "additive live-body volumes; no overlap subtraction"
         if self.assembly is None:
@@ -2949,14 +3017,20 @@ class Session:
         }
 
     @_session_locked
+    def analyze(self, op, params):
+        return self.dag.safe.native_analyze(op, params, self.dag.bodies, self.dag.body_meshes, self.dag.active_body_id)
+
+    @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
         assembly_snapshot = self.assembly.snapshot() if self.assembly else None
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id].op if body_id in self.dag.nodes else self.dag.body_ops[body_id],
+                "op": self.dag.nodes[body_id.split(":result:")[0]].op
+                    if body_id.split(":result:")[0] in self.dag.nodes else self.dag.body_ops[body_id],
                 "native_exact": bool(self.dag.bodies[body_id].native_exact),
+                "kind": body_mesh.get("kind", "solid"),
                 "mesh": copy.deepcopy(body_mesh),
                 "physical": self._measure_part(self.dag.bodies[body_id], self.material),
             }
@@ -2999,6 +3073,11 @@ class Session:
                     "max": [max(scene_bbox["max"][axis], assembly_bbox["max"][axis]) for axis in range(3)],
                 }
         mesh["scene_bbox"] = scene_bbox
+        mesh["body_components"] = {
+            body_id: self._body_component(body_id)
+            for body_id in self.dag.bodies
+        }
+        mesh["active_component_id"] = mesh["body_components"].get(self.dag.active_body_id, "root")
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         history_payload = self.dag.to_list()
         for node in history_payload:
@@ -5572,6 +5651,8 @@ class Handler(BaseHTTPRequestHandler):
                     "planes": list(PLANE_OPS),
                     "works": list(WORK_OPS),
                     "joints": list(_joints.FUSION_AUTHORED),
+                    "native_brep": _hist.NATIVE_SCHEMAS,
+                    "analyses": SESSION.dag.safe.native_analysis_schemas(),
                 },
             )
             return
@@ -5714,6 +5795,12 @@ class Handler(BaseHTTPRequestHandler):
                 if type(data) is not dict or set(data) != {"command", "params"}:
                     raise HistoryReplayError("mesh operation requires command and params")
                 self._json(200, SESSION.mesh_operation(data["command"], data["params"]))
+                return
+            if parsed.path == "/api/session/analyze":
+                try:
+                    self._json(200, SESSION.analyze(data.get("op", ""), data.get("params", {})))
+                except Exception as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
                 return
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))

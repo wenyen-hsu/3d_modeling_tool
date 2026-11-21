@@ -1,6 +1,7 @@
 [
   "scripts/common/atomic.py",
   "scripts/mcp/server.py",
+  "scripts/phase0/brep_features.py",
   "scripts/phase0/mesh_import.py",
   "scripts/phase0/mesh_operations.py",
   "scripts/phase0/safe.py",

@@ -801,8 +801,10 @@
         </form>
         <div id="mesh-operation-status" class="readout" role="status" aria-live="polite"></div>
       </section>
-      <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
-        <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
+      <section id="native-brep-panel" class="workbench-panel"></section>
+      <section id="native-analysis-panel" class="workbench-panel"></section>
+      <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Bodies">
+        <h2><span data-i18n="workbench.bodies_panel_title">Bodies</span></h2>
         <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
         <div id="body-list" class="body-list" aria-live="polite"></div>
         <h2><span data-i18n="workbench.mesh_bodies_title">Mesh bodies</span></h2>
@@ -1349,6 +1351,8 @@
   <script src="/static/sketch-tools.js"></script>
   <script src="/static/exchange-ui.js"></script>
   <script src="/static/assembly-kinematics.js"></script>
+  <script src="/static/brep-features.js" defer></script>
+  <script src="/static/brep-analysis.js" defer></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -2761,6 +2765,30 @@
     document.getElementById("mesh-command").addEventListener("change", () => renderMeshTools(current));
     document.getElementById("mesh-operation-form").addEventListener("submit", applyMeshOperation);
 
+    function bodyPresentation(body, activeBodyId) {
+      const mesh = body.mesh || body;
+      const kind = body.kind || mesh.kind || "solid";
+      const active = body.id === activeBodyId;
+      return {
+        groupKey: kind === "sheet" ? "workbench.surface_bodies_title" : kind === "curve" ? "workbench.curve_bodies_title" : "workbench.solid_bodies_title",
+        entryKey: kind === "sheet" ? (active ? "workbench.sheet_entry_active" : "workbench.sheet_entry")
+          : kind === "curve" ? (active ? "workbench.curve_entry_active" : "workbench.curve_entry")
+          : (active ? "workbench.body_entry_active" : "workbench.body_entry"),
+        params: { shape: operationLabel(body.op), id: body.id,
+          volume: (mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(mesh.volume || 0).toFixed(3),
+          area: Number(mesh.geometry_measurement?.area_mm2 || 0).toFixed(3),
+          length: Number(mesh.geometry_measurement?.length_mm || 0).toFixed(3) },
+      };
+    }
+
+    function geometryStatus(mesh, details) {
+      const params = { operation: operationLabel(mesh.op), volume: Number(mesh.volume).toFixed(3), faces: mesh.faces,
+        area: Number(mesh.geometry_measurement?.area_mm2 || 0).toFixed(3),
+        length: Number(mesh.geometry_measurement?.length_mm || 0).toFixed(3),
+        topology: localized(mesh.manifold ? "workbench.manifold" : "workbench.not_manifold"), backend: mesh.backend, details };
+      return { key: mesh.kind === "sheet" ? "workbench.sheet_status_summary" : mesh.kind === "curve" ? "workbench.curve_status_summary" : "workbench.status_summary", params };
+    }
+
     function renderBodies(mesh) {
       const bodies = mesh.bodies || [];
       const hidden = new Set(mesh.configuration_aspects?.active?.hidden || []);
@@ -2772,22 +2800,26 @@
       list.replaceChildren();
       target.replaceChildren();
       tools.replaceChildren();
+      const groups = new Map();
       bodies.forEach((body) => {
         const entry = document.createElement("button");
         entry.type = "button";
         entry.classList.toggle("active", body.id === mesh.active_body_id);
-        setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
-          shape: operationLabel(body.op),
-          id: body.id,
-          volume: (body.mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(body.mesh.volume || 0).toFixed(3),
-        });
+        const presentation = bodyPresentation(body, mesh.active_body_id);
+        setText(entry, presentation.entryKey, presentation.params);
         if (hidden.has(body.id)) {
           const state = document.createElement("span");
           setText(state, "workbench.configuration_hidden_badge");
           entry.append(state);
         }
         entry.addEventListener("click", () => selectBody(body.id));
-        list.appendChild(entry);
+        if (!groups.has(presentation.groupKey)) {
+          const group = document.createElement("div"), title = document.createElement("h3");
+          group.className = "body-list";
+          setText(title, presentation.groupKey);
+          group.appendChild(title); list.appendChild(group); groups.set(presentation.groupKey, group);
+        }
+        groups.get(presentation.groupKey).appendChild(entry);
 
         const option = document.createElement("option");
         option.value = body.id;
@@ -2892,9 +2924,55 @@
       scene.add(partGroup);
     }
 
+    const analysisGroup = new THREE.Group();
+    scene.add(analysisGroup);
+    const analysisColors = new Map();
+    function clearNativeAnalysis() {
+      for (const [mesh, original] of analysisColors) {
+        mesh.geometry.attributes.color.array.set(original.colors);
+        mesh.material.color.copy(original.material);
+        mesh.geometry.attributes.color.needsUpdate = true;
+      }
+      analysisColors.clear();
+      for (const child of [...analysisGroup.children]) {
+        child.geometry?.dispose(); child.material?.dispose(); analysisGroup.remove(child);
+      }
+    }
+    window.addEventListener("native-analysis:render", ({ detail }) => {
+      clearNativeAnalysis();
+      const line = (points) => {
+        const geometry = new THREE.BufferGeometry().setFromPoints(points.map((point) => new THREE.Vector3(...point)));
+        analysisGroup.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0xffa000, depthTest: false })));
+      };
+      for (const result of detail) {
+        for (const sample of result.samples || []) line(sample.polyline);
+        for (const points of result.polylines || []) line(points);
+        for (const loop of result.loops || []) for (const points of loop.polylines) line(points);
+        if (result.clearance_points) line(result.clearance_points);
+        for (const pair of result.pairs || []) if (pair.bbox) {
+          analysisGroup.add(new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(...pair.bbox.min), new THREE.Vector3(...pair.bbox.max)), 0xff4040));
+        }
+        const mesh = bodyFaceMeshes.find((entry) => entry.userData.bodyId === result.body_id);
+        if (!mesh || result.mode === "isocurve") continue;
+        const colors = mesh.geometry.attributes.color;
+        if (!analysisColors.has(mesh)) analysisColors.set(mesh, { colors: colors.array.slice(), material: mesh.material.color.clone() });
+        mesh.material.color.set(0xffffff);
+        for (const map of result.scalar_maps || []) map.vertex_indices.forEach((index, i) => {
+          const value = map.values[i];
+          const color = result.mode === "environment" ? new THREE.Color(...map.rgb[i])
+            : result.mode === "zebra" ? new THREE.Color().setScalar(value > 0.5 ? 1 : 0.03)
+            : new THREE.Color().setHSL(Math.max(0, Math.min(0.66, 0.33-value/(result.mode === "draft" ? 180 : 2))), 1, 0.5);
+          colors.setXYZ(index, color.r, color.g, color.b);
+        });
+        colors.needsUpdate = true;
+      }
+    });
+
     function show(mesh) {
       invalidateCreationPanels(mesh);
       clearArcPreview();
+      clearNativeAnalysis();
+      window.dispatchEvent(new CustomEvent("native-analysis:invalidate"));
       cancelPressPull(false);
       cancelFeaturePanels(false);
       clearInterferenceResult();
@@ -3079,14 +3157,8 @@
           }));
         });
       }
-      setText(statusText, "workbench.status_summary", {
-        operation: operationLabel(mesh.op),
-        volume: Number(mesh.volume).toFixed(3),
-        faces: mesh.faces,
-        topology: localized(mesh.manifold ? "workbench.manifold" : "workbench.not_manifold"),
-        backend: mesh.backend,
-        details,
-      });
+      const status = geometryStatus(mesh, details);
+      setText(statusText, status.key, status.params);
       renderWorkbenchState(mesh);
       renderScene();
     }
@@ -5848,6 +5920,18 @@
         setText(document.getElementById("solid-pattern-title"), operationMessages[solidPatternOperation]);
       }
       renderSolidPatternActiveBody(current);
+    });
+
+    window.addEventListener("native-brep:apply", async ({ detail }) => {
+      if (workbenchBusy) { detail.reject(new Error("Workbench is busy")); return; }
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/apply", { op: detail.op, args: detail.args }));
+        detail.resolve();
+      } catch (error) {
+        surfaceFailure(error.payload, error.message);
+        detail.reject(error);
+      } finally { setWorkbenchBusy(false); }
     });
 
     async function selectBody(bodyId) {

@@ -27,6 +27,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -115,6 +116,105 @@ def modeling_error_details(exc, operation):
     return {"code": codes[operation], "params": {"operation": operation, "reason_code": reason}}
 
 
+@lru_cache(maxsize=1)
+def _brep_features():
+    path = Path(__file__).with_name("brep_features.py")
+    spec = importlib.util.spec_from_file_location("native_brep_features", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def brep_feature_schemas() -> dict:
+    return _brep_features().schemas()
+
+
+def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid":
+    _require_occt()
+    kind = _brep_features().SCHEMAS.get(op, {}).get("result_kind", "solid")
+    cls = {"solid": Solid, "sheet": Sheet, "curve": Curve}[kind]
+    source_ids = [params.get(key) for key in (
+        "source_body_id", "start_body_id", "target_body_id", "support_body_id", "source_curve_id",
+    )]
+    exact = all(bodies[ident].native_exact for ident in source_ids if bodies and ident in bodies)
+    out = cls("occt", _brep_features().build(op, params, bodies), native_exact=exact)
+    if kind != "solid":
+        _brep_features().validate_open_result(out.raw, kind)
+        return out
+    _brep_features().validate_shape(out.raw)
+    assert_solid(out, label=op)
+    return out
+
+
+def native_path_metrics(op: str, params: dict) -> dict:
+    _require_occt()
+    return _brep_features().path_metrics(op, params)
+
+
+def native_analysis_schemas():
+    return _brep_features().analysis_schemas()
+
+
+def native_analyze(op, params, bodies, meshes, active_body_id):
+    _require_occt()
+    if type(params) is not dict:
+        raise ValueError("analysis parameters must be an object")
+    params = copy.deepcopy(params)
+    schema = native_analysis_schemas().get(op)
+    if schema is None:
+        raise ValueError("unknown analysis")
+    if "body_id" in schema["params"] and not params.get("body_id"):
+        params["body_id"] = active_body_id
+    sources = {ident: body.copy() for ident, body in bodies.items() if body.backend == "occt"}
+    return _brep_features().analysis(op, params, sources, meshes)
+
+
+def native_compound(bodies, ids):
+    if not ids or any(ident not in bodies or bodies[ident].backend != "occt" or bodies[ident].kind != "solid" for ident in ids):
+        raise KernelAssertError("component requires existing native solids; sheets and curves are not assembly solids")
+    shape = _brep_features().compound([bodies[ident].copy().raw for ident in ids])
+    _brep_features().validate_shape(shape)
+    out = Solid("occt", shape, native_exact=all(bodies[ident].native_exact for ident in ids))
+    assert_solid(out, label="native component")
+    return out
+
+
+def native_modify(op: str, params: dict, body: "Solid", resolved=None):
+    _require_occt()
+    assert_solid(body, label=op)
+    if body.backend != "occt":
+        raise KernelAssertError("native modification requires retained OCCT geometry")
+    source = body.copy()
+    edges = []
+    if op in ("fillet", "chamfer"):
+        ids = (resolved or {}).get("edge_ids")
+        if "edge_id" in params:
+            ids = [params["edge_id"]]
+        if ids is not None:
+            _, own = _unique_edge_polylines(source.raw, 0.2)
+            if any(type(i) is not int or not 0 <= i < len(own) for i in ids):
+                raise KernelAssertError("stale edge reference")
+            edges = [own[i] for i in ids]
+        else:
+            edges = _occt_vertical_edges(source.raw)
+    raw = _brep_features().modify(op, params, source.raw, edges)
+    results = raw if isinstance(raw, list) else [raw]
+    solids = []
+    for shape in results:
+        if op == "remove_faces":
+            _brep_features().validate_open_result(shape, "sheet")
+            solids.append(Sheet("occt", shape))
+            continue
+        _brep_features().validate_shape(shape)
+        solid = Solid("occt", shape, native_exact=body.native_exact)
+        assert_solid(solid, label=op)
+        solids.append(solid)
+    if op in ("split_body", "silhouette_split"):
+        solids.sort(key=lambda solid: sum(solid.bounding_box(), ()))
+        return solids
+    return solids[0]
+
+
 def usd_brep_available() -> bool:
     try:
         import usd_brep as sm
@@ -174,6 +274,8 @@ def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
 class Solid:
     """Backend-neutral solid with manifold/volume asserts."""
 
+    kind = "solid"
+
     def __init__(self, backend: str, raw: Any, *, native_exact: bool = False):
         self.backend = backend
         self.raw = raw
@@ -184,7 +286,7 @@ class Solid:
             return Solid("usd-brep", self.raw.copy())
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
-        return Solid(
+        return type(self)(
             "occt",
             BRepBuilderAPI_Copy(self.raw).Shape(),
             native_exact=self.native_exact,
@@ -194,8 +296,10 @@ class Solid:
         if self.backend == "usd-brep":
             return bool(self.raw.is_manifold_solid())
         from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
 
-        return bool(BRepCheck_Analyzer(self.raw).IsValid())
+        return bool(TopExp_Explorer(self.raw, TopAbs_SOLID).More() and BRepCheck_Analyzer(self.raw).IsValid())
 
     def volume(self, relative_accuracy: float = VOLUME_ACCURACY) -> float:
         if self.backend == "usd-brep":
@@ -211,7 +315,10 @@ class Solid:
         from OCP.Bnd import Bnd_Box
 
         box = Bnd_Box()
-        BRepBndLib.Add_s(self.raw, box)
+        if tight:
+            BRepBndLib.AddOptimal_s(self.raw, box, False, False)
+        else:
+            BRepBndLib.Add_s(self.raw, box)
         xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
         return (xmin, ymin, zmin), (xmax, ymax, zmax)
 
@@ -253,6 +360,20 @@ class Solid:
         return self
 
 
+class Sheet(Solid):
+    kind = "sheet"
+
+    def volume(self, relative_accuracy=VOLUME_ACCURACY):
+        return 0.0
+
+    def is_manifold_solid(self):
+        return False
+
+
+class Curve(Sheet):
+    kind = "curve"
+
+
 def _validated_rigid_matrix(matrix) -> list[list[float]]:
     if hasattr(matrix, "homogeneous"):
         matrix = matrix.homogeneous
@@ -290,6 +411,8 @@ def _validated_rigid_matrix(matrix) -> list[list[float]]:
 
 def validate_native_solid(body: Solid) -> float:
     """Validate and measure a retained native OCCT solid without conversion."""
+    if getattr(body, "kind", None) != "solid":
+        raise MeasurementUnavailable(f"operation requires a native solid; received {getattr(body, 'kind', 'untyped')}")
     if getattr(body, "backend", None) != "occt":
         raise MeasurementUnavailable("sampled interference requires native OCCT B-Reps")
     if not occt_available():
@@ -919,6 +1042,8 @@ def _occt_faces(shape):
 
 
 def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
+    if body.kind != "solid":
+        raise KernelAssertError(f"{label} requires a solid; received {body.kind}")
     manifold = body.is_manifold_solid()
     volume = body.volume(VOLUME_ACCURACY)
     if not manifold or volume <= min_volume:
@@ -1202,6 +1327,9 @@ def measure_solid(body: Solid) -> dict:
     mass-property substitute. Measurements are available only for geometry
     produced and retained as native OCCT B-Reps.
     """
+    if body.kind != "solid":
+        return {"available": False, "kind": body.kind, "reason": "solid mass properties require a solid",
+                **_brep_features().open_properties(body.raw)}
     if body.backend != "occt":
         return {
             "available": False,
@@ -1583,6 +1711,14 @@ def _occt_primitive_or_convert(body: Solid) -> Solid:
 
 
 def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
+    assert_solid(left, label=kind)
+    assert_solid(right, label=kind)
+    if left.backend == "occt" and right.backend == "occt":
+        out = Solid("occt", _brep_features().boolean(left.copy().raw, right.copy().raw, kind),
+                    native_exact=left.native_exact and right.native_exact)
+        _brep_features().validate_shape(out.raw)
+        assert_solid(out, label=f"boolean_{kind}")
+        return out
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 
     a = _occt_primitive_or_convert(left).raw
@@ -3368,21 +3504,8 @@ def extrude_contour(
     pts3 = [plane_point_uv(plane, float(p[0]), float(p[1])) for p in points_uv]
     direction = tuple(direction) if direction is not None else tuple(_unit(plane["normal"]))
     _require_occt()
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-    from OCP.gp import gp_Pnt, gp_Vec
-
-    poly = BRepBuilderAPI_MakePolygon()
-    for pt in pts3:
-        poly.Add(gp_Pnt(*pt))
-    poly.Close()
-    face = BRepBuilderAPI_MakeFace(poly.Wire()).Face()
-    vec = gp_Vec(*direction)
-    if vec.Magnitude() == 0:
-        raise KernelAssertError("extrude_contour: zero direction")
-    vec.Normalize()
-    vec.Scale(float(distance))
-    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape())
+    out = Solid("occt", _brep_features().prism(pts3, distance, direction))
+    _brep_features().validate_shape(out.raw)
     assert_solid(out, label="extrude_contour")
     return out
 
@@ -5310,6 +5433,8 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),
         "backend": body.backend,
+        "kind": body.kind,
+        "geometry_measurement": {"available": True, "kind": body.kind, **_brep_features().open_properties(body.raw)} if body.kind != "solid" else None,
         "bbox": {"min": [float(lo[0]), float(lo[1]), float(lo[2])],
                  "max": [float(hi[0]), float(hi[1]), float(hi[2])]},
     }
