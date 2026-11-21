@@ -1595,7 +1595,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             if not isinstance(reference, str):
                 raise ValueError("insert sketch must name a work plane")
             imported = _insert.imported_sketch(p, op, works.resolve_plane(reference), _sketch)
-            node.params.update(imported)
+            p.update(imported)
         if p.get("plane_ref"):
             plane = works.resolve_plane(_named_reference(p["plane_ref"], "sketch plane"))
         sk = _sketch_doc(p, plane)
