@@ -312,9 +312,7 @@ def _validate_step_solid(shape) -> float:
     from OCP.BRep import BRep_Tool
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
-    from OCP.BRepGProp import BRepGProp
     from OCP.Bnd import Bnd_Box
-    from OCP.GProp import GProp_GProps
     from OCP.TopAbs import TopAbs_SHELL, TopAbs_ShapeEnum
     from OCP.TopExp import TopExp_Explorer
 
@@ -339,9 +337,7 @@ def _validate_step_solid(shape) -> float:
         raise StepImportError("STEP body has non-finite bounds")
     if not all(math.isfinite(float(value)) for value in bounds.Get()):
         raise StepImportError("STEP body has non-finite bounds")
-    properties = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, properties)
-    volume = float(properties.Mass())
+    volume = float(_mass_properties(shape).Mass())
     if not math.isfinite(volume) or volume <= 0.0:
         raise StepImportError("STEP body must have finite positive volume")
     return volume
@@ -580,8 +576,8 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
     try:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
         from OCP.BRepCheck import BRepCheck_Analyzer
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
 
         common = BRepAlgoAPI_Common(left.raw, right.raw)
         common.Build()
@@ -592,9 +588,9 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
             return 0.0
         if not BRepCheck_Analyzer(shape).IsValid():
             raise MeasurementUnavailable("OCCT common operation returned an invalid shape")
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(shape, properties)
-        volume = float(properties.Mass())
+        if not TopExp_Explorer(shape, TopAbs_SOLID).More():
+            return 0.0
+        volume = float(_mass_properties(shape).Mass())
     except MeasurementUnavailable:
         raise
     except Exception as exc:
@@ -1594,8 +1590,6 @@ def planar_cut(
     from OCP.TopTools import TopTools_ListOfShape
     from OCP.TopoDS import TopoDS
     from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
 
     src = _as_occt(body)
     plane = gp_Pln(gp_Pnt(*point), gp_Dir(*normal))
@@ -1614,8 +1608,7 @@ def planar_cut(
     exp = TopExp_Explorer(splitter.Shape(), TopAbs_SOLID)
     while exp.More():
         sol = TopoDS.Solid_s(exp.Current())
-        props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(sol, props)
+        props = _mass_properties(sol, centroid=True)
         cx, cy, cz = props.CentreOfMass().X(), props.CentreOfMass().Y(), props.CentreOfMass().Z()
         score = (cx - px) * nx + (cy - py) * ny + (cz - pz) * nz
         if best_score is None or score > best_score:
@@ -4100,16 +4093,13 @@ def capture_feature_seed(before, after, op, params, resolved):
         if not seed["edges"]:
             raise KernelAssertError("seed feature has no addressable edges")
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
 
         seed["deltas"] = []
         for left, right, operation in ((before, after, "cut"), (after, before, "join")):
             difference = BRepAlgoAPI_Cut(left.raw, right.raw)
             if not difference.IsDone():
                 raise KernelAssertError("seed feature tool extraction failed")
-            props = GProp_GProps()
-            BRepGProp.VolumeProperties_s(difference.Shape(), props)
+            props = _mass_properties(difference.Shape())
             if props.Mass() > 1e-8:
                 seed["deltas"].append((operation, Solid("occt", difference.Shape())))
         if not seed["deltas"]:
