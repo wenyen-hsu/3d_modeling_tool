@@ -154,6 +154,57 @@ class CumulativeModelingTests(unittest.TestCase):
         self.assertEqual(after_modeling_undo["physical"]["assembly"], assembly_physical)
         self.assertEqual(set(reopened.dag.bodies), {"n1", "n3", "n4"})
 
+    def test_intersection_retained_tool_selection_roundtrips(self):
+        session = Session()
+        target_id = session.apply("box", {
+            "origin": [0.0, 0.0, 0.0],
+            "length": 10.0,
+            "width": 8.0,
+            "height": 6.0,
+        })["active_body_id"]
+        tool_id = session.apply("box", {
+            "origin": [6.0, 1.0, 1.0],
+            "length": 6.0,
+            "width": 6.0,
+            "height": 4.0,
+            "new_body": True,
+        })["active_body_id"]
+        combined = session.apply("combine", {
+            "operation": "intersection",
+            "target_body_id": target_id,
+            "tool_body_ids": [tool_id],
+            "keep_tools": True,
+        })
+        self.assertEqual(set(session.dag.bodies), {target_id, tool_id})
+        self.assertEqual(combined["active_body_id"], target_id)
+        target_part = combined["physical"]["part"]
+        self.assertAlmostEqual(target_part["volume_mm3"], 96.0, places=6)
+        self.assertEqual(target_part["centroid_mm"], [8.0, 4.0, 3.0])
+
+        history = copy.deepcopy(session.dag.to_list())
+        undo_stack = copy.deepcopy(session.undo_stack)
+        redo_stack = copy.deepcopy(session.redo_stack)
+        selected_tool = session.select_body(tool_id)
+        self.assertEqual(session.dag.to_list(), history)
+        self.assertEqual(session.undo_stack, undo_stack)
+        self.assertEqual(session.redo_stack, redo_stack)
+        self.assertEqual(selected_tool["document_status"]["state"], "modified")
+        self.assertAlmostEqual(selected_tool["physical"]["part"]["volume_mm3"], 144.0, places=6)
+        self.assertEqual(selected_tool["physical"]["part"]["centroid_mm"], [9.0, 4.0, 3.0])
+
+        saved = session.save_document()
+        self.assertEqual(saved["active_body_id"], tool_id)
+        switched = session.select_body(target_id)
+        self.assertEqual(switched["active_body_id"], target_id)
+        self.assertAlmostEqual(switched["physical"]["part"]["volume_mm3"], 96.0, places=6)
+
+        reopened = Session()
+        payload = reopened.load_document(copy.deepcopy(saved))
+        self.assertEqual(payload["active_body_id"], tool_id)
+        self.assertEqual(set(reopened.dag.bodies), {target_id, tool_id})
+        self.assertAlmostEqual(payload["physical"]["part"]["volume_mm3"], 144.0, places=6)
+        self.assertEqual(payload["physical"]["part"]["centroid_mm"], [9.0, 4.0, 3.0])
+
 
 if __name__ == "__main__":
     unittest.main()
