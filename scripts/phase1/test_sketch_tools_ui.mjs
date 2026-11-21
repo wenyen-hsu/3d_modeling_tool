@@ -636,6 +636,58 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
   assert.ok(solid.positions.length > 0);
   await page.waitForFunction(() => !document.querySelector('[data-op="sketch"]').disabled);
   await page.screenshot({ path: join(evidence, "sketch-slot-extrude.png") });
+  await t.test("configuration rule and Theme Table controls change native geometry, density and color", async () => {
+    await page.keyboard.press("Escape");
+    async function api(path, data) {
+      const response = await page.request.post(base + path, { data });
+      const value = await response.json();
+      assert.equal(value.ok, true, JSON.stringify(value));
+      return value;
+    }
+    await api("/api/session/apply", { op: "box", args: { origin: [0, 0, 0], length: 20, width: 16, height: 12 } });
+    const holed = await api("/api/session/apply", { op: "hole", args: {
+      origin: [10, 8, 12], direction: [0, 0, -1], diameter: 4, depth: 6,
+    } });
+    const hole = holed.history.at(-1).id;
+    await api("/api/parameters", { action: "add_configuration", id: "RULED", rows: [] });
+    await api("/api/parameters", { action: "put_configuration_asset", kind: "material", id: "AL",
+      value: { name: "Aluminum", density_kg_m3: 2700 } });
+    await api("/api/parameters", { action: "put_configuration_asset", kind: "appearance", id: "BLUE",
+      value: { color: "#2255AA" } });
+    await page.reload();
+    await page.waitForSelector("#view canvas");
+    await page.locator("#parameters-panel > summary").click();
+    await page.locator("#configuration-aspects-panel details").nth(0).locator("summary").click();
+    await page.locator("#configuration-asset-kind").selectOption("rule");
+    await page.locator("#configuration-asset-id").fill("SOLID");
+    await page.locator("#configuration-asset-value").fill(JSON.stringify({ process: "configuration",
+      suppressed: [hole], material_id: "AL", appearance_id: "BLUE" }));
+    async function parameters(trigger) {
+      const response = page.waitForResponse((r) => r.url().endsWith("/api/parameters") && r.request().method() === "POST");
+      await trigger();
+      const value = await (await response).json();
+      assert.equal(value.ok, true, JSON.stringify(value));
+      await page.waitForFunction(() => !document.getElementById("configuration-aspects-apply").disabled);
+      return value;
+    }
+    await parameters(() => page.locator("#configuration-asset-save").click());
+    await page.locator("#configuration-aspects-panel details").nth(1).locator("summary").click();
+    await page.locator("#theme-table-id").fill("Finish");
+    await page.locator("#theme-variant-id").fill("AL");
+    await page.locator("#theme-variant-value").fill(JSON.stringify({ rule_id: "SOLID" }));
+    await parameters(() => page.locator("#theme-variant-save").click());
+    await page.locator("#aspect-configuration").selectOption("RULED");
+    await page.locator("#aspect-themes").fill(JSON.stringify({ Finish: "AL" }));
+    await parameters(() => page.locator("#configuration-aspects-apply").click());
+    await page.screenshot({ path: join(evidence, "configuration-rule-drilled.png") });
+    const configured = await parameters(() => page.locator("#configuration-active").selectOption("RULED"));
+    near(configured.volume, 3840, 1e-6);
+    near(configured.physical.surface.mass_kg, 3840 * 2700 / 1e9, 1e-9);
+    assert.deepEqual(configured.configuration_aspects.active.suppressed, [hole]);
+    assert.equal(configured.configuration_aspects.active.appearance.color, "#2255AA");
+    assert.match(await page.locator("#configuration-aspects-active").textContent(), /#2255AA/);
+    await page.screenshot({ path: join(evidence, "configuration-rule-solid-blue.png") });
+  });
   assert.deepEqual(errors, []);
   console.log("Screenshots: " + ["sketch-tools-en.png", "sketch-tools-zh-TW.png", "sketch-slot-extrude.png"].map((name) => join(evidence, name)).join(", "));
   console.log("Slot volume: " + solid.volume.toFixed(6) + " mm³");

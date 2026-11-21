@@ -1215,6 +1215,13 @@ class Session:
 
     @_session_locked
     def parameters_action(self, action: str, data: dict) -> dict:
+        if action in ("configure_aspects", "put_configuration_asset", "put_theme_variant"):
+            def configure_aspects():
+                self.dag.configure_aspect_entry(action, data)
+                self._surface_measurement = None
+                self._measurement_cache = {}
+                return self.payload()
+            return self._run_modeling_command(configure_aspects)
         if action == "configure_column":
             def configure():
                 self.dag.configure_column(data.get("kind"), data.get("target"), data.get("unit"), data.get("values"))
@@ -2204,11 +2211,12 @@ class Session:
         return self._measurement_cache[key]
 
     def _physical_payload(self) -> dict:
-        surface = self._measure_part(self.dag.body, self.material) if self.dag.body is not None else {
+        material = self.dag.active_aspects().get("material", self.material)
+        surface = self._measure_part(self.dag.body, material) if self.dag.body is not None else {
             "available": False, "exact": False, "accuracy": "unavailable", "reason": "no modeled solid"}
         model = self._material_properties(self.dag.safe.sum_mass_properties([
             self._measure_body(body) for body in self.dag.bodies.values()
-        ]), self.material)
+        ]), material)
         model["method"] = "additive live-body volumes; no overlap subtraction"
         if self.assembly is None:
             assembly_result = {"available": False, "reason": "no assembly"}
@@ -2394,6 +2402,7 @@ class Session:
                 sk = _hist.resolve_sketch_inputs(source.params if source else row["params"].get("sketch") or {}, parameters)
                 _hist._sketch.solve(sk)
                 row["profile_summary"] = self.dag.safe.sketch_region_summary(sk)
+        mesh["configuration_aspects"] = copy.deepcopy(self.dag.configuration_aspects())
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)

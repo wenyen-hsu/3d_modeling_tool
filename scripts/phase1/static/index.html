@@ -1090,6 +1090,60 @@
           </table></div>
           <button id="configuration-column-apply" type="button" data-i18n="workbench.configuration_column_apply">Apply column</button>
         </section>
+        <section id="configuration-aspects-panel" hidden aria-labelledby="configuration-aspects-heading">
+          <h2 id="configuration-aspects-heading" data-i18n="workbench.configuration_aspects">Configuration aspects</h2>
+          <p class="hint" data-i18n="workbench.configuration_aspects_hint">Select a configuration to edit its suppression, visibility, assets, properties and theme assignments. Asset and theme references use their IDs.</p>
+          <label for="aspect-configuration" data-i18n="workbench.configuration_id">Configuration ID</label>
+          <select id="aspect-configuration"></select>
+          <label for="aspect-suppressed" data-i18n="workbench.configuration_suppression">Suppress features (Ctrl/⌘ to select multiple)</label>
+          <select id="aspect-suppressed" multiple size="3"></select>
+          <label for="aspect-hidden" data-i18n="workbench.configuration_visibility">Hide bodies (Ctrl/⌘ to select multiple)</label>
+          <select id="aspect-hidden" multiple size="3"></select>
+          <label for="aspect-material" data-i18n="workbench.configuration_material_id">Material ID</label>
+          <input id="aspect-material" list="aspect-material-ids" /><datalist id="aspect-material-ids"></datalist>
+          <label for="aspect-appearance" data-i18n="workbench.configuration_appearance_id">Appearance ID</label>
+          <input id="aspect-appearance" list="aspect-appearance-ids" /><datalist id="aspect-appearance-ids"></datalist>
+          <label for="aspect-rule" data-i18n="workbench.configuration_rule_id">Rule ID</label>
+          <input id="aspect-rule" list="aspect-rule-ids" /><datalist id="aspect-rule-ids"></datalist>
+          <label for="aspect-properties" data-i18n="workbench.configuration_properties">Properties (JSON)</label>
+          <textarea id="aspect-properties" rows="2" placeholder='{"SKU":"A100"}'></textarea>
+          <label for="aspect-themes" data-i18n="workbench.configuration_theme_assignment">Theme assignments (table ID → variant ID)</label>
+          <textarea id="aspect-themes" rows="2" placeholder='{"Finish":"AL"}'></textarea>
+          <button id="configuration-aspects-apply" type="button" data-i18n="workbench.configuration_save_aspects">Save configuration aspects</button>
+          <h3 data-i18n="workbench.configuration_active_aspects">Effective aspects in the active configuration</h3>
+          <pre id="configuration-aspects-active" class="readout" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+          <details>
+            <summary data-i18n="workbench.configuration_assets">Material, appearance and rule library</summary>
+            <label for="configuration-asset-kind" data-i18n="workbench.configuration_asset_type">Asset type</label>
+            <select id="configuration-asset-kind">
+              <option value="material" data-i18n="workbench.configuration_material">Material</option>
+              <option value="appearance" data-i18n="workbench.configuration_appearance">Appearance</option>
+              <option value="rule" data-i18n="workbench.configuration_rule">Rule</option>
+            </select>
+            <label for="configuration-asset-id" data-i18n="workbench.configuration_asset_id">Asset ID</label>
+            <input id="configuration-asset-id" maxlength="64" />
+            <label for="configuration-asset-value" data-i18n="workbench.configuration_asset_value">Asset values (JSON)</label>
+            <textarea id="configuration-asset-value" rows="3"></textarea>
+            <p id="configuration-asset-example" class="hint" style="overflow-wrap:anywhere"></p>
+            <p id="configuration-rule-example" class="hint" style="overflow-wrap:anywhere" hidden></p>
+            <button id="configuration-asset-save" type="button" data-i18n="workbench.configuration_save_asset">Save asset</button>
+          </details>
+          <details>
+            <summary data-i18n="workbench.configuration_theme_tables">Theme Tables</summary>
+            <label for="theme-table-id" data-i18n="workbench.configuration_theme_table_id">Table ID</label>
+            <input id="theme-table-id" maxlength="64" />
+            <label for="theme-variant-id" data-i18n="workbench.configuration_theme_variant_id">Variant ID</label>
+            <input id="theme-variant-id" maxlength="64" />
+            <label for="theme-variant-value" data-i18n="workbench.configuration_theme_values">Suppression, visibility, asset IDs and properties (JSON)</label>
+            <textarea id="theme-variant-value" rows="3" placeholder='{"suppressed":["n3"],"hidden":["n4"],"material_id":"MAT-AL","appearance_id":"AP-BLUE"}'></textarea>
+            <button id="theme-variant-save" type="button" data-i18n="workbench.configuration_save_theme">Save theme variant</button>
+            <div class="parameter-scroll"><table class="parameter-table">
+              <thead><tr><th data-i18n="workbench.configuration_theme_table_id">Table ID</th><th data-i18n="workbench.configuration_theme_variant_id">Variant ID</th><th data-i18n="workbench.configuration_asset_value">Values</th></tr></thead>
+              <tbody id="configuration-theme-rows"></tbody>
+            </table></div>
+          </details>
+          <div id="configuration-aspects-result" class="readout" role="status"></div>
+        </section>
         <h2 data-i18n="workbench.user_parameters">User and text parameters</h2>
         <fieldset id="user-parameter-fields" class="parameter-fields">
         <div class="parameter-scroll"><table class="parameter-table">
@@ -2187,6 +2241,7 @@
 
     function renderBodies(mesh) {
       const bodies = mesh.bodies || [];
+      const hidden = new Set(mesh.configuration_aspects?.active?.hidden || []);
       const list = document.getElementById("body-list");
       const target = document.getElementById("combine-target");
       const tools = document.getElementById("combine-tools");
@@ -2204,6 +2259,11 @@
           id: body.id,
           volume: (body.mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(body.mesh.volume || 0).toFixed(3),
         });
+        if (hidden.has(body.id)) {
+          const state = document.createElement("span");
+          setText(state, "workbench.configuration_hidden_badge");
+          entry.append(state);
+        }
         entry.addEventListener("click", () => selectBody(body.id));
         list.appendChild(entry);
 
@@ -2328,7 +2388,11 @@
           ? mesh.bodies
           : [{ id: mesh.active_body_id, mesh }];
         const colors = [0x8aa4b8, 0xd4a574, 0x7ad0c0, 0xc47ad0, 0xd0c85f];
+        const aspects = mesh.configuration_aspects?.active;
+        const hidden = new Set(aspects?.hidden || []);
+        const appearance = aspects?.appearance?.color;
         bodies.forEach((body, index) => {
+          if (hidden.has(body.id)) return;
           const bodyMesh = body.mesh || mesh;
           const active = body.id === mesh.active_body_id;
           const firstChild = partGroup.children.length;
@@ -2337,7 +2401,7 @@
             bodyMesh.positions,
             bodyMesh.indices,
             bodyMesh.edges,
-            active ? 0x55b7c8 : colors[index % colors.length],
+            active ? (appearance ? 0xffffff : 0x55b7c8) : (appearance || colors[index % colors.length]),
           );
           bodyFaceMeshes.push(rendered);
           partGroup.children.slice(firstChild).forEach((object) => {
@@ -2345,11 +2409,6 @@
           });
           if (active) {
             faceMesh = rendered;
-            const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
-            for (let i = 0; i < vertexColors.length; i += 3) {
-              vertexColors[i] = 0.36; vertexColors[i + 1] = 0.76; vertexColors[i + 2] = 0.82;
-            }
-            faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(vertexColors, 3));
             edgeLines = partGroup.children.slice(firstChild + 1).filter((child) => child.isLineSegments);
           }
           (bodyMesh.thread_overlays || []).forEach((overlay) => {
@@ -3206,6 +3265,7 @@
     const modelingFailures = new Map();
     function renderHistory(nodes) {
       const list = document.getElementById("history");
+      const suppressed = new Set(current?.configuration_aspects?.active?.suppressed || []);
       list.innerHTML = "";
       nodes.filter((node) => node.op !== "document_parameters").forEach((node) => {
         const li = document.createElement("li");
@@ -3233,6 +3293,11 @@
         if (operationKey) setText(titleText, operationKey);
         else titleText.textContent = node.op;
         title.appendChild(titleText);
+        if (suppressed.has(node.id)) {
+          const state = document.createElement("span");
+          setText(state, "workbench.configuration_suppressed_badge");
+          title.append(state);
+        }
         li.appendChild(title);
         if (node.op === "sketch" && Object.keys(node.params?.arcs || {}).length) {
           const editArc = document.createElement("button");
@@ -3605,7 +3670,8 @@
         showLoadedDocument(result);
         return;
       }
-      if (body.action === "add_configuration" || body.action === "configure_column") {
+      if (["add_configuration", "configure_column", "configure_aspects",
+        "put_configuration_asset", "put_theme_variant"].includes(body.action)) {
         show(result);
         return;
       }
@@ -3637,7 +3703,131 @@
       configurationActive.value = active_id ?? "";
       userParameterFields.disabled = active_id !== null;
       renderConfigurationColumns(ids, mesh.configuration_columns || {});
+      renderAspectTable(mesh, ids, active_id);
     }
+
+    const aspectField = (id) => document.getElementById(id);
+    const aspectKinds = ["material", "appearance", "rule"];
+    const aspectRow = aspectField("aspect-configuration");
+    const aspectExamples = {
+      material: '{"name":"Aluminum","density_kg_m3":2700}',
+      appearance: '{"color":"#2255AA"}',
+      rule: '{"process":"configuration","suppressed":["n3"],"hidden":["n4"],"material_id":"MAT-AL","appearance_id":"AP-BLUE"}',
+    };
+    let lastAspectInputSignature, lastAspectActiveId;
+
+    function renderAspectInputs(mesh) {
+      const view = mesh?.configuration_aspects || {};
+      const row = view.aspects?.[aspectRow.value] || {};
+      for (const [id, choices, selected] of [
+        ["aspect-suppressed", view.features, row.suppressed],
+        ["aspect-hidden", view.bodies, row.hidden],
+      ]) {
+        const descriptions = new Map((mesh.history || []).map((node) => [node.id, node.op]));
+        aspectField(id).replaceChildren(...(choices || []).map((name) => new Option(
+          `${name} · ${descriptions.get(name) || ""}`, name, false, (selected || []).includes(name),
+        )));
+      }
+      for (const kind of aspectKinds) aspectField("aspect-" + kind).value = row[kind + "_id"] || "";
+      aspectField("aspect-properties").value = JSON.stringify(row.properties || {});
+      aspectField("aspect-themes").value = JSON.stringify(row.themes || {});
+    }
+
+    function renderAspectTable(mesh, ids, activeId) {
+      const view = mesh.configuration_aspects || {};
+      aspectField("configuration-aspects-panel").hidden = ids.length === 0;
+      const selected = (activeId !== lastAspectActiveId && activeId) || aspectRow.value;
+      lastAspectActiveId = activeId;
+      aspectRow.replaceChildren(...ids.map((id) => new Option(id, id)));
+      if (ids.includes(selected)) aspectRow.value = selected;
+      const signature = JSON.stringify([aspectRow.value, view.aspects?.[aspectRow.value], view.features, view.bodies]);
+      if (signature !== lastAspectInputSignature) {
+        lastAspectInputSignature = signature;
+        renderAspectInputs(mesh);
+      }
+      for (const kind of aspectKinds) {
+        aspectField("aspect-" + kind + "-ids").replaceChildren(...Object.keys(view.assets?.[kind] || {})
+          .map((id) => new Option(id, id)));
+      }
+      const rows = aspectField("configuration-theme-rows");
+      rows.replaceChildren();
+      for (const [table, variants] of Object.entries(view.theme_tables || {})) {
+        for (const [variant, values] of Object.entries(variants)) {
+          const row = rows.insertRow();
+          tableCell(row, table);
+          tableCell(row, variant);
+          tableCell(row, JSON.stringify(values));
+          row.addEventListener("click", () => {
+            aspectField("theme-table-id").value = table;
+            aspectField("theme-variant-id").value = variant;
+            aspectField("theme-variant-value").value = JSON.stringify(values);
+          });
+        }
+      }
+      aspectField("configuration-aspects-active").textContent = ids.length ? JSON.stringify(view.active, null, 2) : "";
+    }
+
+    aspectRow.addEventListener("change", () => {
+      lastAspectInputSignature = undefined;
+      renderAspectInputs(current);
+    });
+    const assetKind = aspectField("configuration-asset-kind");
+    const assetId = aspectField("configuration-asset-id");
+    const assetValue = aspectField("configuration-asset-value");
+    function loadAssetDraft() {
+      aspectField("configuration-asset-example").textContent = aspectExamples[assetKind.value];
+      const manufacturingExample = aspectField("configuration-rule-example");
+      manufacturingExample.hidden = assetKind.value !== "rule";
+      manufacturingExample.textContent = '{"process":"sheet_metal","thickness_mm":2,"bend_radius_mm":3,"k_factor":0.4}';
+      const value = current?.configuration_aspects?.assets?.[assetKind.value]?.[assetId.value];
+      assetValue.value = value ? JSON.stringify(value) : "";
+    }
+    assetKind.addEventListener("change", loadAssetDraft);
+    assetId.addEventListener("change", loadAssetDraft);
+    loadAssetDraft();
+
+    async function saveAspectEntry(makeData) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      const output = aspectField("configuration-aspects-result");
+      output.removeAttribute("data-i18n");
+      output.removeAttribute("data-i18n-params");
+      try {
+        await submitParameters(makeData());
+        setText(output, "workbench.configuration_aspect_saved");
+      } catch (err) {
+        const diagnostic = err.payload?.parameter_error;
+        const key = diagnostic ? `workbench.parameter_error_${diagnostic.code}` : null;
+        if (key) setText(output, key, diagnostic.params);
+        else output.textContent = err.message;
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    aspectField("configuration-asset-save").addEventListener("click", () => saveAspectEntry(() => ({
+      action: "put_configuration_asset", kind: assetKind.value, id: assetId.value,
+      value: JSON.parse(assetValue.value),
+    })));
+    aspectField("theme-variant-save").addEventListener("click", () => saveAspectEntry(() => ({
+      action: "put_theme_variant", id: aspectField("theme-table-id").value,
+      variant: aspectField("theme-variant-id").value,
+      value: JSON.parse(aspectField("theme-variant-value").value),
+    })));
+    aspectField("configuration-aspects-apply").addEventListener("click", () => saveAspectEntry(() => {
+      const selected = (id) => Array.from(aspectField(id).selectedOptions, (option) => option.value);
+      const value = {
+        suppressed: selected("aspect-suppressed"), hidden: selected("aspect-hidden"),
+        properties: JSON.parse(aspectField("aspect-properties").value || "{}"),
+        themes: JSON.parse(aspectField("aspect-themes").value || "{}"),
+      };
+      for (const kind of aspectKinds) {
+        const id = aspectField("aspect-" + kind).value.trim();
+        if (id) value[kind + "_id"] = id;
+      }
+      return { action: "configure_aspects", id: aspectRow.value, value };
+    }));
 
     function renderConfigurationColumns(ids, { user = [], feature = [] }) {
       columnPanel.hidden = ids.length === 0;
@@ -3738,9 +3928,9 @@
       if (!faceMesh || !current) return;
       const colors = faceMesh.geometry.getAttribute("color");
       if (!colors) return;
-      for (let i = 0; i < colors.count; i++) {
-        colors.setXYZ(i, 0.54, 0.64, 0.72);
-      }
+      const appearance = current.configuration_aspects?.active?.appearance?.color;
+      const color = appearance ? new THREE.Color(appearance) : { r: 0.54, g: 0.64, b: 0.72 };
+      for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
       if (sel && sel.kind === "face") {
         const ids = current.tri_face_ids || [];
         for (let t = 0; t < ids.length; t++) {

@@ -12,7 +12,12 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
 import viewer
+from test_step_import_export import _metrics, _read_step_solids
 
 
 def parameter(name, expression, unit="mm", kind="number"):
@@ -61,7 +66,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
             operation()
         after = self.session.payload()
         for key in ("bodies", "history", "parameters", "sketch", "assembly", "undo_redo", "document_status",
-                    "works", "vertices", "configurations", "configuration_columns", "selection", "active_body_id", "document",
+                    "works", "vertices", "configurations", "configuration_columns", "configuration_aspects", "physical", "selection", "active_body_id", "document",
                     "face_frames", "edge_frames"):
             self.assertEqual(after[key], prior[key], key)
         self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), baseline_hash)
@@ -401,6 +406,245 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.session.apply("box")
         self.assertTrue(all(not col["values"] for col in self.session.payload()["configuration_columns"]["feature"]))
         self.session.save_document_to_backup()
+
+    def aspect_entry(self, action, ident, value, **fields):
+        return self.session.parameters_action(action, {"id": ident, "value": value, **fields})
+
+    def test_rule_theme_geometry_exports_exact_sketch_plate_against_independent_oracle(self):
+        self.add_configuration_pair([parameter("W", "20")])
+        self.rectangle(20, 16, width_expression="W")
+        plate = self.session.apply("sketch_extrude", {"distance": 12})["active_body_id"]
+        holed = self.session.apply("hole", {
+            "origin": [10, 8, 12], "direction": [0, 0, -1], "diameter": 4, "depth": 6,
+        })
+        hole = holed["history"][-1]["id"]
+        aux = self.session.apply("box", {
+            "origin": [30, 0, 0], "length": 2, "width": 2, "height": 2, "new_body": True,
+        })["active_body_id"]
+        self.session.select_body(plate)
+        self.aspect_entry("put_configuration_asset", "AL", {"name": "Aluminum", "density_kg_m3": 2700}, kind="material")
+        self.aspect_entry("put_configuration_asset", "BLUE", {"color": "#2255AA"}, kind="appearance")
+        self.aspect_entry("put_configuration_asset", "SOLID", {
+            "process": "configuration", "suppressed": [hole], "hidden": [aux],
+            "material_id": "AL", "appearance_id": "BLUE",
+        }, kind="rule")
+        self.aspect_entry("put_theme_variant", "Finish", {"rule_id": "SOLID"}, variant="AL")
+        self.aspect_entry("configure_aspects", "LARGE", {"themes": {"Finish": "AL"}})
+        ids = self.session.dag.order[:]
+        box = BRepPrimAPI_MakeBox(gp_Pnt(), 20, 16, 12).Shape()
+        cylinder = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10, 8, 12), gp_Dir(0, 0, -1)), 2, 6).Shape()
+        for configuration_id, oracle, volume in (
+            ("SMALL", BRepAlgoAPI_Cut(box, cylinder).Shape(), 3840 - 24 * math.pi),
+            ("LARGE", box, 3840),
+        ):
+            payload = self.activate_configuration(configuration_id)
+            self.assertEqual(self.session.dag.order, ids)
+            self.assertEqual(payload["active_body_id"], plate)
+            self.assertEqual(set(self.session.dag.bodies), {plate, aux})
+            self.assertTrue(self.session.dag.bodies[plate].native_exact)
+            self.assertAlmostEqual(self.volume(plate), volume, places=6)
+            solids = _read_step_solids(self.session.export_step("active"))
+            self.assertEqual(len(solids), 1)
+            actual, expected = _metrics(solids[0]), _metrics(oracle)
+            self.assertTrue(actual["valid"])
+            self.assertAlmostEqual(actual["volume"], expected["volume"], places=6)
+            for left, right in zip(actual["centroid"], expected["centroid"]):
+                self.assertAlmostEqual(left, right, places=6)
+            self.session.undo()
+            redone = self.session.redo()
+            self.assertEqual(redone["configurations"]["active_id"], configuration_id)
+            self.assertEqual(redone["active_body_id"], plate)
+            self.assertEqual(self.session.dag.order, ids)
+        aspects = redone["configuration_aspects"]["active"]
+        self.assertEqual(aspects["suppressed"], [hole])
+        self.assertEqual(aspects["hidden"], [aux])
+        self.assertEqual(aspects["appearance"]["color"], "#2255AA")
+        self.assertAlmostEqual(redone["physical"]["surface"]["mass_kg"], 3840 * 2700 / 1e9)
+        self.assertAlmostEqual(redone["physical"]["model"]["mass_kg"], (3840 + 8) * 2700 / 1e9)
+        reopened = viewer.Session()
+        opened = reopened.load_document(json.loads(json.dumps(self.session.save_document())))
+        self.assertEqual(opened["configuration_aspects"], redone["configuration_aspects"])
+        self.assertEqual(opened["active_body_id"], plate)
+        self.assertEqual(reopened.dag.order, ids)
+        self.assertAlmostEqual(reopened.dag.body.volume(), 3840, places=6)
+        self.assert_rejected_without_change(lambda: self.session.open_step(b"not a STEP file"), "STEP")
+        imported = reopened.open_step(self.session.export_step("active"))
+        self.assertEqual(imported["configurations"], {"active_id": None, "ids": []})
+        self.assertEqual(imported["configuration_aspects"]["assets"], {})
+        self.assertEqual(imported["configuration_aspects"]["theme_tables"], {})
+        self.assertAlmostEqual(reopened.dag.body.volume(), 3840, places=6)
+        print("rule/theme STEP oracle: exact parameterized sketch plate; drilled=3840-24*pi, suppressed hole=3840; centroid and configured density match")
+
+    def test_configuration_aspects_native_geometry_and_mass(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("configuration fixture needs OCCT")
+        body = self.session.apply("extrude", {
+            "size_xy": [20, 16], "direction": [0, 0, 1], "distance": 12,
+        })["active_body_id"]
+        rounded = self.session.apply("fillet", {"radius": 1})
+        fillet = rounded["history"][-1]["id"]
+        aux = self.session.apply("box", {
+            "length": 4, "width": 3, "height": 2, "origin": [100, 0, 0], "new_body": True,
+        })["active_body_id"]
+        self.add_configuration_pair([])
+        self.aspect_entry("put_configuration_asset", "MAT-AL", {
+            "name": "Aluminum", "density_kg_m3": 2700,
+        }, kind="material")
+        self.aspect_entry("put_configuration_asset", "AP-BLUE", {"color": "#2255AA"}, kind="appearance")
+        rule = {"process": "sheet_metal", "thickness_mm": 2, "bend_radius_mm": 3, "k_factor": 0.4}
+        self.aspect_entry("put_configuration_asset", "SM2", rule, kind="rule")
+        row = {"suppressed": [fillet], "hidden": [aux], "material_id": "MAT-AL",
+               "appearance_id": "AP-BLUE", "rule_id": "SM2", "properties": {"SKU": "A100"}}
+        staged = self.aspect_entry("configure_aspects", "SMALL", row)
+        self.assertEqual(staged["configuration_aspects"]["active"]["hidden"], [])
+        small = self.activate_configuration("SMALL")
+        active = small["configuration_aspects"]["active"]
+        self.assertEqual(active["suppressed"], [fillet])
+        self.assertEqual(active["hidden"], [aux])
+        self.assertEqual(active["appearance"], {"color": "#2255AA"})
+        self.assertEqual(active["rule"], rule)
+        self.assertEqual(active["properties"], {"SKU": "A100"})
+        self.assertLess(small["scene_bbox"]["max"][0], 25)
+        self.assertAlmostEqual(self.volume(aux), 24)
+        self.assertAlmostEqual(self.volume(body), 20 * 16 * 12)
+        selected = self.session.select_body(body)
+        self.assertAlmostEqual(selected["physical"]["part"]["mass_kg"], 3840 * 2700 / 1e9)
+        data = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown material 'MAT99'"):
+            self.aspect_entry("configure_aspects", "SMALL", {**row, "material_id": "MAT99"})
+        self.assertEqual(hashlib.sha256(self.session.save_document_to_backup()).digest(), hashlib.sha256(data).digest())
+        large = self.activate_configuration("LARGE")
+        self.assertEqual(large["configuration_aspects"]["active"]["suppressed"], [])
+        self.assertGreater(large["scene_bbox"]["max"][0], 100)
+        self.assertAlmostEqual(self.volume(body), rounded["volume"])
+        self.assertEqual(self.session.undo()["configuration_aspects"]["active"], active)
+        reopened = viewer.Session(document_backup_path=self.backup).load_document(json.loads(data))
+        self.assertEqual(reopened["configuration_aspects"]["active"], active)
+        self.assertEqual(reopened["physical"]["part"], selected["physical"]["part"])
+
+    def test_theme_variants_are_reusable_and_transactional(self):
+        self.add_configuration_pair([])
+        self.aspect_entry("put_configuration_asset", "MAT-AL", {
+            "name": "Aluminum", "density_kg_m3": 2700,
+        }, kind="material")
+        self.aspect_entry("put_configuration_asset", "MAT-ST", {
+            "name": "Steel", "density_kg_m3": 7850,
+        }, kind="material")
+        for variant, material in (("AL", "MAT-AL"), ("ST", "MAT-ST")):
+            self.aspect_entry("put_theme_variant", "Physical", {
+                "material_id": material, "properties": {"SKU": variant, "Code": 42},
+            }, variant=variant)
+        self.aspect_entry("configure_aspects", "SMALL", {"themes": {"Physical": "AL"}})
+        self.aspect_entry("configure_aspects", "LARGE", {
+            "themes": {"Physical": "ST"}, "properties": {"SKU": "LARGE"},
+        })
+        small = self.activate_configuration("SMALL")["configuration_aspects"]
+        self.assertEqual(small["active"]["material"]["density_kg_m3"], 2700)
+        large = self.activate_configuration("LARGE")["configuration_aspects"]
+        self.assertEqual(large["active"]["material"]["density_kg_m3"], 7850)
+        self.assertEqual(large["active"]["properties"], {"SKU": "LARGE", "Code": 42})
+        before = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown theme UnknownPhysical/ST"):
+            self.aspect_entry("configure_aspects", "LARGE", {"themes": {"UnknownPhysical": "ST"}})
+        with self.assertRaisesRegex(ValueError, "unknown material 'MAT99'"):
+            self.aspect_entry("put_theme_variant", "Physical", {"material_id": "MAT99"}, variant="ST")
+        self.assertEqual(self.session.save_document_to_backup(), before)
+        updated = self.aspect_entry("put_theme_variant", "Physical", {"material_id": "MAT-AL"}, variant="ST")
+        self.assertEqual(updated["configuration_aspects"]["active"]["material"]["density_kg_m3"], 2700)
+        self.assertEqual(self.session.undo()["configuration_aspects"], large)
+        self.assertEqual(self.session.redo()["configuration_aspects"], updated["configuration_aspects"])
+        reopened = viewer.Session(document_backup_path=self.backup).load_document(json.loads(before))
+        self.assertEqual(reopened["configuration_aspects"], large)
+
+    def test_rule_and_theme_drive_native_model_without_direct_overrides(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("configuration fixture needs OCCT")
+        body = self.session.apply("extrude", {
+            "size_xy": [20, 16], "direction": [0, 0, 1], "distance": 12,
+        })["active_body_id"]
+        rounded = self.session.apply("fillet", {"radius": 1})
+        fillet = rounded["history"][-1]["id"]
+        tool_body = self.session.apply("box", {
+            "length": 4, "width": 3, "height": 2, "origin": [100, 0, 0], "new_body": True,
+        })["active_body_id"]
+        self.add_configuration_pair([])
+        self.session.select_body(body)
+        for ident, color, density in (("AL", "#2255AA", 2700), ("ST", "#CC6622", 7850)):
+            self.aspect_entry("put_configuration_asset", f"MAT-{ident}", {
+                "name": ident, "density_kg_m3": density,
+            }, kind="material")
+            self.aspect_entry("put_configuration_asset", f"AP-{ident}", {"color": color}, kind="appearance")
+        sharp = {"suppressed": [fillet], "hidden": [tool_body], "material_id": "MAT-AL",
+                 "appearance_id": "AP-AL", "properties": {"SKU": "Sharp"}}
+        finished = {"material_id": "MAT-ST", "appearance_id": "AP-ST"}
+
+        def assert_sharp(mesh):
+            active = mesh["configuration_aspects"]["active"]
+            self.assertEqual(active["suppressed"], [fillet])
+            self.assertEqual(active["hidden"], [tool_body])
+            self.assertEqual(active["appearance"]["color"], "#2255AA")
+            self.assertEqual(active["properties"]["SKU"], "Sharp")
+            self.assertAlmostEqual(self.volume(body), 3840)
+            self.assertAlmostEqual(self.volume(tool_body), 24)
+            self.assertLess(mesh["scene_bbox"]["max"][0], 25)
+            self.assertAlmostEqual(mesh["physical"]["part"]["mass_kg"], 3840 * 2700 / 1e9)
+
+        def assert_finished(mesh):
+            self.assertEqual(mesh["configuration_aspects"]["active"]["suppressed"], [])
+            self.assertEqual(mesh["configuration_aspects"]["active"]["hidden"], [])
+            self.assertEqual(mesh["configuration_aspects"]["active"]["appearance"]["color"], "#CC6622")
+            self.assertGreater(mesh["scene_bbox"]["max"][0], 100)
+            self.assertAlmostEqual(self.volume(body), rounded["volume"])
+            self.assertAlmostEqual(mesh["physical"]["part"]["mass_kg"], rounded["volume"] * 7850 / 1e9)
+
+        for ident, values in (("SHARP", sharp), ("FINISHED", finished)):
+            self.aspect_entry("put_configuration_asset", ident, {"process": "configuration", **values}, kind="rule")
+        self.aspect_entry("configure_aspects", "SMALL", {"rule_id": "SHARP"})
+        self.aspect_entry("configure_aspects", "LARGE", {"rule_id": "FINISHED"})
+        assert_sharp(self.activate_configuration("SMALL"))
+        assert_finished(self.activate_configuration("LARGE"))
+        saved = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown material 'MAT99'"):
+            self.aspect_entry("put_configuration_asset", "SHARP", {
+                "process": "configuration", "material_id": "MAT99",
+            }, kind="rule")
+        self.assertEqual(self.session.save_document_to_backup(), saved)
+
+        for variant, values in (("SHARP", sharp), ("FINISHED", finished)):
+            self.aspect_entry("put_theme_variant", "Physical", values, variant=variant)
+        self.aspect_entry("configure_aspects", "SMALL", {"themes": {"Physical": "SHARP"}})
+        self.aspect_entry("configure_aspects", "LARGE", {"themes": {"Physical": "FINISHED"}})
+        assert_finished(self.activate_configuration("LARGE"))
+        assert_sharp(self.activate_configuration("SMALL"))
+        saved = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown theme UnknownPhysical/SHARP"):
+            self.aspect_entry("configure_aspects", "SMALL", {"themes": {"UnknownPhysical": "SHARP"}})
+        self.assertEqual(self.session.save_document_to_backup(), saved)
+        assert_finished(self.aspect_entry("put_theme_variant", "Physical", finished, variant="SHARP"))
+        assert_sharp(self.session.undo())
+        self.session.load_document(json.loads(saved))
+        assert_sharp(self.session.payload())
+        assert_finished(self.activate_configuration("LARGE"))
+
+    def test_rule_and_theme_reject_newly_broken_dependent_replay(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("configuration fixture needs OCCT")
+        target = self.session.apply("box", {"length": 20, "width": 20, "height": 20})["active_body_id"]
+        tool = self.session.apply("box", {"length": 5, "width": 5, "height": 5, "new_body": True})["active_body_id"]
+        self.session.apply("combine", {
+            "operation": "difference", "target_body_id": target, "tool_body_ids": [tool], "keep_tools": True,
+        })
+        self.add_configuration_pair([])
+        for action, ident, value, extra, row in (
+            ("put_configuration_asset", "CUT", {"process": "configuration"}, {"kind": "rule"}, {"rule_id": "CUT"}),
+            ("put_theme_variant", "Physical", {}, {"variant": "CUT"}, {"themes": {"Physical": "CUT"}}),
+        ):
+            self.aspect_entry(action, ident, value, **extra)
+            self.aspect_entry("configure_aspects", "SMALL", row)
+            saved = self.session.save_document_to_backup()
+            with self.assertRaisesRegex(RuntimeError, "combine references missing body ids"):
+                self.aspect_entry(action, ident, {**value, "suppressed": [tool]}, **extra)
+            self.assertEqual(self.session.save_document_to_backup(), saved)
 
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):

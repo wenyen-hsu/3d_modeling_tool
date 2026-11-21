@@ -1739,6 +1739,10 @@ class HistoryDAG:
             retained = [column for column in columns if column["node_id"] in self.nodes]
             if len(retained) != len(columns):
                 self._set_configuration_table(self._with_feature_columns(table, retained))
+        table = self._configuration_table()
+        retained = _configurations.retain_aspect_targets(table, self.nodes.keys())
+        if retained != table:
+            self._set_configuration_table(retained)
         self.selection = None
 
     def to_list(self) -> list[dict]:
@@ -1853,6 +1857,7 @@ class HistoryDAG:
         self.nodes = nodes
         self.order = order
         self._validate_configuration_columns()
+        self._validate_configuration_aspects()
         numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
         self._next_id = max(numeric_ids, default=0) + 1
         self.selection = None
@@ -1924,6 +1929,8 @@ class HistoryDAG:
         self._validate_source_sketch_references()
         parameters = self.document_parameters()
         overrides = self._feature_overrides()
+        aspects = self.active_aspects()
+        suppressed = set(aspects["suppressed"])
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         body_ops: dict[str, str] = {}
@@ -1937,7 +1944,7 @@ class HistoryDAG:
         sketches = path_sketches
         for nid in self.order:
             node = self.nodes[nid]
-            if node.op == PARAMETER_NODE:
+            if node.op == PARAMETER_NODE or nid in suppressed:
                 continue
             resolved: dict = {}
             try:
@@ -2273,7 +2280,9 @@ class HistoryDAG:
             body_mesh["thread_overlays"] = thread_overlays.get(body_id, [])
             body_mesh["thread_callouts"] = thread_callouts.get(body_id, [])
         mesh = body_meshes.get(active_body_id, empty_mesh())
-        boxes = [body_mesh.get("bbox") for body_mesh in body_meshes.values() if body_mesh.get("bbox")]
+        hidden = set(aspects["hidden"])
+        boxes = [body_mesh["bbox"] for ident, body_mesh in body_meshes.items()
+                 if ident not in hidden and body_mesh.get("bbox")]
         scene_bbox = None
         if boxes:
             scene_bbox = {
@@ -2468,6 +2477,61 @@ class HistoryDAG:
 
     def _set_configuration_table(self, table: dict) -> None:
         self._set_parameter_table({**self._parameter_table(), "configurations": table})
+
+    def active_aspects(self) -> dict:
+        table = self._configuration_table()
+        return _configurations.resolve_aspects(table, table["active_id"])
+
+    def _aspect_targets(self):
+        features = [ident for ident, node in self.nodes.items()
+                    if node.op in MODIFY_OPS or node.op in CREATE_OPS and node.params.get("new_body") is True]
+        bodies = [ident for ident, node in self.nodes.items() if node.op in CREATE_OPS]
+        return features, bodies
+
+    def _validate_configuration_aspects(self):
+        features, bodies = self._aspect_targets()
+        _configurations.validate_aspects(self._configuration_table(), set(features), set(bodies))
+
+    def configuration_aspects(self):
+        table = self._configuration_table()
+        features, bodies = self._aspect_targets()
+        return {
+            "active": self.active_aspects(),
+            "aspects": table.get("aspects", {}),
+            "assets": table.get("assets", {}),
+            "theme_tables": table.get("theme_tables", {}),
+            "features": features,
+            "bodies": bodies,
+        }
+
+    def configure_aspect_entry(self, action, data):
+        original = self._configuration_table()
+        candidate = _configurations.set_aspect_entry(original, action, data)
+        active = candidate["active_id"]
+        snapshot = self._snapshot()
+        try:
+            self._set_configuration_table(candidate)
+            self._validate_configuration_aspects()
+            changed = []
+            for ident in candidate["rows"]:
+                before = _configurations.resolve_aspects(original, ident)
+                after = _configurations.resolve_aspects(candidate, ident)
+                if any(set(before[key]) != set(after[key]) for key in _configurations.STATE_FIELDS):
+                    changed.append(ident)
+            for ident in changed:
+                if ident != active:
+                    staging = self._snapshot()
+                    try:
+                        self._set_configuration_table(_configurations.activate(candidate, ident))
+                        self.rebuild()
+                    finally:
+                        self._restore(staging)
+            if active in changed:
+                self.rebuild()
+                self.selection = None
+        except Exception:
+            self._restore(snapshot)
+            raise
 
     @staticmethod
     def _with_feature_columns(table, columns):
