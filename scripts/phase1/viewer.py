@@ -35,6 +35,8 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 
+import selection_filters as _selection
+
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
 SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
@@ -672,6 +674,8 @@ class Session:
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
         self._measurement_cache: dict[int, dict] = {}
+        self.selection_filters = _selection.FilterState()
+        self.filtered_selection = None
 
     @property
     def log(self) -> list[dict]:
@@ -680,6 +684,36 @@ class Session:
     @property
     def mesh(self):
         return self.dag.mesh
+
+    @_session_locked
+    def selection_filter_payload(self) -> dict:
+        return {"ok": True, **self.selection_filters.payload(),
+                "selection": copy.deepcopy(self.filtered_selection)}
+
+    @_session_locked
+    def set_selection_filters(self, data: dict) -> dict:
+        self.selection_filters = self.selection_filters.updated(data)
+        if self.filtered_selection and self.filtered_selection["kind"] not in self.selection_filters.enabled_kinds:
+            self.filtered_selection = None
+        return self.selection_filter_payload()
+
+    @_session_locked
+    def pick_selection(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise _selection.SelectionRejected("invalid_pick")
+        if set(data) == {"ray"}:
+            ray = data["ray"]
+            if not isinstance(ray, dict) or set(ray) != {"origin", "direction"}:
+                raise _selection.SelectionRejected("invalid_ray")
+            hits = _selection.pick_ray(self, ray["origin"], ray["direction"])
+            selected = hits[-1] if self.selection_filters.select_through else hits[0]
+        elif set(data) == {"kind", "id"}:
+            selected = _selection.resolve(self, data["kind"], data["id"])
+            hits = [selected]
+        else:
+            raise _selection.SelectionRejected("invalid_pick")
+        self.filtered_selection = copy.deepcopy(selected)
+        return {"ok": True, "selection": selected, "hits": hits}
 
     def _mark_document_modified(self) -> None:
         self._document_integrity_state = {
@@ -1906,6 +1940,17 @@ class Session:
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
         mesh["active_body_id"] = self.dag.active_body_id
+        for body in mesh["bodies"]:
+            body["mesh"]["vertex_frames"] = [
+                {**vertex, "id": f"{body['id']}:{vertex['id']}", "owner": body["id"]}
+                for vertex in _selection.body_vertices(body["mesh"])
+            ]
+        mesh["vertex_frames"] = next(
+            (body["mesh"]["vertex_frames"] for body in mesh["bodies"]
+             if body["id"] == self.dag.active_body_id), []
+        )
+        mesh["selection_filters"] = self.selection_filters.payload()
+        mesh["filtered_selection"] = copy.deepcopy(self.filtered_selection)
         mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
@@ -1922,6 +1967,8 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
+        if mesh["sketch"]:
+            mesh["sketch"].update(_selection.sketch_metadata(mesh["sketch"]))
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
@@ -4137,6 +4184,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/selection/filters":
+            self._json(200, SESSION.selection_filter_payload())
+            return
         if parsed.path in ("/", "/index.html"):
             template = (STATIC / "index.html").read_text(encoding="utf-8")
             body = _inject_optional_modules(template).encode("utf-8")
@@ -4217,6 +4267,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path in ("/api/selection/filters", "/api/selection/pick"):
+                data = self._read_json(reject_duplicate_keys=True)
+                result = (SESSION.set_selection_filters(data) if parsed.path.endswith("filters")
+                          else SESSION.pick_selection(data))
+                self._json(200, result)
+                return
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
                 self._send(200, body, "application/json; charset=utf-8")
@@ -4298,6 +4354,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
+            if parsed.path.startswith("/api/selection/"):
+                reason = exc.reason if isinstance(exc, _selection.SelectionRejected) else "invalid_request"
+                self._json(400, {"ok": False, "reason": reason, "error": str(exc)})
+                return
             payload = SESSION.fail_payload(exc)
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
