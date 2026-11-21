@@ -734,10 +734,11 @@ BODY_TARGET_OPS += NATIVE_MODIFY_OPS
 ALL_OPS += NATIVE_CREATE_OPS + NATIVE_MODIFY_OPS + ("delete_feature",)
 for _op, _schema in NATIVE_SCHEMAS.items():
     EDITABLE[_op] = tuple(_schema["params"])
-    DEFAULT_PARAMS[_op] = {
-        **{name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()},
-        **DEFAULT_PARAMS.get(_op, {}),
-    }
+    DEFAULT_PARAMS.setdefault(_op, {
+        name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()
+    })
+    if _op in ("box", "cylinder", "revolve"):
+        DEFAULT_PARAMS[_op].setdefault("new_body", False)
 
 
 def _vec(value) -> tuple[float, float, float]:
@@ -1230,7 +1231,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return safe.import_exchange_solid(suffix, base64.b64decode(encoded, validate=True)), None
     if op == "native_compound":
         return safe.native_compound(bodies, p["body_ids"]), None
-    if (op in NATIVE_MODIFY_OPS + ("fillet", "chamfer")
+    if (op in NATIVE_MODIFY_OPS
+            or op in ("fillet", "chamfer") and "edge_id" in p
             or op == "shell" and p.get("open_top")
             or op == "press_pull" and "face_id" in p):
         return safe.native_modify(op, p, body, resolved), body.copy() if op == "fillet" else pre_fillet
@@ -1885,7 +1887,8 @@ class HistoryNode:
             "params": copy.deepcopy(self.params),
             "query": copy.deepcopy(self.query),
             "parents": list(self.parents),
-            "editable": list(EDITABLE.get(self.op, ())),
+            "editable": [name for name in EDITABLE.get(self.op, ())
+                         if self.op not in NATIVE_SCHEMAS or name in self.params],
             "editable_fields": copy.deepcopy(EDITABLE_FIELDS.get(self.op, {})),
         }
 

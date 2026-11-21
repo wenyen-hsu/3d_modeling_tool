@@ -4554,7 +4554,18 @@ def check_demos() -> int:
         return 1
     print("PASS  pick ids: 6 faces, 12 edges")
 
-    for op in CREATE_OPS + (
+    for op in (
+        "box",
+        "cylinder",
+        "sphere",
+        "extrude",
+        "revolve",
+        "sweep",
+        "loft",
+        "contour",
+        "boolean",
+        "sketch_extrude",
+        "sketch_revolve",
         "fillet",
         "chamfer",
         "shell",
@@ -4566,8 +4577,6 @@ def check_demos() -> int:
         "pattern_circ",
         "pattern_path",
     ):
-        if op == "import_step":
-            continue
         session = Session()
         if op in MODIFY_OPS:
             session.apply("box")

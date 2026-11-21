@@ -88,6 +88,19 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
                     self.session.edit(node["id"], {"new_body": "undefined"})
                 self.assertEqual(self.session._document_bytes()[1], before)
 
+    def test_legacy_chamfer_and_explicit_native_edge_remain_distinct(self):
+        for params, expected in (({}, 980), ({"edge_id": 0, "distance": 1}, 995)):
+            with self.subTest(params=params):
+                self.session.dag.load_definitions([])
+                self.session.apply("box", {})
+                result = self.session.apply("chamfer", params)
+                self.assertAlmostEqual(result["volume"], expected)
+                node = result["history"][-1]
+                self.assertEqual("edge_id" in node["editable"], "edge_id" in params)
+                reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / "reopened.json")
+                reopened.load_document(json.loads(self.session.save_document_to_backup()))
+                self.assertAlmostEqual(reopened.dag.body.volume(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,7 @@ test("mixed solid/sheet bodies group by kind and show localized area instead of 
   const context = { document: { createElement: node, getElementById: (id) => nodes[id] }, workbenchUI: ui, BodyCombine,
     combineToolSelection: new Set(), operationLabel: (op) => op, localized: (key) => ui.t(key),
     selectBody: (id) => { selected = id; }, setText: (node, key, params) => { node.textContent = ui.t(key, params); },
+    setOptionText: (node, key, params) => { node.textContent = ui.t(key, params); },
   };
   vm.createContext(context);
   vm.runInContext([declaration(indexSource, "function bodyPresentation(body, activeBodyId) {"),
@@ -365,6 +366,7 @@ test("document replacement and changed sources invalidate creation panels, not u
     document: { getElementById: get }, documentRecoveryButton: get('recover'),
     closeSolidPatternPanel() { get('solid-pattern-panel').hidden = true; },
     clearArcPreview() {}, cancelPressPull() {}, cancelFeaturePanels() {}, clearInterferenceResult() {}, clearStaticInterferenceResult() {},
+    clearNativeAnalysis() {}, window: { dispatchEvent() {} }, CustomEvent: class {},
     filterState: {}, filteredSelection: null, filteredError: null,
     selectionLogic: { createState: (value) => value }, renderFilterControls() {},
     kinematicsPanel: { update() {} },

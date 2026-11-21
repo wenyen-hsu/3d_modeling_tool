@@ -159,7 +159,7 @@ function openSceneHarness(loaded, failure = null) {
     },
     surfaceFailure: (...args) => failures.push(args), refreshBackupMetadata: async () => {},
   };
-  const functions = ["clearPartGroup", "show", "showLoadedDocument", "renderScene"]
+  const functions = ["clearPartGroup", "geometryStatus", "show", "showLoadedDocument", "renderScene"]
     .map((name) => html.match(new RegExp(`    function ${name}\\([^]*?\\n    \\}`))[0]).join("\n");
   const listener = html.match(/    document\.getElementById\("open-document"\)\.addEventListener\("change", async \(event\) => \{[\s\S]*?\n    \}\);/)[0];
   vm.runInNewContext(`${functions}\n${listener}`, context);
