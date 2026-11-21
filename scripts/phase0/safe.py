@@ -96,7 +96,7 @@ def native_compound(bodies, ids):
     return out
 
 
-def native_modify(op: str, params: dict, body: "Solid", resolved=None):
+def native_modify(op: str, params: dict, body: "Solid", resolved=None, bodies=None):
     _require_occt()
     assert_solid(body, label=op)
     if body.backend != "occt":
@@ -114,7 +114,8 @@ def native_modify(op: str, params: dict, body: "Solid", resolved=None):
             edges = [own[i] for i in ids]
         else:
             edges = _occt_vertical_edges(source.raw)
-    raw = _brep_features().modify(op, params, source.raw, edges)
+    sources = {ident: item.copy() for ident, item in (bodies or {}).items() if item.backend == "occt"}
+    raw = _brep_features().modify(op, params, source.raw, edges, sources)
     results = raw if isinstance(raw, list) else [raw]
     solids = []
     for shape in results:

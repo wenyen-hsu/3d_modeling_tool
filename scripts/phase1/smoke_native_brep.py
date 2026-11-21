@@ -209,6 +209,17 @@ def main():
                 assert not errors, errors
                 screenshot("13-cleared", before)
                 assert canvas_hashes["13-cleared"] == canvas_hashes["09-surface"], "clearing overlays failed to restore viewport"
+                apply("14-general-loft", "native_loft", {"sections": [
+                    {"id": "a", "points": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]},
+                    {"id": "b", "points": [[4,0,10],[14,0,10],[14,10,10],[4,10,10],[4,0,10]]}]}, 1000)
+                guide = apply("15-guide-body", "cylinder", {"radius": 10}, 1000*math.pi)
+                apply("16-curved-guide", "native_sweep", {"guide_mode": "surface", "guide_body_id": guide["active_body_id"],
+                      "guide_face_id": 0, "path_uv": [[0,5],[math.pi/2,5]], "radius": 1}, 5*math.pi**2)
+                patch = apply("17-nonplanar-patch", "surface_patch", {"new_body": False, "edges": [
+                    [[0,0,0],[10,0,0]], [[10,0,0],[10,10,5]], [[10,10,5],[0,10,0]], [[0,10,0],[0,0,0]]]}, 0, "sheet")
+                assert 100 < patch["geometry_measurement"]["area_mm2"] < 125
+                assert patch["geometry_measurement"]["free_boundary_count"] == 1
+                assert not errors, errors
                 browser.close()
             log(f"PASS browser smoke: {len(steps)} states; 0 console/page errors; HEAD {sha}")
         finally:
