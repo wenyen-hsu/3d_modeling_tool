@@ -57,6 +57,7 @@ if [[ "$VENV_BASE_PREFIX" != "$BUILD_PYTHON_PREFIX" ]]; then
   exit 1
 fi
 "$VENV/bin/python" -m pip install -r "$SCRIPT_DIR/requirements-macos.txt"
+RUNTIME_INFO="$("$VENV/bin/python" "$SCRIPT_DIR/backend.py" --runtime-info)"
 PYTHONPATH="$SCRIPT_DIR" "$VENV/bin/python" -m unittest discover -s "$SCRIPT_DIR/tests" -p 'test_*.py'
 
 rm -rf "$BUILD_DIR" "$APP_PATH" "$DMG_PATH"
@@ -82,10 +83,21 @@ SOURCE_TREE_CLEAN="true"
 if ! git -C "$REPO_ROOT" diff --quiet HEAD -- || [[ -n "$(git -C "$REPO_ROOT" ls-files --others --exclude-standard)" ]]; then
   SOURCE_TREE_CLEAN="false"
 fi
-PYTHON_RUNTIME_VERSION="$("$VENV/bin/python" -c 'import platform; print(platform.python_version())')"
-printf '{"source_commit":"%s","source_tree_clean":%s,"python_runtime":"%s","platform":"macOS-arm64","minimum_macos":"%s"}\n' \
-  "$SOURCE_COMMIT" "$SOURCE_TREE_CLEAN" "$PYTHON_RUNTIME_VERSION" "$MINIMUM_MACOS_VERSION" \
-  > "$APP_STAGE/Contents/Resources/BUILD_INFO.json"
+RUNTIME_INFO="$RUNTIME_INFO" SOURCE_COMMIT="$SOURCE_COMMIT" SOURCE_TREE_CLEAN="$SOURCE_TREE_CLEAN" \
+  MINIMUM_MACOS_VERSION="$MINIMUM_MACOS_VERSION" PYTHONPATH="$SCRIPT_DIR" \
+  "$VENV/bin/python" - "$APP_STAGE/Contents/Resources/BUILD_INFO.json" <<'PY'
+import backend
+import json
+import os
+import sys
+from pathlib import Path
+
+info = backend._build_info(json.loads(os.environ["RUNTIME_INFO"]), os.environ["SOURCE_COMMIT"],
+                           os.environ["SOURCE_TREE_CLEAN"] == "true", os.environ["MINIMUM_MACOS_VERSION"])
+target = Path(sys.argv[1])
+target.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+target.with_name("THIRD_PARTY_MANIFEST.json").write_text(json.dumps(info["third_party"], indent=2) + "\n", encoding="utf-8")
+PY
 swiftc \
   -parse-as-library \
   -O \

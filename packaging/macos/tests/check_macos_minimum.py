@@ -11,7 +11,19 @@ from pathlib import Path
 
 
 def version_tuple(value: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in value.split("."))
+    parts = tuple(int(part) for part in value.split("."))
+    return parts + (0,) * max(0, 3 - len(parts))
+
+
+def validate_minimums(declared: str, wheel_version: tuple[int, ...], native_versions: list) -> None:
+    if not native_versions:
+        raise RuntimeError("no Mach-O binaries found in the app bundle")
+    ceiling = version_tuple(declared)
+    if version_tuple(".".join(map(str, wheel_version))) > ceiling:
+        raise RuntimeError("wheel deployment target exceeds LSMinimumSystemVersion")
+    for version, value, path in native_versions:
+        if version > ceiling:
+            raise RuntimeError(f"bundled Mach-O minimum {value} exceeds LSMinimumSystemVersion {declared}: {path}")
 
 
 def wheel_minimum() -> tuple[tuple[int, ...], list[str]]:
@@ -23,7 +35,7 @@ def wheel_minimum() -> tuple[tuple[int, ...], list[str]]:
             match = re.search(r"macosx_(\d+)_(\d+)_", line)
             if not match:
                 continue
-            version = (int(match.group(1)), int(match.group(2)))
+            version = version_tuple(f"{match.group(1)}.{match.group(2)}")
             if version > highest:
                 highest = version
                 sources = [f"{distribution.metadata.get('Name')}=={distribution.version}"]
@@ -80,6 +92,17 @@ def main() -> int:
         raise RuntimeError("BUILD_INFO.json minimum_macos does not match Info.plist")
     if build_info.get("platform") != "macOS-arm64":
         raise RuntimeError("BUILD_INFO.json platform must be macOS-arm64")
+    if build_info.get("usd_brep_available") is not False or build_info.get("occt_available") is not True:
+        raise RuntimeError("BUILD_INFO.json must declare native OCCT without usd-brep")
+    if build_info.get("ocp_version") != "7.9.3.1.1":
+        raise RuntimeError("packaged OCP must match the gated 7.9.3.1.1 runtime")
+    manifest = json.loads((app / "Contents/Resources/THIRD_PARTY_MANIFEST.json").read_text())
+    if not manifest.get("python_packages") or build_info.get("third_party") != manifest:
+        raise RuntimeError("BUILD_INFO.json must contain the packaged license/version manifest")
+    for key in ("source_commit", "source_tree_clean", "ocp_version", "usd_brep_available",
+                "occt_available", "minimum_macos", "platform", "python_runtime"):
+        if key not in manifest.get("build", {}) or manifest["build"][key] != build_info[key]:
+            raise RuntimeError(f"packaged license manifest build field differs from BUILD_INFO.json: {key}")
     if build_info.get("python_runtime") != platform.python_version():
         raise RuntimeError("BUILD_INFO.json Python version does not match the build runtime")
     if platform.machine() != "arm64":
@@ -88,6 +111,9 @@ def main() -> int:
     wheel_version, wheel_sources = wheel_minimum()
     native_versions: list[tuple[tuple[int, ...], str, Path]] = []
     for path in app.rglob("*"):
+        name = path.name.lower().replace("-", "_")
+        if name == "usd_brep" or name.startswith(("usd_brep.", "usd_brep_")):
+            raise RuntimeError(f"usd-brep must not be present in the bundle: {path}")
         if not path.is_file():
             continue
         description = subprocess.run(
@@ -105,8 +131,6 @@ def main() -> int:
     native_version = max(value for value, _, _ in native_versions)
     wheel_version_str = ".".join(str(part) for part in wheel_version)
     native_version_str = ".".join(str(part) for part in native_version)
-    expected = max(wheel_version, native_version)
-    declared_version = version_tuple(declared)
     print(
         "macOS minimum audit: "
         f"wheel tags {wheel_version_str} ({', '.join(wheel_sources)}); "
@@ -120,11 +144,7 @@ def main() -> int:
         f"minimum_macos={build_info['minimum_macos']}; "
         f"source_tree_clean={build_info['source_tree_clean']}"
     )
-    if declared_version != expected:
-        raise RuntimeError(
-            "LSMinimumSystemVersion must equal the maximum wheel/native minimum "
-            f"({'.'.join(map(str, expected))}), not {declared}"
-        )
+    validate_minimums(declared, wheel_version, native_versions)
     return 0
 
 

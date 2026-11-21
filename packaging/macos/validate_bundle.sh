@@ -41,7 +41,9 @@ for asset in \
   "$INTERNAL_DIR/vendor/three/examples/jsm/controls/OrbitControls.js" \
   "$INTERNAL_DIR/vendor/three/LICENSE" \
   "$INTERNAL_DIR/cmeel.prefix/lib/libpinocchio_default.dylib" \
+  "$INTERNAL_DIR/cmeel.prefix/bin/assimp" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_NOTICES.md" \
+  "$COPY_APP/Contents/Resources/THIRD_PARTY_MANIFEST.json" \
   "$COPY_APP/Contents/Resources/BUILD_INFO.json" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OCP/LICENSE" \
   "$COPY_APP/Contents/Resources/ThirdPartyLicenses/OCCT/LICENSE_LGPL_21.txt" \
@@ -67,6 +69,22 @@ fi
 
 echo 'Running bundled --check with a clean environment (no host Python, no UI server).'
 env -i HOME="$HOME" PATH=/usr/bin:/bin "$BACKEND" --check
+
+echo 'Checking copied-app native provenance, all seven importers, 3MF export and PNG canvas without host readers.'
+mkdir -p "$COPY_ROOT/exchange-home"
+env -i HOME="$COPY_ROOT/exchange-home" PATH=/usr/bin:/bin "$BACKEND" --check-exchange --report-file "$COPY_ROOT/exchange-runtime.json"
+"$VENV/bin/python" - "$COPY_APP/Contents/Resources/BUILD_INFO.json" "$COPY_ROOT/exchange-runtime.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+built, runtime = [json.loads(Path(path).read_text()) for path in sys.argv[1:]]
+for key in ("usd_brep_available", "occt_available", "ocp_version", "python_runtime", "platform", "numpy_blas", "third_party", "project_modules"):
+    if built[key] != runtime[key]:
+        raise RuntimeError(f"bundled runtime differs from BUILD_INFO.json: {key}")
+print(json.dumps(runtime["exchange"], indent=2))
+print("Bundled project modules:", ", ".join(runtime["project_modules"]))
+PY
 
 echo 'Running copied-app HTTP/API/assembly server smoke with a clean environment.'
 "$VENV/bin/python" "$SCRIPT_DIR/tests/smoke_server.py" "$BACKEND" "$COPY_ROOT"

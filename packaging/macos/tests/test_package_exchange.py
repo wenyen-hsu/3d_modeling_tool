@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import backend
+import check_macos_minimum as minimum
+
+
+PACKAGE = Path(__file__).resolve().parents[1]
+ROOT = PACKAGE.parents[1]
+
+
+class PackageExchangeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.viewer = backend._load_viewer(ROOT)
+
+    def test_runtime_metadata_has_exact_versions_licenses_and_native_backend(self):
+        info = backend._runtime_info(self.viewer)
+        self.assertIs(info["usd_brep_available"], False)
+        self.assertIs(info["occt_available"], True)
+        self.assertEqual(info["ocp_version"], "7.9.3.1.1")
+        self.assertIn("openblas", info["numpy_blas"]["name"].lower())
+        manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
+        self.assertEqual(info["third_party"], manifest)
+        required = {"cadquery-ocp-novtk", "numpy", "ezdxf", "rhino3dm", "trimesh", "cmeel-assimp",
+                    "cmeel", "cmeel-zlib", "fonttools", "pyparsing", "typing_extensions"}
+        self.assertEqual({row["distribution"] for row in manifest["python_packages"]}, required)
+        requirements = (PACKAGE / "requirements-macos.txt").read_text()
+        for row in manifest["python_packages"]:
+            if row["distribution"] != "numpy":
+                self.assertIn(f'{row["distribution"]}=={row["version"]}', requirements)
+        self.assertIn("numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl#sha256=b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4", requirements)
+        for notice in ("OpenBLAS", "GPL-3.0-or-later WITH GCC-exception-3.1", "GCC RUNTIME LIBRARY EXCEPTION", "Version 3.1, 31 March 2009"):
+            self.assertIn(notice, (PACKAGE / "licenses/NumPy/LICENSE.txt").read_text())
+
+    def test_real_importers_json_provenance_3mf_png_and_mesh_rejection(self):
+        result = backend._check_exchange(self.viewer, ROOT)
+        self.assertEqual(len(result["importers"]), 7)
+        for filename, exact in (("iges-open.igs", True), ("sat-open.sat", True), ("rhino-open.3dm", True),
+                                ("obj-open.obj", False), ("stl-open.stl", False), ("fbx-open.fbx", False)):
+            self.assertIs(result["importers"][filename]["native_exact"], exact)
+        self.assertTrue(result["rhino_mesh_rejected"])
+        self.assertTrue(result["3mf_export"])
+        self.assertTrue(result["png_canvas"])
+
+    def test_build_info_and_packaged_manifest_share_source_backend_and_floor(self):
+        runtime = backend._runtime_info(self.viewer)
+        original = json.loads(json.dumps(runtime))
+        runtime["platform"] = "macOS-arm64"
+        info = backend._build_info(runtime, "a" * 40, True, "14.0")
+        for key in ("source_commit", "source_tree_clean", "ocp_version", "usd_brep_available",
+                    "occt_available", "minimum_macos", "platform", "python_runtime"):
+            self.assertEqual(info["third_party"]["build"][key], info[key])
+        self.assertEqual(info["source_commit"], "a" * 40)
+        self.assertEqual(info["minimum_macos"], "14.0")
+        self.assertNotIn("build", runtime["third_party"])
+        original["platform"] = "not-macOS-arm64"
+        with self.assertRaisesRegex(RuntimeError, "native macOS-arm64"):
+            backend._build_info(original, "a" * 40, True, "14.0")
+
+    def test_missing_assimp_is_an_error_not_an_optional_skip(self):
+        for path in ("/nonexistent/assimp", str(PACKAGE)):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"CAD_WORKBENCH_ASSIMP": path}):
+                with self.assertRaisesRegex(RuntimeError, "Assimp CLI"):
+                    backend._check_exchange(self.viewer, ROOT)
+
+    def test_check_exchange_report_file_without_test_only_image_or_mesh_readers(self):
+        program = """
+import importlib.abc
+import runpy
+import sys
+
+class BlockTestReaders(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in ('PIL', 'networkx', 'lxml'):
+            raise ModuleNotFoundError(fullname, name=fullname)
+
+sys.meta_path.insert(0, BlockTestReaders())
+sys.argv = [sys.argv[1], '--check-exchange', '--report-file', sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "report.json"
+            completed = subprocess.run([sys.executable, "-c", program, str(PACKAGE / "backend.py"), str(target)],
+                                       cwd=ROOT, capture_output=True, text=True, timeout=90)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            report = json.loads(target.read_text())
+        self.assertEqual(len(report["exchange"]["importers"]), 7)
+        self.assertTrue(report["exchange"]["3mf_export"])
+        self.assertTrue(report["exchange"]["png_canvas"])
+
+    def test_usd_brep_presence_is_rejected_even_if_safe_uses_occt(self):
+        with mock.patch.object(backend, "_usd_brep_present", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "without usd-brep"):
+                backend._runtime_info(self.viewer)
+
+    def test_runtime_version_mismatch_is_rejected(self):
+        with mock.patch.object(backend.importlib.metadata, "version", return_value="not-pinned"):
+            with self.assertRaisesRegex(RuntimeError, "runtime version"):
+                backend._runtime_info(self.viewer)
+
+    def test_reader_module_is_required_even_when_metadata_is_present(self):
+        original = backend.importlib.import_module
+        def load(name, *args, **kwargs):
+            if name == "ezdxf":
+                raise ModuleNotFoundError("ezdxf")
+            return original(name, *args, **kwargs)
+        with mock.patch.object(backend.importlib, "import_module", load):
+            with self.assertRaisesRegex(ModuleNotFoundError, "ezdxf"):
+                backend._runtime_info(self.viewer)
+
+    def test_empty_manifest_is_rejected(self):
+        with mock.patch.object(Path, "read_text", return_value='{"python_packages": []}'):
+            with self.assertRaisesRegex(RuntimeError, "must list runtime packages"):
+                backend._runtime_info(self.viewer)
+
+    def test_uncleared_or_missing_license_is_rejected(self):
+        manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
+        original = Path.read_text
+        for change, error in (({"redistribution_allowed": False}, "not cleared"),
+                              ({"license_files": []}, "license files are missing"),
+                              ({"license_files": ["missing-license.txt"]}, "license file is missing")):
+            value = json.loads(json.dumps(manifest))
+            value["python_packages"][0].update(change)
+            def read(path, *args, **kwargs):
+                return json.dumps(value) if path.name == "THIRD_PARTY_MANIFEST.json" else original(path, *args, **kwargs)
+            with self.subTest(change=change), mock.patch.object(Path, "read_text", read):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    backend._runtime_info(self.viewer)
+
+    def test_frozen_environment_forces_bundled_assimp_instead_of_host(self):
+        with mock.patch.dict(os.environ, {"CAD_WORKBENCH_ASSIMP": "/host/assimp"}):
+            backend._configure_frozen_environment(PACKAGE)
+            self.assertEqual(os.environ["CAD_WORKBENCH_ASSIMP"], str(PACKAGE / "bin/assimp"))
+
+
+class MacMinimumTests(unittest.TestCase):
+    def test_app_floor_may_exceed_all_wheel_and_native_minimums(self):
+        minimum.validate_minimums("14.0", (11, 0), [((13, 7, 0), "13.7", Path("rhino.so"))])
+        minimum.validate_minimums("14.0", (14, 0), [((14, 0, 0), "14.0.0", Path("backend"))])
+        self.assertEqual(minimum.version_tuple("14.0"), minimum.version_tuple("14.0.0"))
+
+    def test_every_native_binary_must_fit_the_declared_floor(self):
+        with self.assertRaisesRegex(RuntimeError, "reader.dylib"):
+            minimum.validate_minimums("14.0", (11, 0), [((11, 1, 0), "11.1", Path("ocp.so")),
+                                                      ((14, 1, 0), "14.1", Path("reader.dylib"))])
+
+    def test_empty_native_scan_and_newer_wheel_are_errors(self):
+        with self.assertRaisesRegex(RuntimeError, "no Mach-O"):
+            minimum.validate_minimums("14.0", (11, 0), [])
+        with self.assertRaisesRegex(RuntimeError, "wheel deployment"):
+            minimum.validate_minimums("14.0", (15, 0), [((11, 1, 0), "11.1", Path("ocp.so"))])
+
+    def test_otool_reads_current_and_legacy_macos_minimums(self):
+        for command, version in (("cmd LC_BUILD_VERSION\n platform 1\n minos 13.7", "13.7"),
+                                 ("cmd LC_VERSION_MIN_MACOSX\n version 11.0", "11.0")):
+            completed = subprocess.CompletedProcess([], 0, command)
+            with self.subTest(command=command), mock.patch.object(minimum.subprocess, "run", return_value=completed):
+                self.assertEqual(minimum.macho_minimum(Path("native")), [version])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,8 +6,8 @@ The source copies are maintained in `packaging/macos/licenses/`.
 
 | Component | Version | License text |
 | --- | --- | --- |
-| CadQuery OCP Python bindings | 7.8.1.1.post1 | `OCP/LICENSE` (Apache License 2.0) |
-| Open CASCADE Technology (OCCT) | 7.8.1 | `OCCT/LICENSE_LGPL_21.txt` and `OCCT/OCCT_LGPL_EXCEPTION.txt` (LGPL 2.1 with OCCT exception) |
+| CadQuery OCP Python bindings (no VTK) | 7.9.3.1.1 | `OCP/LICENSE` (Apache License 2.0) |
+| Open CASCADE Technology (OCCT) | 7.9.3 | `OCCT/LICENSE_LGPL_21.txt` and `OCCT/OCCT_LGPL_EXCEPTION.txt` (LGPL 2.1 with OCCT exception) |
 | OpenUSD (`usd-core`) | 26.8 | `OpenUSD/LICENSE.txt` (Tomorrow Open Source Technology License 1.0) |
 | Pinocchio (`pin`, `libpinocchio`) | 4.1.0 | `Pinocchio/LICENSE` (license text distributed with the wheels) |
 | Coal (`coal`, `libcoal`) | 3.0.3 | `Coal/LICENSE` |
@@ -23,10 +23,45 @@ The source copies are maintained in `packaging/macos/licenses/`.
 | cmeel-zlib | 1.3.2 | `cmeel/Zlib/LICENSE` |
 | CPython | 3.12.16 | `Python/LICENSE` (Python Software Foundation License 2.0) |
 | OpenSSL | 3.5.9 | `OpenSSL/LICENSE.txt` (Apache License 2.0; linked by the bundled Python runtime) |
-| NumPy | 2.5.5 | `NumPy/LICENSE.txt` and all nested files under `NumPy/numpy/` |
+| NumPy, audited macosx_11_0_arm64 OpenBLAS wheel | 2.5.5 | `NumPy/LICENSE.txt` and all nested files under `NumPy/numpy/`; BSD/MIT/0BSD/Zlib/CC0 and bundled OpenBLAS/GCC runtime notices |
 | SciPy | 1.16.3 | `SciPy/LICENSE.txt` (BSD 3-Clause and bundled-library notices) |
 | PyInstaller bootloader | 6.22.3 | `PyInstaller/COPYING.txt` (GPL with the PyInstaller bootloader exception) |
 | Three.js and OrbitControls | 0.170.0 | `Three.js/LICENSE` (MIT License) |
+
+## Exchange readers and redistribution
+
+`THIRD_PARTY_MANIFEST.json` is packaged next to this file and embedded in
+`BUILD_INFO.json`. It records each pinned reader/runtime version, license,
+redistribution allowance and notice obligations. All listed components permit
+redistribution subject to the recorded conditions. Runtime metadata is checked
+against those pins before building and by the copied-app verifier.
+
+| Reader/runtime | Version | License and packaged text |
+| --- | --- | --- |
+| ezdxf | 1.4.3 | MIT; `Readers/ezdxf-LICENSE` |
+| rhino3dm/openNURBS | 8.17.0 | MIT; `Readers/rhino3dm-LICENSE` |
+| trimesh | 4.10.1 | MIT; `Readers/trimesh-LICENSE.md` |
+| fonttools | 4.68.0 | MIT and external OFL-1.1 font notices; `Readers/fonttools-LICENSE*` |
+| pyparsing | 3.3.3 | MIT; `Readers/pyparsing-LICENSE` |
+| typing_extensions | 4.16.0 | PSF-2.0; `MCP/typing-extensions-4.16.0_LICENSE` |
+| Assimp CLI/native library, cmeel-assimp | 6.0.5 | BSD-3-Clause; `cmeel/Assimp/LICENSE` |
+| cmeel | 0.62.0 | BSD-2-Clause; `cmeel/LICENSE` |
+| cmeel-zlib | 1.3.2 | Zlib; `cmeel/Zlib/LICENSE` |
+
+The NumPy wheel SHA-256 is
+`b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4`.
+Its actual Mach-O payload uses `libscipy_openblas64_.dylib`, not Accelerate;
+no separately loaded GCC runtime dylibs were found in its load commands.
+The full wheel license at `NumPy/LICENSE.txt` includes the OpenBLAS BSD notices,
+the GCC runtime notice (`GPL-3.0-or-later WITH GCC-exception-3.1`), complete GPLv3,
+and GCC Runtime Library Exception 3.1 text. The exception permits the applicable
+runtime redistribution; these notices are retained even without separately
+loaded GCC dylibs.
+
+Pillow, networkx and lxml are source-test fixture/independent-oracle dependencies,
+not production #43 dependencies. The production 3MF writer uses stdlib XML/ZIP;
+PNG/JPEG canvas validation uses bounded stdlib parsing. They are not required by
+this candidate's Mac requirements.
 
 ## MCP SDK runtime dependencies
 
@@ -68,8 +103,8 @@ distribution license files are retained under `licenses/MCP/` and copied to
 | typing-inspection | 0.4.5 | `MCP/typing-inspection-0.4.5_LICENSE` (MIT) |
 | Uvicorn | 0.54.0 | `MCP/uvicorn-0.54.0_LICENSE.md` (BSD 3-Clause) |
 
-`vtk` and `matplotlib` are build-environment dependencies and are explicitly
-excluded from the frozen app.
+`vtk` and `matplotlib` are explicitly excluded from the frozen app. The pinned
+OCP distribution does not require VTK.
 
 ## Three.js source provenance
 

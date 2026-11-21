@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import sys
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
@@ -12,11 +13,18 @@ CMEEL_PREFIX = SITE_PACKAGES / "cmeel.prefix"
 datas = [
     (str(REPO_ROOT / "scripts"), "project/scripts"),
     (str(PACKAGE_DIR / "vendor"), "vendor"),
+    (str(PACKAGE_DIR / "THIRD_PARTY_MANIFEST.json"), "metadata"),
+    (str(PACKAGE_DIR / "PROJECT_MODULES.json"), "metadata"),
 ]
 binaries = []
 hiddenimports = []
 
-for package in ("OCP", "pxr", "pinocchio", "scipy"):
+project_modules = json.loads((PACKAGE_DIR / "PROJECT_MODULES.json").read_text())
+missing = [name for name in project_modules if not (REPO_ROOT / name).is_file()]
+if missing:
+    raise RuntimeError(f"missing project modules in source data: {', '.join(missing)}")
+
+for package in ("OCP", "pxr", "pinocchio", "scipy", "numpy", "ezdxf", "rhino3dm", "trimesh", "fontTools"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries
@@ -52,7 +60,13 @@ for package in MCP_PACKAGES:
 for package in ("mcp", "cryptography"):
     datas += copy_metadata(package, recursive=True)
 
+manifest = json.loads((PACKAGE_DIR / "THIRD_PARTY_MANIFEST.json").read_text())
+for package in manifest["python_packages"]:
+    datas += copy_metadata(package["distribution"])
+
 hiddenimports += [
+    "pyparsing",
+    "typing_extensions",
     "_cffi_backend",
     "cryptography.hazmat.bindings._rust",
     "pydantic_core._pydantic_core",
@@ -62,7 +76,12 @@ hiddenimports += [
 for library in (CMEEL_PREFIX / "lib").glob("*.dylib"):
     binaries.append((str(library), "cmeel.prefix/lib"))
 
-for relative in ("share/pinocchio", "share/coal", "share/urdfdom", "share/eigenpy"):
+assimp = CMEEL_PREFIX / "bin" / "assimp"
+if not assimp.is_file():
+    raise RuntimeError(f"required native Assimp CLI is missing: {assimp}")
+binaries.append((str(assimp), "cmeel.prefix/bin"))
+
+for relative in ("share/pinocchio", "share/coal", "share/urdfdom", "share/eigenpy", "share/assimp", "share/doc/assimp"):
     resource = CMEEL_PREFIX / relative
     if resource.is_dir():
         datas.append((str(resource), f"cmeel.prefix/{relative}"))

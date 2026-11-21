@@ -4,18 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
 import json
 import mimetypes
 import os
+import platform
 import signal
+import struct
 import sys
 import tempfile
 import traceback
 import uuid
+import zipfile
+import zlib
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+from xml.etree import ElementTree as ET
 
 
 def _roots() -> tuple[Path, Path, Path | None]:
@@ -35,6 +41,149 @@ def _configure_frozen_environment(prefix: Path | None) -> None:
         part for part in (str(library_dir), existing) if part
     )
     os.environ["CMEEL_PREFIX"] = str(prefix)
+    os.environ["CAD_WORKBENCH_ASSIMP"] = str(prefix / "bin" / "assimp")
+
+
+def _usd_brep_present() -> bool:
+    try:
+        importlib.metadata.distribution("usd-brep")
+        return True
+    except importlib.metadata.PackageNotFoundError:
+        return importlib.util.find_spec("usd_brep") is not None
+
+
+def _project_modules(project_root: Path) -> list[str]:
+    catalog = (Path(sys._MEIPASS) / "metadata" / "PROJECT_MODULES.json"
+               if getattr(sys, "frozen", False) else Path(__file__).with_name("PROJECT_MODULES.json"))
+    modules = json.loads(catalog.read_text(encoding="utf-8"))
+    if not isinstance(modules, list) or not modules:
+        raise RuntimeError("project module catalog must not be empty")
+    missing = [name for name in modules if not (project_root / name).is_file()]
+    if missing:
+        raise RuntimeError(f"missing bundled project modules: {', '.join(missing)}")
+    return modules
+
+
+def _runtime_info(viewer) -> dict:
+    safe = viewer.SESSION.dag.safe
+    if _usd_brep_present() or safe.usd_brep_available() or not safe.occt_available():
+        raise RuntimeError("the packaged runtime must use native OCCT without usd-brep present")
+    frozen = getattr(sys, "frozen", False)
+    manifest_path = (Path(sys._MEIPASS) / "metadata" / "THIRD_PARTY_MANIFEST.json"
+                     if frozen else Path(__file__).with_name("THIRD_PARTY_MANIFEST.json"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    resources = Path(sys.executable).resolve().parent.parent
+    if frozen:
+        packaged = json.loads((resources / "THIRD_PARTY_MANIFEST.json").read_text(encoding="utf-8"))
+        template = dict(packaged)
+        template.pop("build", None)
+        if template != manifest:
+            raise RuntimeError("packaged license manifest differs from the frozen template")
+        manifest = packaged
+    packages = manifest.get("python_packages")
+    if not isinstance(packages, list) or not packages:
+        raise RuntimeError("third-party manifest must list runtime packages")
+    licenses = (resources / "ThirdPartyLicenses"
+                if frozen else Path(__file__).with_name("licenses"))
+    for package in packages:
+        name = package["distribution"]
+        if importlib.metadata.version(name) != package["version"]:
+            raise RuntimeError(f"runtime version does not match the manifest: {name}")
+        if package.get("module"):
+            importlib.import_module(package["module"])
+        if package.get("redistribution_allowed") is not True or not package.get("license"):
+            raise RuntimeError(f"runtime license is not cleared: {name}")
+        if not package.get("license_files"):
+            raise RuntimeError(f"runtime license files are missing: {name}")
+        for relative in package["license_files"]:
+            path = licenses / relative
+            if not path.is_file() or path.stat().st_size == 0:
+                raise RuntimeError(f"runtime license file is missing: {relative}")
+    numpy = importlib.import_module("numpy")
+    blas = numpy.__config__.CONFIG["Build Dependencies"]["blas"]
+    if "openblas" not in blas.get("name", "").lower():
+        raise RuntimeError("the candidate requires the audited NumPy OpenBLAS wheel")
+    return {
+        "usd_brep_available": False, "occt_available": True,
+        "ocp_version": importlib.metadata.version("cadquery-ocp-novtk"),
+        "python_runtime": platform.python_version(),
+        "platform": "macOS-arm64" if platform.system() == "Darwin" and platform.machine() == "arm64"
+                    else f"{platform.system()}-{platform.machine()}",
+        "numpy_blas": {key: blas.get(key) for key in ("name", "version", "openblas configuration")},
+        "third_party": manifest,
+        "project_modules": list(viewer._packaged_modules),
+    }
+
+
+def _build_info(runtime: dict, commit: str, clean: bool, minimum: str) -> dict:
+    if runtime["platform"] != "macOS-arm64":
+        raise RuntimeError("candidate build requires native macOS-arm64")
+    info = json.loads(json.dumps(runtime))
+    info.update(source_commit=commit, source_tree_clean=clean, minimum_macos=minimum)
+    fields = ("source_commit", "source_tree_clean", "ocp_version", "usd_brep_available",
+              "occt_available", "minimum_macos", "platform", "python_runtime")
+    info["third_party"]["build"] = {key: info[key] for key in fields}
+    return info
+
+
+def _check_exchange(viewer, project_root: Path) -> dict:
+    cli = Path(os.environ.get("CAD_WORKBENCH_ASSIMP", str(Path(sys.executable).with_name("assimp"))))
+    if not cli.is_file() or not os.access(cli, os.X_OK):
+        raise RuntimeError("required Assimp CLI is missing or not executable")
+    previous = os.environ.get("CAD_WORKBENCH_ASSIMP")
+    os.environ["CAD_WORKBENCH_ASSIMP"] = str(cli)
+    try:
+        with tempfile.TemporaryDirectory(prefix="modeling-exchange-check-") as temporary:
+            directory = Path(temporary)
+            fixtures = project_root / "scripts/phase1/fixtures/legal-import"
+            results = {}
+            for filename, exact in (("two-entities-dxf-open.dxf", None), ("iges-open.igs", True),
+                                    ("obj-open.obj", False), ("stl-open.stl", False),
+                                    ("rhino-open.3dm", True), ("sat-open.sat", True), ("fbx-open.fbx", False)):
+                session = viewer.Session(directory / "backup.json")
+                payload = session.open_exchange(filename, (fixtures / filename).read_bytes())
+                if exact is None:
+                    sketch = payload["sketch"]
+                    if len(sketch["lines"]) != 1 or len(sketch["circles"]) != 1:
+                        raise RuntimeError("DXF importer did not preserve its curves")
+                else:
+                    body, = payload["bodies"]
+                    if body["native_exact"] is not exact or abs(payload["volume"] - 1000) > 1e-6:
+                        raise RuntimeError(f"import geometry/provenance failed: {filename}")
+                    reopened = viewer.Session(directory / "reopened.json")
+                    reopened.load_document(session.save_document())
+                    if reopened.dag.body.native_exact is not exact or abs(reopened.dag.body.volume() - 1000) > 1e-6:
+                        raise RuntimeError(f"import JSON replay failed: {filename}")
+                results[filename] = {"imported": True, "native_exact": exact}
+            before = session.save_document()
+            try:
+                session.open_exchange("rhino-mesh-reject.3dm", (fixtures / "rhino-mesh-reject.3dm").read_bytes())
+            except viewer.DocumentError:
+                pass
+            else:
+                raise RuntimeError("Rhino mesh must not be accepted as an exact B-Rep")
+            if session.save_document() != before:
+                raise RuntimeError("Rhino mesh rejection changed the document")
+            target = directory / "cube.3mf"
+            viewer._exchange.export_body(session, target, "3mf")
+            with zipfile.ZipFile(target) as archive:
+                model = ET.fromstring(archive.read("3D/3dmodel.model"))
+            if model.get("unit") != "millimeter" or len(model.findall(".//{*}triangle")) != 12:
+                raise RuntimeError("3MF exporter check failed")
+            def chunk(tag, content):
+                return struct.pack(">I", len(content)) + tag + content + struct.pack(">I", zlib.crc32(tag + content) & 0xffffffff)
+            png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
+                   + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0\0\xff\0")) + chunk(b"IEND", b""))
+            inserted = session.insert_canvas(png)
+            canvas, = inserted["canvases"]
+            if (canvas["width_px"], canvas["height_px"]) != (2, 1) or abs(session.dag.body.volume() - 1000) > 1e-6:
+                raise RuntimeError("PNG canvas insertion check failed")
+            return {"importers": results, "rhino_mesh_rejected": True, "3mf_export": True, "png_canvas": True}
+    finally:
+        if previous is None:
+            os.environ.pop("CAD_WORKBENCH_ASSIMP", None)
+        else:
+            os.environ["CAD_WORKBENCH_ASSIMP"] = previous
 
 
 def _connection_file() -> Path:
@@ -49,6 +198,11 @@ def _connection_file() -> Path:
 
 def _load_viewer(project_root: Path):
     viewer_path = project_root / "scripts" / "phase1" / "viewer.py"
+    modules = _project_modules(project_root)
+    directories = [project_root, *dict.fromkeys((project_root / name).parent for name in modules)]
+    for directory in reversed(directories):
+        if str(directory) not in sys.path:
+            sys.path.insert(0, str(directory))
     spec = importlib.util.spec_from_file_location("packaged_phase1_viewer", viewer_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load viewer from {viewer_path}")
@@ -56,6 +210,7 @@ def _load_viewer(project_root: Path):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     module.STATIC = viewer_path.parent / "static"
+    module._packaged_modules = modules
     return module
 
 
@@ -309,17 +464,34 @@ def main(argv: list[str] | None = None) -> int:
         return _mcp_main(project_root, argv[1:])
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Run the viewer session checks and exit")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--check", action="store_true", help="Run the viewer session checks and exit")
+    checks.add_argument("--runtime-info", action="store_true", help="Validate and print native runtime and license metadata")
+    checks.add_argument("--check-exchange", action="store_true", help="Check bundled importers, export and canvas, then exit")
+    parser.add_argument("--report-file", type=Path, help="Write check JSON separately from native-reader diagnostics")
     parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args(argv)
+    if args.report_file and not (args.runtime_info or args.check_exchange):
+        parser.error("--report-file requires --runtime-info or --check-exchange")
 
     project_root, vendor_root, cmeel_prefix = _roots()
     _configure_frozen_environment(cmeel_prefix)
     viewer = _load_viewer(project_root)
+    if args.runtime_info or args.check_exchange:
+        info = _runtime_info(viewer)
+        if args.check_exchange:
+            info["exchange"] = _check_exchange(viewer, project_root)
+        report = json.dumps(info, indent=2)
+        if args.report_file:
+            args.report_file.write_text(report + "\n", encoding="utf-8")
+            print(f"CHECK_REPORT={args.report_file}")
+        else:
+            print(report)
+        return 0
     if args.check:
         return viewer.main(["--check"])
     if args.ready_file is None:
-        parser.error("--ready-file is required unless --check is used")
+        parser.error("--ready-file is required unless a check is requested")
     return _serve(viewer, vendor_root, args.ready_file)
 
 
