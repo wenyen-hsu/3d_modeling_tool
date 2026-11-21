@@ -682,7 +682,7 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
     await page.screenshot({ path: join(evidence, "configuration-rule-drilled.png") });
     const configured = await parameters(() => page.locator("#configuration-active").selectOption("RULED"));
     near(configured.volume, 3840, 1e-6);
-    near(configured.physical.surface.mass_kg, 3840 * 2700 / 1e9, 1e-9);
+    near(configured.physical.part.mass_kg, 3840 * 2700 / 1e9, 1e-9);
     assert.deepEqual(configured.configuration_aspects.active.suppressed, [hole]);
     assert.equal(configured.configuration_aspects.active.appearance.color, "#2255AA");
     assert.match(await page.locator("#configuration-aspects-active").textContent(), /#2255AA/);

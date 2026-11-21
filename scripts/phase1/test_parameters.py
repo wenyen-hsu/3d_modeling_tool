@@ -448,6 +448,8 @@ class ParameterAcceptanceTests(unittest.TestCase):
             actual, expected = _metrics(solids[0]), _metrics(oracle)
             self.assertTrue(actual["valid"])
             self.assertAlmostEqual(actual["volume"], expected["volume"], places=6)
+            for left, right in zip(actual["bbox"], expected["bbox"]):
+                self.assertAlmostEqual(left, right, places=6)
             for left, right in zip(actual["centroid"], expected["centroid"]):
                 self.assertAlmostEqual(left, right, places=6)
             self.session.undo()
@@ -459,7 +461,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.assertEqual(aspects["suppressed"], [hole])
         self.assertEqual(aspects["hidden"], [aux])
         self.assertEqual(aspects["appearance"]["color"], "#2255AA")
-        self.assertAlmostEqual(redone["physical"]["surface"]["mass_kg"], 3840 * 2700 / 1e9)
+        self.assertAlmostEqual(redone["physical"]["part"]["mass_kg"], 3840 * 2700 / 1e9)
         self.assertAlmostEqual(redone["physical"]["model"]["mass_kg"], (3840 + 8) * 2700 / 1e9)
         reopened = viewer.Session()
         opened = reopened.load_document(json.loads(json.dumps(self.session.save_document())))
