@@ -195,6 +195,10 @@ class SheetMetalTests(unittest.TestCase):
         self.unchanged(model, lambda: sm.sm_edge_flange(model, 3, -90, 20, face="f1"), "already has a bend")
         short = sm.sm_edge_flange(self.base(), 0, 90, 1.5)
         self.unchanged(short, lambda: sm.sm_edge_flange(short, 1, 90, 20, face="f1"), "too short")
+        wall = sm.sm_edge_flange(self.base(), 0, 90, 20)
+        inset = sm.sm_edge_flange(wall, 3, -90, 20, face="f1", offsets={"start": 0, "end": 12})
+        self.unchanged(inset, lambda: sm.sm_edge_flange(
+            inset, 3, -90, 20, face="f1", offsets={"start": 12, "end": 0}), "already has a bend")
 
     def test_legacy_edge_flange_revision_unchanged(self):
         rule = sm.default_rule()

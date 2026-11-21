@@ -630,6 +630,7 @@
           <label for="sm-rule-corner_size"><span data-i18n="sheetmetal.sm_rule.corner_size">Corner size (mm)</span><input id="sm-rule-corner_size" data-testid="sm-rule-corner_size" data-sm-field="corner_size" type="number" step="any" value="2" /></label>
           <label for="sm-rule-corner3_shape"><span data-i18n="sheetmetal.sm_rule.corner3_shape">3-bend relief mode</span><select id="sm-rule-corner3_shape" data-testid="sm-rule-corner3_shape" data-sm-field="corner3_shape"><option value="no_replacement" data-i18n-option="sheetmetal.no_replacement">No replacement</option><option value="intersection" data-i18n-option="sheetmetal.intersection" selected>Intersection</option><option value="full_round" data-i18n-option="sheetmetal.full_round">Full round</option><option value="round_with_radius" data-i18n-option="sheetmetal.round_with_radius">Round with radius</option></select></label>
           <label for="sm-rule-corner3_size"><span data-i18n="sheetmetal.sm_rule.corner3_size">3-bend radius (mm)</span><input id="sm-rule-corner3_size" data-testid="sm-rule-corner3_size" data-sm-field="corner3_size" type="number" step="any" value="2" /></label>
+          <p id="sm-rule-corner3-hint" data-testid="sm-rule-corner3-hint" class="hint"><span data-i18n="sheetmetal.corner3_hint">Intersection trims the bend-aligned rectangle enclosing the allowance-long corner zones. Full round radius: maximum bend allowance. Round with radius: size.</span></p>
           <button id="sm-rule-apply" data-testid="sm-rule-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <form id="sm-base_flange-form" data-sm-op="sm_base_flange" hidden>
@@ -699,6 +700,7 @@
           <label for="sm-corner_relief-mode3" hidden><span data-i18n="sheetmetal.sm_corner_relief.mode3">3-bend relief mode</span><select id="sm-corner_relief-mode3" data-testid="sm-corner_relief-mode3" data-sm-field="mode3"><option value="no_replacement" data-i18n-option="sheetmetal.no_replacement">No replacement</option><option value="intersection" data-i18n-option="sheetmetal.intersection" selected>Intersection</option><option value="full_round" data-i18n-option="sheetmetal.full_round">Full round</option><option value="round_with_radius" data-i18n-option="sheetmetal.round_with_radius">Round with radius</option></select></label>
           <label for="sm-corner_relief-shape"><span data-i18n="sheetmetal.sm_corner_relief.shape">Shape</span><select id="sm-corner_relief-shape" data-testid="sm-corner_relief-shape" data-sm-field="shape"><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="square" data-i18n-option="sheetmetal.square">square</option></select></label>
           <label for="sm-corner_relief-size"><span data-i18n="sheetmetal.sm_corner_relief.size">Size / radius (mm)</span><input id="sm-corner_relief-size" data-testid="sm-corner_relief-size" data-sm-field="size" type="number" step="any" value="2" /></label>
+          <p id="sm-corner_relief-mode-hint" data-testid="sm-corner_relief-mode-hint" class="hint" hidden><span data-i18n="sheetmetal.corner3_hint">Intersection trims the bend-aligned rectangle enclosing the allowance-long corner zones. Full round radius: maximum bend allowance. Round with radius: size.</span></p>
           <button id="sm-corner_relief-apply" data-testid="sm-corner_relief-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <form id="sm-flat_pattern-form" data-sm-op="sm_flat_pattern" hidden>
@@ -2773,6 +2775,7 @@
       const three = document.getElementById("sm-corner_relief-bend_count").value === "3";
       for (const field of ["bend3", "mode3"]) document.querySelector('label[for="sm-corner_relief-' + field + '"]').hidden = !three;
       document.querySelector('label[for="sm-corner_relief-shape"]').hidden = three;
+      document.getElementById("sm-corner_relief-mode-hint").hidden = !three;
     }
 
     function smOptions(select, values, fallback = "", labels = {}) {

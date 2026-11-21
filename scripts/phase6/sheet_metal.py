@@ -410,9 +410,7 @@ def sm_edge_flange(model, edge, angle, height, *, face="f0", height_datum="tange
             attached = line + normal * existing["allowance"]
             if all(abs(cross(a - p, u)) < 1e-8 for a in attached):
                 raise ValueError("cannot flange on the face's attached parent-bend edge")
-        projected = (line - p) @ u
-        if (existing["parent"] == face and all(abs(cross(a - p, u)) < 1e-8 for a in line)
-                and min(length, max(projected)) - max(0, min(projected)) > 1e-8):
+        if existing["parent"] == face and all(abs(cross(a - p, u)) < 1e-8 for a in line):
             raise ValueError("face edge already has a bend")
     _, _, ba = bend_values(model.rule, angle, override, model.tables)
     result = copy.deepcopy(model)
@@ -595,8 +593,9 @@ def three_bend_corner(model, bends):
 
 
 def three_bend_relief(model, bends, shape, size):
-    """Intersection encloses the three allowance-long corner strips in the first bend frame.
+    """Intersection cuts the root-bend-aligned rectangle enclosing the corner strips.
 
+    Each strip extends max allowance from its corner-side bend endpoint.
     Full round uses a circle at the root-side corner with radius=max allowance.
     Round cuts retain the kernel's conservative full-strip removal through bends.
     """

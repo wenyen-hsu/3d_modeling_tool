@@ -609,6 +609,7 @@
     three: ["3-bend corner relief", "三折彎轉角止裂"],
     no_replacement: ["No replacement", "不取代"], intersection: ["Intersection", "交集"],
     full_round: ["Full round", "全圓"], round_with_radius: ["Round with radius", "指定半徑圓形"],
+    corner3_hint: ["Intersection trims the bend-aligned rectangle enclosing the allowance-long corner zones. Full round radius: maximum bend allowance. Round with radius: size.", "交集：修剪沿折彎方向包住轉角折彎區的矩形，各區延伸長度為最大折彎展開長度。全圓：半徑為最大折彎展開長度。指定半徑圓形：半徑為尺寸值。"],
     relief_cut_area: ["Relief cut area (mm²)", "止裂切除面積 (mm²)"],
     corner_clearances: ["Flange-pair clearances (mm)", "翼板間淨距 (mm)"],
     folded_valid: ["Folded solid valid", "折彎實體有效"], flat_valid: ["Flat solid valid", "展開實體有效"],
