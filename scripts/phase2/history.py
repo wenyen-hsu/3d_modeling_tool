@@ -23,22 +23,25 @@ from typing import Any
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
 SKETCH_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch.py"
+CONFIGURATIONS_PATH = Path(__file__).with_name("configurations.py")
 
 
-def _load_sketch():
-    spec = importlib.util.spec_from_file_location("phase3_sketch", SKETCH_PATH)
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {SKETCH_PATH}")
+        raise RuntimeError(f"cannot load {path}")
     import sys
 
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["phase3_sketch"] = mod
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-_sketch = _load_sketch()
+_sketch = _load_module("phase3_sketch", SKETCH_PATH)
+_configurations = _load_module("phase2_configurations", CONFIGURATIONS_PATH)
 ParameterError = _sketch.ParameterError
+ConfigurationError = _configurations.ConfigurationError
 
 CREATE_OPS = (
     "box",
@@ -1339,6 +1342,10 @@ class HistoryDAG:
                     raise HistoryReplayError(
                         "import_step embedded BReps exceed the 5 MiB total limit"
                     )
+            if op == PARAMETER_NODE and "configurations" in params:
+                _configurations.validate(params["configurations"], parameter_rows)
+                if "rows" in params:
+                    parameter_rows(params["rows"])
             self._validate_source_sketch_reference(nid, op, params, latest_sketch_id)
             if query is not None and not isinstance(query, dict):
                 raise HistoryReplayError(f"history node {nid!r} query must be an object or null")
@@ -1387,6 +1394,7 @@ class HistoryDAG:
                 "planes": self.works.planes,
                 "axes": self.works.axes,
                 "points": self.works.points,
+                "systems": self.works.systems,
                 "plane": self.works.plane,
                 "axis": self.works.axis,
                 "point": self.works.point,
@@ -1414,6 +1422,7 @@ class HistoryDAG:
         self.works.planes = work_snap["planes"]
         self.works.axes = work_snap["axes"]
         self.works.points = work_snap["points"]
+        self.works.systems = work_snap["systems"]
         self.works.plane = work_snap["plane"]
         self.works.axis = work_snap["axis"]
         self.works.point = work_snap["point"]
@@ -1676,32 +1685,79 @@ class HistoryDAG:
             raise HistoryReplayError(self.last_error) from exc
         return self.mesh or empty_mesh()
 
-    def document_parameters(self) -> dict:
+    def _parameter_table(self) -> dict:
         node = self.nodes.get(PARAMETER_NODE)
         if node is None:
-            return {}
-        if set(node.params) != {"rows"} or node.query is not None:
+            return {"rows": []}
+        if set(node.params) not in ({"rows"}, {"rows", "configurations"}) or node.query is not None:
             raise HistoryReplayError("invalid document parameter table")
-        return parameter_rows(node.params["rows"])
+        return node.params
+
+    def document_parameters(self) -> dict:
+        table = self._parameter_table()
+        configurations = table.get("configurations")
+        if configurations and configurations["active_id"] is not None:
+            return parameter_rows(configurations["rows"][configurations["active_id"]])
+        return parameter_rows(table["rows"])
+
+    def configurations(self) -> dict:
+        table = self._parameter_table().get("configurations", {"active_id": None, "rows": {}})
+        return {"active_id": table["active_id"], "ids": list(table["rows"])}
+
+    def _set_parameter_table(self, table: dict) -> None:
+        if table["rows"] or "configurations" in table:
+            if PARAMETER_NODE not in self.nodes:
+                if len(self.order) >= 1000:
+                    raise HistoryReplayError("history exceeds 1000 nodes")
+                if self.order:
+                    self.nodes[self.order[0]].parents = [PARAMETER_NODE]
+                self.order.insert(0, PARAMETER_NODE)
+            self.nodes[PARAMETER_NODE] = HistoryNode(
+                PARAMETER_NODE, PARAMETER_NODE, copy.deepcopy(table)
+            )
+        elif PARAMETER_NODE in self.nodes:
+            del self.nodes[PARAMETER_NODE]
+            self.order.pop(0)
+            if self.order:
+                self.nodes[self.order[0]].parents = []
+
+    def add_configuration(self, configuration_id, rows) -> None:
+        table = self._parameter_table()
+        configurations = _configurations.add(
+            table.get("configurations", {"active_id": None, "rows": {}}), configuration_id, rows
+        )
+        snapshot = self._snapshot()
+        try:
+            self._set_parameter_table({
+                **table, "configurations": _configurations.activate(configurations, configuration_id)
+            })
+            self.rebuild()
+        finally:
+            self._restore(snapshot)
+        self._set_parameter_table({**table, "configurations": configurations})
+
+    def activate_configuration(self, configuration_id) -> None:
+        table = self._parameter_table()
+        configurations = table.get("configurations", {"active_id": None, "rows": {}})
+        if configurations["active_id"] == configuration_id:
+            return
+        candidate = _configurations.activate(configurations, configuration_id)
+        snapshot = self._snapshot()
+        try:
+            self._set_parameter_table({**table, "configurations": candidate})
+            self.rebuild()
+            self.selection = None
+        except Exception:
+            self._restore(snapshot)
+            raise
 
     def update_parameters(self, rows: list | None = None, model_edits: list | None = None) -> None:
         snap = self._snapshot()
         try:
-            if rows:
-                if PARAMETER_NODE not in self.nodes:
-                    if len(self.order) >= 1000:
-                        raise HistoryReplayError("history exceeds 1000 nodes")
-                    if self.order:
-                        self.nodes[self.order[0]].parents = [PARAMETER_NODE]
-                    self.order.insert(0, PARAMETER_NODE)
-                self.nodes[PARAMETER_NODE] = HistoryNode(
-                    PARAMETER_NODE, PARAMETER_NODE, {"rows": copy.deepcopy(rows)}
-                )
-            elif rows is not None and PARAMETER_NODE in self.nodes:
-                del self.nodes[PARAMETER_NODE]
-                self.order.pop(0)
-                if self.order:
-                    self.nodes[self.order[0]].parents = []
+            if rows is not None:
+                if self.configurations()["active_id"] is not None:
+                    raise ConfigurationError("read_only", "switch to Default to edit the document parameter table")
+                self._set_parameter_table({**self._parameter_table(), "rows": rows})
             parameters = self.document_parameters()
             if model_edits is not None:
                 self._stage_model_parameters(model_edits, parameters)

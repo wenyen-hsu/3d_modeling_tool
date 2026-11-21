@@ -550,6 +550,16 @@ test("parameter validation detail switches locale with the status prefix", () =>
   assert.equal(readout.textContent, "Error: Duplicate parameter: width.");
 });
 
+test("duplicate configuration feedback translates without changing the ID", () => {
+  const { ui } = loadWorkbench();
+  const status = ui.documentFailureStatus({
+    parameter_error: { code: "configuration_duplicate", params: { id: "SMALL" } },
+  });
+  assert.equal(ui.t(status.key, status.params), "Error: Duplicate configuration ID: SMALL.");
+  ui.setLocale("zh-TW");
+  assert.equal(ui.t(status.key, status.params), "錯誤：組態 ID 重複：SMALL。");
+});
+
 test("opening the exact same document clears user, model, and label drafts before Compute All", async () => {
   const { control, submitted } = parameterControls(loadWorkbench());
   const field = (id, name) => control(id).querySelector(`[data-field="${name}"]`);

@@ -942,6 +942,16 @@ class Session:
 
     @_session_locked
     def parameters_action(self, action: str, data: dict) -> dict:
+        if action == "add_configuration":
+            def add():
+                self.dag.add_configuration(data.get("id"), data.get("rows"))
+                return self.payload()
+            return self._run_modeling_command(add)
+        if action == "activate_configuration" and "id" in data:
+            def activate():
+                self.dag.activate_configuration(data["id"])
+                return self.payload()
+            return self._run_modeling_command(activate)
         if action in ("replace", "compute_all"):
             rows = data.get("rows")
             model_edits = data.get("model_edits") if action == "compute_all" else None
@@ -2085,6 +2095,7 @@ class Session:
             "user": list(parameters.values()),
             "model": self.dag.model_parameters(parameters),
         }
+        mesh["configurations"] = self.dag.configurations()
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -2289,7 +2300,7 @@ class Session:
         payload["error"] = str(exc)
         if parameter_request:
             cause = exc
-            while cause is not None and not isinstance(cause, _hist.ParameterError):
+            while cause is not None and not isinstance(cause, (_hist.ParameterError, _hist.ConfigurationError)):
                 cause = cause.__cause__
             payload["parameter_error"] = (
                 cause.diagnostic if cause is not None else {"code": "replay", "params": {"detail": str(exc)}}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import tempfile
 import threading
 import unittest
@@ -207,6 +208,62 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.assertEqual(reverted["parameters"]["model"][-1]["value"], 10)
         self.assertAlmostEqual(self.volume(extrusion), 2000, delta=1e-4)
 
+    def test_fx_f7_config_add_configurations(self):
+        def rows(width, hole_diameter):
+            return [parameter("width", str(width)), parameter("hole_diameter", str(hole_diameter))]
+
+        def add(configuration_id, width, hole_diameter):
+            return self.session.parameters_action("add_configuration", {
+                "id": configuration_id, "rows": rows(width, hole_diameter),
+            })
+
+        def activate(configuration_id):
+            return self.session.parameters_action("activate_configuration", {"id": configuration_id})
+
+        self.set_rows(*rows(25, 5))
+        self.session.apply("box", {"length": 20, "width": "width", "height": 10})
+        payload = self.session.apply("hole", {
+            "origin": [10, 10, 0], "diameter": "hole_diameter", "depth": 10,
+        })
+        body_id = payload["active_body_id"]
+        feature_ids = self.session.dag.order.copy()
+        defaults = payload["parameters"]
+        for configuration_id, width, diameter in (("SMALL", 20, 4), ("LARGE", 30, 6)):
+            result = add(configuration_id, width, diameter)
+            self.assertIsNone(result["configurations"]["active_id"])
+            self.assertEqual(result["parameters"], defaults)
+            self.assertEqual(result["bodies"], payload["bodies"])
+        self.assertEqual(result["configurations"]["ids"], ["SMALL", "LARGE"])
+        for configuration_id, width, diameter in (("SMALL", 20, 4), ("LARGE", 30, 6)):
+            result = activate(configuration_id)
+            self.assertEqual(result["configurations"]["active_id"], configuration_id)
+            self.assertEqual([(row["value"], row["unit"]) for row in result["parameters"]["user"]],
+                             [(width, "mm"), (diameter, "mm")])
+            self.assertEqual(self.session.dag.order, feature_ids)
+            self.assertEqual(result["active_body_id"], body_id)
+            self.assertAlmostEqual(self.volume(body_id),
+                                   200 * width - 10 * math.pi * (diameter / 2) ** 2, places=6)
+        self.assertEqual(self.session.undo()["configurations"]["active_id"], "SMALL")
+        self.assertEqual(self.session.redo()["configurations"]["active_id"], "LARGE")
+
+        self.session.select("face", 0, body_id)
+        before = self.session.payload()
+        self.assertIsNotNone(before["selection"])
+        self.assert_rejected_without_change(lambda: add("SMALL", 40, 8), "duplicate configuration ID")
+        self.assert_rejected_without_change(lambda: activate("UNKNOWN"), "unknown configuration ID")
+        after = self.session.payload()
+        for key in ("configurations", "selection", "active_body_id", "document", "face_frames", "edge_frames"):
+            self.assertEqual(after[key], before[key], key)
+
+        reopened = viewer.Session(document_backup_path=self.backup).load_document(
+            json.loads(self.backup.read_bytes())
+        )
+        for key in ("configurations", "parameters", "history", "bodies"):
+            self.assertEqual(reopened[key], before[key], key)
+        result = activate(None)
+        self.assertEqual(result["parameters"], defaults)
+        self.assertEqual(result["bodies"], payload["bodies"])
+
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):
             with ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler) as server:
@@ -236,6 +293,20 @@ class ParameterAcceptanceTests(unittest.TestCase):
                         self.assertEqual(json.load(response)["parameter_error"], {
                             "code": "duplicate", "params": {"name": "width"},
                         })
+                    configuration = {"action": "add_configuration", "id": "SMALL", "rows": [parameter("width", "21")]}
+                    with post(configuration) as response:
+                        self.assertEqual(json.load(response)["configurations"], {"active_id": None, "ids": ["SMALL"]})
+                    with post({"action": "activate_configuration", "id": "SMALL"}) as response:
+                        self.assertEqual(json.load(response)["parameters"]["user"][0]["value"], 21)
+                    with self.assertRaises(HTTPError) as failure:
+                        post(configuration)
+                    with failure.exception as response:
+                        self.assertEqual(response.status, 400)
+                        result = json.load(response)
+                        self.assertEqual(result["parameter_error"], {
+                            "code": "configuration_duplicate", "params": {"id": "SMALL"},
+                        })
+                        self.assertEqual(result["configurations"], {"active_id": "SMALL", "ids": ["SMALL"]})
                 finally:
                     server.shutdown()
                     worker.join()
