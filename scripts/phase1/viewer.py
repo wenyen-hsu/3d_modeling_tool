@@ -350,38 +350,9 @@ def _document_backup_path(preferences_path: Path | None = None) -> Path:
     return preferences_path.with_name("last-saved-document.cadworkbench.json")
 
 
-def _atomic_write_bytes(path: Path, content: bytes) -> None:
-    path = Path(path)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as target:
-            if hasattr(os, "fchmod"):
-                os.fchmod(target.fileno(), 0o600)
-            else:
-                os.chmod(temporary_path, 0o600)
-            target.write(content)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(temporary_path, path)
-        try:
-            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        except OSError:
-            return
-        try:
-            os.fsync(directory)
-        except OSError:
-            pass
-        finally:
-            os.close(directory)
-    finally:
-        try:
-            temporary_path.unlink()
-        except FileNotFoundError:
-            pass
+_atomic_write_bytes = _load_module(
+    "workbench_atomic", HERE.parent / "common" / "atomic.py"
+).atomic_write_bytes
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
@@ -1051,6 +1022,34 @@ class Session:
     @_session_locked
     def apply(self, op: str, extra: dict | None = None) -> dict:
         return self._run_modeling_command(lambda: self._apply(op, extra))
+
+    def insert_svg(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy", name=None) -> dict:
+        return self.apply("insert_svg", {
+            "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
+            "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+            **({"name": name} if name is not None else {}),
+        })
+
+    def insert_dxf(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy", name=None) -> dict:
+        return self.apply("insert_dxf", {
+            "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
+            "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+            **({"name": name} if name is not None else {}),
+        })
+
+    def insert_canvas(self, raw: bytes, *, name="Canvas", scale_mm_per_px=1.0,
+                      origin=None, attachment=None) -> dict:
+        return self.apply("insert_canvas", {
+            "image_base64": _hist._insert.encode_source(raw, _hist._insert.IMAGE_LIMIT),
+            "name": name, "scale_mm_per_px": scale_mm_per_px, "origin": origin,
+            "attachment": attachment if attachment is not None else {"kind": "plane", "name": "world-xy"},
+        })
+
+    def calibrate_canvas(self, canvas_id, point_a, point_b, distance_mm) -> dict:
+        return self.apply("calibrate_canvas", {
+            "canvas_id": canvas_id, "point_a": point_a, "point_b": point_b,
+            "distance_mm": distance_mm,
+        })
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
@@ -2515,6 +2514,7 @@ class Session:
         if mesh["sketch"]:
             mesh["sketch"].update(_selection.sketch_metadata(mesh["sketch"]))
         mesh["sketch3d"] = self._sketch3d_payload()
+        mesh["canvases"] = copy.deepcopy(list(self.dag.canvases.values()))
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
@@ -2585,7 +2585,7 @@ class Session:
             "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
             "points3": pts3,
-            "lines": sk["lines"],
+            "lines": {key: _hist._sketch.line_points(line) for key, line in sk["lines"].items()},
             "patterns": copy.deepcopy(sk.get("patterns") or {}),
             "construction_lines": copy.deepcopy(sk.get("construction_lines") or []),
             "circles": sk.get("circles") or {},
@@ -2740,7 +2740,7 @@ class Session:
             downstream_feature = False
             for downstream_id in self.dag.order[sketch_index + 1:]:
                 op = self.dag.nodes[downstream_id].op
-                if op == "sketch":
+                if op in _hist.PLANAR_SKETCH_OPS:
                     break
                 if op in ("sketch_extrude", "sketch_revolve"):
                     downstream_feature = True
@@ -2772,9 +2772,9 @@ class Session:
             tool = getattr(skmod._tools(), action)
             tool(sk, **tool_arguments)
         elif action == "line":
-            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
+            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0], layer=data.get("layer", "0"))
         elif action == "circle":
-            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
+            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0), layer=data.get("layer", "0"))
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
@@ -2865,6 +2865,12 @@ class Session:
 
 
 SESSION = Session()
+_exchange = _load_module("phase7_exchange", HERE.parent / "phase7" / "exchange.py")
+
+EXCHANGE_ROUTES = {
+    "/api/export", "/api/insert/svg", "/api/insert/dxf",
+    "/api/insert/canvas", "/api/canvas/calibrate",
+}
 
 
 def check_static_routes() -> int:
@@ -5096,6 +5102,9 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parameter_request = parsed.path == "/api/parameters"
         data = {}
+        if parsed.path in EXCHANGE_ROUTES:
+            self._exchange_request(parsed.path)
+            return
         try:
             if parsed.path == "/api/step/import":
                 self._json(200, SESSION.open_step(self._read_raw_step()))
@@ -5250,6 +5259,60 @@ class Handler(BaseHTTPRequestHandler):
             self._json(status, payload)
             return
         self._send(404, b"not found", "text/plain")
+
+    def _exchange_request(self, route: str) -> None:
+        try:
+            if not _is_loopback_address(self.server.server_address[0]) or not _is_loopback_address(self.client_address[0]):
+                raise ValueError("exchange requires a loopback-bound viewer and local requester")
+            limit = 12 * 1024 * 1024 if route == "/api/insert/canvas" else 6 * 1024 * 1024
+            if route in {"/api/export", "/api/canvas/calibrate"}:
+                limit = 64 * 1024
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > limit:
+                raise ValueError(f"request must contain JSON and be at most {limit} bytes")
+            data = self._read_json(limit, reject_duplicate_keys=True)
+            if not isinstance(data, dict):
+                raise ValueError("request must be a JSON object")
+            if route == "/api/export":
+                path = data.get("path")
+                if not isinstance(path, str) or not path.strip() or len(path) > 4096:
+                    raise ValueError("destination file path is required")
+                path = Path(path).expanduser().absolute()
+                format = data.get("format")
+                if format == "dxf":
+                    result = _exchange.export_design_dxf(SESSION, path)
+                elif format == "sketch-dxf":
+                    sketch = data.get("sketch")
+                    if not isinstance(sketch, str) or not sketch:
+                        raise ValueError("sketch id is required for sketch-dxf")
+                    result = _exchange.export_sketch_dxf(SESSION, path, sketch)
+                    result["format"] = "sketch-dxf"
+                elif format in {"stl", "obj", "3mf", "iges", "usdz"}:
+                    result = _exchange.export_body(SESSION, path, format)
+                else:
+                    raise ValueError("unsupported export format")
+            elif route in {"/api/insert/svg", "/api/insert/dxf", "/api/insert/canvas"}:
+                name = data.get("name")
+                if not isinstance(name, str) or not name.strip() or len(name) > 120:
+                    raise ValueError("insert name must contain 1–120 characters")
+                if route == "/api/insert/canvas":
+                    raw = _hist._insert.decode_source(data.get("image"), _hist._insert.IMAGE_LIMIT)
+                    target = data.get("target", {"kind": "plane", "name": "world-xy"})
+                    if isinstance(target, str):
+                        target = {"kind": "plane", "name": target}
+                    result = SESSION.insert_canvas(raw, name=name, scale_mm_per_px=data.get("scale", 1), attachment=target)
+                else:
+                    raw = _hist._insert.decode_source(data.get("content"), _hist._insert.VECTOR_LIMIT)
+                    operation = SESSION.insert_svg if route.endswith("/svg") else SESSION.insert_dxf
+                    result = operation(raw, name=name, scale_mm_per_unit=data.get("scale_mm_per_unit"), plane=data.get("plane", "world-xy"))
+            else:
+                result = SESSION.calibrate_canvas(data.get("canvas"), data.get("p1"), data.get("p2"), data.get("distance_mm"))
+            if result.get("ok") is False:
+                raise ValueError(result.get("error") or "exchange operation failed")
+            self._json(200, result)
+        except Exception as exc:
+            code = "export_failed" if route == "/api/export" else "calibration_failed" if route == "/api/canvas/calibrate" else "insert_failed"
+            self._json(400, {"ok": False, "code": code, "error": str(exc) or code})
 
 
 def main(argv: list[str] | None = None) -> int:

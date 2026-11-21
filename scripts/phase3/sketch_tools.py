@@ -224,7 +224,7 @@ def circle_three_point(sk, a, b, c):
 
 
 def line_points(sk, lid):
-    return [sk["points"][pid] for pid in sk["lines"][lid]]
+    return [sk["points"][pid] for pid in s.line_points(sk["lines"][lid])]
 
 
 def intersection(a, u, b, v):
@@ -283,7 +283,7 @@ def arc_tangent(sk, source, end):
     if source in sk["lines"]:
         a, b = line_points(sk, source)
         tangent = unit(sub(b, a))
-        start = sk["lines"][source][1]
+        start = s.line_points(sk["lines"][source])[1]
     else:
         arc = sk["arcs"][source]
         b, c = xy(sk, arc["end"]), xy(sk, arc["center"])
@@ -541,11 +541,11 @@ def _delete(sk, ids):
 
 
 def _corner(sk, first, second):
-    shared = set(sk["lines"][first]).intersection(sk["lines"][second])
+    shared = set(s.line_points(sk["lines"][first])).intersection(s.line_points(sk["lines"][second]))
     if len(shared) != 1:
         raise SolverError("lines must share exactly one corner point")
     corner = shared.pop()
-    others = [next(p for p in sk["lines"][lid] if p != corner) for lid in (first, second)]
+    others = [next(p for p in s.line_points(sk["lines"][lid]) if p != corner) for lid in (first, second)]
     c = xy(sk, corner)
     directions = [unit(sub(xy(sk, p), c)) for p in others]
     if abs(cross(*directions)) < EPS:
@@ -562,7 +562,12 @@ def _trim_corner(sk, first, second, distances):
         if distance >= math.dist(c, xy(sk, other))-EPS:
             raise SolverError("corner trim exceeds line length")
         pid = point(sk, add(c, mul(direction, distance)))
-        sk["lines"][lid] = [pid if p == corner else p for p in sk["lines"][lid]]
+        line = sk["lines"][lid]
+        ends = [pid if p == corner else p for p in s.line_points(line)]
+        if isinstance(line, dict):
+            line["points"] = ends
+        else:
+            sk["lines"][lid] = ends
         endpoints.append(pid)
     return endpoints
 
@@ -734,7 +739,7 @@ def extend(sk, eid, endpoint="end"):
     if not candidates:
         raise SolverError("no curve intersects the extension")
     t = min(candidates) if endpoint == "end" else max(candidates)
-    pid = sk["lines"][eid][1 if endpoint == "end" else 0]
+    pid = s.line_points(sk["lines"][eid])[1 if endpoint == "end" else 0]
     sk["points"][pid] = _curve_point(sk, eid, t)
     return eid
 
@@ -743,7 +748,7 @@ def _refs(sk, eid):
     if eid in sk["points"]:
         return [eid]
     if eid in sk["lines"]:
-        return list(sk["lines"][eid])
+        return list(s.line_points(sk["lines"][eid]))
     for key, fields in (("circles", ("center",)), ("arcs", ("center", "start", "end")),
                         ("ellipses", ("center", "major", "start", "end")), ("conics", ("start", "apex", "end"))):
         if eid in sk[key]:

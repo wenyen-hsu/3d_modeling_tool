@@ -90,6 +90,7 @@ def entity_edge(sketch, collection, row, plane):
         return point(sketch["points"][pid])
 
     if collection == "lines":
+        row = row["points"] if isinstance(row, dict) else row
         curve = GC_MakeSegment(p(row[0]), p(row[1])).Value()
     elif collection == "circles":
         return BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(p(row["center"]), normal), row["r"])).Edge()

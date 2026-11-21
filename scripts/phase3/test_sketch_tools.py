@@ -67,6 +67,25 @@ class SketchToolsTests(unittest.TestCase):
                 self.assertAlmostEqual(area(sketch.closed_loop_uv(sk)), expected_area)
                 self.assertSolved(sk)
 
+    def test_layered_lines_keep_metadata_through_corner_and_tangent_tools(self):
+        sk = sketch.empty_sketch()
+        ids = tools.rectangle_two_point(sk, (0, 0), (10, 10))
+        for lid in ids:
+            sk["lines"][lid] = {"points": sk["lines"][lid], "layer": "CUT", "source": {"element": lid}}
+        tools.chamfer_equal(sk, ids[0], ids[1], 1)
+        for lid in ids:
+            self.assertEqual(sk["lines"][lid]["layer"], "CUT")
+            self.assertEqual(sk["lines"][lid]["source"], {"element": lid})
+        self.assertAlmostEqual(area(sketch.closed_loop_uv(sk)), 99.5)
+        self.assertSolved(sk)
+
+        sk = sketch.empty_sketch()
+        first = sketch.add_line(sk, [0, 0], [4, 0], layer="CUT")
+        second = sketch.add_line(sk, [0, 0], [0, 3], layer="CUT")
+        circle = tools.circle_two_tangent(sk, first, second, 1, sides=(1, -1))
+        self.assertPoint(sk["points"][sk["circles"][circle]["center"]], (1, 1))
+        self.assertSolved(sk)
+
     def test_circles(self):
         cases = [(tools.circle_center_diameter, ((2, 3), 10), (2, 3), 5),
                  (tools.circle_two_point, ((-1, 2), (5, 10)), (2, 6), 5),

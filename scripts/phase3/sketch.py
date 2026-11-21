@@ -186,7 +186,19 @@ def add_point(sk: dict, x: float, y: float, pid: str | None = None) -> str:
     return pid
 
 
-def add_line(sk: dict, a, b, lid: str | None = None) -> str:
+def validate_layer(layer) -> str:
+    if (not isinstance(layer, str) or not layer or len(layer) > 255
+            or any(ord(c) < 32 or c in '<>/\\":;?*|=,`' for c in layer)):
+        raise SolverError("invalid sketch layer name")
+    return layer
+
+
+def line_points(line):
+    return line["points"] if isinstance(line, dict) else line
+
+
+def add_line(sk: dict, a, b, lid: str | None = None, *, layer: str = "0") -> str:
+    validate_layer(layer)
     candidate = copy.deepcopy(sk)
     if lid is not None:
         _ensure_entity_id_available(candidate, lid, "lines")
@@ -200,13 +212,14 @@ def add_line(sk: dict, a, b, lid: str | None = None) -> str:
     _ensure_entity_id_available(candidate, lid, "lines")
     if a == b:
         raise SolverError("line endpoints must be distinct")
-    candidate["lines"][lid] = [a, b]
+    candidate["lines"][lid] = [a, b] if layer == "0" else {"points": [a, b], "layer": layer}
     sk.clear()
     sk.update(candidate)
     return lid
 
 
-def add_circle(sk: dict, center, radius: float, cid: str | None = None) -> str:
+def add_circle(sk: dict, center, radius: float, cid: str | None = None, *, layer: str = "0") -> str:
+    validate_layer(layer)
     candidate = copy.deepcopy(sk)
     if cid is not None:
         _ensure_entity_id_available(candidate, cid, "circles")
@@ -220,6 +233,8 @@ def add_circle(sk: dict, center, radius: float, cid: str | None = None) -> str:
     cid = cid or _nid(candidate, "k")
     _ensure_entity_id_available(candidate, cid, "circles")
     candidate["circles"][cid] = {"center": center, "r": radius}
+    if layer != "0":
+        candidate["circles"][cid]["layer"] = layer
     sk.clear()
     sk.update(candidate)
     return cid
@@ -437,7 +452,7 @@ def _fixed_snapshot(sk: dict, entity: str, target=None) -> dict:
                 raise SolverError("fixed point target must be finite")
         snapshot["points"][entity] = xy
     elif entity in sk["lines"]:
-        for pid in sk["lines"][entity]:
+        for pid in line_points(sk["lines"][entity]):
             snapshot["points"][pid] = list(sk["points"][pid])
     elif entity in sk["circles"]:
         circle = sk["circles"][entity]
@@ -570,8 +585,12 @@ def to_system(sk: dict) -> ConstraintSystem:
     for pid, xy in sk["points"].items():
         sys_.add_point(pid, xy[0], xy[1])
     for lid, ends in sk["lines"].items():
+        if isinstance(ends, dict):
+            validate_layer(ends.get("layer", "0"))
+        ends = line_points(ends)
         sys_.add_line(lid, ends[0], ends[1])
     for cid, circ in sk["circles"].items():
+        validate_layer(circ.get("layer", "0"))
         sys_.add_circle(cid, circ["center"], circ["r"])
     for aid, arc in sk["arcs"].items():
         center = sk["points"][arc["center"]]
@@ -676,7 +695,7 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
         if axis:
             if axis not in candidate["lines"] or axis in entities:
                 raise SolverError("mirror axis must be an unselected sketch line")
-            a, b = [candidate["points"][pid] for pid in candidate["lines"][axis]]
+            a, b = [candidate["points"][pid] for pid in line_points(candidate["lines"][axis])]
         else:
             a, b = uv(config.get("axis_start", [0, 0])), uv(config.get("axis_end", [0, 1]))
         dx, dy = b[0] - a[0], b[1] - a[1]
@@ -1018,10 +1037,11 @@ def closed_loop_uv(sk: dict) -> list[list[float]]:
     lines = {lid: ends for lid, ends in sk["lines"].items() if lid not in sk.get("construction_lines", [])}
     if lines:
         adj: dict[str, list[tuple[str, str]]] = {}
-        for lid, (a, b) in lines.items():
+        for lid, line in lines.items():
+            a, b = line_points(line)
             adj.setdefault(a, []).append((b, lid))
             adj.setdefault(b, []).append((a, lid))
-        start = next(iter(lines.values()))[0]
+        start = line_points(next(iter(lines.values())))[0]
         loop = [start]
         used: set[str] = set()
         cur = start

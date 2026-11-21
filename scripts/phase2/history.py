@@ -67,6 +67,17 @@ def _load_sketch3d():
 
 _sketch3d = _load_sketch3d()
 
+
+def _load_insert():
+    path = Path(__file__).resolve().parent.parent / "phase7" / "insert.py"
+    spec = importlib.util.spec_from_file_location("phase7_insert", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_insert = _load_insert()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -81,7 +92,10 @@ CREATE_OPS = (
     "sketch_revolve",
     "import_step",
 )
-SKETCH_OPS = ("sketch", "sketch3d")
+INSERT_SKETCH_OPS = ("insert_svg", "insert_dxf")
+CANVAS_OPS = ("insert_canvas", "calibrate_canvas")
+PLANAR_SKETCH_OPS = ("sketch",) + INSERT_SKETCH_OPS
+SKETCH_OPS = PLANAR_SKETCH_OPS + ("sketch3d",)
 MODIFY_OPS = (
     "fillet",
     "chamfer",
@@ -136,7 +150,7 @@ WORK_OPS = PLANE_OPS + (
     "pattern_construction",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
-ALL_OPS += ("combine", "import_solid")
+ALL_OPS += ("combine", "import_solid") + CANVAS_OPS
 PARAMETER_NODE = "document_parameters"
 BODY_CREATE_OPS = CREATE_OPS + ("import_solid",)
 
@@ -144,7 +158,7 @@ BODY_TARGET_OPS = MODIFY_OPS + (
     "plane_offset", "plane_tangent", "plane_perpendicular", "axis_edge", "sketch",
     "sketch3d", "axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_center",
     "point_edge_plane", "point_path",
-)
+) + INSERT_SKETCH_OPS
 PATTERN_MIRROR_OPS = ("mirror", "pattern_rect", "pattern_circ", "pattern_path")
 
 
@@ -1575,7 +1589,13 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         except _sketch3d.Sketch3DError as exc:
             raise HistoryReplayError(f"3D sketch {node.id}: {exc}") from exc
         return body, pre_fillet
-    if op == "sketch":
+    if op in PLANAR_SKETCH_OPS:
+        if op in INSERT_SKETCH_OPS:
+            reference = p.get("plane_ref", "world-xy")
+            if not isinstance(reference, str):
+                raise ValueError("insert sketch must name a work plane")
+            imported = _insert.imported_sketch(p, op, works.resolve_plane(reference), _sketch)
+            node.params.update(imported)
         if p.get("plane_ref"):
             plane = works.resolve_plane(_named_reference(p["plane_ref"], "sketch plane"))
         sk = _sketch_doc(p, plane)
@@ -1724,6 +1744,7 @@ class HistoryDAG:
         self.last_error: str | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
+        self.canvases: dict[str, dict] = {}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -1807,7 +1828,7 @@ class HistoryDAG:
             self._validate_source_sketch_reference(
                 node_id, node.op, node.params, latest_sketch_id
             )
-            if node.op == "sketch":
+            if node.op in PLANAR_SKETCH_OPS:
                 latest_sketch_id = node_id
 
     def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
@@ -1887,7 +1908,7 @@ class HistoryDAG:
                 list(parents),
             )
             order.append(nid)
-            if op == "sketch":
+            if op in PLANAR_SKETCH_OPS:
                 latest_sketch_id = nid
         self.nodes = nodes
         self.order = order
@@ -1929,6 +1950,7 @@ class HistoryDAG:
                 "point": self.works.point,
             }),
             "last_error": self.last_error,
+            "canvases": copy.deepcopy(self.canvases),
         }
 
     def _restore(self, snap: dict) -> None:
@@ -1961,6 +1983,7 @@ class HistoryDAG:
         self.axis = self.works.axis
         self.point = self.works.point
         self.last_error = snap["last_error"]
+        self.canvases = snap["canvases"]
 
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
@@ -1979,6 +2002,7 @@ class HistoryDAG:
         replay_active: str | None = None
         works = WorkBook(self.safe)
         sketches = path_sketches
+        canvases = {}
         for nid in self.order:
             node = self.nodes[nid]
             if node.op == PARAMETER_NODE or nid in suppressed:
@@ -1993,7 +2017,7 @@ class HistoryDAG:
                         isinstance(expression, str) and model_parameter_unit(field) is not None
                     ):
                         replay_node.params[field] = self._model_value(field, expression, parameters)
-                if node.op == "sketch":
+                if node.op in PLANAR_SKETCH_OPS:
                     replay_node.params = resolve_sketch_inputs(node.params, parameters)
                     resolve_sketch_text(replay_node.params, parameters)
                 elif node.op in ("sketch_extrude", "sketch_revolve"):
@@ -2013,6 +2037,15 @@ class HistoryDAG:
                     bodies[target_id] = self.safe.pattern_feature(bodies[target_id], captured, replay_node.params, curve)
                     pre_fillets[target_id] = None
                     replay_active = target_id
+                    continue
+                if node.op == "insert_canvas":
+                    inserted = _insert.canvas(node.params, works, bodies, self.safe)
+                    node.params.update(copy.deepcopy(inserted))
+                    canvases[nid] = {"id": nid, **inserted}
+                    continue
+                if node.op == "calibrate_canvas":
+                    scale = _insert.calibration(node.params, canvases)
+                    canvases[node.params["canvas_id"]]["scale_mm_per_px"] = scale
                     continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
@@ -2101,7 +2134,7 @@ class HistoryDAG:
                         entities = []
                         for ident in ids:
                             if ident in sk["lines"]:
-                                entities.append({"kind": "line", "points": [world(sk["points"][p]) for p in sk["lines"][ident]]})
+                                entities.append({"kind": "line", "points": [world(sk["points"][p]) for p in _sketch.line_points(sk["lines"][ident])]})
                             elif ident in sk["splines"]:
                                 entities.append({"kind": "spline", "points": [world(uv) for uv in _sketch.sample_spline_uv(sk, ident)],
                                                  "closed": sk["splines"][ident].get("closed", False)})
@@ -2121,7 +2154,7 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
-                if node.op == "sketch":
+                if node.op in PLANAR_SKETCH_OPS:
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params
                 elif node.op in ("sketch_extrude", "sketch_revolve"):
@@ -2226,7 +2259,7 @@ class HistoryDAG:
                             "material_operation": "cut" if params.get("thread_mode") == "modeled" else "none",
                         }
                     )
-                if node.op == "sketch":
+                if node.op in PLANAR_SKETCH_OPS:
                     path_sketches[nid] = copy.deepcopy(replay_node.params)
                     path_sketches[nid]["plane"] = copy.deepcopy(works.plane)
                 if node.op in ("hole", "press_pull", "fillet", "chamfer") or feature_extrusion(node.op, node.params):
@@ -2339,6 +2372,7 @@ class HistoryDAG:
         self.body_meshes = body_meshes
         self.mesh = mesh
         self.scene_bbox = scene_bbox
+        self.canvases = canvases
         self.last_error = None
         return self.mesh
 
@@ -2387,17 +2421,17 @@ class HistoryDAG:
             for node in self.nodes.values()
         )
         if op in BODY_CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body and not modifying_extrusion:
-            self._retain(lambda n: n.op in WORK_OPS or n.op == PARAMETER_NODE)
+            self._retain(lambda n: n.op in WORK_OPS + INSERT_SKETCH_OPS + CANVAS_OPS or n.op == PARAMETER_NODE)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
-                if self.nodes[nid].op == "sketch":
+                if self.nodes[nid].op in PLANAR_SKETCH_OPS:
                     last_sketch = nid
                     break
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body and not modifying_extrusion:
-                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch or n.op == PARAMETER_NODE)
+                self._retain(lambda n: n.op in WORK_OPS + INSERT_SKETCH_OPS + CANVAS_OPS or n.id == last_sketch or n.op == PARAMETER_NODE)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -2437,7 +2471,7 @@ class HistoryDAG:
         start = self.order.index(node_id) + 1
         for downstream_id in self.order[start:]:
             downstream = self.nodes[downstream_id]
-            if downstream.op == "sketch":
+            if downstream.op in PLANAR_SKETCH_OPS:
                 break
             if downstream.op not in ("sketch_extrude", "sketch_revolve"):
                 continue
@@ -2481,7 +2515,7 @@ class HistoryDAG:
         try:
             if query is not None:
                 self.nodes[node_id].query = copy.deepcopy(query)
-            if self.nodes[node_id].op == "sketch":
+            if self.nodes[node_id].op in PLANAR_SKETCH_OPS:
                 self._sync_downstream_sketches(node_id, original, merged)
             self.rebuild()
         except Exception as exc:
@@ -2826,7 +2860,7 @@ class HistoryDAG:
         snapshot = None
         for nid in reversed(self.order):
             node = self.nodes[nid]
-            if node.op == "sketch":
+            if node.op in PLANAR_SKETCH_OPS:
                 snapshot = copy.deepcopy(node.params)
                 break
             if (
@@ -2841,6 +2875,6 @@ class HistoryDAG:
 
     def sketch_node_id(self) -> str | None:
         for nid in reversed(self.order):
-            if self.nodes[nid].op == "sketch":
+            if self.nodes[nid].op in PLANAR_SKETCH_OPS:
                 return nid
         return None
