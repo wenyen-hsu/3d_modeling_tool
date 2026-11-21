@@ -448,6 +448,9 @@ def _encode_document(document: dict) -> tuple[dict, bytes]:
     return document, encoded
 
 
+_encode_document_v2 = _encode_document
+
+
 def _validate_document_envelope(document: dict) -> tuple[int, str]:
     if type(document) is not dict:
         raise DocumentError("invalid_document", "not a supported CAD workbench document")

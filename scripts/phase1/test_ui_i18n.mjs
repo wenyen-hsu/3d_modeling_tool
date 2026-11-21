@@ -327,6 +327,7 @@ test("document replacement and changed sources invalidate creation panels, not u
     clearArcPreview() {}, cancelPressPull() {}, cancelFeaturePanels() {}, clearInterferenceResult() {}, clearStaticInterferenceResult() {},
     filterState: {}, filteredSelection: null, filteredError: null,
     selectionLogic: { createState: (value) => value }, renderFilterControls() {},
+    kinematicsPanel: { update() {} },
     clearSketchConstraintEditor() {}, clearModelingFailures() {}, renderDocumentStatus() {}, setStatus() {}, surfaceFailure() {}, refreshBackupMetadata() {},
     setWorkbenchBusy(busy) { state.workbenchBusy = busy; },
     post: async () => structuredClone(response),

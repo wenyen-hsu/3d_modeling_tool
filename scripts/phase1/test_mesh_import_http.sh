@@ -67,7 +67,7 @@ print("PASS POST /api/mesh/import inserts a separate open mesh body")
 
 status, saved_raw = request("/api/document/save", b"", "POST")
 saved = json.loads(saved_raw)
-assert status == 200 and saved["version"] == 2 and saved["integrity"]["digest"]
+assert status == 200 and saved["version"] == 3 and saved["integrity"]["digest"]
 before_doc = json.loads(request("/api/document")[1])
 before_session = json.loads(request("/api/session")[1])
 backup_before = json.loads(request("/api/document/backup")[1])

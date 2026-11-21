@@ -93,7 +93,10 @@ function openSceneHarness(loaded, failure = null) {
   const draws = [];
   const failures = [];
   const callouts = [];
-  const oldGroup = { children: [{ modified: true }] };
+  const oldGroup = {
+    children: [{ modified: true }],
+    traverse(visitor) { visitor(this); this.children.forEach(visitor); },
+  };
   class Group {
     constructor() { this.children = []; }
     add(child) { this.children.push(child); }
