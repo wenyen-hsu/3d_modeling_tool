@@ -20,6 +20,18 @@ from typing import Any, Sequence
 PINNED_KERNEL = "1.0.0"
 VOLUME_ACCURACY = 1e-6
 ORTHOGONAL_DOT_MIN = 0.999
+THREAD_STANDARD = "ISO metric coarse v1"
+THREAD_SPECIFICATIONS = {
+    "M3x0.5": {"major_diameter": 3.0, "pitch": 0.5, "tap_drill": 2.5, "external_root": 2.3866},
+    "M4x0.7": {"major_diameter": 4.0, "pitch": 0.7, "tap_drill": 3.3, "external_root": 3.1412},
+    "M5x0.8": {"major_diameter": 5.0, "pitch": 0.8, "tap_drill": 4.2, "external_root": 4.0185},
+    "M6x1": {"major_diameter": 6.0, "pitch": 1.0, "tap_drill": 5.0, "external_root": 4.7731},
+    "M8x1.25": {"major_diameter": 8.0, "pitch": 1.25, "tap_drill": 6.8, "external_root": 6.4664},
+    "M10x1.5": {"major_diameter": 10.0, "pitch": 1.5, "tap_drill": 8.5, "external_root": 8.1597},
+    "M12x1.75": {"major_diameter": 12.0, "pitch": 1.75, "tap_drill": 10.2, "external_root": 9.8530},
+}
+MAX_THREAD_TURNS = 100
+MAX_THREAD_LENGTH = 500.0
 
 
 class RefusedProductApi(RuntimeError):
@@ -32,6 +44,14 @@ class KernelAssertError(RuntimeError):
 
 class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
+
+
+def thread_specification(designation: str, standard: str = THREAD_STANDARD) -> dict:
+    if standard != THREAD_STANDARD or designation not in THREAD_SPECIFICATIONS:
+        raise KernelAssertError("thread: unsupported ISO metric coarse designation")
+    spec = dict(THREAD_SPECIFICATIONS[designation])
+    spec.update({"standard": standard, "designation": designation})
+    return spec
 
 
 def usd_brep_available() -> bool:
@@ -1301,6 +1321,10 @@ def _dot3(a: Sequence[float], b: Sequence[float]) -> float:
     return float(a[0]) * float(b[0]) + float(a[1]) * float(b[1]) + float(a[2]) * float(b[2])
 
 
+def _distance3(a: Sequence[float], b: Sequence[float]) -> float:
+    return math.sqrt(sum((float(a[i]) - float(b[i])) ** 2 for i in range(3)))
+
+
 def work_plane(kind: str = "xy") -> dict:
     """World work plane. No sketch solver — just origin + normal + xdir."""
     table = {
@@ -1806,6 +1830,88 @@ def _oriented_cylinder(
     return Solid("occt", BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape())
 
 
+def _finite_positive(value, label: str) -> float:
+    if isinstance(value, bool):
+        raise KernelAssertError(f"{label} must be a finite positive number")
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise KernelAssertError(f"{label} must be a finite positive number") from None
+    if not math.isfinite(value) or value <= 0.0:
+        raise KernelAssertError(f"{label} must be a finite positive number")
+    return value
+
+
+def _thread_tool(
+    axis_origin,
+    axis_direction,
+    radial_direction,
+    surface_radius: float,
+    pitch: float,
+    length: float,
+    radial_height: float,
+    hand: str,
+    *,
+    inward: bool = False,
+) -> Solid:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeWire
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    from OCP.Geom import Geom_CylindricalSurface
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
+
+    axis = _unit(axis_direction)
+    radial = [float(radial_direction[i]) - _dot3(radial_direction, axis) * axis[i] for i in range(3)]
+    radial = _unit(radial)
+    if hand not in ("right", "left"):
+        raise KernelAssertError("thread hand must be right or left")
+    start = [float(axis_origin[i]) + axis[i] * pitch / 2.0 for i in range(3)]
+    xdir = gp_Dir(*radial)
+    zdir = gp_Dir(*axis)
+    surface = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(*start), zdir, xdir), surface_radius)
+    angular_direction = 1.0 if hand == "right" else -1.0
+    curve2d = Geom2d_Line(
+        gp_Pnt2d(0.0, 0.0), gp_Dir2d(angular_direction, pitch / (2.0 * math.pi))
+    )
+    direction2d = curve2d.Direction()
+    axial_per_parameter = abs(float(direction2d.Y()))
+    if axial_per_parameter <= 1e-12:
+        raise KernelAssertError("thread helix has an invalid pitch")
+    spine_length = max(length - pitch, 1e-3)
+    end_parameter = spine_length / axial_per_parameter
+    edge = BRepBuilderAPI_MakeEdge(curve2d, surface, 0.0, end_parameter).Edge()
+    spine = BRepBuilderAPI_MakeWire(edge).Wire()
+    if not BRepLib.BuildCurves3d_s(spine):
+        raise KernelAssertError("thread helix could not be constructed")
+
+    overlap = min(0.05, pitch * 0.1)
+    base_radius = surface_radius + overlap if inward else surface_radius - overlap
+    tip_radius = surface_radius - radial_height if inward else surface_radius + radial_height
+    if base_radius <= 0.0 or tip_radius <= 0.0 or radial_height <= 0.0:
+        raise KernelAssertError("thread profile has impossible dimensions")
+    p1 = [start[i] + radial[i] * base_radius - axis[i] * pitch / 2.0 for i in range(3)]
+    p2 = [start[i] + radial[i] * tip_radius for i in range(3)]
+    p3 = [start[i] + radial[i] * base_radius + axis[i] * pitch / 2.0 for i in range(3)]
+    section = BRepBuilderAPI_MakePolygon()
+    section.Add(gp_Pnt(*p1))
+    section.Add(gp_Pnt(*p2))
+    section.Add(gp_Pnt(*p3))
+    section.Close()
+    pipe = BRepOffsetAPI_MakePipeShell(spine)
+    pipe.Add(section.Wire())
+    pipe.Build()
+    if not pipe.IsDone():
+        raise KernelAssertError("thread helical sweep failed")
+    pipe.MakeSolid()
+    if not pipe.IsDone() or pipe.Shape().IsNull():
+        raise KernelAssertError("thread helical sweep did not produce a solid")
+    tool = Solid("occt", pipe.Shape())
+    if not tool.is_manifold_solid() or tool.volume() <= 1e-10:
+        raise KernelAssertError("thread helical sweep is not a valid solid")
+    return tool
+
+
 def hole(
     body: Solid,
     origin: Sequence[float] = (10.0, 10.0, 0.0),
@@ -1813,23 +1919,308 @@ def hole(
     *,
     diameter: float = 4.0,
     depth: float = 10.0,
+    style: str = "simple",
+    depth_mode: str = "blind",
+    counterbore_diameter: float | None = None,
+    counterbore_depth: float | None = None,
+    countersink_diameter: float | None = None,
+    countersink_angle: float = 90.0,
+    thread_standard: str = THREAD_STANDARD,
+    thread_designation: str | None = None,
+    thread_pitch: float | None = None,
+    thread_fit_class: str = "6H",
+    thread_mode: str = "cosmetic",
+    thread_hand: str = "right",
+    thread_length: float | None = None,
+    thread_radial: Sequence[float] | None = None,
 ) -> Solid:
-    """Cut a cylindrical hole. Depth along ``direction`` from ``origin``."""
-    if float(diameter) <= 0 or float(depth) <= 0:
-        raise KernelAssertError("hole: diameter and depth must be > 0")
-    # Start slightly before the face and overshoot depth so the cut clears both ends.
-    direction_u = _unit(direction)
-    start = (
-        float(origin[0]) - 0.01 * direction_u[0],
-        float(origin[1]) - 0.01 * direction_u[1],
-        float(origin[2]) - 0.01 * direction_u[2],
-    )
-    cutter = _oriented_cylinder(
-        start, direction_u, float(diameter) / 2.0, float(depth) + 0.02
-    )
+    """Cut a simple, counterbore, countersink, or tapped native hole."""
+    diameter = _finite_positive(diameter, "hole diameter")
+    depth = _finite_positive(depth, "hole depth")
+    if style not in ("simple", "counterbore", "countersink", "tapped"):
+        raise KernelAssertError("hole style is unsupported")
+    if depth_mode not in ("blind", "through_all"):
+        raise KernelAssertError("hole depth mode is unsupported")
+    if style == "tapped" and thread_designation is None:
+        raise KernelAssertError("tapped hole requires an ISO metric designation")
+    origin = _finite_vec3(origin, "hole origin")
+    direction_u = _unit(_finite_vec3(direction, "hole direction"))
+    through = depth
+    if depth_mode == "through_all":
+        lo, hi = body.bounding_box(True)
+        through = math.sqrt(sum((float(hi[i]) - float(lo[i])) ** 2 for i in range(3))) + 2.0
+    start = tuple(origin[i] - 0.01 * direction_u[i] for i in range(3))
+    cutter = _oriented_cylinder(start, direction_u, diameter / 2.0, through + 0.01)
     out = boolean_difference(body, cutter)
+
+    if style == "counterbore":
+        cb_diameter = _finite_positive(counterbore_diameter, "counterbore diameter")
+        cb_depth = _finite_positive(counterbore_depth, "counterbore depth")
+        if cb_diameter <= diameter or cb_depth >= through:
+            raise KernelAssertError("counterbore dimensions are incompatible with the hole")
+        cbore = _oriented_cylinder(start, direction_u, cb_diameter / 2.0, cb_depth + 0.01)
+        out = boolean_difference(out, cbore)
+
+    if style == "countersink":
+        sink_diameter = _finite_positive(countersink_diameter, "countersink diameter")
+        if sink_diameter <= diameter:
+            raise KernelAssertError("countersink diameter must exceed hole diameter")
+        angle = _finite_positive(countersink_angle, "countersink angle")
+        if angle >= 179.0:
+            raise KernelAssertError("countersink angle must be below 179 degrees")
+        sink_depth = (sink_diameter - diameter) / (2.0 * math.tan(math.radians(angle) / 2.0))
+        if sink_depth >= through:
+            raise KernelAssertError("countersink is deeper than the hole")
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        cone = BRepPrimAPI_MakeCone(
+            gp_Ax2(gp_Pnt(*start), gp_Dir(*direction_u)),
+            sink_diameter / 2.0 + 0.01 * math.tan(math.radians(angle) / 2.0),
+            diameter / 2.0,
+            sink_depth + 0.01,
+        ).Shape()
+        out = boolean_difference(out, Solid("occt", cone))
+
+    if style == "tapped":
+        if thread_fit_class != "6H" or thread_mode not in ("cosmetic", "modeled"):
+            raise KernelAssertError("tapped holes support 6H cosmetic or modeled threads")
+        if thread_hand not in ("right", "left"):
+            raise KernelAssertError("thread hand must be right or left")
+        spec = thread_specification(thread_designation, thread_standard)
+        if thread_pitch is not None and abs(_finite_positive(thread_pitch, "thread pitch") - spec["pitch"]) > 1e-9:
+            raise KernelAssertError("tapped hole pitch must match the ISO designation")
+        if abs(diameter - spec["tap_drill"]) > 0.02:
+            raise KernelAssertError("tapped hole diameter must match the selected tap-drill size")
+        length = through if thread_length is None else _finite_positive(thread_length, "thread length")
+        if length > through + 1e-6:
+            raise KernelAssertError("tapped thread length exceeds the hole depth")
+        turns = length / spec["pitch"]
+        if length < spec["pitch"] or turns > MAX_THREAD_TURNS or length > MAX_THREAD_LENGTH:
+            raise KernelAssertError("tapped thread length exceeds supported complexity")
+        if thread_mode == "modeled":
+            radial = _unit(thread_radial or _arbitrary_xdir(direction_u))
+            tool = _thread_tool(
+                origin,
+                direction_u,
+                radial,
+                diameter / 2.0,
+                spec["pitch"],
+                length,
+                (spec["major_diameter"] - diameter) / 2.0,
+                thread_hand,
+            )
+            out = boolean_difference(out, tool)
+
     assert_solid(out, label="hole")
+    if abs(body.volume() - out.volume()) <= 1e-8:
+        raise KernelAssertError("hole did not change the body")
     return out
+
+
+def _validated_thread_request(
+    body: Solid,
+    query: dict,
+    *,
+    standard: str,
+    designation: str,
+    pitch: float | None,
+    fit_class: str,
+    mode: str,
+    hand: str,
+    full_length: bool,
+    length: float,
+    offset: float,
+) -> tuple[dict, dict, float, float]:
+    if mode not in ("cosmetic", "modeled"):
+        raise KernelAssertError("thread mode must be cosmetic or modeled")
+    if type(full_length) is not bool:
+        raise KernelAssertError("thread full_length must be a boolean")
+    if hand not in ("right", "left"):
+        raise KernelAssertError("thread hand must be right or left")
+    resolved = resolve_surface_query(body, query)
+    surface = resolved["surface"]
+    spec = thread_specification(designation, standard)
+    if pitch is not None and abs(_finite_positive(pitch, "thread pitch") - spec["pitch"]) > 1e-9:
+        raise KernelAssertError("thread pitch must match the ISO designation")
+    internal = resolved["internal"]
+    supported_class = "6H" if internal else "6g"
+    if fit_class != supported_class:
+        raise KernelAssertError(f"thread fit class must be {supported_class} for this surface")
+    target_diameter = spec["tap_drill"] if internal else spec["major_diameter"]
+    actual_diameter = 2.0 * surface["radius"]
+    if abs(actual_diameter - target_diameter) > max(0.02, target_diameter * 0.004):
+        expected_surface = "tap-drill bore" if internal else "nominal major-diameter external cylinder"
+        raise KernelAssertError(
+            f"thread requires a {target_diameter:g} mm {expected_surface} for {designation}"
+        )
+    if isinstance(offset, bool) or isinstance(length, bool):
+        raise KernelAssertError("thread length and offset must be finite numbers")
+    try:
+        offset = float(offset)
+        length = float(length)
+    except (TypeError, ValueError, OverflowError):
+        raise KernelAssertError("thread length and offset must be finite") from None
+    if not math.isfinite(offset) or offset < 0.0:
+        raise KernelAssertError("thread offset must be finite and nonnegative")
+    available = surface["extent"] - offset
+    if available <= 0.0:
+        raise KernelAssertError("thread offset leaves no cylindrical face length")
+    effective_length = available if full_length else length
+    if not math.isfinite(effective_length) or effective_length <= 0.0 or effective_length > available + 1e-6:
+        raise KernelAssertError("thread length is outside the selected cylinder")
+    turns = effective_length / spec["pitch"]
+    if effective_length < spec["pitch"] or turns > MAX_THREAD_TURNS or effective_length > MAX_THREAD_LENGTH:
+        raise KernelAssertError("thread length exceeds supported complexity")
+    radial_height = (
+        (spec["major_diameter"] - actual_diameter) / 2.0
+        if internal else (actual_diameter - spec["external_root"]) / 2.0
+    )
+    if radial_height <= 0.0:
+        raise KernelAssertError("thread specification has impossible radial depth")
+    return resolved, spec, effective_length, offset
+
+
+def thread(
+    body: Solid,
+    query: dict,
+    *,
+    standard: str = THREAD_STANDARD,
+    designation: str = "M6x1",
+    pitch: float | None = None,
+    fit_class: str = "6H",
+    mode: str = "cosmetic",
+    hand: str = "right",
+    full_length: bool = True,
+    length: float = 10.0,
+    offset: float = 0.0,
+) -> Solid:
+    resolved, spec, effective_length, offset = _validated_thread_request(
+        body,
+        query,
+        standard=standard,
+        designation=designation,
+        pitch=pitch,
+        fit_class=fit_class,
+        mode=mode,
+        hand=hand,
+        full_length=full_length,
+        length=length,
+        offset=offset,
+    )
+    if mode == "cosmetic":
+        return body.copy()
+    surface = resolved["surface"]
+    actual_diameter = 2.0 * surface["radius"]
+    radial_height = (
+        (spec["major_diameter"] - actual_diameter) / 2.0
+        if resolved["internal"] else (actual_diameter - spec["external_root"]) / 2.0
+    )
+    axis = surface["axis_direction"]
+    start = [
+        surface["axis_origin"][i]
+        + axis[i] * (surface["v_min"] + offset)
+        for i in range(3)
+    ]
+    tool = _thread_tool(
+        start,
+        axis,
+        resolved["radial"],
+        surface["radius"],
+        spec["pitch"],
+        effective_length,
+        radial_height,
+        hand,
+        inward=not resolved["internal"],
+    )
+    before = body.volume()
+    out = boolean_difference(body, tool)
+    assert_solid(out, label="thread")
+    if abs(out.volume() - before) <= max(1e-8, before * 1e-10):
+        raise KernelAssertError("modeled thread did not change the body")
+    return out
+
+
+def thread_overlay(body: Solid, query: dict, **params) -> dict:
+    resolved, spec, length, offset = _validated_thread_request(
+        body,
+        query,
+        standard=params.get("standard", THREAD_STANDARD),
+        designation=params.get("designation", "M6x1"),
+        pitch=params.get("pitch"),
+        fit_class=params.get("fit_class", "6H"),
+        mode=params.get("mode", "cosmetic"),
+        hand=params.get("hand", "right"),
+        full_length=params.get("full_length", True),
+        length=params.get("length", 10.0),
+        offset=params.get("offset", 0.0),
+    )
+    surface = resolved["surface"]
+    axis = surface["axis_direction"]
+    radial = resolved["radial"]
+    perpendicular = _unit(_cross(axis, radial))
+    visual_radius = surface["radius"] + (0.025 if not resolved["internal"] else -0.025)
+    turns = length / spec["pitch"]
+    count = min(2401, max(25, int(math.ceil(turns * 24.0)) + 1))
+    sign = 1.0 if params.get("hand", "right") == "right" else -1.0
+    points = []
+    for i in range(count):
+        fraction = i / (count - 1)
+        axial = surface["v_min"] + offset + length * fraction
+        angle = sign * 2.0 * math.pi * length * fraction / spec["pitch"]
+        rvec = [radial[k] * math.cos(angle) + perpendicular[k] * math.sin(angle) for k in range(3)]
+        points.extend(
+            surface["axis_origin"][k] + axis[k] * axial + rvec[k] * visual_radius
+            for k in range(3)
+        )
+    return {"points": points, "designation": spec["designation"], "mode": params.get("mode", "cosmetic")}
+
+
+def hole_thread_overlay(
+    origin,
+    direction,
+    diameter: float,
+    *,
+    standard: str = THREAD_STANDARD,
+    designation: str = "M6x1",
+    pitch: float | None = None,
+    fit_class: str = "6H",
+    hand: str = "right",
+    length: float = 10.0,
+    radial_direction=None,
+) -> dict:
+    spec = thread_specification(designation, standard)
+    if fit_class != "6H":
+        raise KernelAssertError("tapped hole threads require fit class 6H")
+    if pitch is not None and abs(_finite_positive(pitch, "thread pitch") - spec["pitch"]) > 1e-9:
+        raise KernelAssertError("tapped hole pitch must match the ISO designation")
+    if hand not in ("right", "left"):
+        raise KernelAssertError("thread hand must be right or left")
+    diameter = _finite_positive(diameter, "tapped hole diameter")
+    if abs(diameter - spec["tap_drill"]) > 0.02:
+        raise KernelAssertError("tapped hole diameter must match the selected tap-drill size")
+    length = _finite_positive(length, "thread length")
+    turns = length / spec["pitch"]
+    if length < spec["pitch"] or turns > MAX_THREAD_TURNS or length > MAX_THREAD_LENGTH:
+        raise KernelAssertError("thread length exceeds supported complexity")
+    origin = _finite_vec3(origin, "thread origin")
+    axis = _unit(_finite_vec3(direction, "thread direction"))
+    radial = _arbitrary_xdir(axis) if radial_direction is None else _finite_vec3(radial_direction, "thread radial direction")
+    radial = _unit([radial[i] - _dot3(radial, axis) * axis[i] for i in range(3)])
+    perpendicular = _unit(_cross(axis, radial))
+    radius = diameter / 2.0 - 0.025
+    count = min(2401, max(25, int(math.ceil(turns * 24.0)) + 1))
+    sign = 1.0 if hand == "right" else -1.0
+    points = []
+    for i in range(count):
+        fraction = i / (count - 1)
+        angle = sign * 2.0 * math.pi * turns * fraction
+        rvec = [radial[k] * math.cos(angle) + perpendicular[k] * math.sin(angle) for k in range(3)]
+        points.extend(
+            origin[k] + axis[k] * length * fraction + rvec[k] * radius
+            for k in range(3)
+        )
+    return {"points": points, "designation": spec["designation"], "mode": "cosmetic"}
 
 
 def _transform_solid(body: Solid, trsf) -> Solid:
@@ -1926,6 +2317,308 @@ def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
     return offset_work_plane(base, distance) if distance else base
 
 
+def _finite_vec3(value, label: str) -> tuple[float, float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise KernelAssertError(f"{label} must contain three finite coordinates")
+    try:
+        result = tuple(float(item) for item in value)
+    except (TypeError, ValueError, OverflowError):
+        raise KernelAssertError(f"{label} must contain three finite coordinates") from None
+    if not all(math.isfinite(item) for item in result):
+        raise KernelAssertError(f"{label} must contain three finite coordinates")
+    return result
+
+
+def _body_reference_center(body: Solid) -> list[float]:
+    lo, hi = body.bounding_box(True)
+    return [(float(lo[i]) + float(hi[i])) / 2.0 for i in range(3)]
+
+
+def _surface_descriptor(face, face_id: int, reference_center) -> dict:
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+
+    adaptor = BRepAdaptor_Surface(face, True)
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    area = abs(float(props.Mass()))
+    edge_lengths = []
+    edge_exp = TopExp_Explorer(face, TopAbs_EDGE)
+    while edge_exp.More():
+        edge_props = GProp_GProps()
+        BRepGProp.LinearProperties_s(edge_exp.Current(), edge_props)
+        length = abs(float(edge_props.Mass()))
+        if math.isfinite(length):
+            edge_lengths.append(round(length, 7))
+        edge_exp.Next()
+    edge_lengths.sort()
+    wire_count = 0
+    wire_exp = TopExp_Explorer(face, TopAbs_WIRE)
+    while wire_exp.More():
+        wire_count += 1
+        wire_exp.Next()
+    orientation = -1 if face.Orientation() == TopAbs_REVERSED else 1
+    descriptor = {
+        "id": int(face_id),
+        "area": area,
+        "edge_lengths": edge_lengths,
+        "wire_count": wire_count,
+        "orientation": orientation,
+    }
+    if adaptor.GetType() == GeomAbs_Plane:
+        plane = adaptor.Plane()
+        origin = plane.Location()
+        xdir = plane.XAxis().Direction()
+        axis_dir = plane.Axis().Direction()
+        normal = [orientation * float(axis_dir.X()), orientation * float(axis_dir.Y()), orientation * float(axis_dir.Z())]
+        x_axis = [float(xdir.X()), float(xdir.Y()), float(xdir.Z())]
+        y_axis = list(_unit(_cross(normal, x_axis)))
+        origin_values = [float(origin.X()), float(origin.Y()), float(origin.Z())]
+        anchor = [origin_values[i] - normal[i] * _dot3(origin_values, normal) for i in range(3)]
+        relative_origin = [origin_values[i] - reference_center[i] for i in range(3)]
+        local_anchor = [relative_origin[i] - normal[i] * _dot3(relative_origin, normal) for i in range(3)]
+        descriptor.update(
+            {
+                "kind": "plane",
+                "origin": origin_values,
+                "normal": normal,
+                "x_axis": x_axis,
+                "y_axis": y_axis,
+                "anchor": anchor,
+                "local_anchor": local_anchor,
+            }
+        )
+    elif adaptor.GetType() == GeomAbs_Cylinder:
+        cylinder = adaptor.Cylinder()
+        axis = cylinder.Axis()
+        origin = axis.Location()
+        direction = axis.Direction()
+        xdir = cylinder.Position().XDirection()
+        ydir = cylinder.Position().YDirection()
+        v0 = float(adaptor.FirstVParameter())
+        v1 = float(adaptor.LastVParameter())
+        v_min, v_max = sorted((v0, v1))
+        axis_origin = [float(origin.X()), float(origin.Y()), float(origin.Z())]
+        axis_direction = [float(direction.X()), float(direction.Y()), float(direction.Z())]
+        descriptor.update(
+            {
+                "kind": "cylinder",
+                "axis_origin": axis_origin,
+                "axis_direction": axis_direction,
+                "radial_x": [float(xdir.X()), float(xdir.Y()), float(xdir.Z())],
+                "radial_y": [float(ydir.X()), float(ydir.Y()), float(ydir.Z())],
+                "radius": float(cylinder.Radius()),
+                "v_min": v_min,
+                "v_max": v_max,
+                "extent": abs(v_max - v_min),
+                "local_midpoint": [
+                    axis_origin[i] + axis_direction[i] * (v_min + v_max) / 2.0 - reference_center[i]
+                    for i in range(3)
+                ],
+            }
+        )
+    else:
+        descriptor["kind"] = "other"
+    return descriptor
+
+
+def _native_view_faces(body: Solid) -> tuple[Solid, list]:
+    src = _occt_primitive_or_convert(body)
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    BRepMesh_IncrementalMesh(src.raw, 0.2, False, 0.5, True)
+    faces = []
+    exp = TopExp_Explorer(src.raw, TopAbs_FACE)
+    while exp.More():
+        face = TopoDS.Face_s(exp.Current())
+        if BRep_Tool.Triangulation_s(face, TopLoc_Location()) is not None:
+            faces.append(face)
+        exp.Next()
+    return src, faces
+
+
+def _face_entry(body: Solid, face_id: int):
+    if type(face_id) is not int or face_id < 0:
+        raise KernelAssertError("face selection id is invalid")
+    src, faces = _native_view_faces(body)
+    if face_id >= len(faces):
+        raise KernelAssertError("face selection is stale or unavailable")
+    face = faces[face_id]
+    return src, face, _surface_descriptor(face, face_id, _body_reference_center(src))
+
+
+def _assert_point_on_face(face, point, tolerance: float = 1e-4) -> None:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*point)).Vertex()
+    distance = BRepExtrema_DistShapeShape(vertex, face)
+    distance.Perform()
+    if not distance.IsDone() or float(distance.Value()) > tolerance:
+        raise KernelAssertError("picked point is not on the selected face")
+
+
+def face_hit(body: Solid, face_id: int, point, expected_kind: str | None = None) -> dict:
+    point = _finite_vec3(point, "picked point")
+    _src, face, surface = _face_entry(body, face_id)
+    if expected_kind is not None and surface["kind"] != expected_kind:
+        raise KernelAssertError(f"selection requires a {expected_kind} face")
+    _assert_point_on_face(face, point)
+    return {"face_id": face_id, "point": list(point), "surface": surface}
+
+
+def planar_face_query(body: Solid, face_id: int, point) -> dict:
+    hit = face_hit(body, face_id, point, "plane")
+    surface = hit["surface"]
+    delta = [hit["point"][i] - surface["origin"][i] for i in range(3)]
+    return {
+        "kind": "planar_face",
+        "surface": surface,
+        "local_point": [_dot3(delta, surface["x_axis"]), _dot3(delta, surface["y_axis"])],
+    }
+
+
+def _cylinder_internal(src: Solid, surface: dict) -> bool:
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.TopAbs import TopAbs_IN, TopAbs_OUT
+    from OCP.gp import gp_Pnt
+
+    axis_origin = surface["axis_origin"]
+    axis_direction = surface["axis_direction"]
+    middle = (surface["v_min"] + surface["v_max"]) / 2.0
+    point = [axis_origin[i] + axis_direction[i] * middle for i in range(3)]
+    classifier = BRepClass3d_SolidClassifier(src.raw, gp_Pnt(*point), 1e-6)
+    state = classifier.State()
+    if state == TopAbs_IN:
+        return False
+    if state == TopAbs_OUT:
+        return True
+    raise KernelAssertError("cylindrical face interior/exterior is ambiguous")
+
+
+def cylindrical_face_query(body: Solid, face_id: int, point) -> dict:
+    src, face, surface = _face_entry(body, face_id)
+    if surface["kind"] != "cylinder":
+        raise KernelAssertError("thread requires a cylindrical face")
+    point = _finite_vec3(point, "picked point")
+    _assert_point_on_face(face, point)
+    delta = [point[i] - surface["axis_origin"][i] for i in range(3)]
+    axial = _dot3(delta, surface["axis_direction"])
+    radial = [delta[i] - axial * surface["axis_direction"][i] for i in range(3)]
+    radial = list(_unit(radial))
+    return {
+        "kind": "cylindrical_face",
+        "surface": surface,
+        "radial": radial,
+        "axial_offset": axial - surface["v_min"],
+        "internal": _cylinder_internal(src, surface),
+    }
+
+
+def _surface_identity_matches(current: dict, reference: dict) -> bool:
+    if current.get("kind") != reference.get("kind") or current.get("orientation") != reference.get("orientation"):
+        return False
+    if current.get("wire_count") != reference.get("wire_count"):
+        return False
+    if len(current.get("edge_lengths", [])) != len(reference.get("edge_lengths", [])):
+        return False
+    if any(abs(a - b) > 1e-5 for a, b in zip(current["edge_lengths"], reference["edge_lengths"])):
+        return False
+    if current["kind"] == "plane":
+        if _dot3(current["normal"], reference["normal"]) < 0.999999:
+            return False
+        if _distance3(current["local_anchor"], reference["local_anchor"]) > 1e-5:
+            return False
+        return abs(current["area"] - reference["area"]) <= max(1e-5, reference["area"] * 1e-7)
+    if current["kind"] == "cylinder":
+        if abs(current["radius"] - reference["radius"]) > 1e-6:
+            return False
+        if _dot3(current["axis_direction"], reference["axis_direction"]) < 0.999999:
+            return False
+        return (
+            abs(current["extent"] - reference["extent"]) <= 1e-5
+            and _distance3(current["local_midpoint"], reference["local_midpoint"]) <= 1e-5
+        )
+    return False
+
+
+def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.0)) -> dict:
+    if type(query) is not dict or query.get("kind") not in ("planar_face", "cylindrical_face"):
+        raise KernelAssertError("surface reference is missing or invalid")
+    src, faces = _native_view_faces(body)
+    expected = "plane" if query["kind"] == "planar_face" else "cylinder"
+    reference = query.get("surface")
+    if type(reference) is not dict or reference.get("kind") != expected:
+        raise KernelAssertError("surface reference is incompatible")
+    matches = []
+    reference_center = _body_reference_center(src)
+    for face_id, face in enumerate(faces):
+        current = _surface_descriptor(face, face_id, reference_center)
+        if _surface_identity_matches(current, reference):
+            matches.append((face, current))
+    if len(matches) != 1:
+        detail = "unavailable" if not matches else "ambiguous"
+        raise KernelAssertError(f"surface reference is {detail}")
+    face, surface = matches[0]
+    if query["kind"] == "planar_face":
+        local = query.get("local_point")
+        if not isinstance(local, (list, tuple)) or len(local) != 2:
+            raise KernelAssertError("planar face reference has no local hit point")
+        offsets = placement_offset
+        if not isinstance(offsets, (list, tuple)) or len(offsets) != 2:
+            raise KernelAssertError("hole placement offset must contain two values")
+        try:
+            uv = [float(local[i]) + float(offsets[i]) for i in range(2)]
+        except (TypeError, ValueError, OverflowError):
+            raise KernelAssertError("hole placement offset must be finite") from None
+        if not all(math.isfinite(value) for value in uv):
+            raise KernelAssertError("hole placement offset must be finite")
+        point = [surface["origin"][i] + uv[0] * surface["x_axis"][i] + uv[1] * surface["y_axis"][i] for i in range(3)]
+        _assert_point_on_face(face, point)
+        return {"face_id": surface["id"], "point": point, "normal": surface["normal"], "surface": surface}
+    radial = _finite_vec3(query.get("radial"), "cylinder radial reference")
+    axis = surface["axis_direction"]
+    axial = float(query.get("axial_offset"))
+    if not math.isfinite(axial) or axial < -1e-5 or axial > surface["extent"] + 1e-5:
+        raise KernelAssertError("cylindrical face local hit is outside its current bounds")
+    radial = [radial[i] - _dot3(radial, axis) * axis[i] for i in range(3)]
+    radial = list(_unit(radial))
+    axial = max(0.0, min(surface["extent"], axial))
+    point = [surface["axis_origin"][i] + axis[i] * (surface["v_min"] + axial) + radial[i] * surface["radius"] for i in range(3)]
+    _assert_point_on_face(face, point)
+    internal = _cylinder_internal(src, surface)
+    if type(query.get("internal")) is not bool or query["internal"] != internal:
+        raise KernelAssertError("cylindrical face interior/exterior reference is stale")
+    return {"face_id": surface["id"], "point": point, "surface": surface, "radial": radial, "internal": internal}
+
+
+def same_surface_query(left: dict, right: dict) -> bool:
+    left_surface = left.get("surface") if type(left) is dict else None
+    right_surface = right.get("surface") if type(right) is dict else None
+    if (
+        type(left_surface) is not dict
+        or type(right_surface) is not dict
+        or not _surface_identity_matches(left_surface, right_surface)
+        or not _surface_identity_matches(right_surface, left_surface)
+    ):
+        return False
+    if left_surface["kind"] == "plane":
+        return _distance3(left_surface["anchor"], right_surface["anchor"]) <= 1e-5
+    delta = [left_surface["axis_origin"][i] - right_surface["axis_origin"][i] for i in range(3)]
+    radial_delta = [delta[i] - _dot3(delta, left_surface["axis_direction"]) * left_surface["axis_direction"][i] for i in range(3)]
+    return _distance3(radial_delta, (0.0, 0.0, 0.0)) <= 1e-5
+
+
 def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
     """Shaded-face triangles plus B-Rep edge polylines for the viewport.
 
@@ -1952,6 +2645,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
     indices: list[int] = []
     tri_face_ids: list[int] = []
     face_frames: list[dict] = []
+    face_surfaces: list[dict] = []
     exp = TopExp_Explorer(src.raw, TopAbs_FACE)
     face_id = 0
     while exp.More():
@@ -1988,6 +2682,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         face_frames.append(
             {"id": face_id, "centroid": [cx, cy, cz], "normal": list(normal)}
         )
+        face_surfaces.append(_surface_descriptor(face, face_id, _body_reference_center(src)))
         face_id += 1
         exp.Next()
 
@@ -2019,6 +2714,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "edges": polylines,
         "tri_face_ids": tri_face_ids,
         "face_frames": face_frames,
+        "face_surfaces": face_surfaces,
         "edge_frames": edge_frames,
         "volume": body.volume(),
         "faces": body.face_count(),

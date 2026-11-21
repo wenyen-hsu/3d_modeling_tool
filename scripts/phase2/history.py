@@ -57,6 +57,7 @@ MODIFY_OPS = (
     "translate",
     "press_pull",
     "hole",
+    "thread",
     "pattern_rect",
     "pattern_circ",
     "unfillet_recognized",
@@ -96,10 +97,70 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "plane_offset": ("distance",),
     "sketch_extrude": ("distance",),
     "press_pull": ("distance",),
-    "hole": ("diameter", "depth"),
+    "hole": (
+        "diameter",
+        "depth",
+        "placement_offset",
+        "style",
+        "depth_mode",
+        "counterbore_diameter",
+        "counterbore_depth",
+        "countersink_diameter",
+        "countersink_angle",
+        "thread_standard",
+        "thread_designation",
+        "thread_pitch",
+        "thread_fit_class",
+        "thread_mode",
+        "thread_hand",
+        "thread_length",
+    ),
+    "thread": (
+        "standard",
+        "designation",
+        "pitch",
+        "fit_class",
+        "mode",
+        "hand",
+        "full_length",
+        "length",
+        "offset",
+    ),
     "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
     "pattern_circ": ("count", "angle_deg"),
     "point_xyz": ("origin",),
+}
+
+EDITABLE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
+    "hole": {
+        "diameter": {"type": "number", "default": 4.0},
+        "depth": {"type": "number", "default": 10.0},
+        "placement_offset": {"type": "vector2", "default": [0.0, 0.0]},
+        "style": {"type": "select", "default": "simple", "options": ["simple", "counterbore", "countersink", "tapped"]},
+        "depth_mode": {"type": "select", "default": "blind", "options": ["blind", "through_all"]},
+        "counterbore_diameter": {"type": "number", "default": 8.0},
+        "counterbore_depth": {"type": "number", "default": 2.0},
+        "countersink_diameter": {"type": "number", "default": 8.0},
+        "countersink_angle": {"type": "number", "default": 90.0},
+        "thread_standard": {"type": "select", "default": "ISO metric coarse v1", "options": ["ISO metric coarse v1"]},
+        "thread_designation": {"type": "select", "default": "M6x1", "options": ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"]},
+        "thread_pitch": {"type": "number", "default": 1.0},
+        "thread_fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g"]},
+        "thread_mode": {"type": "select", "default": "cosmetic", "options": ["cosmetic", "modeled"]},
+        "thread_hand": {"type": "select", "default": "right", "options": ["right", "left"]},
+        "thread_length": {"type": "number", "default": 10.0},
+    },
+    "thread": {
+        "standard": {"type": "select", "default": "ISO metric coarse v1", "options": ["ISO metric coarse v1"]},
+        "designation": {"type": "select", "default": "M6x1", "options": ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"]},
+        "pitch": {"type": "number", "default": 1.0},
+        "fit_class": {"type": "select", "default": "6H", "options": ["6H", "6g"]},
+        "mode": {"type": "select", "default": "cosmetic", "options": ["cosmetic", "modeled"]},
+        "hand": {"type": "select", "default": "right", "options": ["right", "left"]},
+        "full_length": {"type": "boolean", "default": True},
+        "length": {"type": "number", "default": 10.0},
+        "offset": {"type": "number", "default": 0.0},
+    },
 }
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
@@ -127,6 +188,20 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "direction": [0.0, 0.0, 1.0],
         "diameter": 4.0,
         "depth": 10.0,
+        "placement_offset": [0.0, 0.0],
+        "style": "simple",
+        "depth_mode": "blind",
+    },
+    "thread": {
+        "standard": "ISO metric coarse v1",
+        "designation": "M6x1",
+        "pitch": 1.0,
+        "fit_class": "6H",
+        "mode": "cosmetic",
+        "hand": "right",
+        "full_length": True,
+        "length": 10.0,
+        "offset": 0.0,
     },
     "pattern_rect": {
         "count_u": 3,
@@ -264,7 +339,10 @@ def empty_mesh() -> dict:
         "edges": [],
         "tri_face_ids": [],
         "face_frames": [],
+        "face_surfaces": [],
         "edge_frames": [],
+        "thread_overlays": [],
+        "thread_callouts": [],
         "volume": 0.0,
         "faces": 0,
         "manifold": False,
@@ -297,11 +375,27 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     return None
 
 
-def resolve_query(mesh: dict, query: dict | None) -> dict:
+def resolve_query(
+    mesh: dict,
+    query: dict | None,
+    *,
+    safe=None,
+    body=None,
+    placement_offset=(0.0, 0.0),
+) -> dict:
     """Match a stored near-point / normal query against the current tessellation."""
     if not query:
         return {}
     kind = query.get("kind")
+    if kind in ("planar_face", "cylindrical_face"):
+        if safe is None or body is None:
+            raise HistoryReplayError("surface query requires its native target body")
+        try:
+            return safe.resolve_surface_query(
+                body, query, placement_offset=placement_offset
+            )
+        except safe.KernelAssertError as exc:
+            raise HistoryReplayError(str(exc)) from exc
     near = _vec(query.get("near"))
     normal = query.get("normal")
     nrm = _unit(normal) if normal is not None else None
@@ -560,14 +654,48 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if resolved.get("point"):
             origin = _vec(resolved["point"])
         if resolved.get("normal"):
-            direction = _vec(resolved["normal"])
+            normal = _vec(resolved["normal"])
+            direction = tuple(-value for value in normal) if node.query and node.query.get("kind") == "planar_face" else normal
         return (
             safe.hole(
                 body,
                 origin,
                 direction,
-                diameter=float(p.get("diameter", 4.0)),
-                depth=float(p.get("depth", 10.0)),
+                diameter=p.get("diameter", 4.0),
+                depth=p.get("depth", 10.0),
+                style=p.get("style", "simple"),
+                depth_mode=p.get("depth_mode", "blind"),
+                counterbore_diameter=p.get("counterbore_diameter"),
+                counterbore_depth=p.get("counterbore_depth"),
+                countersink_diameter=p.get("countersink_diameter"),
+                countersink_angle=p.get("countersink_angle", 90.0),
+                thread_standard=p.get("thread_standard", safe.THREAD_STANDARD),
+                thread_designation=p.get("thread_designation") if p.get("style") == "tapped" else None,
+                thread_pitch=p.get("thread_pitch") if p.get("style") == "tapped" else None,
+                thread_fit_class=p.get("thread_fit_class", "6H"),
+                thread_mode=p.get("thread_mode", "cosmetic"),
+                thread_hand=p.get("thread_hand", "right"),
+                thread_length=p.get("thread_length"),
+                thread_radial=resolved.get("surface", {}).get("x_axis"),
+            ),
+            pre_fillet,
+        )
+    if op == "thread":
+        if body is None or not node.query:
+            raise HistoryReplayError("thread requires a selected cylindrical face")
+        return (
+            safe.thread(
+                body,
+                node.query,
+                standard=p.get("standard", safe.THREAD_STANDARD),
+                designation=p.get("designation", "M6x1"),
+                pitch=p.get("pitch"),
+                fit_class=p.get("fit_class", "6H"),
+                mode=p.get("mode", "cosmetic"),
+                hand=p.get("hand", "right"),
+                full_length=p.get("full_length", True),
+                length=p.get("length", 10.0),
+                offset=p.get("offset", 0.0),
             ),
             pre_fillet,
         )
@@ -801,6 +929,7 @@ class HistoryNode:
             "query": copy.deepcopy(self.query),
             "parents": list(self.parents),
             "editable": list(EDITABLE.get(self.op, ())),
+            "editable_fields": copy.deepcopy(EDITABLE_FIELDS.get(self.op, {})),
         }
 
 
@@ -994,6 +1123,8 @@ class HistoryDAG:
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         pre_fillets: dict[str, Any] = {}
+        thread_overlays: dict[str, list[dict]] = {}
+        thread_callouts: dict[str, list[dict]] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
@@ -1020,7 +1151,13 @@ class HistoryDAG:
                         f"{node.op} references missing body id {target_id!r}"
                     )
                 if node.query and target_body is not None:
-                    resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                    resolved = resolve_query(
+                        self.safe.tessellate(target_body),
+                        node.query,
+                        safe=self.safe,
+                        body=target_body,
+                        placement_offset=node.params.get("placement_offset", (0.0, 0.0)),
+                    )
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1029,6 +1166,104 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "translate" and target_id in thread_overlays:
+                    offset = node.params.get("offset", (5.0, 0.0, 0.0))
+                    for overlay in thread_overlays[target_id]:
+                        overlay["points"] = [value + float(offset[i % 3]) for i, value in enumerate(overlay["points"])]
+                if node.op == "thread" and target_id is not None:
+                    if node.params.get("mode", "cosmetic") == "cosmetic":
+                        thread_overlays.setdefault(target_id, []).append(
+                            self.safe.thread_overlay(
+                                target_body,
+                                node.query,
+                                **{
+                                    key: node.params[key]
+                                    for key in (
+                                        "standard", "designation", "pitch", "fit_class", "mode",
+                                        "hand", "full_length", "length", "offset",
+                                    )
+                                    if key in node.params
+                                },
+                            )
+                        )
+                    thread_callouts.setdefault(target_id, []).append(
+                        {
+                            "standard": node.params.get("standard", self.safe.THREAD_STANDARD),
+                            "designation": node.params.get("designation", "M6x1"),
+                            "pitch": node.params.get("pitch") or self.safe.thread_specification(
+                                node.params.get("designation", "M6x1"),
+                                node.params.get("standard", self.safe.THREAD_STANDARD),
+                            )["pitch"],
+                            "fit_class": node.params.get("fit_class", "6H"),
+                            "hand": node.params.get("hand", "right"),
+                            "mode": node.params.get("mode", "cosmetic"),
+                            "full_length": node.params.get("full_length", True),
+                            "length": (
+                                resolved["surface"]["extent"] - float(node.params.get("offset", 0.0))
+                                if node.params.get("full_length", True)
+                                else node.params.get("length", 10.0)
+                            ),
+                            "offset": node.params.get("offset", 0.0),
+                            "surface_type": "internal" if resolved["internal"] else "external",
+                            "surface_diameter": 2.0 * resolved["surface"]["radius"],
+                            "major_diameter": self.safe.thread_specification(
+                                node.params.get("designation", "M6x1"),
+                                node.params.get("standard", self.safe.THREAD_STANDARD),
+                            )["major_diameter"],
+                            "material_operation": "cut" if node.params.get("mode") == "modeled" else "none",
+                        }
+                    )
+                elif node.op == "hole" and node.params.get("style") == "tapped" and target_id is not None:
+                    params = node.params
+                    origin = resolved.get("point") or params.get("origin", (10.0, 10.0, 0.0))
+                    normal = resolved.get("normal")
+                    direction = (
+                        tuple(-value for value in normal)
+                        if normal and node.query and node.query.get("kind") == "planar_face"
+                        else normal or params.get("direction", (0.0, 0.0, 1.0))
+                    )
+                    thread_length = (
+                        params.get("depth", 10.0)
+                        if params.get("thread_length") is None
+                        else params["thread_length"]
+                    )
+                    thread_spec = self.safe.thread_specification(
+                        params.get("thread_designation", "M6x1"),
+                        params.get("thread_standard", self.safe.THREAD_STANDARD),
+                    )
+                    if params.get("thread_mode", "cosmetic") == "cosmetic":
+                        thread_overlays.setdefault(target_id, []).append(
+                            self.safe.hole_thread_overlay(
+                                origin,
+                                direction,
+                                params.get("diameter", 4.0),
+                                standard=params.get("thread_standard", self.safe.THREAD_STANDARD),
+                                designation=params.get("thread_designation", "M6x1"),
+                                pitch=params.get("thread_pitch"),
+                                fit_class=params.get("thread_fit_class", "6H"),
+                                hand=params.get("thread_hand", "right"),
+                                length=thread_length,
+                                radial_direction=resolved.get("surface", {}).get("x_axis"),
+                            )
+                        )
+                    thread_callouts.setdefault(target_id, []).append(
+                        {
+                            "standard": params.get("thread_standard", self.safe.THREAD_STANDARD),
+                            "designation": params.get("thread_designation", "M6x1"),
+                            "pitch": params.get("thread_pitch") or thread_spec["pitch"],
+                            "fit_class": params.get("thread_fit_class", "6H"),
+                            "hand": params.get("thread_hand", "right"),
+                            "mode": params.get("thread_mode", "cosmetic"),
+                            "full_length": False,
+                            "length": thread_length,
+                            "offset": 0.0,
+                            "hole_depth": params.get("depth", 10.0),
+                            "surface_type": "internal",
+                            "surface_diameter": params.get("diameter", 4.0),
+                            "major_diameter": thread_spec["major_diameter"],
+                            "material_operation": "cut" if params.get("thread_mode") == "modeled" else "none",
+                        }
+                    )
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
@@ -1058,6 +1293,9 @@ class HistoryDAG:
             body_id: self.safe.tessellate(body)
             for body_id, body in bodies.items()
         }
+        for body_id, body_mesh in body_meshes.items():
+            body_mesh["thread_overlays"] = thread_overlays.get(body_id, [])
+            body_mesh["thread_callouts"] = thread_callouts.get(body_id, [])
         mesh = body_meshes.get(active_body_id, empty_mesh())
         boxes = [body_mesh.get("bbox") for body_mesh in body_meshes.values() if body_mesh.get("bbox")]
         scene_bbox = None
@@ -1084,6 +1322,8 @@ class HistoryDAG:
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
+        if op == "thread" and (type(query) is not dict or query.get("kind") != "cylindrical_face"):
+            raise HistoryReplayError("thread requires a selected cylindrical face")
         params = dict(params or {})
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")

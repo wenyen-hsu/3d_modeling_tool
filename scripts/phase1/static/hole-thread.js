@@ -1,0 +1,150 @@
+(function (root) {
+  "use strict";
+
+  const HOLE_STYLES = ["simple", "counterbore", "countersink", "tapped"];
+  const DEPTH_MODES = ["blind", "through_all"];
+  const THREAD_MODES = ["cosmetic", "modeled"];
+  const THREAD_HANDS = ["right", "left"];
+  const THREAD_DESIGNATIONS = ["M3x0.5", "M4x0.7", "M5x0.8", "M6x1", "M8x1.25", "M10x1.5", "M12x1.75"];
+  const FIELD_SCHEMAS = {
+    hole: {
+      diameter: { type: "number", default: 4 },
+      depth: { type: "number", default: 10 },
+      placement_offset: { type: "vector2", default: [0, 0] },
+      style: { type: "select", default: "simple", options: HOLE_STYLES },
+      depth_mode: { type: "select", default: "blind", options: DEPTH_MODES },
+      counterbore_diameter: { type: "number", default: 8 },
+      counterbore_depth: { type: "number", default: 2 },
+      countersink_diameter: { type: "number", default: 8 },
+      countersink_angle: { type: "number", default: 90 },
+      thread_standard: { type: "select", default: "ISO metric coarse v1", options: ["ISO metric coarse v1"] },
+      thread_designation: { type: "select", default: "M6x1", options: THREAD_DESIGNATIONS },
+      thread_pitch: { type: "number", default: 1 },
+      thread_fit_class: { type: "select", default: "6H", options: ["6H", "6g"] },
+      thread_mode: { type: "select", default: "cosmetic", options: THREAD_MODES },
+      thread_hand: { type: "select", default: "right", options: THREAD_HANDS },
+      thread_length: { type: "number", default: 10 },
+    },
+    thread: {
+      standard: { type: "select", default: "ISO metric coarse v1", options: ["ISO metric coarse v1"] },
+      designation: { type: "select", default: "M6x1", options: THREAD_DESIGNATIONS },
+      pitch: { type: "number", default: 1 },
+      fit_class: { type: "select", default: "6H", options: ["6H", "6g"] },
+      mode: { type: "select", default: "cosmetic", options: THREAD_MODES },
+      hand: { type: "select", default: "right", options: THREAD_HANDS },
+      full_length: { type: "boolean", default: true },
+      length: { type: "number", default: 10 },
+      offset: { type: "number", default: 0 },
+    },
+  };
+
+  function finiteVector3(value) {
+    const vector = value && typeof value.toArray === "function" ? value.toArray() : value;
+    return Array.isArray(vector)
+      && vector.length === 3
+      && vector.every((component) => typeof component === "number" && Number.isFinite(component))
+      ? [...vector]
+      : null;
+  }
+
+  function readTypedFields(schema, values) {
+    if (!schema || typeof schema !== "object" || !values || typeof values !== "object") return null;
+    const result = {};
+    for (const [key, definition] of Object.entries(schema)) {
+      const raw = values[key];
+      if (!definition || typeof definition.type !== "string") return null;
+      if (definition.type === "number") {
+        if ((typeof raw !== "string" && typeof raw !== "number") || String(raw).trim() === "") return null;
+        const number = typeof raw === "number" ? raw : Number(raw);
+        if (!Number.isFinite(number)) return null;
+        result[key] = number;
+      } else if (definition.type === "boolean") {
+        if (typeof raw !== "boolean") return null;
+        result[key] = raw;
+      } else if (definition.type === "select") {
+        if (typeof raw !== "string" || !definition.options.includes(raw)) return null;
+        result[key] = raw;
+      } else if (definition.type === "vector2") {
+        if (!Array.isArray(raw) || raw.length !== 2 || raw.some((value) =>
+          (typeof value !== "number" && typeof value !== "string") || String(value).trim() === "")) return null;
+        const vector = raw.map((value) => typeof value === "number" ? value : Number(value));
+        if (vector.some((value) => !Number.isFinite(value))) return null;
+        result[key] = vector;
+      } else {
+        return null;
+      }
+    }
+    return result;
+  }
+
+  function validFaceSelection(selection, activeBodyId, faceSurfaces, kind, assembly) {
+    if (assembly || !selection || selection.kind !== "face" || selection.body_id !== activeBodyId) return null;
+    if (!Number.isInteger(selection.id) || selection.id < 0) return null;
+    const surface = Array.isArray(faceSurfaces) && faceSurfaces[selection.id];
+    if (!surface || surface.id !== selection.id || surface.kind !== kind) return null;
+    if (selection.surface && (selection.surface.id !== surface.id || selection.surface.kind !== surface.kind)) return null;
+    const point = finiteVector3(selection.point);
+    if (!point) return null;
+    return { surface, point };
+  }
+
+  function facePickFromHit(hit, current, activeBodyId) {
+    if (!hit || !current || typeof activeBodyId !== "string") return null;
+    const triangle = hit.faceIndex;
+    if (!Number.isInteger(triangle) || triangle < 0) return null;
+    const triangleFaces = current.tri_face_ids;
+    const indices = current.indices;
+    if (!Array.isArray(triangleFaces) || !Array.isArray(indices) || triangleFaces.length !== indices.length / 3) return null;
+    const id = triangleFaces[triangle];
+    const surface = current.face_surfaces && current.face_surfaces[id];
+    const point = finiteVector3(hit.point);
+    if (!Number.isInteger(id) || id < 0 || !surface || surface.id !== id || !point) return null;
+    return { kind: "face", id, point, body_id: activeBodyId };
+  }
+
+  function buildHoleCommand({ selection, activeBodyId, faceSurfaces, values, fields, busy = false, assembly = false }) {
+    const picked = validFaceSelection(selection, activeBodyId, faceSurfaces, "plane", assembly);
+    if (busy || !picked) return null;
+    const args = readTypedFields(fields, values);
+    if (!args || args.diameter <= 0 || args.depth <= 0 || !HOLE_STYLES.includes(args.style) || !DEPTH_MODES.includes(args.depth_mode)) return null;
+    if (args.style === "counterbore" && (args.counterbore_diameter <= args.diameter || args.counterbore_depth <= 0)) return null;
+    if (args.style === "countersink" && (args.countersink_diameter <= args.diameter || args.countersink_angle <= 0 || args.countersink_angle >= 179)) return null;
+    if (args.style === "tapped" && (!THREAD_DESIGNATIONS.includes(args.thread_designation) || args.thread_fit_class !== "6H" || !THREAD_MODES.includes(args.thread_mode) || !THREAD_HANDS.includes(args.thread_hand))) return null;
+    return { op: "hole", args };
+  }
+
+  function buildThreadCommand({ selection, activeBodyId, faceSurfaces, values, fields, busy = false, assembly = false }) {
+    const picked = validFaceSelection(selection, activeBodyId, faceSurfaces, "cylinder", assembly);
+    if (busy || !picked || typeof selection.internal !== "boolean") return null;
+    const args = readTypedFields(fields, values);
+    if (!args || !THREAD_DESIGNATIONS.includes(args.designation) || !THREAD_MODES.includes(args.mode) || !THREAD_HANDS.includes(args.hand)) return null;
+    if (args.fit_class !== (selection.internal ? "6H" : "6g")) return null;
+    if (args.full_length !== true && args.length <= 0) return null;
+    if (args.offset < 0) return null;
+    return { op: "thread", args };
+  }
+
+  function repeatThreadSettings(history) {
+    if (!Array.isArray(history)) return null;
+    const previous = [...history].reverse().find((node) => node && node.op === "thread");
+    if (!previous || !previous.params) return null;
+    const keys = ["standard", "designation", "pitch", "fit_class", "mode", "hand", "full_length", "length", "offset"];
+    const values = {};
+    for (const key of keys) {
+      if (Object.prototype.hasOwnProperty.call(previous.params, key)) values[key] = previous.params[key];
+    }
+    values.repeat = true;
+    return values;
+  }
+
+  root.HoleThread = Object.freeze({
+    fieldSchemas: FIELD_SCHEMAS,
+    finiteVector3,
+    readTypedFields,
+    validFaceSelection,
+    facePickFromHit,
+    buildHoleCommand,
+    buildThreadCommand,
+    repeatThreadSettings,
+  });
+})(window);

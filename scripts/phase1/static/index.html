@@ -381,6 +381,7 @@
           <button data-op="translate" data-i18n-title="workbench.move" title="Move"><svg><use href="#i-move"/></svg><span data-i18n="workbench.move">Move</span></button>
           <button data-op="press_pull" data-i18n-title="workbench.press_pull" title="Press/Pull"><svg><use href="#i-press"/></svg><span data-i18n="workbench.press_pull">P/P</span></button>
           <button data-op="hole" data-i18n-title="workbench.hole" title="Hole"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.hole">Hole</span></button>
+          <button data-op="thread" data-i18n-title="workbench.thread" title="Thread"><svg><use href="#i-shell"/></svg><span data-i18n="workbench.thread">Thread</span></button>
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
@@ -542,6 +543,76 @@
         </form>
         <div id="press-pull-error" class="readout error" role="alert" aria-live="assertive"></div>
       </section>
+      <section id="hole-panel" class="workbench-panel" aria-labelledby="hole-heading" hidden>
+        <h2 id="hole-heading"><span data-i18n="workbench.hole_panel_title">Hole</span></h2>
+        <div id="hole-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_planar">Select a planar face and click its actual location.</span></div>
+        <form id="hole-form" novalidate>
+          <label><span data-i18n="workbench.hole_diameter">Diameter (mm)</span><input id="hole-diameter" type="number" step="any" value="4" /></label>
+          <label><span data-i18n="workbench.hole_depth">Depth (mm)</span><input id="hole-depth" type="number" step="any" value="10" /></label>
+          <div class="field-row">
+            <label><span data-i18n="workbench.hole_offset_u">Placement U (mm)</span><input id="hole-offset-u" type="number" step="any" value="0" /></label>
+            <label><span data-i18n="workbench.hole_offset_v">Placement V (mm)</span><input id="hole-offset-v" type="number" step="any" value="0" /></label>
+          </div>
+          <label><span data-i18n="workbench.hole_style">Style</span><select id="hole-style">
+            <option value="simple" data-i18n-option="workbench.hole_simple">Simple</option>
+            <option value="counterbore" data-i18n-option="workbench.hole_counterbore">Counterbore</option>
+            <option value="countersink" data-i18n-option="workbench.hole_countersink">Countersink</option>
+            <option value="tapped" data-i18n-option="workbench.hole_tapped">Tapped</option>
+          </select></label>
+          <label><span data-i18n="workbench.hole_depth_mode">Depth mode</span><select id="hole-depth-mode">
+            <option value="blind" data-i18n-option="workbench.hole_blind">Blind</option>
+            <option value="through_all" data-i18n-option="workbench.hole_through_all">Through all</option>
+          </select></label>
+          <div id="hole-counterbore-fields">
+            <label><span data-i18n="workbench.hole_counterbore_diameter">Counterbore diameter (mm)</span><input id="hole-counterbore-diameter" type="number" step="any" value="8" /></label>
+            <label><span data-i18n="workbench.hole_counterbore_depth">Counterbore depth (mm)</span><input id="hole-counterbore-depth" type="number" step="any" value="2" /></label>
+          </div>
+          <div id="hole-countersink-fields">
+            <label><span data-i18n="workbench.hole_countersink_diameter">Countersink diameter (mm)</span><input id="hole-countersink-diameter" type="number" step="any" value="8" /></label>
+            <label><span data-i18n="workbench.hole_countersink_angle">Countersink angle (degrees)</span><input id="hole-countersink-angle" type="number" step="any" value="90" /></label>
+          </div>
+          <div id="hole-thread-fields">
+            <label><span data-i18n="workbench.thread_standard">Standard</span><select id="hole-thread-standard"><option value="ISO metric coarse v1">ISO metric coarse v1</option></select></label>
+            <label><span data-i18n="workbench.thread_designation">Designation</span><select id="hole-thread-designation">
+              <option>M3x0.5</option><option>M4x0.7</option><option>M5x0.8</option><option selected>M6x1</option><option>M8x1.25</option><option>M10x1.5</option><option>M12x1.75</option>
+            </select></label>
+            <label><span data-i18n="workbench.thread_pitch">Pitch (mm)</span><input id="hole-thread-pitch" type="number" step="any" value="1" /></label>
+            <label><span data-i18n="workbench.thread_fit_class">Fit class</span><select id="hole-thread-fit"><option>6H</option><option>6g</option></select></label>
+            <label><span data-i18n="workbench.thread_mode">Thread mode</span><select id="hole-thread-mode"><option value="cosmetic" data-i18n-option="workbench.thread_cosmetic">Cosmetic</option><option value="modeled" data-i18n-option="workbench.thread_modeled">Modeled</option></select></label>
+            <label><span data-i18n="workbench.thread_hand">Hand</span><select id="hole-thread-hand"><option value="right" data-i18n-option="workbench.thread_right">Right-hand</option><option value="left" data-i18n-option="workbench.thread_left">Left-hand</option></select></label>
+            <label><span data-i18n="workbench.thread_length">Thread length (mm)</span><input id="hole-thread-length" type="number" step="any" value="10" /></label>
+          </div>
+          <div class="field-row">
+            <button id="hole-apply" type="submit" disabled><span data-i18n="workbench.feature_apply">Apply</span></button>
+            <button id="hole-cancel" type="button"><span data-i18n="workbench.feature_cancel">Cancel</span></button>
+          </div>
+        </form>
+        <div id="hole-error" class="readout error" role="alert" aria-live="assertive"></div>
+      </section>
+      <section id="thread-panel" class="workbench-panel" aria-labelledby="thread-heading" hidden>
+        <h2 id="thread-heading"><span data-i18n="workbench.thread_panel_title">Thread</span></h2>
+        <div id="thread-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.feature_pick_cylinder">Select a tap-drill bore or nominal major-diameter external cylinder (M6: 6 mm).</span></div>
+        <form id="thread-form" novalidate>
+          <label><span data-i18n="workbench.thread_standard">Standard</span><select id="thread-standard"><option value="ISO metric coarse v1">ISO metric coarse v1</option></select></label>
+          <label><span data-i18n="workbench.thread_designation">Designation</span><select id="thread-designation">
+            <option>M3x0.5</option><option>M4x0.7</option><option>M5x0.8</option><option selected>M6x1</option><option>M8x1.25</option><option>M10x1.5</option><option>M12x1.75</option>
+          </select></label>
+          <label><span data-i18n="workbench.thread_pitch">Pitch (mm)</span><input id="thread-pitch" type="number" step="any" value="1" /></label>
+          <label><span data-i18n="workbench.thread_fit_class">Fit class</span><select id="thread-fit"><option>6H</option><option>6g</option></select></label>
+          <label><span data-i18n="workbench.thread_mode">Thread mode</span><select id="thread-mode"><option value="cosmetic" data-i18n-option="workbench.thread_cosmetic">Cosmetic</option><option value="modeled" data-i18n-option="workbench.thread_modeled">Modeled</option></select></label>
+          <label><span data-i18n="workbench.thread_hand">Hand</span><select id="thread-hand"><option value="right" data-i18n-option="workbench.thread_right">Right-hand</option><option value="left" data-i18n-option="workbench.thread_left">Left-hand</option></select></label>
+          <label class="check-row"><input id="thread-full-length" type="checkbox" checked /><span data-i18n="workbench.thread_full_length">Use full cylindrical face length</span></label>
+          <label><span data-i18n="workbench.thread_length">Length (mm)</span><input id="thread-length" type="number" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.thread_offset">Offset (mm)</span><input id="thread-offset" type="number" step="any" value="0" /></label>
+          <div id="thread-callout-readout" class="readout" aria-live="polite"></div>
+          <div class="field-row">
+            <button id="thread-apply" type="submit" disabled><span data-i18n="workbench.feature_apply">Apply</span></button>
+            <button id="thread-repeat" type="button"><span data-i18n="workbench.thread_repeat">Repeat Thread</span></button>
+            <button id="thread-cancel" type="button"><span data-i18n="workbench.feature_cancel">Cancel</span></button>
+          </div>
+        </form>
+        <div id="thread-error" class="readout error" role="alert" aria-live="assertive"></div>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.assembly_editor" aria-label="Assembly editor">
         <h2><span data-i18n="workbench.assembly_editor">Assembly · kinematic only</span></h2>
         <label><span data-i18n="workbench.component_id">Component ID</span><input id="component-id" value="part_1" maxlength="64" /></label>
@@ -594,6 +665,7 @@
         <div id="sel" class="hint"><span id="sel-text" data-i18n="workbench.nothing_picked">Nothing picked</span></div>
         <div id="plane" class="hint"><span id="plane-text"></span></div>
       </div>
+      <div id="thread-annotation" class="readout" aria-live="polite" hidden></div>
       <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
       <ol id="history"></ol>
     </section>
@@ -606,12 +678,14 @@
   <script src="/static/history-shortcuts.js"></script>
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
+  <script src="/static/hole-thread.js"></script>
   <script src="/static/body-combine.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
     const pressPullTools = window.PressPull;
+    const holeThreadTools = window.HoleThread;
 
     const view = document.getElementById("view");
     const statusText = document.getElementById("status-text");
@@ -626,12 +700,32 @@
     let pressPullSelectionInFlight = false;
     let pressPullOperationInFlight = false;
     let pressPullError = null;
+    let holePending = false;
+    let threadPending = false;
+    let threadRepeatMode = false;
+    let threadRepeatAvailable = true;
+    let featureSelectionInFlight = false;
+    let featureOperationInFlight = false;
+    let holeError = null;
+    let threadError = null;
     const pressPullPanel = document.getElementById("press-pull-panel");
     const pressPullFaceReadout = document.getElementById("press-pull-face-readout");
     const pressPullDistanceInput = document.getElementById("press-pull-distance");
     const pressPullApplyButton = document.getElementById("press-pull-apply");
     const pressPullCancelButton = document.getElementById("press-pull-cancel");
     const pressPullErrorReadout = document.getElementById("press-pull-error");
+    const holePanel = document.getElementById("hole-panel");
+    const holeFaceReadout = document.getElementById("hole-face-readout");
+    const holeApplyButton = document.getElementById("hole-apply");
+    const holeForm = document.getElementById("hole-form");
+    const holeErrorReadout = document.getElementById("hole-error");
+    const threadPanel = document.getElementById("thread-panel");
+    const threadFaceReadout = document.getElementById("thread-face-readout");
+    const threadApplyButton = document.getElementById("thread-apply");
+    const threadForm = document.getElementById("thread-form");
+    const threadErrorReadout = document.getElementById("thread-error");
+    const threadRepeatButton = document.getElementById("thread-repeat");
+    const threadCalloutReadout = document.getElementById("thread-callout-readout");
 
     function setText(element, key, params = {}) {
       if (!element) return;
@@ -827,6 +921,8 @@
       updateJointControlDisabledState(selectedJoint);
       updateHistoryButtons();
       renderPressPullPanel();
+      renderHolePanel();
+      renderThreadPanel();
     }
 
     const operationMessages = {
@@ -838,6 +934,7 @@
       mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
+      thread: "workbench.thread",
       pattern_circ: "workbench.circular_pattern", unfillet_recognized: "workbench.unfillet_recognized",
       unfillet_replay: "workbench.unfillet_replay", plane_xy: "workbench.world_xy",
       plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.offset_plane",
@@ -1340,6 +1437,7 @@
 
     function show(mesh) {
       cancelPressPull(false);
+      cancelFeaturePanels(false);
       clearInterferenceResult();
       clearStaticInterferenceResult();
       const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
@@ -1390,6 +1488,19 @@
             faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(vertexColors, 3));
             edgeLines = partGroup.children.slice(firstChild + 1).filter((child) => child.isLineSegments);
           }
+          (bodyMesh.thread_overlays || []).forEach((overlay) => {
+            if (!Array.isArray(overlay.points) || overlay.points.length < 6) return;
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute("position", new THREE.Float32BufferAttribute(overlay.points, 3));
+            const material = new THREE.LineBasicMaterial({
+              color: active ? 0xffd166 : 0xb98b47,
+              depthTest: true,
+              depthWrite: false,
+            });
+            const line = new THREE.Line(geometry, material);
+            line.renderOrder = 3;
+            partGroup.add(line);
+          });
         });
       }
       scene.add(partGroup);
@@ -1408,6 +1519,7 @@
       }
       fit(box);
       renderSelectionReadout(mesh);
+      renderThreadCallout(mesh);
       const pl = mesh.plane;
       const ax = mesh.axis || {};
       const pt = mesh.point || {};
@@ -1883,6 +1995,29 @@
       if (constraintId) updateSketchConstraintFields();
     }
 
+    const featureFieldMessages = {
+      diameter: "workbench.hole_diameter", depth: "workbench.hole_depth",
+      placement_offset: "workbench.hole_offset_u", style: "workbench.hole_style",
+      depth_mode: "workbench.hole_depth_mode", counterbore_diameter: "workbench.hole_counterbore_diameter",
+      counterbore_depth: "workbench.hole_counterbore_depth", countersink_diameter: "workbench.hole_countersink_diameter",
+      countersink_angle: "workbench.hole_countersink_angle", thread_standard: "workbench.thread_standard",
+      thread_designation: "workbench.thread_designation", thread_pitch: "workbench.thread_pitch",
+      thread_fit_class: "workbench.thread_fit_class", thread_mode: "workbench.thread_mode",
+      thread_hand: "workbench.thread_hand", thread_length: "workbench.thread_length",
+      standard: "workbench.thread_standard", designation: "workbench.thread_designation",
+      pitch: "workbench.thread_pitch", fit_class: "workbench.thread_fit_class",
+      mode: "workbench.thread_mode", hand: "workbench.thread_hand",
+      full_length: "workbench.thread_full_length", length: "workbench.thread_length",
+      offset: "workbench.thread_offset",
+    };
+    const featureOptionMessages = {
+      simple: "workbench.hole_simple", counterbore: "workbench.hole_counterbore",
+      countersink: "workbench.hole_countersink", tapped: "workbench.hole_tapped",
+      blind: "workbench.hole_blind", through_all: "workbench.hole_through_all",
+      cosmetic: "workbench.thread_cosmetic", modeled: "workbench.thread_modeled",
+      right: "workbench.thread_right", left: "workbench.thread_left",
+    };
+
     function fieldValue(node, key) {
       const value = (node.params || {})[key];
       if (Array.isArray(value)) return value.map((n) => Number(n));
@@ -1891,6 +2026,23 @@
 
     function collectParams(li, node) {
       const params = {};
+      if (node.op === "hole" || node.op === "thread") {
+        const schema = node.editable_fields || {};
+        const values = {};
+        Object.entries(schema).forEach(([key, definition]) => {
+          if (definition.type === "vector2") {
+            values[key] = [
+              li.querySelector(`[data-field="${key}_u"]`).value,
+              li.querySelector(`[data-field="${key}_v"]`).value,
+            ];
+          } else if (definition.type === "boolean") {
+            values[key] = li.querySelector(`[data-field="${key}"]`).checked;
+          } else {
+            values[key] = li.querySelector(`[data-field="${key}"]`).value;
+          }
+        });
+        return holeThreadTools.readTypedFields(schema, values);
+      }
       (node.editable || []).forEach((key) => {
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
@@ -1901,6 +2053,59 @@
         params[key] = Number(li.querySelector(`[data-field="${key}"]`).value);
       });
       return params;
+    }
+
+    function appendFeatureEditorField(fields, node, key, definition) {
+      const value = Object.prototype.hasOwnProperty.call(node.params || {}, key)
+        ? node.params[key]
+        : definition.default;
+      const label = document.createElement("label");
+      const labelText = document.createElement("span");
+      const labelKey = featureFieldMessages[key];
+      if (labelKey) setText(labelText, labelKey);
+      else labelText.textContent = key;
+      label.appendChild(labelText);
+      if (definition.type === "vector2") {
+        const vector = Array.isArray(value) ? value : definition.default;
+        ["u", "v"].forEach((axis, index) => {
+          const axisLabel = document.createElement("span");
+          setText(axisLabel, `workbench.hole_offset_${axis}`);
+          label.appendChild(axisLabel);
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = "any";
+          input.dataset.field = `${key}_${axis}`;
+          input.value = vector[index];
+          label.appendChild(input);
+        });
+      } else if (definition.type === "boolean") {
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.dataset.field = key;
+        input.checked = value === true;
+        label.appendChild(input);
+      } else if (definition.type === "select") {
+        const select = document.createElement("select");
+        select.dataset.field = key;
+        (definition.options || []).forEach((optionValue) => {
+          const option = document.createElement("option");
+          option.value = optionValue;
+          const optionKey = featureOptionMessages[optionValue];
+          if (optionKey) setOptionText(option, optionKey);
+          else option.textContent = optionValue;
+          select.appendChild(option);
+        });
+        select.value = value;
+        label.appendChild(select);
+      } else {
+        const input = document.createElement("input");
+        input.type = "number";
+        input.step = "any";
+        input.dataset.field = key;
+        input.value = value;
+        label.appendChild(input);
+      }
+      fields.appendChild(label);
     }
 
     function renderHistory(nodes) {
@@ -1933,7 +2138,12 @@
           const fields = document.createElement("div");
           fields.className = "fields";
           const keys = node.editable;
-          if (keys.includes("offset") || keys.includes("origin")) {
+          if (node.op === "hole" || node.op === "thread") {
+            keys.forEach((key) => {
+              const definition = (node.editable_fields || {})[key];
+              if (definition) appendFeatureEditorField(fields, node, key, definition);
+            });
+          } else if (keys.includes("offset") || keys.includes("origin")) {
             const off = fieldValue(node, keys.includes("offset") ? "offset" : "origin") || [0, 0, 0];
             [["dx", off[0]], ["dy", off[1]], ["dz", off[2]]].forEach(([name, val]) => {
               const label = document.createElement("label");
@@ -1975,7 +2185,14 @@
           const btnText = document.createElement("span");
           setText(btnText, "workbench.replay");
           btn.appendChild(btnText);
-          btn.addEventListener("click", () => editNode(node.id, collectParams(li, node)));
+          btn.addEventListener("click", () => {
+            const params = collectParams(li, node);
+            if (!params) {
+              setStatus("workbench.feature_invalid_typed_edit");
+              return;
+            }
+            editNode(node.id, params);
+          });
           fields.appendChild(btn);
           li.appendChild(fields);
         }
@@ -2078,23 +2295,282 @@
       setStatus(assemblyDisplayed ? "workbench.press_pull_assembly_unsupported" : "workbench.status_press_pull_open");
     }
 
+    function holeFormValues() {
+      return {
+        diameter: document.getElementById("hole-diameter").value,
+        depth: document.getElementById("hole-depth").value,
+        placement_offset: [document.getElementById("hole-offset-u").value, document.getElementById("hole-offset-v").value],
+        style: document.getElementById("hole-style").value,
+        depth_mode: document.getElementById("hole-depth-mode").value,
+        counterbore_diameter: document.getElementById("hole-counterbore-diameter").value,
+        counterbore_depth: document.getElementById("hole-counterbore-depth").value,
+        countersink_diameter: document.getElementById("hole-countersink-diameter").value,
+        countersink_angle: document.getElementById("hole-countersink-angle").value,
+        thread_standard: document.getElementById("hole-thread-standard").value,
+        thread_designation: document.getElementById("hole-thread-designation").value,
+        thread_pitch: document.getElementById("hole-thread-pitch").value,
+        thread_fit_class: document.getElementById("hole-thread-fit").value,
+        thread_mode: document.getElementById("hole-thread-mode").value,
+        thread_hand: document.getElementById("hole-thread-hand").value,
+        thread_length: document.getElementById("hole-thread-length").value,
+      };
+    }
+
+    function threadFormValues() {
+      return {
+        standard: document.getElementById("thread-standard").value,
+        designation: document.getElementById("thread-designation").value,
+        pitch: document.getElementById("thread-pitch").value,
+        fit_class: document.getElementById("thread-fit").value,
+        mode: document.getElementById("thread-mode").value,
+        hand: document.getElementById("thread-hand").value,
+        full_length: document.getElementById("thread-full-length").checked,
+        length: document.getElementById("thread-length").value,
+        offset: document.getElementById("thread-offset").value,
+      };
+    }
+
+    function featureSurfaceKey(surface) {
+      if (!surface || surface.kind === "other") return "curved";
+      return surface.kind === "plane" ? "planar" : surface.kind;
+    }
+
+    function renderHolePanel() {
+      if (!holePanel) return;
+      const selection = current && current.selection;
+      const kind = selection && selection.surface && selection.surface.kind;
+      if (assemblyDisplayed) setText(holeFaceReadout, "workbench.feature_assembly_unsupported");
+      else if (featureSelectionInFlight) setText(holeFaceReadout, "workbench.press_pull_selecting_face");
+      else if (!selection || selection.kind !== "face") setText(holeFaceReadout, "workbench.feature_pick_planar");
+      else if (kind !== "plane" || selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
+        setText(holeFaceReadout, "workbench.feature_wrong_face", { surface: featureSurfaceKey(selection.surface) });
+      } else setText(holeFaceReadout, "workbench.feature_selected_face", { id: selection.id });
+      const command = holeThreadTools.buildHoleCommand({
+        selection,
+        activeBodyId: current && current.active_body_id,
+        faceSurfaces: current && current.face_surfaces,
+        fields: holeThreadTools.fieldSchemas.hole,
+        values: holeFormValues(),
+        assembly: assemblyDisplayed,
+        busy: workbenchBusy || featureSelectionInFlight || featureOperationInFlight || !holePending,
+      });
+      holeApplyButton.disabled = !command;
+      const style = document.getElementById("hole-style").value;
+      document.getElementById("hole-counterbore-fields").hidden = style !== "counterbore";
+      document.getElementById("hole-countersink-fields").hidden = style !== "countersink";
+      document.getElementById("hole-thread-fields").hidden = style !== "tapped";
+      if (holeError) setText(holeErrorReadout, holeError.key, holeError.params || {});
+      else holeErrorReadout.textContent = "";
+    }
+
+    function renderThreadCallout(mesh = current) {
+      const callouts = (mesh && mesh.thread_callouts) || [];
+      if (!callouts.length) {
+        document.getElementById("thread-annotation").hidden = true;
+        document.getElementById("thread-annotation").textContent = "";
+        threadCalloutReadout.textContent = "";
+        return;
+      }
+      const callout = callouts[callouts.length - 1];
+      const params = {
+        designation: callout.designation,
+        pitch: callout.pitch,
+        surface_diameter: callout.surface_diameter,
+        major_diameter: callout.major_diameter,
+        fit_class: callout.fit_class,
+        hand: localized(callout.hand === "left" ? "workbench.thread_left" : "workbench.thread_right"),
+        mode: localized(callout.mode === "modeled" ? "workbench.thread_modeled" : "workbench.thread_cosmetic"),
+      };
+      const annotation = document.getElementById("thread-annotation");
+      annotation.hidden = false;
+      setText(annotation, "workbench.thread_callout_summary", params);
+      setText(threadCalloutReadout, "workbench.thread_callout_summary", params);
+    }
+
+    function renderThreadPanel() {
+      if (!threadPanel) return;
+      const selection = current && current.selection;
+      const kind = selection && selection.surface && selection.surface.kind;
+      if (assemblyDisplayed) setText(threadFaceReadout, "workbench.feature_assembly_unsupported");
+      else if (featureSelectionInFlight) setText(threadFaceReadout, "workbench.press_pull_selecting_face");
+      else if (!selection || selection.kind !== "face") setText(threadFaceReadout, "workbench.feature_pick_cylinder");
+      else if (kind !== "cylinder" || selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
+        setText(threadFaceReadout, "workbench.feature_wrong_face", { surface: featureSurfaceKey(selection.surface) });
+      } else setText(threadFaceReadout, "workbench.feature_selected_face", { id: selection.id });
+      if (selection && typeof selection.internal === "boolean") {
+        document.getElementById("thread-fit").value = selection.internal ? "6H" : "6g";
+      }
+      const command = holeThreadTools.buildThreadCommand({
+        selection,
+        activeBodyId: current && current.active_body_id,
+        faceSurfaces: current && current.face_surfaces,
+        fields: holeThreadTools.fieldSchemas.thread,
+        values: threadFormValues(),
+        assembly: assemblyDisplayed,
+        busy: workbenchBusy || featureSelectionInFlight || featureOperationInFlight || !threadPending || !threadRepeatAvailable,
+      });
+      threadApplyButton.disabled = !command;
+      document.getElementById("thread-length").disabled = document.getElementById("thread-full-length").checked;
+      threadRepeatButton.disabled = workbenchBusy || featureOperationInFlight || !holeThreadTools.repeatThreadSettings((current && current.history) || []);
+      if (threadError) setText(threadErrorReadout, threadError.key, threadError.params || {});
+      else threadErrorReadout.textContent = "";
+      renderThreadCallout(current);
+    }
+
+    function cancelFeaturePanels(announce = false) {
+      const cancelledHole = holePending;
+      const cancelledThread = threadPending;
+      holePending = false;
+      threadPending = false;
+      threadRepeatMode = false;
+      threadRepeatAvailable = true;
+      holeError = null;
+      threadError = null;
+      holePanel.hidden = true;
+      threadPanel.hidden = true;
+      if (announce && cancelledHole) setStatus("workbench.status_hole_cancelled");
+      else if (announce && cancelledThread) setStatus("workbench.status_thread_cancelled");
+      renderHolePanel();
+      renderThreadPanel();
+    }
+
+    async function clearFeatureSelection() {
+      if (!current) return;
+      featureSelectionInFlight = true;
+      renderHolePanel();
+      renderThreadPanel();
+      try {
+        updateSelectionOnly(await post("/api/session/select", { kind: null, id: null, body_id: current.active_body_id }));
+      } catch (err) {
+        const error = { key: "workbench.feature_failed", params: { reason: err.message } };
+        if (holePending) holeError = error;
+        if (threadPending) threadError = error;
+      } finally {
+        featureSelectionInFlight = false;
+        renderHolePanel();
+        renderThreadPanel();
+      }
+    }
+
+    function openHole() {
+      if (workbenchBusy || featureOperationInFlight) return;
+      cancelPressPull(false);
+      cancelFeaturePanels(false);
+      holePending = !assemblyDisplayed;
+      holeError = null;
+      if (current) {
+        current.selection = null;
+        paintSelection(null);
+        renderSelectionReadout(current);
+      }
+      holePanel.hidden = false;
+      renderHolePanel();
+      if (holePending) void clearFeatureSelection();
+      setStatus(assemblyDisplayed ? "workbench.feature_assembly_unsupported" : "workbench.status_hole_open");
+    }
+
+    function openThread(repeat = false) {
+      if (workbenchBusy || featureOperationInFlight) return;
+      cancelPressPull(false);
+      cancelFeaturePanels(false);
+      threadPending = !assemblyDisplayed;
+      threadRepeatMode = repeat;
+      threadRepeatAvailable = true;
+      threadError = null;
+      if (current) {
+        current.selection = null;
+        paintSelection(null);
+        renderSelectionReadout(current);
+      }
+      threadPanel.hidden = false;
+      if (repeat) {
+        const settings = holeThreadTools.repeatThreadSettings((current && current.history) || []);
+        if (!settings) {
+          threadRepeatAvailable = false;
+          threadError = { key: "workbench.thread_repeat_unavailable" };
+        }
+        else {
+          document.getElementById("thread-standard").value = settings.standard;
+          document.getElementById("thread-designation").value = settings.designation;
+          document.getElementById("thread-pitch").value = settings.pitch;
+          document.getElementById("thread-fit").value = settings.fit_class;
+          document.getElementById("thread-mode").value = settings.mode;
+          document.getElementById("thread-hand").value = settings.hand;
+          document.getElementById("thread-full-length").checked = settings.full_length;
+          document.getElementById("thread-length").value = settings.length;
+          document.getElementById("thread-offset").value = settings.offset;
+        }
+      }
+      renderThreadPanel();
+      if (threadPending) void clearFeatureSelection();
+      setStatus(assemblyDisplayed ? "workbench.feature_assembly_unsupported" : "workbench.status_thread_open");
+    }
+
+    async function applyPendingFeature(kind) {
+      const isHole = kind === "hole";
+      const command = isHole
+        ? holeThreadTools.buildHoleCommand({
+            selection: current && current.selection, activeBodyId: current && current.active_body_id,
+            faceSurfaces: current && current.face_surfaces, fields: holeThreadTools.fieldSchemas.hole,
+            values: holeFormValues(), busy: workbenchBusy || assemblyDisplayed,
+          })
+        : holeThreadTools.buildThreadCommand({
+            selection: current && current.selection, activeBodyId: current && current.active_body_id,
+            faceSurfaces: current && current.face_surfaces, fields: holeThreadTools.fieldSchemas.thread,
+            values: threadFormValues(), busy: workbenchBusy || assemblyDisplayed,
+          });
+      if (!command) {
+        if (isHole) { holeError = { key: "workbench.feature_invalid_typed_edit" }; renderHolePanel(); }
+        else { threadError = { key: "workbench.feature_invalid_typed_edit" }; renderThreadPanel(); }
+        return;
+      }
+      if (!isHole && threadRepeatMode) command.args.repeat = true;
+      featureOperationInFlight = true;
+      if (isHole) holeError = null;
+      else threadError = null;
+      setWorkbenchBusy(true);
+      setStatus(isHole ? "workbench.status_hole_open" : "workbench.status_thread_open");
+      try {
+        show(await post("/api/session/apply", command));
+        setStatus(isHole ? "workbench.status_hole_complete" : "workbench.status_thread_complete");
+      } catch (err) {
+        const error = { key: "workbench.feature_failed", params: { reason: err.message } };
+        if (isHole) holeError = error;
+        else threadError = error;
+        setStatus("workbench.feature_failed", { reason: err.message });
+      } finally {
+        featureOperationInFlight = false;
+        setWorkbenchBusy(false);
+        renderHolePanel();
+        renderThreadPanel();
+      }
+    }
+
     function updateSelectionOnly(data) {
       if (!current || !data || !Object.prototype.hasOwnProperty.call(data, "selection")) return;
       current.selection = data.selection;
       paintSelection(data.selection);
       renderSelectionReadout(current);
       renderPressPullPanel();
+      renderHolePanel();
+      renderThreadPanel();
     }
 
     async function selectFromPointer(pick) {
       const pressPullPick = pressPullPending;
-      if (pressPullPick && current) {
+      const holePick = holePending;
+      const threadPick = threadPending;
+      const featurePick = holePick || threadPick;
+      if ((pressPullPick || featurePick) && current) {
         current.selection = null;
         paintSelection(null);
         renderSelectionReadout(current);
       }
       pressPullSelectionInFlight = true;
+      if (featurePick) featureSelectionInFlight = true;
       renderPressPullPanel();
+      renderHolePanel();
+      renderThreadPanel();
       setWorkbenchBusy(true);
       try {
         const selected = await post("/api/session/select", {
@@ -2106,26 +2582,39 @@
         if (pressPullPick && pressPullPending) {
           pressPullError = { key: "workbench.press_pull_failed", params: { reason: err.message } };
           renderPressPullPanel();
+        } else if (holePick && holePending) {
+          holeError = { key: "workbench.feature_failed", params: { reason: err.message } };
+          renderHolePanel();
+        } else if (threadPick && threadPending) {
+          threadError = { key: "workbench.feature_failed", params: { reason: err.message } };
+          renderThreadPanel();
         } else {
           setStatus("workbench.status_error", { message: err.message });
         }
       } finally {
         pressPullSelectionInFlight = false;
+        if (featurePick) featureSelectionInFlight = false;
         setWorkbenchBusy(false);
         renderPressPullPanel();
+        renderHolePanel();
+        renderThreadPanel();
       }
     }
 
     async function clearPendingFace() {
-      if (!pressPullPending) return;
-      pressPullError = { key: "workbench.press_pull_no_face_hit" };
+      if (!pressPullPending && !holePending && !threadPending) return;
+      if (pressPullPending) pressPullError = { key: "workbench.press_pull_no_face_hit" };
+      if (holePending) holeError = { key: "workbench.feature_no_face" };
+      if (threadPending) threadError = { key: "workbench.feature_no_face" };
       if (current) {
         current.selection = null;
         paintSelection(null);
         renderSelectionReadout(current);
       }
       renderPressPullPanel();
-      if (!workbenchBusy && !pressPullSelectionInFlight && !pressPullOperationInFlight) {
+      renderHolePanel();
+      renderThreadPanel();
+      if (!workbenchBusy && !pressPullSelectionInFlight && !pressPullOperationInFlight && !featureSelectionInFlight && !featureOperationInFlight) {
         await selectFromPointer({ kind: null, id: null });
       }
     }
@@ -2201,6 +2690,7 @@
 
     async function apply(op, args) {
       cancelPressPull(false);
+      cancelFeaturePanels(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
       try {
@@ -2596,7 +3086,7 @@
     });
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
-      if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
+      if (!["press_pull", "hole", "thread"].includes(b.dataset.op)) b.addEventListener("click", () => apply(b.dataset.op));
     });
     document.getElementById("open-combine-panel").addEventListener("click", () => {
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2615,6 +3105,44 @@
       if (current) renderBodies(current);
     });
     document.querySelector('button[data-op="press_pull"]').addEventListener("click", openPressPull);
+    document.querySelector('button[data-op="hole"]').addEventListener("click", openHole);
+    document.querySelector('button[data-op="thread"]').addEventListener("click", () => openThread(false));
+    document.getElementById("hole-cancel").addEventListener("click", () => cancelFeaturePanels(true));
+    document.getElementById("thread-cancel").addEventListener("click", () => cancelFeaturePanels(true));
+    threadRepeatButton.addEventListener("click", () => openThread(true));
+    holeForm.addEventListener("submit", (event) => { event.preventDefault(); void applyPendingFeature("hole"); });
+    threadForm.addEventListener("submit", (event) => { event.preventDefault(); void applyPendingFeature("thread"); });
+    [
+      "hole-diameter", "hole-depth", "hole-offset-u", "hole-offset-v", "hole-style", "hole-depth-mode",
+      "hole-counterbore-diameter", "hole-counterbore-depth", "hole-countersink-diameter", "hole-countersink-angle",
+      "hole-thread-standard", "hole-thread-designation", "hole-thread-pitch", "hole-thread-fit", "hole-thread-mode",
+      "hole-thread-hand", "hole-thread-length",
+    ].forEach((id) => document.getElementById(id).addEventListener("input", renderHolePanel));
+    ["hole-style", "hole-thread-designation"].forEach((id) => document.getElementById(id).addEventListener("change", () => {
+      if (id === "hole-thread-designation") {
+        const specs = { "M3x0.5": [2.5, 0.5], "M4x0.7": [3.3, 0.7], "M5x0.8": [4.2, 0.8], "M6x1": [5, 1], "M8x1.25": [6.8, 1.25], "M10x1.5": [8.5, 1.5], "M12x1.75": [10.2, 1.75] };
+        const spec = specs[document.getElementById(id).value];
+        if (spec) {
+          document.getElementById("hole-diameter").value = spec[0];
+          document.getElementById("hole-thread-pitch").value = spec[1];
+        }
+      } else if (document.getElementById("hole-style").value === "tapped") {
+        const specs = { "M3x0.5": [2.5, 0.5], "M4x0.7": [3.3, 0.7], "M5x0.8": [4.2, 0.8], "M6x1": [5, 1], "M8x1.25": [6.8, 1.25], "M10x1.5": [8.5, 1.5], "M12x1.75": [10.2, 1.75] };
+        const spec = specs[document.getElementById("hole-thread-designation").value];
+        if (spec) {
+          document.getElementById("hole-diameter").value = spec[0];
+          document.getElementById("hole-thread-pitch").value = spec[1];
+        }
+      }
+      renderHolePanel();
+    }));
+    ["thread-designation", "thread-pitch", "thread-fit", "thread-mode", "thread-hand", "thread-full-length", "thread-length", "thread-offset"]
+      .forEach((id) => document.getElementById(id).addEventListener("input", renderThreadPanel));
+    document.getElementById("thread-designation").addEventListener("change", (event) => {
+      const pitches = { "M3x0.5": 0.5, "M4x0.7": 0.7, "M5x0.8": 0.8, "M6x1": 1, "M8x1.25": 1.25, "M10x1.5": 1.5, "M12x1.75": 1.75 };
+      document.getElementById("thread-pitch").value = pitches[event.target.value];
+      renderThreadPanel();
+    });
     pressPullDistanceInput.addEventListener("input", () => {
       pressPullError = null;
       renderPressPullPanel();
@@ -2665,12 +3193,11 @@
       }
     });
     document.addEventListener("keydown", (event) => {
-      if (
-        event.key === "Escape"
-        && !pressPullPanel.hidden
-        && !pressPullSelectionInFlight
-        && !pressPullOperationInFlight
-      ) {
+      if (event.key !== "Escape" || pressPullSelectionInFlight || pressPullOperationInFlight || featureSelectionInFlight || featureOperationInFlight) return;
+      if (holePending || threadPending) {
+        event.preventDefault();
+        cancelFeaturePanels(true);
+      } else if (!pressPullPanel.hidden) {
         event.preventDefault();
         cancelPressPull();
       }
@@ -2891,7 +3418,7 @@
     canvas.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       pointerDown = { clientX: ev.clientX, clientY: ev.clientY, id: null, pointerId: ev.pointerId, button: ev.button };
-      if (workbenchBusy || pressPullPending || pressPullSelectionInFlight || pressPullOperationInFlight) return;
+      if (workbenchBusy || pressPullPending || holePending || threadPending || pressPullSelectionInFlight || pressPullOperationInFlight || featureSelectionInFlight || featureOperationInFlight) return;
       if (!sketchGroup) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2903,7 +3430,7 @@
     function clearPointerGesture(ev) {
       if (pointerDown && pointerDown.pointerId === ev.pointerId) {
         pointerDown = null;
-        if (pressPullPending) void clearPendingFace();
+        if (pressPullPending || holePending || threadPending) void clearPendingFace();
       }
     }
     canvas.addEventListener("pointercancel", clearPointerGesture);
@@ -2911,7 +3438,7 @@
     canvas.addEventListener("pointerup", async (ev) => {
       const gesture = pressPullTools.classifyPointerGesture(pointerDown, ev);
       if (!gesture.matches) {
-        if (pointerDown && pointerDown.pointerId === ev.pointerId && pressPullPending) {
+        if (pointerDown && pointerDown.pointerId === ev.pointerId && (pressPullPending || holePending || threadPending)) {
           pointerDown = null;
           await clearPendingFace();
         }
@@ -2920,8 +3447,8 @@
       const dragged = gesture.dragged;
       const startId = pointerDown.id;
       pointerDown = null;
-      if (workbenchBusy || pressPullSelectionInFlight || pressPullOperationInFlight) return;
-      if (pressPullPending) {
+      if (workbenchBusy || pressPullSelectionInFlight || pressPullOperationInFlight || featureSelectionInFlight || featureOperationInFlight) return;
+      if (pressPullPending || holePending || threadPending) {
         if (dragged) return;
         if (!faceMesh || !current) {
           await clearPendingFace();
@@ -2937,12 +3464,14 @@
           return;
         }
         const faceHit = raycaster.intersectObject(faceMesh, false)[0];
-        const facePick = pressPullTools.choosePickTarget({ faceHit, edgeHit: null, current, faceOnly: true });
+        const facePick = holeThreadTools.facePickFromHit(faceHit, current, current.active_body_id);
         if (!facePick) {
           await clearPendingFace();
           return;
         }
         pressPullError = null;
+        holeError = null;
+        threadError = null;
         await selectFromPointer(facePick);
         return;
       }
@@ -2995,7 +3524,8 @@
       if (frontBodyHit && frontBodyHit.object !== faceMesh) return;
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
-      const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
+      let pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
+      if (pick && pick.kind === "face") pick = holeThreadTools.facePickFromHit(faceHit, current, current.active_body_id);
       if (pick) await selectFromPointer(pick);
     });
 

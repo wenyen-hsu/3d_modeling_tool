@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import copy
+import json
+import math
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
+
+from phase0 import safe
+from viewer import HistoryReplayError, Session
+
+
+BOX_FIXTURE = ROOT / "scripts" / "phase1" / "fixtures" / "hi005-box.cadworkbench.json"
+
+
+def selected_surface(body, kind):
+    mesh = safe.tessellate(body)
+    for surface in mesh.get("face_surfaces", []):
+        if surface.get("kind") != kind:
+            continue
+        face_id = surface["id"]
+        if kind == "plane":
+            center = mesh["face_frames"][face_id]["centroid"]
+            directions = [surface["x_axis"], surface["y_axis"]]
+            points = [center]
+            for direction in directions:
+                for amount in (0.2, -0.2):
+                    points.append([center[i] + amount * direction[i] for i in range(3)])
+        else:
+            axial = surface["v_min"] + surface["extent"] / 2.0
+            points = [[
+                surface["axis_origin"][i]
+                + surface["axis_direction"][i] * axial
+                + surface["radial_x"][i] * surface["radius"]
+                for i in range(3)
+            ]]
+        for point in points:
+            try:
+                hit = safe.face_hit(body, face_id, point, kind)
+            except safe.KernelAssertError:
+                continue
+            return face_id, hit["point"], hit["surface"]
+    raise AssertionError(f"no selectable {kind} face")
+
+
+def internal_m6_body():
+    blank = safe.box((0, 0, 0), 20, 20, 12)
+    bore = safe.cylinder((10, 10, -1), 2.5, 14)
+    return safe.boolean_difference(blank, bore)
+
+
+class HoleThreadGeometryTests(unittest.TestCase):
+    def test_off_center_picks_on_all_planar_orientations(self):
+        body = safe.box((0, 0, 0), 20, 30, 40)
+        mesh = safe.tessellate(body)
+        count = 0
+        for surface in mesh["face_surfaces"]:
+            if surface["kind"] != "plane":
+                continue
+            face_id = surface["id"]
+            center = mesh["face_frames"][face_id]["centroid"]
+            point = [center[i] + surface["x_axis"][i] + 2 * surface["y_axis"][i] for i in range(3)]
+            query = safe.planar_face_query(body, face_id, point)
+            resolved = safe.resolve_surface_query(body, query)
+            drilled = safe.hole(
+                body, resolved["point"], [-value for value in resolved["normal"]], diameter=2, depth=3,
+            )
+            self.assertAlmostEqual(body.volume() - drilled.volume(), math.pi * 3, places=5)
+            count += 1
+        self.assertEqual(count, 6)
+
+    def test_blind_through_counterbore_and_countersink_analytic_volumes(self):
+        slab = safe.box((0, 0, 0), 20, 20, 10)
+        origin = (10, 10, 10)
+        direction = (0, 0, -1)
+        blind = safe.hole(slab, origin, direction, diameter=4, depth=6)
+        self.assertAlmostEqual(slab.volume() - blind.volume(), math.pi * 2**2 * 6, places=5)
+        through = safe.hole(slab, origin, direction, diameter=4, depth=1, depth_mode="through_all")
+        self.assertAlmostEqual(slab.volume() - through.volume(), math.pi * 2**2 * 10, places=5)
+        counterbore = safe.hole(
+            slab, origin, direction, diameter=4, depth=6, style="counterbore",
+            counterbore_diameter=8, counterbore_depth=2,
+        )
+        self.assertAlmostEqual(slab.volume() - counterbore.volume(), math.pi * 48, places=5)
+        countersink = safe.hole(
+            slab, origin, direction, diameter=4, depth=6, style="countersink",
+            countersink_diameter=8, countersink_angle=90,
+        )
+        self.assertAlmostEqual(slab.volume() - countersink.volume(), math.pi * 104 / 3, places=5)
+        angled_sink = safe.hole(
+            slab, origin, direction, diameter=4, depth=6, style="countersink",
+            countersink_diameter=8, countersink_angle=60,
+        )
+        sink_depth = 2 / math.tan(math.radians(30))
+        self.assertAlmostEqual(slab.volume() - angled_sink.volume(), math.pi * (24 + 16 * sink_depth / 3), places=5)
+
+    def test_cosmetic_and_modeled_internal_external_threads(self):
+        internal = internal_m6_body()
+        face_id, point, _surface = selected_surface(internal, "cylinder")
+        internal_query = safe.cylindrical_face_query(internal, face_id, point)
+        self.assertTrue(internal_query["internal"])
+        cosmetic = safe.thread(
+            internal, internal_query, designation="M6x1", pitch=1, fit_class="6H",
+            mode="cosmetic", hand="right", full_length=False, length=4, offset=1,
+        )
+        self.assertAlmostEqual(cosmetic.volume(), internal.volume(), places=8)
+        overlay = safe.thread_overlay(
+            internal, internal_query, designation="M6x1", pitch=1, fit_class="6H",
+            mode="cosmetic", hand="right", full_length=False, length=4, offset=1,
+        )
+        self.assertGreater(len(overlay["points"]), 100)
+        for hand in ("right", "left"):
+            for full_length in (False, True):
+                modeled = safe.thread(
+                    internal, internal_query, designation="M6x1", pitch=1, fit_class="6H",
+                    mode="modeled", hand=hand, full_length=full_length, length=3, offset=1,
+                )
+                self.assertLess(modeled.volume(), internal.volume())
+                self.assertTrue(modeled.is_manifold_solid())
+
+        external = safe.cylinder((0, 0, 0), 3, 12)
+        face_id, point, _surface = selected_surface(external, "cylinder")
+        external_query = safe.cylindrical_face_query(external, face_id, point)
+        self.assertFalse(external_query["internal"])
+        cosmetic_external = safe.thread(external, external_query, fit_class="6g", mode="cosmetic")
+        self.assertEqual(cosmetic_external.volume(), external.volume())
+        self.assertEqual(cosmetic_external.face_count(), external.face_count())
+        cosmetic_mesh = safe.tessellate(cosmetic_external)
+        original_mesh = safe.tessellate(external)
+        self.assertEqual(cosmetic_mesh["positions"], original_mesh["positions"])
+        self.assertEqual(cosmetic_mesh["indices"], original_mesh["indices"])
+        for hand in ("right", "left"):
+            for full_length in (False, True):
+                modeled = safe.thread(
+                    external, external_query, designation="M6x1", pitch=1, fit_class="6g",
+                    mode="modeled", hand=hand, full_length=full_length, length=3, offset=1,
+                )
+                self.assertLess(modeled.volume(), external.volume())
+                self.assertTrue(modeled.is_manifold_solid())
+                self.assertGreater(modeled.face_count(), external.face_count())
+                retained = safe.boolean_intersection(modeled, external)
+                self.assertAlmostEqual(retained.volume(), modeled.volume(), places=5)
+
+    def test_rejects_invalid_thread_size_pitch_and_depth(self):
+        external = safe.cylinder((0, 0, 0), 3, 12)
+        face_id, point, _surface = selected_surface(external, "cylinder")
+        query = safe.cylindrical_face_query(external, face_id, point)
+        for kwargs in (
+            {"designation": "M6x1", "pitch": 0.5, "fit_class": "6g", "length": 3},
+            {"designation": "M6x1", "pitch": 1, "fit_class": "6H", "length": 3},
+            {"designation": "M6x1", "pitch": 1, "fit_class": "6g", "length": 20},
+            {"designation": "M8x1.25", "pitch": 1.25, "fit_class": "6g", "length": 3},
+            {"designation": "M6x1", "pitch": 1, "fit_class": "6g", "length": float("nan")},
+        ):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.thread(external, query, mode="modeled", full_length=False, **kwargs)
+
+    def test_external_major_diameter_tolerance_and_root_rejection(self):
+        for diameter in (5.99, 6.0, 6.01):
+            body = safe.cylinder((0, 0, 0), diameter / 2, 12)
+            face_id, point, _ = selected_surface(body, "cylinder")
+            query = safe.cylindrical_face_query(body, face_id, point)
+            self.assertAlmostEqual(safe.thread(body, query, fit_class="6g").volume(), body.volume())
+        for diameter in (4.7731, 5.0, 6.2):
+            body = safe.cylinder((0, 0, 0), diameter / 2, 12)
+            face_id, point, _ = selected_surface(body, "cylinder")
+            query = safe.cylindrical_face_query(body, face_id, point)
+            for mode in ("cosmetic", "modeled"):
+                with self.assertRaisesRegex(safe.KernelAssertError, "nominal major-diameter external cylinder"):
+                    safe.thread(body, query, fit_class="6g", mode=mode)
+
+
+class HoleThreadHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.session = Session()
+        self.session.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+
+    def test_picked_hole_edit_translation_replay_undo_redo_and_roundtrip(self):
+        session = self.session
+        session.apply("translate", {"offset": [3, 0, 0]})
+        body_id = session.dag.active_body_id
+        body = session.dag.bodies[body_id]
+        face_id, point, _surface = selected_surface(body, "plane")
+        session.select("face", face_id, body_id, point)
+        session.apply("hole", {"diameter": 1, "depth": 0.5})
+        hole_node_id = session.dag.order[-1]
+        hole_node = session.dag.nodes[hole_node_id]
+        self.assertEqual(hole_node.query["kind"], "planar_face")
+        self.assertNotEqual(hole_node.query["local_point"], [0.0, 0.0])
+        first_volume = session.dag.body.volume()
+        session.edit("n2", {"offset": [5, 0, 0]})
+        self.assertLess(session.dag.body.volume(), 24.0)
+        self.assertAlmostEqual(session.dag.body.volume(), first_volume, places=8)
+        moved_source = Session()
+        moved_source.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+        moved_source.apply("translate", {"offset": [5, 0, 0]})
+        rebound = safe.resolve_surface_query(moved_source.dag.body, hole_node.query)
+        for axis in range(3):
+            self.assertAlmostEqual(rebound["point"][axis], point[axis] + (2.0 if axis == 0 else 0.0), places=6)
+        edited_volume = session.dag.body.volume()
+        session.edit(hole_node_id, {"depth": 0.75})
+        deeper_volume = session.dag.body.volume()
+        self.assertLess(deeper_volume, edited_volume)
+        session.undo()
+        self.assertAlmostEqual(session.dag.body.volume(), edited_volume, places=6)
+        session.redo()
+        self.assertAlmostEqual(session.dag.body.volume(), deeper_volume, places=6)
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(copy.deepcopy(saved))
+        self.assertEqual(reopened.save_document(), saved)
+        self.assertAlmostEqual(reopened.dag.body.volume(), deeper_volume, places=6)
+
+    def test_failed_hole_restores_model_history_and_selection(self):
+        session = self.session
+        before = session.dag._snapshot()
+        before_document = session.save_document()
+        before_volume = session.dag.body.volume()
+        with self.assertRaises(HistoryReplayError):
+            session.apply("hole", {"diameter": 1, "depth": 1})
+        self.assertEqual(session.dag.order, before["order"])
+        self.assertEqual(session.dag.selection, before["selection"])
+        self.assertEqual(session.dag.body.volume(), before_volume)
+        self.assertEqual(session.save_document(), before_document)
+
+    def test_invalid_pick_guards_and_legacy_no_query_hole(self):
+        session = self.session
+        face_id, point, _surface = selected_surface(session.dag.body, "plane")
+        body_id = session.dag.active_body_id
+        session.select("face", face_id, body_id, point)
+        selected = copy.deepcopy(session.dag.selection)
+        for ident, target, hit in (
+            (9999, body_id, point),
+            (face_id, "missing-body", point),
+            (face_id, body_id, [float("nan"), 0, 0]),
+            (face_id, body_id, [1000, 1000, 1000]),
+        ):
+            with self.assertRaises((HistoryReplayError, ValueError)):
+                session.select("face", ident, target, hit)
+            self.assertEqual(session.dag.selection, selected)
+        payload = json.loads(BOX_FIXTURE.read_text(encoding="utf-8"))
+        payload["history"].append({
+            "id": "n2", "op": "hole", "parents": ["n1"], "query": None,
+            "params": {"origin": [1, 1, 0], "direction": [0, 0, 1], "diameter": 1, "depth": 1},
+        })
+        session.load_document(payload)
+        self.assertAlmostEqual(session.dag.body.volume(), 24 - math.pi / 4, places=6)
+        self.assertIsNone(session.dag.nodes["n2"].query)
+        reopened = Session()
+        reopened.load_document(session.save_document())
+        self.assertAlmostEqual(reopened.dag.body.volume(), session.dag.body.volume(), places=6)
+
+    def test_four_m6_blind_tapped_holes_have_12mm_callouts(self):
+        session = Session()
+        session.apply("box", {"length": 40, "width": 40, "height": 20})
+        before = session.dag.body.volume()
+        for x, y in ((10, 10), (30, 10), (10, 30), (30, 30)):
+            body = session.dag.body
+            point = [x, y, 20]
+            face_id = next(
+                surface["id"] for surface in safe.tessellate(body)["face_surfaces"]
+                if surface["kind"] == "plane" and surface["normal"][2] > 0.999
+            )
+            session.select("face", face_id, session.dag.active_body_id, point)
+            session.apply("hole", {
+                "style": "tapped", "diameter": 5, "depth": 12, "depth_mode": "blind",
+                "thread_designation": "M6x1", "thread_pitch": 1, "thread_fit_class": "6H",
+                "thread_mode": "cosmetic", "thread_hand": "right", "thread_length": 12,
+            })
+        self.assertAlmostEqual(before - session.dag.body.volume(), 4 * math.pi * 2.5**2 * 12, places=5)
+        self.assertEqual(len(session.dag.mesh["thread_callouts"]), 4)
+        self.assertEqual(len(session.dag.mesh["thread_overlays"]), 4)
+        for callout in session.dag.mesh["thread_callouts"]:
+            self.assertEqual((callout["designation"], callout["pitch"], callout["length"]), ("M6x1", 1, 12))
+
+    def test_thread_callout_cosmetic_overlay_repeat_and_typed_edit(self):
+        session = Session()
+        session.apply("cylinder", {"radius": 3, "height": 12})
+        cylinder_node_id = session.dag.order[-1]
+        first_body_id = session.dag.active_body_id
+        first_body = session.dag.bodies[first_body_id]
+        face_id, point, _surface = selected_surface(first_body, "cylinder")
+        session.select("face", face_id, first_body_id, point)
+        session.apply("thread", {
+            "designation": "M6x1", "pitch": 1, "fit_class": "6g", "mode": "cosmetic",
+            "hand": "left", "full_length": False, "length": 3, "offset": 1,
+        })
+        thread_node_id = session.dag.order[-1]
+        self.assertAlmostEqual(session.dag.body.volume(), first_body.volume(), places=8)
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["hand"], "left")
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["surface_diameter"], 6)
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["major_diameter"], 6)
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["material_operation"], "none")
+        self.assertGreater(len(session.dag.mesh["thread_overlays"][-1]["points"]), 100)
+        session.edit(thread_node_id, {"length": 4})
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 4)
+        session.undo()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 3)
+        session.redo()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 4)
+        with self.assertRaises(HistoryReplayError):
+            session.edit(cylinder_node_id, {"radius": 2.38655})
+        self.assertEqual(session.dag.nodes[cylinder_node_id].params["radius"], 3)
+        session.select("face", face_id, first_body_id, point)
+        before_repeat = session.save_document()
+        with self.assertRaises(HistoryReplayError):
+            session.apply("thread", {"repeat": True})
+        self.assertEqual(session.save_document(), before_repeat)
+        session.apply("cylinder", {"origin": [20, 0, 0], "radius": 3, "height": 12, "new_body": True})
+        second_body_id = session.dag.active_body_id
+        second_body = session.dag.bodies[second_body_id]
+        face_id, point, _surface = selected_surface(second_body, "cylinder")
+        session.select("face", face_id, second_body_id, point)
+        session.apply("thread", {"repeat": True})
+        self.assertEqual(session.dag.nodes[session.dag.order[-1]].params["hand"], "left")
+        self.assertEqual(session.dag.nodes[session.dag.order[-1]].params["length"], 4)
+        self.assertIn(first_body_id, session.dag.bodies)
+        self.assertIn(second_body_id, session.dag.bodies)
+        self.assertAlmostEqual(session.dag.bodies[first_body_id].volume(), first_body.volume(), places=8)
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(copy.deepcopy(saved))
+        self.assertEqual(reopened.save_document(), saved)
+        self.assertEqual(reopened.dag.mesh["thread_callouts"][-1]["designation"], "M6x1")
+
+    def test_repeat_thread_distinguishes_two_cylinders_in_one_body(self):
+        session = Session()
+        session.apply("box", {"length": 40, "width": 20, "height": 12})
+        for x in (10, 30):
+            surface = next(
+                face for face in safe.tessellate(session.dag.body)["face_surfaces"]
+                if face["kind"] == "plane" and face["normal"][2] > 0.999
+            )
+            session.select("face", surface["id"], session.dag.active_body_id, [x, 10, 12])
+            session.apply("hole", {"diameter": 5, "depth": 12, "depth_mode": "through_all"})
+        cylinders = [face for face in safe.tessellate(session.dag.body)["face_surfaces"] if face["kind"] == "cylinder"]
+        self.assertEqual(len(cylinders), 2)
+        for index, surface in enumerate(cylinders):
+            axial = surface["v_min"] + surface["extent"] / 2
+            point = [
+                surface["axis_origin"][i] + surface["axis_direction"][i] * axial
+                + surface["radial_x"][i] * surface["radius"] for i in range(3)
+            ]
+            session.select("face", surface["id"], session.dag.active_body_id, point)
+            session.apply("thread", {"repeat": True} if index else {"designation": "M6x1", "fit_class": "6H"})
+        self.assertEqual(len(session.dag.mesh["thread_overlays"]), 2)
+        self.assertEqual(len(session.dag.mesh["thread_callouts"]), 2)
+        self.assertEqual([callout["length"] for callout in session.dag.mesh["thread_callouts"]], [12, 12])
+
+    def test_modeled_external_repeat_cuts_compatible_major_diameter_rods(self):
+        session = Session()
+        volumes = {}
+        for index, x in enumerate((0, 20)):
+            session.apply("cylinder", {"origin": [x, 0, 0], "radius": 3, "height": 8, "new_body": True})
+            body_id = session.dag.active_body_id
+            before = session.dag.body.volume()
+            face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+            session.select("face", face_id, body_id, point)
+            session.apply("thread", {"repeat": True} if index else {
+                "mode": "modeled", "fit_class": "6g", "full_length": False,
+                "length": 3, "offset": 1, "hand": "left",
+            })
+            self.assertLess(session.dag.body.volume(), before)
+            callout = session.dag.mesh["thread_callouts"][-1]
+            self.assertEqual((callout["surface_type"], callout["surface_diameter"], callout["major_diameter"]), ("external", 6, 6))
+            self.assertEqual(callout["material_operation"], "cut")
+            for previous_id, volume in volumes.items():
+                self.assertAlmostEqual(session.dag.bodies[previous_id].volume(), volume, places=6)
+            volumes[body_id] = session.dag.body.volume()
+
+
+if __name__ == "__main__":
+    unittest.main()
