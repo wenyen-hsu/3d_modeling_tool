@@ -568,6 +568,169 @@ def to_system(sk: dict) -> ConstraintSystem:
     return sys_
 
 
+def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = None) -> dict:
+    """Create or regenerate owned entities and solver relations atomically."""
+    candidate = copy.deepcopy(sk)
+    groups = candidate.setdefault("patterns", {})
+    if kind not in ("mirror", "rect", "circ"):
+        raise SolverError("unknown sketch pattern type")
+    allowed = {"entities", "suppressed"} | {
+        "mirror": {"axis_ref", "axis_start", "axis_end"},
+        "rect": {"count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v"},
+        "circ": {"count", "center", "angle_deg"},
+    }[kind]
+    if not isinstance(params, dict) or set(params) - allowed:
+        raise SolverError("unknown sketch pattern parameters")
+    if pattern_id is None:
+        pattern_id = _nid(candidate, "pattern")
+    elif pattern_id not in groups:
+        raise SolverError("sketch pattern does not exist")
+    previous = groups.get(pattern_id)
+    config = copy.deepcopy(previous["params"] if previous else {})
+    config.update(copy.deepcopy(params))
+    if previous:
+        for collection, ids in previous["owned"].items():
+            for ident in ids:
+                candidate[collection].pop(ident, None)
+        candidate["constraints"] = [row for row in candidate["constraints"] if row.get("pattern_id") != pattern_id]
+        candidate["construction_lines"] = [ident for ident in candidate.get("construction_lines", [])
+                                           if ident not in previous["owned"]["lines"]]
+
+    def number(value):
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise SolverError("sketch pattern requires finite numeric parameters")
+        return float(value)
+
+    def uv(value):
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            raise SolverError("sketch pattern requires UV vectors")
+        return [number(v) for v in value]
+
+    def count(value):
+        if type(value) is not int or not 1 <= value <= 100:
+            raise SolverError("sketch pattern counts must be integers from 1 to 100")
+        return value
+
+    entities = config.get("entities")
+    if (not isinstance(entities, list) or not entities or any(type(ident) is not str for ident in entities)
+            or len(set(entities)) != len(entities)):
+        raise SolverError("select distinct sketch entities")
+    sources = {}
+    points = set()
+    for ident in entities:
+        collection = next((key for key in ("points", "lines", "circles", "splines") if ident in candidate[key]), None)
+        if collection is None:
+            raise SolverError(f"missing sketch entity {ident!r}")
+        sources[ident] = collection
+        value = candidate[collection][ident]
+        points.update([ident] if collection == "points" else value if collection == "lines"
+                      else [value["center"]] if collection == "circles" else value["points"])
+    owned = {key: [] for key in ("points", "lines", "circles", "splines")}
+
+    def put(collection, ident, value):
+        _ensure_entity_id_available(candidate, ident, collection)
+        candidate[collection][ident] = value
+        owned[collection].append(ident)
+        return ident
+
+    def relation(suffix, constraint_kind, **values):
+        candidate["constraints"].append({"id": f"{pattern_id}-relation-{suffix}", "kind": constraint_kind,
+                                         "pattern_id": pattern_id, **values})
+
+    transforms = []
+    axis = None
+    if kind == "mirror":
+        axis = config.get("axis_ref")
+        if axis:
+            if axis not in candidate["lines"] or axis in entities:
+                raise SolverError("mirror axis must be an unselected sketch line")
+            a, b = [candidate["points"][pid] for pid in candidate["lines"][axis]]
+        else:
+            a, b = uv(config.get("axis_start", [0, 0])), uv(config.get("axis_end", [0, 1]))
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        length = math.hypot(dx, dy)
+        if length <= 1e-9:
+            raise SolverError("mirror axis must have nonzero length")
+        dx, dy = dx / length, dy / length
+        matrix = [[2 * dx * dx - 1, 2 * dx * dy], [2 * dx * dy, 2 * dy * dy - 1]]
+        offset = [a[i] - sum(matrix[i][j] * a[j] for j in range(2)) for i in range(2)]
+        if not axis:
+            p = put("points", f"{pattern_id}-axis-a", list(a))
+            q = put("points", f"{pattern_id}-axis-b", list(b))
+            axis = put("lines", f"{pattern_id}-axis", [p, q])
+            candidate.setdefault("construction_lines", []).append(axis)
+            relation("axis-fix", "fix", a=axis, snapshot=_fixed_snapshot(candidate, axis))
+        transforms.append((1, matrix, offset))
+    elif kind == "rect":
+        nu, nv = count(config.get("count_u", 3)), count(config.get("count_v", 1))
+        if nu * nv > 100:
+            raise SolverError("sketch pattern total count exceeds 100")
+        directions = [uv(config.get("dir_u", [1, 0])), uv(config.get("dir_v", [0, 1]))]
+        spacings = [number(config.get("spacing_u", 5)), number(config.get("spacing_v", 5))]
+        for i, n in enumerate((nu, nv)):
+            length = math.hypot(*directions[i])
+            if length <= 1e-9 and n > 1:
+                raise SolverError("used sketch pattern directions must be nonzero")
+            directions[i] = [v / length if length else 0 for v in directions[i]]
+        for v in range(nv):
+            for u in range(nu):
+                if u or v:
+                    transforms.append((v * nu + u, [[1, 0], [0, 1]],
+                                       [u * spacings[0] * directions[0][i] + v * spacings[1] * directions[1][i] for i in range(2)]))
+    else:
+        n = count(config.get("count", 4))
+        center = uv(config.get("center", [0, 0]))
+        angle = number(config.get("angle_deg", 360))
+        if not 0 < abs(angle) <= 360:
+            raise SolverError("circular sketch pattern span must be nonzero within +/-360 degrees")
+        for ident, collection in sources.items():
+            value = candidate[collection][ident]
+            ids = [ident] if collection == "points" else value if collection == "lines" else [value["center"]] if collection == "circles" else value["points"]
+            reference = [sum(candidate["points"][pid][i] for pid in ids) / len(ids) for i in range(2)]
+            if math.dist(reference, center) <= 1e-9:
+                raise SolverError("circular sketch pattern radius must be nonzero")
+        for i in range(1, n):
+            theta = math.radians(angle * i / (n if abs(angle) == 360 else max(1, n - 1)))
+            c, s = math.cos(theta), math.sin(theta)
+            matrix = [[c, -s], [s, c]]
+            transforms.append((i, matrix, [center[j] - sum(matrix[j][k] * center[k] for k in range(2)) for j in range(2)]))
+    suppressed = config.get("suppressed", [])
+    valid_instances = {instance for instance, _, _ in transforms}
+    if (not isinstance(suppressed, list) or any(type(i) is not int or i not in valid_instances for i in suppressed)
+            or len(set(suppressed)) != len(suppressed)):
+        raise SolverError("suppression requires distinct non-seed instance indices")
+    if len(points) * len(transforms) > 200:
+        raise SolverError("sketch pattern exceeds 200 copied control points")
+    for instance, matrix, offset in transforms:
+        if instance in suppressed:
+            continue
+        mapping = {}
+        for pid in sorted(points):
+            point = candidate["points"][pid]
+            copied = f"{pattern_id}-{instance}-{pid}"
+            put("points", copied, [sum(matrix[i][j] * point[j] for j in range(2)) + offset[i] for i in range(2)])
+            mapping[pid] = copied
+            if kind == "mirror":
+                relation(f"{instance}-{pid}", "symmetry", a=pid, b=copied, line=axis)
+            else:
+                relation(f"{instance}-{pid}", "pattern_transform", a=pid, b=copied, matrix=matrix, offset=offset)
+        for ident, collection in sources.items():
+            if collection == "points":
+                continue
+            value = candidate[collection][ident]
+            copied = f"{pattern_id}-{instance}-{ident}"
+            if collection == "lines":
+                put(collection, copied, [mapping[pid] for pid in value])
+            elif collection == "circles":
+                put(collection, copied, {"center": mapping[value["center"]], "r": value["r"]})
+                relation(f"radius-{instance}-{ident}", "equal", a=ident, b=copied)
+            else:
+                put(collection, copied, {**copy.deepcopy(value), "points": [mapping[pid] for pid in value["points"]]})
+    groups[pattern_id] = {"kind": kind, "params": config, "owned": owned}
+    solved = _commit_candidate(sk, candidate)
+    return {"id": pattern_id, **copy.deepcopy(groups[pattern_id]), "solved": solved}
+
+
 def _commit_candidate(sk: dict, candidate: dict) -> dict:
     for con in candidate.get("constraints", []):
         if con.get("kind") in DIMENSION_KINDS:
@@ -735,12 +898,13 @@ def closed_loop_uv(sk: dict) -> list[list[float]]:
     for sid, sp in sk["splines"].items():
         if sp.get("closed"):
             return sample_spline_uv(sk, sid)
-    if sk["lines"]:
+    lines = {lid: ends for lid, ends in sk["lines"].items() if lid not in sk.get("construction_lines", [])}
+    if lines:
         adj: dict[str, list[tuple[str, str]]] = {}
-        for lid, (a, b) in sk["lines"].items():
+        for lid, (a, b) in lines.items():
             adj.setdefault(a, []).append((b, lid))
             adj.setdefault(b, []).append((a, lid))
-        start = next(iter(sk["lines"].values()))[0]
+        start = next(iter(lines.values()))[0]
         loop = [start]
         used: set[str] = set()
         cur = start

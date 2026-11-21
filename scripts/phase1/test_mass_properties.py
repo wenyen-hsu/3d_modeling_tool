@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import viewer
+from viewer import Session
+
+
+def combine(parts):
+    volume = sum(v for v, _, _ in parts)
+    center = [sum(v * c[i] for v, c, _ in parts) / volume for i in range(3)]
+    matrix = [[0.0] * 3 for _ in range(3)]
+    for v, c, inertia in parts:
+        d = [c[i] - center[i] for i in range(3)]
+        for i in range(3):
+            for j in range(3):
+                matrix[i][j] += inertia[i][j] + v * ((sum(x*x for x in d) if i == j else 0) - d[i] * d[j])
+    return volume, center, matrix
+
+
+def cube(center):
+    return 1000, center, [[1000 * 100 / 6 if i == j else 0 for j in range(3)] for i in range(3)]
+
+
+def wedge_expected(mode):
+    def integral(n):
+        return (45 ** (n + 1) - (-5) ** (n + 1)) / (n + 1)
+
+    def xh(n, m):
+        return sum(math.comb(m, k) * 10 ** (m-k) * 0.1 ** k * integral(n+k) for k in range(m+1))
+
+    volume = 10 * xh(0, 1)
+    mx, mz = 10 * xh(1, 1), 5 * xh(0, 2)
+    qx, qy, qz, qxz = 10 * xh(2, 1), volume * 25 / 3, 10 / 3 * xh(0, 3), 5 * xh(1, 2)
+    for x in (0, 20, 40):
+        h = 10 + 0.1 * x
+        bottom = 0 if mode == "adjust" else h - 10
+        depth = h - bottom
+        volume -= math.pi * depth
+        mx -= math.pi * (x * depth + 0.1 / 4)
+        mz -= math.pi / 2 * (h*h - bottom*bottom + 0.01 / 4)
+        qx -= math.pi * (x*x*depth + (depth + 2*x*0.1) / 4)
+        qy -= math.pi * depth / 4
+        qz -= math.pi * ((h**3 - bottom**3) / 3 + h*0.01 / 4)
+        qxz -= math.pi / 2 * (x*(h*h-bottom*bottom) + (x*0.01+2*h*0.1) / 4)
+    cx, cz = mx/volume, mz/volume
+    return volume, [cx, 0, cz], [
+        [qy+qz-volume*cz*cz, 0, -qxz+volume*cx*cz],
+        [0, qx+qz-volume*(cx*cx+cz*cz), 0],
+        [-qxz+volume*cx*cz, 0, qx+qy-volume*cx*cx],
+    ]
+
+
+class DefaultMassPropertiesTests(unittest.TestCase):
+    def close(self, actual, expected):
+        self.assertAlmostEqual(actual, expected, delta=1e-6 * max(1, abs(expected)))
+
+    def properties(self, session, expected):
+        payload = session.payload()
+        measured = payload["physical"]["model"]
+        self.assertTrue(measured["available"], measured.get("reason"))
+        self.assertTrue(measured["exact"])
+        self.assertEqual(measured["accuracy"], "exact")
+        self.close(measured["volume_mm3"], expected[0])
+        for i in range(3):
+            self.close(measured["centroid_mm"][i], expected[1][i])
+            for j in range(3):
+                self.close(measured["inertia_mm5"][i][j], expected[2][i][j])
+                self.close(measured["inertia_kg_mm2"][i][j], expected[2][i][j] * session.material["density_kg_m3"] / 1e9)
+        for body in payload["bodies"]:
+            self.assertEqual(body["mesh"]["backend"], "occt")
+            self.assertEqual(body["mesh"]["volume_accuracy"], "exact")
+            self.assertTrue(body["physical"]["exact"])
+            self.assertIsNotNone(body["physical"]["inertia_kg_mm2"])
+        return measured
+
+    def test_default_rect_circ_segment_and_mirror(self):
+        cases = [
+            ("pattern_rect", {}, {"count_u": 3, "count_v": 1, "spacing_u": 20}, [(5,5,5), (25,5,5), (45,5,5)]),
+            ("pattern_circ", {"origin": [10,-5,0]}, {"count": 4}, [(15,0,5), (0,15,5), (-15,0,5), (0,-15,5)]),
+            ("pattern_path", {}, {"count": 3, "path_start": [0,0,0], "path_end": [24,0,0]}, [(5,5,5), (17,5,5), (29,5,5)]),
+            ("mirror", {"origin": [2,0,0]}, {"point": [0,0,0], "normal": [1,0,0]}, [(7,5,5), (-7,5,5)]),
+        ]
+        for op, seed, params, centers in cases:
+            with self.subTest(op=op):
+                session = Session()
+                session.apply("box", seed)
+                session.apply(op, {**params, "result_mode": "separate"})
+                self.assertEqual(len(session.dag.bodies), len(centers))
+                result = self.properties(session, combine([cube(c) for c in centers]))
+                for body, center in zip(session.payload()["bodies"], centers):
+                    for actual, expected in zip(body["physical"]["centroid_mm"], center):
+                        self.close(actual, expected)
+                reopened = Session()
+                reopened.load_document(json.loads(json.dumps(session.save_document())))
+                self.properties(reopened, combine([cube(c) for c in centers]))
+                print(f"mass acceptance {op}: volume={result['volume_mm3']:.6f}, centroid={[round(v,6) for v in result['centroid_mm']]}, inertia=exact")
+
+    def test_default_curved_paths_both_orientations(self):
+        for orientation in ("identical", "path_direction"):
+            session = Session()
+            session.apply("box", {"origin": [20,0,0]})
+            sk = viewer._hist._sketch.empty_sketch()
+            viewer._hist._sketch.add_circle(sk, [0,0], 20, "path")
+            session.apply("sketch", sk)
+            source = session.dag.order[-1]
+            session.apply("pattern_path", {"count": 3, "path_source": "sketch", "path_sketch_id": source,
+                "path_curve_ref": "path", "path_fraction": 0.25, "orientation": orientation, "result_mode": "separate"})
+            centers = []
+            for angle in (0, math.pi/4, math.pi/2):
+                c, s = math.cos(angle), math.sin(angle)
+                centers.append([20*c+5,20*s+5,5] if orientation == "identical" else [25*c-5*s,25*s+5*c,5])
+            self.properties(session, combine([cube(c) for c in centers]))
+
+    def test_default_hole_adjust_and_identical_moments(self):
+        for mode in ("adjust", "identical"):
+            session = Session()
+            session.apply("box", {"origin": [-5,-5,0], "length": 50, "width": 10, "height": 20})
+            session.apply("planar_cut", {"point": [0,0,10], "normal": [0.1,0,-1]})
+            session.apply("hole", {"origin": [0,0,10], "direction": [0,0,-1], "diameter": 2,
+                "extent": "to_object", "target_point": [0,0,0], "target_normal": [0,0,1]})
+            seed = session.dag.order[-1]
+            session.apply("pattern_feature", {"seed_hole_id": seed, "count": 3, "spacing": 20, "direction": [1,0,0], "compute": mode})
+            result = self.properties(session, wedge_expected(mode))
+            print(f"mass acceptance hole {mode}: volume={result['volume_mm3']:.6f}, centroid/inertia=analytic wedge integrals")
+
+    def test_default_sketch_circles_and_reflected_inertia(self):
+        session = Session()
+        sk = viewer._hist._sketch.empty_sketch()
+        viewer._hist._sketch.add_circle(sk, [0,0], 1, "seed")
+        session.apply("sketch", sk)
+        session.sketch_action("pattern_rect", {"params": {"entities": ["seed"], "count_u": 3, "spacing_u": 5}})
+        session.apply("sketch_extrude", {"distance": 4})
+        matrix = [[19*math.pi/3,0,0],[0,19*math.pi/3,0],[0,0,2*math.pi]]
+        self.properties(session, combine([(4*math.pi,[x,0,2],matrix) for x in (0,5,10)]))
+        print("mass acceptance sketch circles: volume=12*pi, centroid=[5,0,2], inertia=analytic cylinders")
+        safe = session.dag.safe
+        body = safe.boolean_union(safe.box((1,2,0),2,3,4), safe.box((3,2,0),1,1,1))
+        before = safe.measure_solid(body)
+        after = safe.measure_solid(safe.mirror(body))
+        self.assertGreater(abs(before["inertia_mm5"][0][1]), 0.01)
+        for i in range(3):
+            for j in range(3):
+                self.close(after["inertia_mm5"][i][j], before["inertia_mm5"][i][j] * (-1 if (i == 0) != (j == 0) else 1))
+
+    def test_approximate_flags_empty_and_foreign_topology_warning(self):
+        session = Session()
+        safe = session.dag.safe
+        approximate = safe.measure_solid(safe.Solid("usd-brep", object()))
+        self.assertFalse(approximate["available"])
+        self.assertEqual(approximate["accuracy"], "approximate")
+        with patch.object(session, "_measure_body", return_value=approximate):
+            physical = session._physical_payload()
+            self.assertEqual(physical["part"]["accuracy"], "approximate")
+            self.assertEqual(physical["model"]["accuracy"], "approximate")
+            self.assertNotIn("inertia_mm5", physical["part"])
+        self.assertFalse(safe.sum_mass_properties([])["available"])
+        self.assertFalse(safe.sum_mass_properties([approximate])["exact"])
+        code = """
+import sys
+sys.path.insert(0, 'scripts/phase0')
+import safe
+import usd_brep as sm
+body = safe.Solid('usd-brep', sm.create_box((0,0,0),1,1,1))
+try:
+    safe._as_occt(body)
+except safe.MeasurementUnavailable:
+    print('foreign SMLib topology rejected without reconstruction')
+else:
+    raise AssertionError('foreign topology was accepted as native')
+"""
+        result = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("foreign SMLib topology rejected", result.stdout)
+        self.assertNotIn("File was not written", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

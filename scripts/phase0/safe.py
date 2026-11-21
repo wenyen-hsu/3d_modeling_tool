@@ -1,4 +1,4 @@
-"""User-facing script solids. usd-brep stays pinned where it is correct.
+"""User-facing script solids. Native OCCT geometry is retained when available.
 
 Broken usd-brep paths (scale-mirror union, public oblique linear_sweep,
 cross-brep fillet, remove_fillet) are not called. Mirror uses OCCT
@@ -12,6 +12,8 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import math
 import tempfile
 from pathlib import Path
@@ -259,6 +261,47 @@ def _unit(v: Sequence[float]) -> tuple[float, float, float]:
     return (x / n, y / n, z / n)
 
 
+def _finite_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise KernelAssertError(f"{label} must be a finite number")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise KernelAssertError(f"{label} must be a finite number") from None
+    if not math.isfinite(result):
+        raise KernelAssertError(f"{label} must be a finite number")
+    return result
+
+
+def _strict_vector(
+    value, label: str, *, nonzero: bool = False
+) -> tuple[float, float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise KernelAssertError(f"{label} must have three numeric components")
+    result = tuple(_finite_number(component, label) for component in value)
+    if nonzero and math.hypot(*result) <= 1e-12:
+        raise KernelAssertError(f"{label} must be non-zero")
+    return result
+
+
+def _strict_unit(value, label: str) -> tuple[float, float, float]:
+    vector = _strict_vector(value, label, nonzero=True)
+    scale = max(abs(component) for component in vector)
+    scaled = tuple(component / scale for component in vector)
+    length = math.hypot(*scaled)
+    return tuple(component / length for component in scaled)
+
+
+def _pattern_count(value, label: str) -> int:
+    number = _finite_number(value, label)
+    if not number.is_integer():
+        raise KernelAssertError(f"{label} must be a positive integer")
+    count = int(number)
+    if count < 1 or count > 100:
+        raise KernelAssertError(f"{label} must be between 1 and 100")
+    return count
+
+
 def reflect_point(
     p: Sequence[float], point: Sequence[float], normal: Sequence[float]
 ) -> tuple[float, float, float]:
@@ -299,116 +342,6 @@ def bbox_symmetric(
     return True
 
 
-def _usd_edge_polyline(
-    edge, forward: bool, samples_per_edge: int = 20
-) -> list[tuple[float, float, float]]:
-    """Endpoints for linear edges; dense samples only for curved edges."""
-    u0, u1 = edge.parameter_range()
-    a = tuple(edge.point_at(u0))
-    b = tuple(edge.point_at(u1))
-    mid = tuple(edge.point_at(0.5 * (u0 + u1)))
-    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-    den = sum(c * c for c in ab) + 1e-18
-    t = max(0.0, min(1.0, sum((mid[i] - a[i]) * ab[i] for i in range(3)) / den))
-    proj = (a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2])
-    chord = math.sqrt(sum((mid[i] - proj[i]) ** 2 for i in range(3)))
-    if chord < 1e-4:
-        epts = [a, b]
-    else:
-        n = max(2, int(samples_per_edge))
-        params = [u0 + (u1 - u0) * i / (n - 1) for i in range(n)]
-        epts = [tuple(edge.point_at(u)) for u in params]
-    if not forward:
-        epts = list(reversed(epts))
-    return epts
-
-
-def _usd_face_wire_points(face, samples_per_edge: int = 20) -> list[tuple[float, float, float]]:
-    """Oriented outer loop as 3D points (arcs densified; lines stay 2-pt)."""
-    pts: list[tuple[float, float, float]] = []
-    for edge, forward in face.boundary_outer_loop():
-        epts = _usd_edge_polyline(edge, bool(forward), samples_per_edge)
-        if not pts:
-            pts.extend(epts)
-        else:
-            pts.extend(epts[1:])
-    if len(pts) >= 2 and pts[0] == pts[-1]:
-        pts = pts[:-1]
-    return pts
-
-
-def _usd_face_to_occt(face, *, nu: int = 48, nv: int = 20):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
-    from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
-    from OCP.TColgp import TColgp_Array2OfPnt
-    from OCP.gp import gp_Pnt
-
-    surf = face.surface()
-    pts = _usd_face_wire_points(face)
-    if len(pts) < 3:
-        raise RuntimeError("usd face loop too short for OCCT rebuild")
-    poly = BRepBuilderAPI_MakePolygon()
-    for p in pts:
-        poly.Add(gp_Pnt(*p))
-    poly.Close()
-    if surf.is_planar():
-        return BRepBuilderAPI_MakeFace(poly.Wire()).Face()
-    (u0, u1) = surf.u_domain()
-    (v0, v1) = surf.v_domain()
-    periodic = bool(surf.is_periodic_u())
-    arr = TColgp_Array2OfPnt(1, nu, 1, nv)
-    for i in range(nu):
-        for j in range(nv):
-            if periodic:
-                u = u0 + (u1 - u0) * i / nu
-            else:
-                u = u0 + (u1 - u0) * i / (nu - 1)
-            v = v0 + (v1 - v0) * j / (nv - 1)
-            arr.SetValue(i + 1, j + 1, gp_Pnt(*surf.evaluate(u, v)))
-    bs = GeomAPI_PointsToBSplineSurface(arr).Surface()
-    mk = BRepBuilderAPI_MakeFace(bs, poly.Wire(), True)
-    if mk.IsDone():
-        return mk.Face()
-    return BRepBuilderAPI_MakeFace(bs, 1e-3).Face()
-
-
-def _rebuild_occt_from_usd(body: Solid) -> Solid:
-    """Rebuild an OCCT solid from usd-brep faces.
-
-    usd-brep ``write_to_file`` emits SMLib-native data, not OCCT ``.brep``,
-    so the file bridge cannot feed OCP. Face sewing is the public-API path.
-    """
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    from OCP.ShapeFix import ShapeFix_Solid
-    from OCP.TopAbs import TopAbs_SHELL
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    sew = BRepBuilderAPI_Sewing(1e-3)
-    for face in body.raw.faces():
-        sew.Add(_usd_face_to_occt(face))
-    sew.Perform()
-    shell = sew.SewedShape()
-    exp = TopExp_Explorer(shell, TopAbs_SHELL)
-    if not exp.More():
-        raise RuntimeError("usd→OCCT rebuild produced no shell")
-    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(exp.Current())).Solid()
-    fix = ShapeFix_Solid(solid)
-    fix.Perform()
-    solid = fix.Solid()
-    props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(solid, props)
-    src_vol = body.volume()
-    if props.Mass() <= 1e-9:
-        raise RuntimeError("usd→OCCT rebuild has no volume")
-    # Exact primitives (planar boxes) must match; curved approximates within 2%.
-    if abs(props.Mass() - src_vol) > max(0.5, 0.02 * src_vol):
-        raise RuntimeError(
-            f"usd→OCCT rebuild volume {props.Mass():.4f} != source {src_vol:.4f}"
-        )
-    return Solid("occt", solid)
 
 
 def _as_occt(body: Solid) -> Solid:
@@ -445,11 +378,13 @@ def _as_occt(body: Solid) -> Solid:
                 continue
             if not path.exists() or path.stat().st_size == 0:
                 continue
+            header = path.read_bytes()[:256].lstrip()
+            if not (header.startswith(b"DBRep_DrawableShape") or header.startswith(b"CASCADE Topology")):
+                continue
             shape = TopoDS_Shape()
             if BRepTools.Read_s(shape, str(path), BRep_Builder()):
                 return Solid("occt", shape)
-    # SMLib-native dumps are not OCCT BRepTools files — rebuild from faces.
-    return _rebuild_occt_from_usd(body)
+    raise MeasurementUnavailable("exact native OCCT geometry is unavailable; USD surface reconstruction is approximate")
 
 def _occt_faces(shape):
     from OCP.TopAbs import TopAbs_FACE
@@ -485,11 +420,13 @@ def measure_solid(body: Solid) -> dict:
     if body.backend != "occt":
         return {
             "available": False,
+            "exact": False, "accuracy": "approximate",
             "reason": "exact mass properties are unavailable for non-OCCT geometry",
         }
     if not occt_available():
         return {
             "available": False,
+            "exact": False, "accuracy": "unavailable",
             "reason": "OCCT is required for trustworthy B-Rep mass properties",
         }
     try:
@@ -500,24 +437,62 @@ def measure_solid(body: Solid) -> dict:
         if not occt_body.is_manifold_solid():
             raise MeasurementUnavailable("B-Rep is not a valid manifold solid")
         props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(occt_body.raw, props)
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Plane
+
+        if any(BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane for face in _occt_faces(occt_body.raw)):
+            error = BRepGProp.VolumeProperties_s(occt_body.raw, props, 1e-10)
+            if not math.isfinite(error) or error > VOLUME_ACCURACY:
+                raise MeasurementUnavailable("native mass integration did not reach the required accuracy")
+        else:
+            BRepGProp.VolumeProperties_s(occt_body.raw, props)
         volume = float(props.Mass())
         center = props.CentreOfMass()
         centroid = [float(center.X()), float(center.Y()), float(center.Z())]
+        matrix = props.MatrixOfInertia()
+        inertia = [[float(matrix.Value(i + 1, j + 1)) for j in range(3)] for i in range(3)]
         if not math.isfinite(volume) or volume <= 0.0:
             raise MeasurementUnavailable("B-Rep has no positive finite volume")
         if not all(math.isfinite(value) for value in centroid):
             raise MeasurementUnavailable("B-Rep centroid is not finite")
+        if not all(math.isfinite(value) for row in inertia for value in row):
+            raise MeasurementUnavailable("B-Rep inertia is not finite")
         return {
             "available": True,
+            "exact": True, "accuracy": "exact",
             "volume_mm3": volume,
             "centroid_mm": centroid,
+            "inertia_mm5": inertia,
             "backend": "occt",
         }
     except MeasurementUnavailable as exc:
-        return {"available": False, "reason": str(exc)}
+        return {"available": False, "exact": False, "accuracy": "unavailable", "reason": str(exc)}
     except Exception as exc:
-        return {"available": False, "reason": f"B-Rep measurement unavailable: {exc}"}
+        return {"available": False, "exact": False, "accuracy": "unavailable", "reason": f"B-Rep measurement unavailable: {exc}"}
+
+
+def sum_mass_properties(measurements: Sequence[dict]) -> dict:
+    """Add disjoint/live-body properties, with centroidal parallel-axis inertia."""
+    if not measurements:
+        return {"available": False, "exact": False, "accuracy": "unavailable", "reason": "no modeled solids"}
+    if any(not row.get("available") or not row.get("exact") or not row.get("inertia_mm5") for row in measurements):
+        accuracy = "approximate" if any(row.get("accuracy") == "approximate" for row in measurements) else "unavailable"
+        return {"available": False, "exact": False, "accuracy": accuracy, "reason": "exact properties are unavailable for one or more live bodies"}
+    volume = sum(row["volume_mm3"] for row in measurements)
+    if not math.isfinite(volume) or volume <= 0:
+        return {"available": False, "exact": False, "accuracy": "unavailable", "reason": "combined volume is not finite and positive"}
+    centroid = [sum(row["volume_mm3"] * row["centroid_mm"][i] for row in measurements) / volume for i in range(3)]
+    inertia = [[0.0] * 3 for _ in range(3)]
+    for row in measurements:
+        offset = [row["centroid_mm"][i] - centroid[i] for i in range(3)]
+        squared = sum(v * v for v in offset)
+        for i in range(3):
+            for j in range(3):
+                inertia[i][j] += row["inertia_mm5"][i][j] + row["volume_mm3"] * ((squared if i == j else 0) - offset[i] * offset[j])
+    if not all(math.isfinite(value) for value in [volume, *centroid, *(v for row in inertia for v in row)]):
+        return {"available": False, "exact": False, "accuracy": "unavailable", "reason": "combined mass properties are not finite"}
+    return {"available": True, "exact": True, "accuracy": "exact", "backend": "occt", "volume_mm3": volume,
+            "centroid_mm": centroid, "inertia_mm5": inertia, "method": "additive live-body volumes; no overlap subtraction"}
 
 
 def is_oblique_direction(
@@ -551,7 +526,7 @@ def refuse_mirror_union() -> None:
 
 
 def _prefer_usd() -> bool:
-    return usd_brep_available()
+    return not occt_available() and usd_brep_available()
 
 
 def _require_occt():
@@ -574,7 +549,7 @@ def official_symmetric_part() -> Solid:
         cyl = BRepPrimAPI_MakeCylinder(
             gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 8, 6
         ).Shape()
-        out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape()).to_usd_brep()
+        out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape())
         assert_solid(out, label="official_symmetric_part")
         return out
     if _prefer_usd():
@@ -636,7 +611,7 @@ def symmetric_union(body: Solid | None = None) -> Solid:
     a = body.copy().raw
     rotated = _occt_rotate_z180(a)
     fused = BRepAlgoAPI_Fuse(a, rotated).Shape()
-    out = Solid("occt", fused).to_usd_brep()
+    out = Solid("occt", fused)
     assert_solid(out, label="symmetric_union")
     return out
 
@@ -688,7 +663,7 @@ def extrude(
         raise KernelAssertError("extrude: zero direction")
     vec.Normalize()
     vec.Scale(distance)
-    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape()).to_usd_brep()
+    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape())
     assert_solid(out, label="extrude")
     return out
 
@@ -746,7 +721,7 @@ def fillet_own_edges(body: Solid | None = None, *, radius: float = 1.0) -> Solid
         mk = BRepFilletAPI_MakeFillet(src.raw)
         for edge in _occt_vertical_edges(src.raw):
             mk.Add(radius, edge)
-        out = Solid("occt", mk.Shape()).to_usd_brep()
+        out = Solid("occt", mk.Shape())
         assert_solid(out, label="fillet_own_edges")
         return out
     if body.backend == "usd-brep":
@@ -821,32 +796,8 @@ def sphere(radius=5.0, center=(0.0, 0.0, 0.0)) -> Solid:
 
 
 def _occt_primitive_or_convert(body: Solid) -> Solid:
-    """Native OCCT box/cylinder when bbox+topology match; else face rebuild."""
-    if body.backend == "occt":
-        return body.copy()
-    _require_occt()
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
-    lo, hi = body.bounding_box(True)
-    dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
-    faces = body.face_count()
-    if faces == 6 and min(dx, dy, dz) > 1e-9:
-        return Solid(
-            "occt",
-            BRepPrimAPI_MakeBox(gp_Pnt(lo[0], lo[1], lo[2]), dx, dy, dz).Shape(),
-        )
-    if faces == 3 and abs(dx - dy) < 1e-6 and dz > 1e-9:
-        radius = 0.5 * dx
-        return Solid(
-            "occt",
-            BRepPrimAPI_MakeCylinder(
-                gp_Ax2(gp_Pnt(lo[0] + radius, lo[1] + radius, lo[2]), gp_Dir(0, 0, 1)),
-                radius,
-                dz,
-            ).Shape(),
-        )
     return _as_occt(body)
+
 
 
 def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
@@ -862,7 +813,7 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
         raw = BRepAlgoAPI_Common(a, b).Shape()
     else:
         raise ValueError(kind)
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     assert_solid(out, label=f"boolean_{kind}")
     return out
 
@@ -947,7 +898,7 @@ def revolve(
     raw = BRepPrimAPI_MakeRevol(
         face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), radians(angle_deg)
     ).Shape()
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     assert_solid(out, label="revolve")
     return out
 
@@ -966,7 +917,7 @@ def shell(body: Solid, distance: float) -> Solid:
             mk.PerformByJoin(src.raw, distance, 1e-4)
             inner = mk.Shape()
             raw = BRepAlgoAPI_Cut(src.raw, inner).Shape()
-            out = Solid("occt", raw).to_usd_brep()
+            out = Solid("occt", raw)
             assert_solid(out, label="shell.inward")
             return out
         (lo, hi) = src.bounding_box(True)
@@ -980,13 +931,13 @@ def shell(body: Solid, distance: float) -> Solid:
                 sz + 2 * t,
             ).Shape()
             raw = BRepAlgoAPI_Cut(outer, src.raw).Shape()
-            out = Solid("occt", raw).to_usd_brep()
+            out = Solid("occt", raw)
             assert_solid(out, label="shell.outward")
             return out
         mk = BRepOffsetAPI_MakeOffsetShape()
         mk.PerformByJoin(src.raw, distance, 1e-4)
         raw = BRepAlgoAPI_Cut(mk.Shape(), src.raw).Shape()
-        out = Solid("occt", raw).to_usd_brep()
+        out = Solid("occt", raw)
         assert_solid(out, label="shell.outward")
         return out
     if body.backend == "usd-brep":
@@ -1050,7 +1001,7 @@ def planar_cut(
         exp.Next()
     if best is None:
         raise KernelAssertError("planar_cut: no solid piece")
-    out = Solid("occt", best).to_usd_brep()
+    out = Solid("occt", best)
     assert_solid(out, label="planar_cut")
     return out
 
@@ -1069,7 +1020,7 @@ def translate(body: Solid, offset: Sequence[float] = (5.0, 0.0, 0.0)) -> Solid:
     tr = gp_Trsf()
     tr.SetTranslation(gp_Vec(*offset))
     raw = BRepBuilderAPI_Transform(body.copy().raw, tr, True).Shape()
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     assert_solid(out, label="translate")
     return out
 
@@ -1164,7 +1115,7 @@ def press_pull(
         label = "press_pull.cut"
     unif = ShapeUpgrade_UnifySameDomain(raw)
     unif.Build()
-    out = Solid("occt", unif.Shape()).to_usd_brep()
+    out = Solid("occt", unif.Shape())
     assert_solid(out, label=label)
     return out
 
@@ -1185,9 +1136,11 @@ def mirror(
     normal: Sequence[float] = (1.0, 0.0, 0.0),
 ) -> Solid:
     """Reflect a solid across an arbitrary plane. Never usd-brep scale-mirror."""
+    point = _strict_vector(point, "mirror point")
+    normal = _strict_unit(normal, "mirror normal")
     src = _as_occt(body)
     raw = _occt_mirror_shape(src.raw, point, normal)
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     vol = assert_solid(out, label="mirror")
     if abs(vol - src.volume()) > 0.5:
         raise KernelAssertError(f"mirror: volume {vol} != source {src.volume()}")
@@ -1200,20 +1153,26 @@ def mirror_union(
     normal: Sequence[float] = (1.0, 0.0, 0.0),
 ) -> Solid:
     """True Mirror: union the body with its reflection across the plane."""
+    point = _strict_vector(point, "mirror point")
+    normal = _strict_unit(normal, "mirror normal")
     if body is None:
         body = official_symmetric_part()
     src = _as_occt(body)
     mirrored = _occt_mirror_shape(src.copy().raw, point, normal)
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
 
-    fused = BRepAlgoAPI_Fuse(src.copy().raw, mirrored).Shape()
-    out = Solid("occt", fused).to_usd_brep()
+    fuse = BRepAlgoAPI_Fuse(src.copy().raw, mirrored)
+    if not fuse.IsDone():
+        raise KernelAssertError("mirror_union: native OCCT fuse failed")
+    out = Solid("occt", fuse.Shape())
     assert_solid(out, label="mirror_union")
-    lo, hi = out.bounding_box(True)
-    if not bbox_symmetric(lo, hi, point, normal):
-        raise KernelAssertError(
-            f"mirror_union: bbox {lo}..{hi} is not symmetric across {point} {normal}"
-        )
+    # An oblique reflection need not preserve its axis-aligned bounding box.
+    if sum(abs(component) > 1e-12 for component in normal) == 1:
+        lo, hi = out.bounding_box(True)
+        if not bbox_symmetric(lo, hi, point, normal):
+            raise KernelAssertError(
+                f"mirror_union: bbox {lo}..{hi} is not symmetric across {point} {normal}"
+            )
     return out
 
 
@@ -1269,7 +1228,7 @@ def remove_recognized_fillets(body: Solid) -> Solid:
         raise KernelAssertError(
             "remove_recognized_fillets: defeaturing failed; use replay_unfillet"
         )
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape())
     vol = assert_solid(out, label="remove_recognized_fillets")
     if out.face_count() >= src.face_count() and abs(vol - src.volume()) < 1e-3:
         raise KernelAssertError(
@@ -1330,6 +1289,28 @@ def work_axis(kind: str = "x") -> dict:
 def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> dict:
     """Named construction point."""
     return {"name": name, "kind": "xyz", "origin": _vec3(xyz)}
+
+
+def pattern_construction_copies(seed: dict, *, count: int, spacing: float, direction=None) -> list[dict]:
+    """Translate construction definitions only; count includes the unchanged seed."""
+    count = _pattern_count(count, "construction pattern count")
+    spacing = _finite_number(spacing, "construction pattern spacing")
+    origin = _strict_vector(seed["origin"], "construction seed origin")
+    for key in ("normal", "direction", "xdir"):
+        if key in seed:
+            _strict_vector(seed[key], f"construction seed {key}", nonzero=True)
+    if direction is None:
+        direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
+    unit = _strict_unit(direction, "construction pattern direction")
+    copies = []
+    for instance in range(1, count):
+        item = copy.deepcopy(seed)
+        item["origin"] = _strict_vector(
+            tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+            "construction pattern station",
+        )
+        copies.append(item)
+    return copies
 
 
 def plane_from_points(
@@ -1530,7 +1511,7 @@ def fillet_by_ids(body: Solid, edge_ids: Sequence[int], *, radius: float = 1.0) 
     mk = BRepFilletAPI_MakeFillet(src.raw)
     for edge in chosen:
         mk.Add(radius, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape())
     assert_solid(out, label="fillet_by_ids")
     return out
 
@@ -1574,7 +1555,7 @@ def chamfer_own_edges(body: Solid | None = None, *, distance: float = 1.0) -> So
     mk = BRepFilletAPI_MakeChamfer(body.raw)
     for edge in _occt_vertical_edges(body.raw):
         mk.Add(distance, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape())
     assert_solid(out, label="chamfer_own_edges")
     return out
 
@@ -1600,9 +1581,43 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     mk = BRepFilletAPI_MakeChamfer(src.raw)
     for edge in chosen:
         mk.Add(distance, edge)
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape())
     assert_solid(out, label="chamfer_by_ids")
     return out
+
+
+def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=None) -> list[Solid]:
+    """Extrude disjoint circular sketch regions as separate exact native bodies."""
+    plane = plane or work_plane("xy")
+    distance = _finite_number(distance, "profile distance")
+    if abs(distance) <= 1e-9:
+        raise KernelAssertError("profile distance must be nonzero")
+    direction = _strict_unit(direction if direction is not None else plane["normal"], "profile direction")
+    normal = _strict_unit(plane["normal"], "profile normal")
+    if abs(_dot3(direction, normal)) <= 1e-9:
+        raise KernelAssertError("profile extrusion must leave the sketch plane")
+    if not profiles:
+        raise KernelAssertError("no circular profiles")
+    for i, (center, radius) in enumerate(profiles):
+        if _finite_number(radius, "profile radius") <= 0:
+            raise KernelAssertError("profile radius must be positive")
+        for other, other_radius in profiles[:i]:
+            if math.dist(center, other) <= radius + other_radius + 1e-9:
+                raise KernelAssertError("multiple circular profiles must be disjoint")
+    _require_occt()
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire, BRepBuilderAPI_MakeFace
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
+
+    results = []
+    for center, radius in profiles:
+        point = plane_point_uv(plane, *center)
+        edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(*point), gp_Dir(*normal)), radius)).Edge()
+        face = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face()
+        result = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(distance * v for v in direction))).Shape())
+        assert_solid(result, label="circular sketch profile")
+        results.append(result)
+    return results
 
 
 def extrude_contour(
@@ -1634,7 +1649,7 @@ def extrude_contour(
         raise KernelAssertError("extrude_contour: zero direction")
     vec.Normalize()
     vec.Scale(float(distance))
-    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape()).to_usd_brep()
+    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape())
     assert_solid(out, label="extrude_contour")
     return out
 
@@ -1670,7 +1685,7 @@ def revolve_contour(
     raw = BRepPrimAPI_MakeRevol(
         face, gp_Ax1(gp_Pnt(*origin), gp_Dir(*direction)), radians(float(angle_deg))
     ).Shape()
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw)
     assert_solid(out, label="revolve_contour")
     return out
 
@@ -1718,7 +1733,7 @@ def sweep(
     if not mk.IsDone():
         raise KernelAssertError("sweep: pipe shell failed")
     mk.MakeSolid()
-    out = Solid("occt", mk.Shape()).to_usd_brep()
+    out = Solid("occt", mk.Shape())
     assert_solid(out, label="sweep")
     return out
 
@@ -1765,7 +1780,7 @@ def loft(
     thru.Build()
     if not thru.IsDone():
         raise KernelAssertError("loft: ThruSections failed")
-    out = Solid("occt", thru.Shape()).to_usd_brep()
+    out = Solid("occt", thru.Shape())
     assert_solid(out, label="loft")
     return out
 
@@ -1813,23 +1828,111 @@ def hole(
     *,
     diameter: float = 4.0,
     depth: float = 10.0,
+    start_clearance: float = 0.01,
+    end_clearance: float = 0.01,
 ) -> Solid:
     """Cut a cylindrical hole. Depth along ``direction`` from ``origin``."""
-    if float(diameter) <= 0 or float(depth) <= 0:
+    diameter = _finite_number(diameter, "hole diameter")
+    depth = _finite_number(depth, "hole depth")
+    start_clearance = _finite_number(start_clearance, "hole start clearance")
+    end_clearance = _finite_number(end_clearance, "hole end clearance")
+    origin = _strict_vector(origin, "hole origin")
+    if diameter <= 0 or depth <= 0 or min(start_clearance, end_clearance) < 0:
         raise KernelAssertError("hole: diameter and depth must be > 0")
-    # Start slightly before the face and overshoot depth so the cut clears both ends.
-    direction_u = _unit(direction)
+    direction_u = _strict_unit(direction, "hole direction")
     start = (
-        float(origin[0]) - 0.01 * direction_u[0],
-        float(origin[1]) - 0.01 * direction_u[1],
-        float(origin[2]) - 0.01 * direction_u[2],
+        origin[0] - start_clearance * direction_u[0],
+        origin[1] - start_clearance * direction_u[1],
+        origin[2] - start_clearance * direction_u[2],
     )
     cutter = _oriented_cylinder(
-        start, direction_u, float(diameter) / 2.0, float(depth) + 0.02
+        start, direction_u, diameter / 2.0, depth + start_clearance + end_clearance
     )
-    out = boolean_difference(body, cutter)
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+    cut = BRepAlgoAPI_Cut(_as_occt(body).raw, cutter.raw)
+    if not cut.IsDone():
+        raise KernelAssertError("hole: native OCCT cut failed")
+    out = Solid("occt", cut.Shape())
     assert_solid(out, label="hole")
     return out
+
+
+def hole_to_object_parameters(body, origin, direction, target_point, target_normal):
+    """Resolve an entry surface and a planar terminating face along the hole axis."""
+    if body.backend != "occt":
+        raise KernelAssertError("To Object holes require retained native OCCT geometry")
+    origin = _strict_vector(origin, "hole origin")
+    direction = _strict_unit(direction, "hole direction")
+    point = _strict_vector(target_point, "hole target point")
+    normal = _strict_unit(target_normal, "hole target normal")
+    denominator = sum(a * b for a, b in zip(direction, normal))
+    if abs(denominator) < 1e-12:
+        raise KernelAssertError("hole axis is parallel to the target plane")
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+
+    intersections = IntCurvesFace_ShapeIntersector()
+    intersections.Load(body.raw, 1e-7)
+    intersections.Perform(gp_Lin(gp_Pnt(*origin), gp_Dir(*direction)), -1e100, 1e100)
+    if not intersections.IsDone() or intersections.NbPnt() < 2:
+        raise KernelAssertError("hole axis must intersect entry and target faces")
+    stations = [intersections.WParameter(i) for i in range(1, intersections.NbPnt() + 1)]
+    entry = min(stations)
+    target = sum((point[i] - origin[i]) * normal[i] for i in range(3)) / denominator
+    planar_target = False
+    for i, station in enumerate(stations, 1):
+        if abs(station - target) >= 1e-6:
+            continue
+        surface = BRepAdaptor_Surface(intersections.Face(i))
+        if surface.GetType() == GeomAbs_Plane:
+            plane = surface.Plane()
+            alignment = abs(plane.Axis().Direction().Dot(gp_Dir(*normal)))
+            planar_target = alignment > 1 - 1e-9 and plane.Distance(gp_Pnt(*point)) < 1e-6
+            if planar_target:
+                break
+    if target <= entry + 1e-7 or not planar_target:
+        raise KernelAssertError("hole target plane must coincide with a terminating body face")
+    return tuple(origin[i] + entry * direction[i] for i in range(3)), direction, target - entry
+
+
+def hole_to_object(body, origin, direction, *, diameter, target_point, target_normal):
+    entry, axis, depth = hole_to_object_parameters(body, origin, direction, target_point, target_normal)
+    lo, hi = body.bounding_box()
+    return hole(body, entry, axis, diameter=diameter, depth=depth,
+                start_clearance=math.dist(lo, hi) + 1, end_clearance=0)
+
+
+def pattern_hole_feature(body, reference, seed, *, count, spacing, direction, compute):
+    """Replay a planar To Object hole at linear stations on one native body."""
+    if compute not in ("identical", "adjust"):
+        raise KernelAssertError("hole feature compute must be identical or adjust; optimized is unsupported")
+    if body.backend != "occt":
+        raise KernelAssertError("hole feature patterns require retained native OCCT geometry")
+    count = _pattern_count(count, "hole feature count")
+    spacing = _finite_number(spacing, "hole feature spacing")
+    vector = _strict_vector(direction, "hole feature direction", nonzero=count > 1)
+    if seed.get("extent", "distance") != "to_object":
+        raise KernelAssertError("hole feature pattern requires a To Object seed hole")
+    origin = _strict_vector(seed.get("origin"), "seed hole origin")
+    axis = seed.get("direction")
+    point = seed.get("target_point", [0, 0, 0])
+    normal = seed.get("target_normal", [0, 0, 1])
+    _, _, seed_depth = hole_to_object_parameters(reference, origin, axis, point, normal)
+    diameter = _finite_number(seed.get("diameter"), "seed hole diameter")
+    unit = _strict_unit(vector, "hole feature direction") if count > 1 else vector
+    lo, hi = reference.bounding_box()
+    result = body
+    for instance in range(1, count):
+        station = _strict_vector(tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+                                 "hole feature station")
+        entry, axis_u, depth = hole_to_object_parameters(reference, station, axis, point, normal)
+        result = hole(result, entry, axis_u, diameter=diameter,
+                      depth=depth if compute == "adjust" else seed_depth,
+                      start_clearance=math.dist(lo, hi) + 1, end_clearance=0)
+    return result
 
 
 def _transform_solid(body: Solid, trsf) -> Solid:
@@ -1837,6 +1940,66 @@ def _transform_solid(body: Solid, trsf) -> Solid:
 
     src = _as_occt(body)
     return Solid("occt", BRepBuilderAPI_Transform(src.raw, trsf, True).Shape())
+
+
+def _fuse_occt(left: Solid, right: Solid, label: str) -> Solid:
+    _require_occt()
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+
+    fuse = BRepAlgoAPI_Fuse(_as_occt(left).raw, _as_occt(right).raw)
+    if not fuse.IsDone():
+        raise KernelAssertError(f"{label}: native OCCT fuse failed")
+    out = Solid("occt", fuse.Shape())
+    assert_solid(out, label=label)
+    return out
+
+
+def pattern_rectangular_copies(
+    body: Solid,
+    *,
+    count_u: int = 3,
+    count_v: int = 2,
+    spacing_u: float = 12.0,
+    spacing_v: float = 12.0,
+    dir_u: Sequence[float] = (1.0, 0.0, 0.0),
+    dir_v: Sequence[float] = (0.0, 1.0, 0.0),
+) -> list[Solid]:
+    """Return transformed copies, excluding the unchanged seed body."""
+    count_u = _pattern_count(count_u, "pattern_rectangular count_u")
+    count_v = _pattern_count(count_v, "pattern_rectangular count_v")
+    if count_u * count_v > 100:
+        raise KernelAssertError("pattern_rectangular: total copies must not exceed 100")
+    spacing_u = _finite_number(spacing_u, "pattern_rectangular spacing_u")
+    spacing_v = _finite_number(spacing_v, "pattern_rectangular spacing_v")
+    raw_u = _strict_vector(dir_u, "pattern_rectangular dir_u", nonzero=count_u > 1)
+    raw_v = _strict_vector(dir_v, "pattern_rectangular dir_v", nonzero=count_v > 1)
+    uu = _strict_unit(raw_u, "pattern_rectangular dir_u") if count_u > 1 else raw_u
+    vv = _strict_unit(raw_v, "pattern_rectangular dir_v") if count_v > 1 else raw_v
+    if count_u * count_v == 1:
+        return []
+
+    _require_occt()
+    from OCP.gp import gp_Trsf, gp_Vec
+
+    copies = []
+    for i in range(count_u):
+        for j in range(count_v):
+            if i == 0 and j == 0:
+                continue
+            dx = i * spacing_u
+            dy = j * spacing_v
+            offset = (
+                uu[0] * dx + vv[0] * dy,
+                uu[1] * dx + vv[1] * dy,
+                uu[2] * dx + vv[2] * dy,
+            )
+            offset = _strict_vector(offset, "pattern_rectangular offset")
+            tr = gp_Trsf()
+            tr.SetTranslation(gp_Vec(*offset))
+            moved = _transform_solid(body, tr)
+            assert_solid(moved, label="pattern_rectangular copy")
+            copies.append(moved)
+    return copies
 
 
 def pattern_rectangular(
@@ -1849,33 +2012,56 @@ def pattern_rectangular(
     dir_u: Sequence[float] = (1.0, 0.0, 0.0),
     dir_v: Sequence[float] = (0.0, 1.0, 0.0),
 ) -> Solid:
-    """Rectangular feature pattern: fuse translated copies of ``body``."""
-    if int(count_u) < 1 or int(count_v) < 1:
-        raise KernelAssertError("pattern_rectangular: counts must be ≥1")
-    if int(count_u) * int(count_v) == 1:
+    """Rectangular whole-solid pattern: fuse translated copies of ``body``."""
+    copies = pattern_rectangular_copies(
+        body,
+        count_u=count_u,
+        count_v=count_v,
+        spacing_u=spacing_u,
+        spacing_v=spacing_v,
+        dir_u=dir_u,
+        dir_v=dir_v,
+    )
+    if not copies:
         return body.copy()
-    _require_occt()
-    from OCP.gp import gp_Trsf, gp_Vec
-
-    uu, vv = _unit(dir_u), _unit(dir_v)
     acc = _as_occt(body).copy()
-    for i in range(int(count_u)):
-        for j in range(int(count_v)):
-            if i == 0 and j == 0:
-                continue
-            dx = i * float(spacing_u)
-            dy = j * float(spacing_v)
-            offset = (
-                uu[0] * dx + vv[0] * dy,
-                uu[1] * dx + vv[1] * dy,
-                uu[2] * dx + vv[2] * dy,
-            )
-            tr = gp_Trsf()
-            tr.SetTranslation(gp_Vec(*offset))
-            moved = _transform_solid(body, tr)
-            acc = boolean_union(acc, moved)
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_rectangular")
     assert_solid(acc, label="pattern_rectangular")
     return acc
+
+
+def pattern_circular_copies(
+    body: Solid,
+    *,
+    count: int = 4,
+    angle_deg: float = 360.0,
+    axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
+) -> list[Solid]:
+    """Return rotated copies, excluding the unchanged seed body."""
+    count = _pattern_count(count, "pattern_circular count")
+    span = _finite_number(angle_deg, "pattern_circular angle_deg")
+    if span == 0 or abs(span) > 360:
+        raise KernelAssertError("pattern_circular: angle must be non-zero and within -360..360")
+    origin = _strict_vector(axis_origin, "pattern_circular axis_origin")
+    raw_axis = _strict_vector(axis_dir, "pattern_circular axis_dir", nonzero=count > 1)
+    if count == 1:
+        return []
+
+    _require_occt()
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
+
+    axis = gp_Ax1(gp_Pnt(*origin), gp_Dir(*_strict_unit(raw_axis, "pattern_circular axis_dir")))
+    step = span / count if abs(span) == 360 else span / (count - 1)
+    copies = []
+    for i in range(1, count):
+        tr = gp_Trsf()
+        tr.SetRotation(axis, math.radians(step * i))
+        moved = _transform_solid(body, tr)
+        assert_solid(moved, label="pattern_circular copy")
+        copies.append(moved)
+    return copies
 
 
 def pattern_circular(
@@ -1886,28 +2072,194 @@ def pattern_circular(
     axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
     axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
 ) -> Solid:
-    """Circular feature pattern about an axis. ``count`` includes the seed."""
-    if int(count) < 1:
-        raise KernelAssertError("pattern_circular: count must be ≥1")
-    if int(count) == 1:
+    """Circular whole-solid pattern about an axis. ``count`` includes the seed."""
+    copies = pattern_circular_copies(
+        body,
+        count=count,
+        angle_deg=angle_deg,
+        axis_origin=axis_origin,
+        axis_dir=axis_dir,
+    )
+    if not copies:
         return body.copy()
-    _require_occt()
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf
-
-    span = float(angle_deg)
-    # Full circle: step = 360/count; partial: divide (count-1) spans.
-    if abs(span - 360.0) < 1e-9:
-        step = span / float(count)
-    else:
-        step = span / float(max(count - 1, 1))
-    ax = gp_Ax1(gp_Pnt(*_vec3(axis_origin)), gp_Dir(*_unit(axis_dir)))
     acc = _as_occt(body).copy()
-    for i in range(1, int(count)):
-        tr = gp_Trsf()
-        tr.SetRotation(ax, math.radians(step * i))
-        moved = _transform_solid(body, tr)
-        acc = boolean_union(acc, moved)
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_circular")
     assert_solid(acc, label="pattern_circular")
+    return acc
+
+
+def edge_path_reference(edge) -> str:
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    curve = BRepAdaptor_Curve(edge)
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(curve, first, last)
+    if not math.isfinite(length) or length <= 1e-9:
+        return ""
+    samples = tuple(tuple(round(v, 8) for v in curve.Value(first + (last - first) * i / 8).Coord()) for i in range(9))
+    signature = (str(curve.GetType()), round(length, 8), samples)
+    return hashlib.sha256(repr(signature).encode()).hexdigest()
+
+
+def edge_path_wire(body: Solid, reference: str):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeWire
+    from OCP.TopAbs import TopAbs_FORWARD
+    from OCP.TopoDS import TopoDS
+
+    if body.backend != "occt":
+        raise KernelAssertError("linked edge paths require a retained native OCCT body")
+    if not isinstance(reference, str) or not reference:
+        raise KernelAssertError("path requires an existing edge reference")
+    _, edges = _unique_edge_polylines(_as_occt(body).raw, 0.2)
+    matches = [edge for edge in edges if edge_path_reference(edge) == reference]
+    if len(matches) != 1:
+        raise KernelAssertError("path edge reference is missing, ambiguous, or stale")
+    return BRepBuilderAPI_MakeWire(TopoDS.Edge_s(matches[0].Oriented(TopAbs_FORWARD))).Wire()
+
+
+def sketch_path_wire(sketch: dict, reference: str, polyline=None):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    plane = sketch["plane"]
+    def point(ref):
+        uv = sketch["points"][ref]
+        return gp_Pnt(*plane_point_uv(plane, uv[0], uv[1]))
+
+    wire = BRepBuilderAPI_MakeWire()
+    if polyline is not None:
+        for a, b in zip(polyline, polyline[1:]):
+            edge = BRepBuilderAPI_MakeEdge(gp_Pnt(*plane_point_uv(plane, *a)), gp_Pnt(*plane_point_uv(plane, *b)))
+            if not edge.IsDone():
+                raise KernelAssertError("sketch path contains a zero-length segment")
+            wire.Add(edge.Edge())
+    elif reference in sketch.get("circles", {}):
+        circle = sketch["circles"][reference]
+        axis = gp_Ax2(point(circle["center"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"]))
+        wire.Add(BRepBuilderAPI_MakeEdge(gp_Circ(axis, circle["r"])).Edge())
+    else:
+        lines = reference.split(",")
+        for ref in lines:
+            line = sketch.get("lines", {}).get(ref.strip())
+            if line is None:
+                raise KernelAssertError("sketch path requires existing ordered line IDs or a circle ID")
+            edge = BRepBuilderAPI_MakeEdge(point(line[0]), point(line[1]))
+            if not edge.IsDone():
+                raise KernelAssertError("sketch path contains a zero-length curve")
+            wire.Add(edge.Edge())
+            if not wire.IsDone():
+                raise KernelAssertError("sketch path lines must form a connected ordered polyline")
+    if not wire.IsDone():
+        raise KernelAssertError("sketch path is empty")
+    return wire.Wire()
+
+
+def pattern_path_copies(
+    body: Solid,
+    *,
+    count: int = 3,
+    path_start: Sequence[float] = (0.0, 0.0, 0.0),
+    path_end: Sequence[float] = (24.0, 0.0, 0.0),
+    curve=None,
+    orientation: str = "identical",
+    reverse: bool = False,
+    path_fraction: float = 1.0,
+) -> list[Solid]:
+    """Equal OCCT arc-length stations; tangent alignment uses shortest-arc rotation."""
+    count = _pattern_count(count, "pattern_path count")
+    if orientation not in ("identical", "path_direction") or type(reverse) is not bool:
+        raise KernelAssertError("invalid path orientation or reverse flag")
+    fraction = _finite_number(path_fraction, "path fraction")
+    if not 0 < fraction <= 1:
+        raise KernelAssertError("path fraction must be greater than zero and at most one")
+    if curve is None:
+        start = _strict_vector(path_start, "pattern_path path_start")
+        end = _strict_vector(path_end, "pattern_path path_end")
+        delta = _strict_vector(tuple(end[i] - start[i] for i in range(3)), "pattern_path segment")
+        if math.hypot(*delta) <= 1e-9:
+            raise KernelAssertError("pattern_path: path endpoints must be distinct")
+        if count == 1:
+            return []
+        from OCP.gp import gp_Trsf, gp_Vec
+
+        copies = []
+        for i in range(1, count):
+            offset = tuple(component * (i / (count - 1)) * fraction * (-1 if reverse else 1) for component in delta)
+            tr = gp_Trsf()
+            tr.SetTranslation(gp_Vec(*offset))
+            moved = _transform_solid(body, tr)
+            assert_solid(moved, label="pattern_path copy")
+            copies.append(moved)
+        return copies
+    if body.backend != "occt":
+        raise KernelAssertError("linked paths require a retained native OCCT seed body")
+    from OCP.BRepAdaptor import BRepAdaptor_CompCurve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
+
+    adaptor = BRepAdaptor_CompCurve(curve, True)
+    first, last = adaptor.FirstParameter(), adaptor.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(adaptor, first, last, 1e-9)
+    if not math.isfinite(length) or length <= 1e-9:
+        raise KernelAssertError("path curve must have nonzero finite length")
+    if count == 1:
+        return []
+    start_u = last if reverse else first
+    start_point, start_tangent = gp_Pnt(), gp_Vec()
+    adaptor.D1(start_u, start_point, start_tangent)
+    _strict_unit(start_tangent.Coord(), "path start tangent")
+    turn_axis = gp_Vec(*_arbitrary_xdir(_strict_unit(start_tangent.Coord(), "path start tangent")))
+    try:
+        acceleration = gp_Vec()
+        adaptor.D2(start_u, gp_Pnt(), gp_Vec(), acceleration)
+        binormal = start_tangent.Crossed(acceleration)
+        if binormal.Magnitude() > 1e-12:
+            turn_axis = binormal
+    except Exception:
+        pass
+    copies = []
+    for i in range(1, count):
+        distance = length * fraction * i / (count - 1)
+        station = GCPnts_AbscissaPoint(1e-9, adaptor, -distance if reverse else distance, start_u)
+        if not station.IsDone():
+            raise KernelAssertError("path arc-length station failed")
+        point, tangent = gp_Pnt(), gp_Vec()
+        adaptor.D1(station.Parameter(), point, tangent)
+        _strict_unit(tangent.Coord(), "path station tangent")
+        tr = gp_Trsf()
+        if orientation == "path_direction":
+            if start_tangent.Normalized().Dot(tangent.Normalized()) < -1 + 1e-12:
+                tr.SetRotation(gp_Ax1(gp_Pnt(), gp_Dir(turn_axis)), math.pi)
+            else:
+                tr.SetRotation(gp_Quaternion(start_tangent, tangent))
+        rotated_start = start_point.Transformed(tr)
+        tr.SetTranslationPart(gp_Vec(rotated_start, point))
+        moved = _transform_solid(body, tr)
+        assert_solid(moved, label="pattern_path copy")
+        copies.append(moved)
+    return copies
+
+
+def pattern_path(
+    body: Solid,
+    *,
+    count: int = 3,
+    path_start: Sequence[float] = (0.0, 0.0, 0.0),
+    path_end: Sequence[float] = (24.0, 0.0, 0.0),
+    **options,
+) -> Solid:
+    """Fuse copies along a segment or a linked native path."""
+    copies = pattern_path_copies(
+        body, count=count, path_start=path_start, path_end=path_end, **options
+    )
+    if not copies:
+        return body.copy()
+    acc = _as_occt(body).copy()
+    for moved in copies:
+        acc = _fuse_occt(acc, moved, "pattern_path")
+    assert_solid(acc, label="pattern_path")
     return acc
 
 
@@ -2009,6 +2361,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
                 "end": list(end),
                 "direction": direction,
                 "npoints": len(pts) // 3,
+                "path_ref": edge_path_reference(_raw[i]) if body.backend == "occt" else "",
             }
         )
 
@@ -2021,6 +2374,7 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "face_frames": face_frames,
         "edge_frames": edge_frames,
         "volume": body.volume(),
+        "volume_accuracy": "exact" if body.backend == "occt" else "approximate",
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),
         "backend": body.backend,

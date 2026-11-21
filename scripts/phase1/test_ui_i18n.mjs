@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+import { validateSketchPattern } from "./static/sketch-pattern-controls.js";
+import { createSolidPatternController } from "./static/solid-pattern-controls.js";
 
 const require = createRequire(import.meta.url);
 const BodyCombine = require("./static/body-combine.js");
@@ -164,6 +166,43 @@ test("workbench message references resolve in both locales", () => {
   }
 });
 
+test("path orientation uses its own create and timeline labels without changing hole compute labels", () => {
+  const state = loadWorkbench();
+  const createSource = indexSource.match(/<select id="path-orientation">([\s\S]*?)<\/select>/)[1];
+  const createOptions = [...createSource.matchAll(/<option value="([^"]+)" data-i18n-option="([^"]+)">/g)]
+    .map(([, value, key]) => element("OPTION", { "data-i18n-option": key }, value));
+  state.elements.push(...createOptions);
+  const start = indexSource.indexOf('const options = key === "compute"');
+  const end = indexSource.indexOf("input.value = value;", start) + "input.value = value;".length;
+  assert.ok(start >= 0 && end > start);
+  const renderTimeline = (key, value) => {
+    const input = { options: [], appendChild(option) { this.options.push(option); state.elements.push(option); } };
+    const context = vm.createContext({
+      workbenchUI: state.ui, key, value, input,
+      document: { createElement(tag) { return element(tag.toUpperCase()); } },
+    });
+    vm.runInContext(declaration(indexSource, "function setOptionText(element, key, params = {}) {") + "\n"
+      + indexSource.slice(start, end), context);
+    return input;
+  };
+  const timelines = ["identical", "path_direction"].map((value) => renderTimeline("orientation", value));
+  const hole = renderTimeline("compute", "identical");
+  for (const [locale, labels, depthLabel] of [
+    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+    ["zh-TW", ["維持來源方向", "沿路徑方向"], "沿用來源深度"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+  ]) {
+    state.ui.setLocale(locale);
+    for (const options of [createOptions, ...timelines.map((input) => input.options)]) {
+      assert.deepEqual(options.map((option) => option.textContent), labels);
+      assert.deepEqual(options.map((option) => option.value), ["identical", "path_direction"]);
+    }
+    assert.deepEqual(timelines.map((input) => input.value), ["identical", "path_direction"]);
+    assert.equal(hole.options[1].textContent, depthLabel);
+    assert.equal(hole.value, "identical");
+  }
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";
@@ -271,6 +310,101 @@ test("locale changes rerender dynamic sketch UI from current accepted state", ()
   assert.deepEqual(Array.from(context.sketchPick), selection);
   assert.equal(context.editorDrafts, drafts);
   assert.equal(state.listeners.get("workbench:languagechange").length, 1);
+});
+
+test("pattern submit validation renders strings and keeps errors translated in both locales", async () => {
+  assert.match(indexSource, /<span id="skpat-error">/);
+  assert.match(indexSource, /<span id="solid-pattern-error">/);
+  const sketchStart = indexSource.indexOf('sketchPatternForm.addEventListener("submit"');
+  const sketchEnd = indexSource.indexOf('window.addEventListener("workbench:languagechange"', sketchStart);
+  const solidStart = indexSource.indexOf('solidPatternForm.addEventListener("submit"');
+  const solidEnd = indexSource.indexOf('document.getElementById("solid-pattern-cancel")', solidStart);
+  const cases = [
+    ...["mirror", "rect", "circ"].map((op) => ({ sketch: true, op, key: "sketch_pattern_invalid" })),
+    { op: "mirror", args: { normal: [0,0,0], point: [0,0,0] }, key: "solid_pattern_invalid_direction" },
+    { op: "pattern_rect", args: { count_u: 0, count_v: 1 }, key: "solid_pattern_invalid_count" },
+    { op: "pattern_circ", args: { count: 4, angle_deg: 0 }, key: "solid_pattern_invalid_angle" },
+    { op: "pattern_path", args: { count: 3, path_start: [0,0,0], path_end: [0,0,0] }, key: "solid_pattern_invalid_path" },
+    { op: "pattern_feature", args: { seed_hole_id: "hole", compute: "unknown" }, key: "feature_pattern_invalid_compute" },
+    { op: "pattern_construction", args: { seed_kind: "plane", seed_ref: "world-xy", count: 0 }, key: "solid_pattern_invalid_count" },
+  ];
+  for (const fixture of cases) {
+    const state = loadWorkbench();
+    const readout = element("SPAN");
+    state.elements.push(readout);
+    const fields = new Map([["error", readout]]);
+    const field = (name) => {
+      if (!fields.has(name)) fields.set(name, { value: name === "entities" ? "seed" : "", valueAsNumber: 0 });
+      return fields.get(name);
+    };
+    let submit;
+    const form = { addEventListener(type, handler) { assert.equal(type, "submit"); submit = handler; } };
+    const controller = createSolidPatternController(() => assert.fail("invalid parameters must not be submitted"));
+    if (!fixture.sketch) controller.open(fixture.op);
+    const context = vm.createContext({
+      workbenchUI: state.ui, workbenchBusy: false, current: { active_body_id: "seed", sketch: {} },
+      skpat: field, sketchPatternKind: fixture.op, sketchPatternForm: form, solidPatternForm: form,
+      sketchPatternPanel: {}, solidPatternError: readout, solidPatternOperation: fixture.op,
+      solidPatternController: controller, validateSketchPattern,
+      collectSolidPatternArgs: () => ({ result_mode: "separate", ...fixture.args }),
+      setWorkbenchBusy() {}, closeSolidPatternPanel() {}, show() {},
+      post() { assert.fail("invalid parameters must not be submitted"); },
+    });
+    vm.runInContext(declaration(indexSource, "function localized(key, params = {}) {") + "\n"
+      + declaration(indexSource, "function setText(element, key, params = {}) {") + "\n"
+      + (fixture.sketch ? indexSource.slice(sketchStart, sketchEnd) : indexSource.slice(solidStart, solidEnd)), context);
+    for (const locale of ["en", "zh-TW"]) {
+      state.ui.setLocale(locale);
+      await submit({ preventDefault() {} });
+      const key = `workbench.${fixture.key}`;
+      assert.equal(readout.textContent, state.ui.t(key), `${fixture.op} ${locale}`);
+      assert.equal(typeof readout.textContent, "string");
+      assert.notEqual(readout.textContent, key);
+      assert.doesNotMatch(readout.textContent, /\[object Object\]/);
+      state.ui.setLocale(locale === "en" ? "zh-TW" : "en");
+      assert.equal(readout.textContent, state.ui.t(key));
+    }
+    vm.runInContext('setText(solidPatternError, "backend rejected <input>");', context);
+    state.ui.setLocale("zh-TW");
+    assert.equal(readout.textContent, "backend rejected <input>");
+    vm.runInContext('setText(solidPatternError, "");', context);
+    state.ui.setLocale("en");
+    assert.equal(readout.textContent, "");
+  }
+});
+
+test("saved sketch pattern options render translated labels and preserve selection on language changes", () => {
+  const state = loadWorkbench();
+  const mesh = { sketch: { patterns: { pattern1: { kind: "mirror" }, pattern2: { kind: "circ" }, pattern3: { kind: "rect" } } } };
+  const before = JSON.stringify(mesh);
+  const select = {
+    value: "pattern2", options: [],
+    replaceChildren(...options) { this.options = options; this.value = ""; },
+    appendChild(option) { this.options.push(option); },
+  };
+  const start = indexSource.indexOf('window.addEventListener("workbench:languagechange"', indexSource.indexOf("const sketchPatternPanel"));
+  const end = indexSource.indexOf("\n\n", start);
+  const context = vm.createContext({
+    workbenchUI: state.ui, window: state.window, current: mesh, workbenchBusy: false,
+    sketchPatternLabels: { mirror: "workbench.sketch_mirror", rect: "workbench.sketch_pattern_rect", circ: "workbench.sketch_pattern_circ" },
+    sketchPatternKind: "circ", displaySketchPatternKind() {}, sketchPatternPanel: {},
+    skpat() { return select; }, document: { querySelectorAll() { return []; } },
+    Option: function (text, value) { this.textContent = String(text); this.value = value; },
+  });
+  vm.runInContext(declaration(indexSource, "function localized(key, params = {}) {") + "\n"
+    + declaration(indexSource, "function renderSketchPatterns(mesh) {") + "\n" + indexSource.slice(start, end), context);
+  context.renderSketchPatterns(mesh);
+  for (const locale of ["en", "zh-TW", "en"]) {
+    state.ui.setLocale(locale);
+    assert.equal(select.value, "pattern2");
+    assert.deepEqual(Array.from(select.options, (option) => option.textContent), ["—", ...Object.entries(mesh.sketch.patterns)
+      .map(([id, group]) => `${id} · ${state.ui.t(context.sketchPatternLabels[group.kind])}`)]);
+    assert.ok(select.options.every((option) => !option.textContent.includes("[object Object]")));
+  }
+  assert.equal(JSON.stringify(mesh), before);
+  context.renderSketchPatterns({ sketch: { patterns: {} } });
+  assert.equal(select.options.length, 1);
+  assert.equal(select.options[0].textContent, "—");
 });
 
 test("substitution, English fallback, and key fallback are safe", () => {
