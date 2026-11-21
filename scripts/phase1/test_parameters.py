@@ -287,6 +287,15 @@ class ParameterAcceptanceTests(unittest.TestCase):
             explorer.Next()
         return shape, cylinders
 
+    def native_extents(self, shape):
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+
+        bounds = Bnd_Box()
+        BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+        xyz = bounds.Get()
+        return [xyz[axis + 3] - xyz[axis] for axis in range(3)]
+
     def test_fx_f7_configure_user_parameter_columns(self):
         if not self.session.dag.safe.occt_available():
             self.skipTest("BRep pattern fixture needs OCCT")
@@ -305,12 +314,11 @@ class ParameterAcceptanceTests(unittest.TestCase):
             result = self.activate_configuration(configuration_id)
             self.assertEqual({row["name"]: row["value"] for row in result["parameters"]["user"]},
                              {"width": width, "hole_count": count})
-            _, cylinders = self.native_cylinders()
+            shape, cylinders = self.native_cylinders()
             centers = sorted((round(c.Axis().Location().X(), 6), round(c.Axis().Location().Y(), 6))
                              for c in cylinders)
             self.assertEqual(centers, [(10 + 20 * index, 10) for index in range(count)])
-            lo, hi = self.session.dag.body.bounding_box(True)
-            self.assertAlmostEqual(hi[1] - lo[1], width, places=5)
+            self.assertAlmostEqual(self.native_extents(shape)[1], width, places=5)
         self.session.select("face", 0, baseline["active_body_id"])
         self.assert_rejected_without_change(
             lambda: self.configuration_column("user", "width", "mm", SMALL='"text"', LARGE="31"),
@@ -343,9 +351,8 @@ class ParameterAcceptanceTests(unittest.TestCase):
             result = self.activate_configuration(configuration_id)
             self.assertEqual([row["value"] for row in result["parameters"]["model"]], [height, fillet_radius])
             self.assertEqual(result["active_body_id"], extrusion_id)
-            lo, hi = self.session.dag.body.bounding_box(True)
-            self.assertAlmostEqual(hi[2] - lo[2], height, places=5)
             shape, cylinders = self.native_cylinders()
+            self.assertAlmostEqual(self.native_extents(shape)[2], height, places=5)
             self.assertEqual(sorted(round(c.Radius(), 6) for c in cylinders), [fillet_radius] * 4)
             properties = GProp_GProps()
             BRepGProp.VolumeProperties_s(shape, properties)
