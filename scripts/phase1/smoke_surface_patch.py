@@ -172,7 +172,7 @@ def main():
                         changed = before != after
                         failed_text = any(k in text for k in ("failed", "失敗", "error", "Error"))
                         if case == "invalid":
-                            ok = not changed and files_before == files_after and (failed_text or panel == "analysis")
+                            ok = not changed and files_before == files_after and failed_text
                         elif panel == "op":
                             ok = changed and not failed_text
                         else:
