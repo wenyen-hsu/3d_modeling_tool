@@ -60,7 +60,9 @@ class ParameterAcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex((ValueError, RuntimeError), message):
             operation()
         after = self.session.payload()
-        for key in ("bodies", "history", "parameters", "sketch", "assembly", "undo_redo", "document_status"):
+        for key in ("bodies", "history", "parameters", "sketch", "assembly", "undo_redo", "document_status",
+                    "configurations", "configuration_columns", "selection", "active_body_id", "document",
+                    "face_frames", "edge_frames"):
             self.assertEqual(after[key], prior[key], key)
         self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), baseline_hash)
         self.assertEqual(self.session._document_bytes()[1], before)
@@ -255,6 +257,120 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.assertEqual(result["parameters"], defaults)
         self.assertEqual(result["bodies"], payload["bodies"])
 
+    def configuration_column(self, kind, target, unit, **values):
+        return self.session.parameters_action("configure_column", {
+            "kind": kind, "target": target, "unit": unit, "values": values,
+        })
+
+    def add_configuration_pair(self, rows):
+        self.set_rows(*rows)
+        for configuration_id in ("SMALL", "LARGE"):
+            self.session.parameters_action("add_configuration", {"id": configuration_id, "rows": list(rows)})
+
+    def activate_configuration(self, configuration_id):
+        return self.session.parameters_action("activate_configuration", {"id": configuration_id})
+
+    def native_cylinders(self):
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Cylinder
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+
+        shape = self.session.dag.safe._as_occt(self.session.dag.body).raw
+        explorer = TopExp_Explorer(shape, TopAbs_FACE)
+        cylinders = []
+        while explorer.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(explorer.Current()))
+            if surface.GetType() == GeomAbs_Cylinder:
+                cylinders.append(surface.Cylinder())
+            explorer.Next()
+        return shape, cylinders
+
+    def test_fx_f7_configure_user_parameter_columns(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("BRep pattern fixture needs OCCT")
+        self.set_rows(parameter("width", "25"), parameter("hole_count", "1", ""))
+        self.session.apply("box", {"length": 20, "width": "width", "height": 10})
+        self.session.apply("hole", {"origin": [10, 10, 0], "diameter": 4, "depth": 10})
+        baseline = self.session.apply("pattern_rect", {
+            "count_u": "hole_count", "count_v": 1, "spacing_u": 20,
+        })
+        self.add_configuration_pair([parameter("width", "25"), parameter("hole_count", "1", "")])
+        result = self.configuration_column("user", "width", "mm", SMALL="20", LARGE="30")
+        self.assertEqual(result["bodies"], baseline["bodies"])
+        result = self.configuration_column("user", "hole_count", "", SMALL="1+1", LARGE="4")
+        self.assertEqual(result["bodies"], baseline["bodies"])
+        for configuration_id, width, count in (("SMALL", 20, 2), ("LARGE", 30, 4)):
+            result = self.activate_configuration(configuration_id)
+            self.assertEqual({row["name"]: row["value"] for row in result["parameters"]["user"]},
+                             {"width": width, "hole_count": count})
+            _, cylinders = self.native_cylinders()
+            centers = sorted((round(c.Axis().Location().X(), 6), round(c.Axis().Location().Y(), 6))
+                             for c in cylinders)
+            self.assertEqual(centers, [(10 + 20 * index, 10) for index in range(count)])
+            lo, hi = self.session.dag.body.bounding_box(True)
+            self.assertAlmostEqual(hi[1] - lo[1], width, places=5)
+        self.session.select("face", 0, baseline["active_body_id"])
+        self.assert_rejected_without_change(
+            lambda: self.configuration_column("user", "width", "mm", SMALL='"text"', LARGE="31"),
+            "expression|numeric",
+        )
+        self.assert_rejected_without_change(
+            lambda: self.configuration_column("user", "width", "deg", SMALL="21"), "column",
+        )
+        self.assertEqual(self.activate_configuration(None)["bodies"], baseline["bodies"])
+
+    def test_fx_f7_configure_feature_parameter_columns(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("BRep feature fixture needs OCCT")
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        extrude = self.session.apply("extrude", {
+            "size_xy": [20, 16], "direction": [0, 0, 1], "distance": 12,
+        })
+        baseline = self.session.apply("fillet", {"radius": 0.5})
+        extrusion_id = extrude["active_body_id"]
+        fillet_id = baseline["history"][-1]["id"]
+        self.add_configuration_pair([])
+        distance = {"node_id": extrusion_id, "field": "distance"}
+        radius = {"node_id": fillet_id, "field": "radius"}
+        self.configuration_column("feature", distance, "mm", SMALL="10", LARGE="15")
+        result = self.configuration_column("feature", radius, "mm", SMALL="1", LARGE="2")
+        self.assertEqual(result["bodies"], baseline["bodies"])
+        for configuration_id, height, fillet_radius in (("SMALL", 10, 1), ("LARGE", 15, 2)):
+            result = self.activate_configuration(configuration_id)
+            self.assertEqual([row["value"] for row in result["parameters"]["model"]], [height, fillet_radius])
+            self.assertEqual(result["active_body_id"], extrusion_id)
+            lo, hi = self.session.dag.body.bounding_box(True)
+            self.assertAlmostEqual(hi[2] - lo[2], height, places=5)
+            shape, cylinders = self.native_cylinders()
+            self.assertEqual(sorted(round(c.Radius(), 6) for c in cylinders), [fillet_radius] * 4)
+            properties = GProp_GProps()
+            BRepGProp.VolumeProperties_s(shape, properties)
+            expected = (20 * 16 - (4 - math.pi) * fillet_radius ** 2) * height
+            self.assertAlmostEqual(properties.Mass(), expected, places=5)
+            self.assertAlmostEqual(result["volume"], properties.Mass(), places=5)
+        self.session.select("face", 0, extrusion_id)
+        self.assert_rejected_without_change(
+            lambda: self.configuration_column("feature", radius, "mm", SMALL="20", LARGE="3"),
+            "fillet|NotDone",
+        )
+        restored = viewer.Session(document_backup_path=self.backup).load_document(
+            json.loads(self.backup.read_bytes())
+        )
+        for key in ("configuration_columns", "configurations", "parameters", "bodies"):
+            self.assertEqual(restored[key], result[key], key)
+        changed = self.configuration_column("feature", radius, "mm", LARGE=None)
+        self.assertEqual(changed["parameters"]["model"][-1]["value"], 0.5)
+        self.assertEqual(self.session.undo()["parameters"]["model"][-1]["value"], 2)
+        self.assertEqual(self.session.redo()["parameters"]["model"][-1]["value"], 0.5)
+        self.assertEqual(self.activate_configuration(None)["bodies"], baseline["bodies"])
+        self.session.apply("box")
+        self.assertTrue(all(not col["values"] for col in self.session.payload()["configuration_columns"]["feature"]))
+        self.session.save_document_to_backup()
+
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):
             with ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler) as server:
@@ -298,6 +414,11 @@ class ParameterAcceptanceTests(unittest.TestCase):
                             "code": "configuration_duplicate", "params": {"id": "SMALL"},
                         })
                         self.assertEqual(result["configurations"], {"active_id": "SMALL", "ids": ["SMALL"]})
+                    with post({"action": "configure_column", "kind": "user", "target": "width",
+                               "unit": "mm", "values": {"SMALL": "22"}}) as response:
+                        result = json.load(response)
+                        self.assertEqual(result["parameters"]["user"][0]["value"], 22)
+                        self.assertEqual(result["configuration_columns"]["user"][0]["values"], {"SMALL": "22"})
                 finally:
                     server.shutdown()
                     worker.join()

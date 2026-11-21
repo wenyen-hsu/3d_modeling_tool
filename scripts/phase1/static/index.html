@@ -611,6 +611,17 @@
         <input id="configuration-id" type="text" maxlength="64" />
         <button id="configuration-add" type="button" data-i18n="workbench.configuration_add">Add Configuration</button>
         <p class="hint" data-i18n="workbench.configuration_hint">Add saves a copy of the parameter inputs below without changing the active configuration. Switch to Default to edit the inputs.</p>
+        <section id="configuration-columns" hidden>
+          <h2 data-i18n="workbench.configuration_columns">Configuration parameter columns</h2>
+          <label for="configuration-column-target" data-i18n="workbench.configuration_column_target">Parameter column</label>
+          <select id="configuration-column-target"></select>
+          <p id="configuration-column-feature-hint" class="hint" data-i18n="workbench.configuration_column_feature_hint">Leave a feature cell blank to inherit the default expression.</p>
+          <div class="parameter-scroll"><table class="parameter-table">
+            <thead><tr><th data-i18n="workbench.configuration_id">Configuration ID</th><th data-i18n="workbench.parameter_expression">Expression or text</th></tr></thead>
+            <tbody id="configuration-column-values"></tbody>
+          </table></div>
+          <button id="configuration-column-apply" type="button" data-i18n="workbench.configuration_column_apply">Apply column</button>
+        </section>
         <h2 data-i18n="workbench.user_parameters">User and text parameters</h2>
         <fieldset id="user-parameter-fields" class="parameter-fields">
         <div class="parameter-scroll"><table class="parameter-table">
@@ -2115,7 +2126,7 @@
       if (modelSignature !== modelParameterSignature) {
         modelParameterSignature = modelSignature;
         modelParameterRows.replaceChildren();
-        model.forEach(({ node_id, field, unit, expression, value }) => {
+        model.forEach(({ node_id, field, unit, expression, value, configuration_override = false }) => {
           const row = modelParameterRows.insertRow();
           Object.assign(row.dataset, { nodeId: node_id, field, unit });
           const name = document.createElement("span");
@@ -2128,11 +2139,14 @@
           tableCell(row, unit || "—");
           const input = tableInput("expression", expression, "parameter_expression");
           input.defaultValue = input.value;
+          input.disabled = configuration_override;
           tableCell(row, input);
           tableCell(row, value);
-          tableButton(row, "parameter_apply", () => parameterPost({
-            action: "model", node_id, field, unit, expression: input.value,
-          }));
+          if (!configuration_override) {
+            tableButton(row, "parameter_apply", () => parameterPost({
+              action: "model", node_id, field, unit, expression: input.value,
+            }));
+          }
         });
       }
       const sketch = mesh.sketch;
@@ -2163,7 +2177,7 @@
       return [...modelParameterRows.rows].flatMap((row) => {
         const input = row.querySelector('[data-field="expression"]');
         const { nodeId, field, unit } = row.dataset;
-        return input.value === input.defaultValue ? [] : [{
+        return input.disabled || input.value === input.defaultValue ? [] : [{
           node_id: nodeId, field, unit, expression: input.value,
         }];
       });
@@ -2184,7 +2198,7 @@
         showLoadedDocument(result);
         return;
       }
-      if (body.action === "add_configuration") {
+      if (body.action === "add_configuration" || body.action === "configure_column") {
         show(result);
         return;
       }
@@ -2196,7 +2210,13 @@
     const configurationActive = document.getElementById("configuration-active");
     const configurationId = document.getElementById("configuration-id");
     const userParameterFields = document.getElementById("user-parameter-fields");
+    const columnPanel = document.getElementById("configuration-columns");
+    const columnTarget = document.getElementById("configuration-column-target");
+    const columnValues = document.getElementById("configuration-column-values");
+    const columnApply = document.getElementById("configuration-column-apply");
     let configurationIdsSignature;
+    let configurationColumnsSignature;
+    let columnsByKey = new Map();
 
     function renderConfigurations(mesh) {
       const { active_id = null, ids = [] } = mesh.configurations || {};
@@ -2209,7 +2229,70 @@
       }
       configurationActive.value = active_id ?? "";
       userParameterFields.disabled = active_id !== null;
+      renderConfigurationColumns(ids, mesh.configuration_columns || {});
     }
+
+    function renderConfigurationColumns(ids, { user = [], feature = [] }) {
+      columnPanel.hidden = ids.length === 0;
+      const signature = JSON.stringify([ids, user, feature]);
+      if (signature === configurationColumnsSignature) return;
+      configurationColumnsSignature = signature;
+      const selected = columnTarget.value;
+      columnsByKey = new Map();
+      columnTarget.replaceChildren();
+      for (const [kind, list] of [["user", user], ["feature", feature]]) {
+        if (!list.length) continue;
+        const group = document.createElement("optgroup");
+        setTranslatedAttribute(group, "label", `workbench.configuration_${kind}_columns`);
+        for (const column of list) {
+          const key = kind === "user" ? `user:${column.name}` : `feature:${column.node_id}:${column.field}`;
+          columnsByKey.set(key, { kind, ...column });
+          const description = column.unit || "—";
+          const option = new Option(kind === "user" ? `${column.name} (${description})`
+            : `${column.node_id} · ${column.field} (${description})`, key);
+          if (kind === "feature" && parameterMessages[column.field]) {
+            setOptionText(option, "workbench.configuration_feature_option", {
+              node: column.node_id, field: { $message: parameterMessages[column.field] },
+            });
+          }
+          group.appendChild(option);
+        }
+        columnTarget.appendChild(group);
+      }
+      if (columnsByKey.has(selected)) columnTarget.value = selected;
+      renderConfigurationColumnValues(ids);
+    }
+
+    function renderConfigurationColumnValues(ids) {
+      columnValues.replaceChildren();
+      const column = columnsByKey.get(columnTarget.value);
+      columnApply.disabled = !column;
+      document.getElementById("configuration-column-feature-hint").hidden = column?.kind !== "feature";
+      if (!column) return;
+      for (const id of ids) {
+        const row = columnValues.insertRow();
+        row.dataset.configurationId = id;
+        tableCell(row, id);
+        const expression = Object.hasOwn(column.values, id) ? column.values[id] : "";
+        const input = tableInput("expression", expression, "parameter_expression");
+        setTranslatedAttribute(input, "aria-label", "workbench.configuration_column_cell", { id });
+        if (column.kind === "feature") input.placeholder = column.default_expression;
+        tableCell(row, input);
+      }
+    }
+
+    columnTarget.addEventListener("change", () => renderConfigurationColumnValues(current.configurations.ids));
+    columnApply.addEventListener("click", () => {
+      const column = columnsByKey.get(columnTarget.value);
+      if (!column) return;
+      const { kind, name, node_id, field, unit } = column;
+      const target = kind === "user" ? name : { node_id, field };
+      const values = Object.fromEntries([...columnValues.rows].map(row => {
+        const expression = row.querySelector("input").value;
+        return [row.dataset.configurationId, kind === "feature" && !expression.trim() ? null : expression];
+      }));
+      parameterPost({ action: "configure_column", kind, target, unit, values });
+    });
 
     configurationActive.addEventListener("change", async () => {
       const id = configurationActive.value || null;
