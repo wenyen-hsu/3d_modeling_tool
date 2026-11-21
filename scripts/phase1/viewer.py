@@ -912,6 +912,13 @@ class Session:
 
     @_session_locked
     def parameters_action(self, action: str, data: dict) -> dict:
+        if action in ("configure_aspects", "put_configuration_asset", "put_theme_variant"):
+            def configure_aspects():
+                self.dag.configure_aspect_entry(action, data)
+                self._surface_measurement = None
+                self._measurement_cache = {}
+                return self.payload()
+            return self._run_modeling_command(configure_aspects)
         if action == "configure_column":
             def configure():
                 self.dag.configure_column(data.get("kind"), data.get("target"), data.get("unit"), data.get("values"))
@@ -1827,14 +1834,15 @@ class Session:
                 self._surface_measurement = self._measure_body(self.dag.body)
             raw = self._surface_measurement
             if raw.get("available"):
+                material = self.dag.active_aspects().get("material", self.material)
                 volume = float(raw["volume_mm3"])
-                mass = volume * self.material["density_kg_m3"] / 1_000_000_000.0
+                mass = volume * material["density_kg_m3"] / 1_000_000_000.0
                 surface = {
                     "available": math.isfinite(mass) and mass > 0,
                     "volume_mm3": volume,
                     "centroid_mm": list(raw["centroid_mm"]),
                     "mass_kg": mass,
-                    "material": copy.deepcopy(self.material),
+                    "material": copy.deepcopy(material),
                     "backend": raw.get("backend"),
                 }
                 if not surface["available"]:
@@ -2006,6 +2014,7 @@ class Session:
         }
         mesh["configurations"] = self.dag.configurations()
         mesh["configuration_columns"] = self.dag.configuration_columns()
+        mesh["configuration_aspects"] = copy.deepcopy(self.dag.configuration_aspects())
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
