@@ -1862,23 +1862,111 @@ def hole(
     *,
     diameter: float = 4.0,
     depth: float = 10.0,
+    start_clearance: float = 0.01,
+    end_clearance: float = 0.01,
 ) -> Solid:
     """Cut a cylindrical hole. Depth along ``direction`` from ``origin``."""
-    if float(diameter) <= 0 or float(depth) <= 0:
+    diameter = _finite_number(diameter, "hole diameter")
+    depth = _finite_number(depth, "hole depth")
+    start_clearance = _finite_number(start_clearance, "hole start clearance")
+    end_clearance = _finite_number(end_clearance, "hole end clearance")
+    origin = _strict_vector(origin, "hole origin")
+    if diameter <= 0 or depth <= 0 or min(start_clearance, end_clearance) < 0:
         raise KernelAssertError("hole: diameter and depth must be > 0")
-    # Start slightly before the face and overshoot depth so the cut clears both ends.
-    direction_u = _unit(direction)
+    direction_u = _strict_unit(direction, "hole direction")
     start = (
-        float(origin[0]) - 0.01 * direction_u[0],
-        float(origin[1]) - 0.01 * direction_u[1],
-        float(origin[2]) - 0.01 * direction_u[2],
+        origin[0] - start_clearance * direction_u[0],
+        origin[1] - start_clearance * direction_u[1],
+        origin[2] - start_clearance * direction_u[2],
     )
     cutter = _oriented_cylinder(
-        start, direction_u, float(diameter) / 2.0, float(depth) + 0.02
+        start, direction_u, diameter / 2.0, depth + start_clearance + end_clearance
     )
-    out = boolean_difference(body, cutter)
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+
+    cut = BRepAlgoAPI_Cut(_as_occt(body).raw, cutter.raw)
+    if not cut.IsDone():
+        raise KernelAssertError("hole: native OCCT cut failed")
+    out = Solid("occt", cut.Shape())
     assert_solid(out, label="hole")
     return out
+
+
+def hole_to_object_parameters(body, origin, direction, target_point, target_normal):
+    """Resolve an entry surface and a planar terminating face along the hole axis."""
+    if body.backend != "occt":
+        raise KernelAssertError("To Object holes require retained native OCCT geometry")
+    origin = _strict_vector(origin, "hole origin")
+    direction = _strict_unit(direction, "hole direction")
+    point = _strict_vector(target_point, "hole target point")
+    normal = _strict_unit(target_normal, "hole target normal")
+    denominator = sum(a * b for a, b in zip(direction, normal))
+    if abs(denominator) < 1e-12:
+        raise KernelAssertError("hole axis is parallel to the target plane")
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+
+    intersections = IntCurvesFace_ShapeIntersector()
+    intersections.Load(body.raw, 1e-7)
+    intersections.Perform(gp_Lin(gp_Pnt(*origin), gp_Dir(*direction)), -1e100, 1e100)
+    if not intersections.IsDone() or intersections.NbPnt() < 2:
+        raise KernelAssertError("hole axis must intersect entry and target faces")
+    stations = [intersections.WParameter(i) for i in range(1, intersections.NbPnt() + 1)]
+    entry = min(stations)
+    target = sum((point[i] - origin[i]) * normal[i] for i in range(3)) / denominator
+    planar_target = False
+    for i, station in enumerate(stations, 1):
+        if abs(station - target) >= 1e-6:
+            continue
+        surface = BRepAdaptor_Surface(intersections.Face(i))
+        if surface.GetType() == GeomAbs_Plane:
+            plane = surface.Plane()
+            alignment = abs(plane.Axis().Direction().Dot(gp_Dir(*normal)))
+            planar_target = alignment > 1 - 1e-9 and plane.Distance(gp_Pnt(*point)) < 1e-6
+            if planar_target:
+                break
+    if target <= entry + 1e-7 or not planar_target:
+        raise KernelAssertError("hole target plane must coincide with a terminating body face")
+    return tuple(origin[i] + entry * direction[i] for i in range(3)), direction, target - entry
+
+
+def hole_to_object(body, origin, direction, *, diameter, target_point, target_normal):
+    entry, axis, depth = hole_to_object_parameters(body, origin, direction, target_point, target_normal)
+    lo, hi = body.bounding_box()
+    return hole(body, entry, axis, diameter=diameter, depth=depth,
+                start_clearance=math.dist(lo, hi) + 1, end_clearance=0)
+
+
+def pattern_hole_feature(body, reference, seed, *, count, spacing, direction, compute):
+    """Replay a planar To Object hole at linear stations on one native body."""
+    if compute not in ("identical", "adjust"):
+        raise KernelAssertError("hole feature compute must be identical or adjust; optimized is unsupported")
+    if body.backend != "occt":
+        raise KernelAssertError("hole feature patterns require retained native OCCT geometry")
+    count = _pattern_count(count, "hole feature count")
+    spacing = _finite_number(spacing, "hole feature spacing")
+    vector = _strict_vector(direction, "hole feature direction", nonzero=count > 1)
+    if seed.get("extent", "distance") != "to_object":
+        raise KernelAssertError("hole feature pattern requires a To Object seed hole")
+    origin = _strict_vector(seed.get("origin"), "seed hole origin")
+    axis = seed.get("direction")
+    point = seed.get("target_point", [0, 0, 0])
+    normal = seed.get("target_normal", [0, 0, 1])
+    _, _, seed_depth = hole_to_object_parameters(reference, origin, axis, point, normal)
+    diameter = _finite_number(seed.get("diameter"), "seed hole diameter")
+    unit = _strict_unit(vector, "hole feature direction") if count > 1 else vector
+    lo, hi = reference.bounding_box()
+    result = body
+    for instance in range(1, count):
+        station = _strict_vector(tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+                                 "hole feature station")
+        entry, axis_u, depth = hole_to_object_parameters(reference, station, axis, point, normal)
+        result = hole(result, entry, axis_u, diameter=diameter,
+                      depth=depth if compute == "adjust" else seed_depth,
+                      start_clearance=math.dist(lo, hi) + 1, end_clearance=0)
+    return result
 
 
 def _transform_solid(body: Solid, trsf) -> Solid:

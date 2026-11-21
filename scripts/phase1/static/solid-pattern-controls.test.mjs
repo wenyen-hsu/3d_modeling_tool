@@ -69,3 +69,31 @@ test("opening and cancelling is non-mutating; only a valid apply dispatches", as
   assert.equal(calls.length, 1);
   assert.equal(calls[0].op, "pattern_rect");
 });
+
+test("hole feature patterns require a seed and an explicit supported compute mode", async () => {
+  const args = { seed_hole_id: "n3", count: 3, spacing: 20, direction: [1, 0, 0], compute: "adjust" };
+  for (const compute of ["adjust", "identical"]) {
+    assert.doesNotThrow(() => validateSolidPatternCommand("pattern_feature", { ...args, compute }));
+  }
+  for (const compute of ["optimized", "unknown", null]) {
+    assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, compute }), /invalid_compute/);
+  }
+  assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, seed_hole_id: "" }), /missing_seed/);
+  assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, count: true }), /invalid_count/);
+  assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, direction: [0, 0, 0] }), /invalid_direction/);
+  assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, spacing: Infinity }), /invalid_spacing/);
+  assert.doesNotThrow(() => validateSolidPatternCommand("pattern_feature", { ...args, count: 1, direction: [0, 0, 0] }));
+  const calls = [];
+  const controller = createSolidPatternController(async (op, params) => {
+    calls.push({ op, params });
+    return { ok: true };
+  });
+  controller.open("pattern_feature");
+  controller.cancel();
+  assert.deepEqual(calls, []);
+  controller.open("pattern_feature");
+  await assert.rejects(controller.apply({ ...args, compute: "unknown" }), /invalid_compute/);
+  assert.deepEqual(calls, []);
+  await controller.apply(args);
+  assert.deepEqual(calls, [{ op: "pattern_feature", params: args }]);
+});

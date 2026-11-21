@@ -1,4 +1,4 @@
-const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path"]);
+const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature"]);
 
 function fail(key) {
   throw new TypeError(key);
@@ -23,6 +23,18 @@ function nonzero(value) {
 export function validateSolidPatternCommand(op, args) {
   if (!solidPatternOps.has(op) || !args || typeof args !== "object" || Array.isArray(args)) {
     fail("workbench.solid_pattern_invalid_number");
+  }
+  if (op === "pattern_feature") {
+    if (typeof args.seed_hole_id !== "string" || !args.seed_hole_id.trim()) {
+      fail("workbench.feature_pattern_missing_seed");
+    }
+    if (!["identical", "adjust"].includes(args.compute)) fail("workbench.feature_pattern_invalid_compute");
+    if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
+    if (!finiteNumber(args.spacing)) fail("workbench.solid_pattern_invalid_spacing");
+    if (!vector(args.direction) || (args.count > 1 && !nonzero(args.direction))) {
+      fail("workbench.solid_pattern_invalid_direction");
+    }
+    return args;
   }
   if (!["separate", "fused"].includes(args.result_mode)) {
     fail("workbench.solid_pattern_invalid_number");

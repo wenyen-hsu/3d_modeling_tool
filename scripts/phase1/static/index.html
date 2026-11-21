@@ -180,7 +180,8 @@
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
     .workbench-panel [data-pattern-vector] label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-    #solid-pattern-form > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #solid-pattern-result-row[hidden] { display: none; }
     .workbench-panel .joint-drive-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
     .workbench-panel .joint-drive-controls > * { min-width: 0; width: 100%; }
     .workbench-panel #drive-joint, .workbench-panel #drive-axis { grid-column: 1 / -1; }
@@ -386,6 +387,7 @@
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
           <button data-op="pattern_path" data-i18n-title="workbench.pattern_path" title="Pattern on straight path"><svg><use href="#i-move"/></svg><span data-i18n="workbench.pattern_path_short">Pat path</span></button>
+          <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Hole feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Hole pattern</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
           <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
         </div>
@@ -532,9 +534,25 @@
       <section id="solid-pattern-panel" class="workbench-panel" aria-labelledby="solid-pattern-heading" hidden>
         <h2 id="solid-pattern-heading"><span id="solid-pattern-title" data-i18n="workbench.solid_pattern_panel_title">Pattern and mirror</span></h2>
         <div id="solid-pattern-active-body" class="readout" aria-live="polite"></div>
-        <div class="hint"><span data-i18n="workbench.solid_pattern_scope">Patterns copy the active whole solid, not individual features or faces.</span></div>
+        <div id="solid-pattern-scope-hint" class="hint"><span data-i18n="workbench.solid_pattern_scope">Patterns copy the active whole solid, not individual features or faces.</span></div>
         <div id="solid-pattern-count-hint" class="hint"><span data-i18n="workbench.solid_pattern_count_hint">Pattern counts include the unchanged source body, with at most 100 total instances.</span></div>
         <form id="solid-pattern-form" novalidate>
+          <div data-pattern-fields="pattern_feature" hidden>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Replay a planar To Object hole on the same body. Count includes the seed; optimized is unsupported.</span></div>
+            <label><span data-i18n="workbench.feature_pattern_seed">Seed hole</span><select id="feature-pattern-seed"></select></label>
+            <label><span data-i18n="workbench.parameter_count">Count</span><input type="number" min="1" max="100" step="1" data-pattern-number="count" value="3" /></label>
+            <label><span data-i18n="workbench.feature_pattern_spacing">Spacing (mm)</span><input type="number" step="any" data-pattern-number="spacing" value="20" /></label>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_direction">Station direction</span></div>
+            <div class="field-row" data-pattern-vector="direction">
+              <label><span>X</span><input type="number" step="any" value="1" /></label>
+              <label><span>Y</span><input type="number" step="any" value="0" /></label>
+              <label><span>Z</span><input type="number" step="any" value="0" /></label>
+            </div>
+            <label><span data-i18n="workbench.feature_pattern_compute">Compute</span><select id="feature-pattern-compute">
+              <option value="adjust" data-i18n-option="workbench.compute_adjust">Adjust each depth</option>
+              <option value="identical" data-i18n-option="workbench.compute_identical">Identical seed depth</option>
+            </select></label>
+          </div>
           <div data-pattern-fields="pattern_rect" hidden>
             <label><span data-i18n="workbench.parameter_count_u">Count U</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count_u" value="3" /></label>
             <label><span data-i18n="workbench.parameter_count_v">Count V</span><input type="number" min="1" max="100" step="1" required data-pattern-number="count_v" value="1" /></label>
@@ -601,11 +619,11 @@
             <label class="keep-tools"><input id="solid-pattern-keep-original" type="checkbox" checked /><span data-i18n="workbench.mirror_keep_original">Keep original body</span></label>
             <div class="hint"><span data-i18n="workbench.mirror_result_hint">Keep original off returns only the reflection. With it on, choose separate bodies or a fused result.</span></div>
           </div>
-          <label><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="solid-pattern-result-mode">
+          <label id="solid-pattern-result-row"><span data-i18n="workbench.solid_pattern_result_mode">Result mode</span><select id="solid-pattern-result-mode">
             <option value="separate" data-i18n-option="workbench.result_separate">Separate bodies</option>
             <option value="fused" data-i18n-option="workbench.result_fused">Fused composite</option>
           </select></label>
-          <div class="hint"><span data-i18n="workbench.solid_pattern_mode_hint">Separate is the default; fused preserves legacy pattern behavior.</span></div>
+          <div id="solid-pattern-mode-hint" class="hint"><span data-i18n="workbench.solid_pattern_mode_hint">Separate is the default; fused preserves legacy pattern behavior.</span></div>
           <div class="field-row">
             <button id="solid-pattern-apply" type="submit"><span data-i18n="workbench.solid_pattern_apply">Apply</span></button>
             <button id="solid-pattern-cancel" type="button"><span data-i18n="workbench.solid_pattern_cancel">Cancel</span></button>
@@ -926,7 +944,8 @@
       mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
-      pattern_circ: "workbench.circular_pattern", pattern_path: "workbench.pattern_path", unfillet_recognized: "workbench.unfillet_recognized",
+      pattern_circ: "workbench.circular_pattern", pattern_path: "workbench.pattern_path",
+      pattern_feature: "workbench.feature_pattern", unfillet_recognized: "workbench.unfillet_recognized",
       unfillet_replay: "workbench.unfillet_replay", plane_xy: "workbench.world_xy",
       plane_xz: "workbench.world_xz", plane_yz: "workbench.world_yz", plane_offset: "workbench.offset_plane",
       plane_points: "workbench.plane_three_points", plane_axis_point: "workbench.plane_axis_point",
@@ -964,6 +983,10 @@
       axis_origin: "workbench.pattern_axis_origin", axis_dir: "workbench.pattern_axis_direction",
       path_start: "workbench.pattern_path_start", path_end: "workbench.pattern_path_end",
       point: "workbench.mirror_plane_point", normal: "workbench.mirror_plane_normal",
+      direction: "workbench.parameter_direction", spacing: "workbench.feature_pattern_spacing",
+      compute: "workbench.feature_pattern_compute", seed_hole_id: "workbench.feature_pattern_seed",
+      extent: "workbench.hole_extent", target_point: "workbench.hole_target_point",
+      target_normal: "workbench.hole_target_normal",
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
@@ -1978,6 +2001,8 @@
     }
 
     const historyParameterDefaults = {
+      hole: { origin: [10, 10, 0], direction: [0, 0, 1], extent: "distance",
+        target_point: [0, 0, 0], target_normal: [0, 0, 1] },
       mirror: { point: [0, 0, 0], normal: [1, 0, 0], result_mode: "fused", keep_original: true },
       pattern_rect: {
         dir_u: [1, 0, 0], dir_v: [0, 1, 0], result_mode: "fused",
@@ -2105,9 +2130,14 @@
             else labelText.textContent = key;
             label.appendChild(labelText);
             let input;
-            if (key === "result_mode") {
+            if (["result_mode", "compute", "extent"].includes(key)) {
               input = document.createElement("select");
-              [["separate", "workbench.result_separate"], ["fused", "workbench.result_fused"]].forEach(([mode, optionKey]) => {
+              const options = key === "compute"
+                ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"]]
+                : key === "extent"
+                  ? [["distance", "workbench.hole_distance"], ["to_object", "workbench.hole_to_object"]]
+                  : [["separate", "workbench.result_separate"], ["fused", "workbench.result_fused"]];
+              options.forEach(([mode, optionKey]) => {
                 const option = document.createElement("option");
                 option.value = mode;
                 setText(option, optionKey);
@@ -2116,7 +2146,7 @@
               input.value = value;
             } else {
               input = document.createElement("input");
-              input.type = typeof value === "boolean" ? "checkbox" : "number";
+              input.type = typeof value === "boolean" ? "checkbox" : typeof value === "string" ? "text" : "number";
               if (typeof value === "boolean") input.checked = value;
               else {
                 input.step = "0.1";
@@ -2378,7 +2408,7 @@
       }
     }
 
-    const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path"]);
+    const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature"]);
     const solidPatternPanel = document.getElementById("solid-pattern-panel");
     const solidPatternForm = document.getElementById("solid-pattern-form");
     const solidPatternError = document.getElementById("solid-pattern-error");
@@ -2419,7 +2449,20 @@
       solidPatternForm.querySelectorAll("[data-pattern-fields]").forEach((section) => {
         section.hidden = section.dataset.patternFields !== op;
       });
-      document.getElementById("solid-pattern-count-hint").hidden = op === "mirror";
+      const feature = op === "pattern_feature";
+      document.getElementById("solid-pattern-count-hint").hidden = op === "mirror" || feature;
+      document.getElementById("solid-pattern-scope-hint").hidden = feature;
+      document.getElementById("solid-pattern-result-row").hidden = feature;
+      document.getElementById("solid-pattern-mode-hint").hidden = feature;
+      const seeds = document.getElementById("feature-pattern-seed");
+      seeds.replaceChildren();
+      ((current && current.history) || []).filter((node) => node.op === "hole"
+        && node.params.extent === "to_object" && node.params.body_id === current.active_body_id).forEach((node) => {
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = node.id;
+        seeds.appendChild(option);
+      });
       setText(document.getElementById("solid-pattern-title"), operationMessages[op]);
       solidPatternError.textContent = "";
       updateSolidPatternKeepOriginal();
@@ -2449,6 +2492,12 @@
     }
 
     function collectSolidPatternArgs() {
+      if (solidPatternOperation === "pattern_feature") {
+        return { seed_hole_id: document.getElementById("feature-pattern-seed").value,
+          compute: document.getElementById("feature-pattern-compute").value,
+          count: solidPatternNumber("count"), spacing: solidPatternNumber("spacing"),
+          direction: solidPatternVector("direction") };
+      }
       const result_mode = solidPatternMode.value;
       if (solidPatternOperation === "pattern_rect") {
         const count_u = solidPatternNumber("count_u");

@@ -61,6 +61,7 @@ MODIFY_OPS = (
     "pattern_rect",
     "pattern_circ",
     "pattern_path",
+    "pattern_feature",
     "unfillet_recognized",
     "unfillet_replay",
 )
@@ -104,7 +105,8 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "plane_offset": ("distance",),
     "sketch_extrude": ("distance",),
     "press_pull": ("distance",),
-    "hole": ("diameter", "depth"),
+    "hole": ("origin", "direction", "diameter", "depth", "extent", "target_point", "target_normal"),
+    "pattern_feature": ("seed_hole_id", "count", "spacing", "direction", "compute"),
     "mirror": ("point", "normal", "result_mode", "keep_original"),
     "pattern_rect": (
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
@@ -144,7 +146,12 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "direction": [0.0, 0.0, 1.0],
         "diameter": 4.0,
         "depth": 10.0,
+        "extent": "distance",
+        "target_point": [0.0, 0.0, 0.0],
+        "target_normal": [0.0, 0.0, 1.0],
     },
+    "pattern_feature": {"seed_hole_id": "", "count": 3, "spacing": 20.0,
+                        "direction": [1.0, 0.0, 0.0], "compute": "adjust"},
     "pattern_rect": {
         "count_u": 3,
         "count_v": 2,
@@ -607,19 +614,28 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "hole":
         if body is None:
             raise HistoryReplayError("hole needs a part")
-        origin = _vec(p.get("origin") or (10.0, 10.0, 0.0))
-        direction = _vec(p.get("direction") or (0.0, 0.0, 1.0))
+        origin = p.get("origin", [10.0, 10.0, 0.0])
+        direction = p.get("direction", [0.0, 0.0, 1.0])
         if resolved.get("point"):
             origin = _vec(resolved["point"])
         if resolved.get("normal"):
             direction = _vec(resolved["normal"])
+        extent = p.get("extent", "distance")
+        if extent == "to_object":
+            return safe.hole_to_object(
+                body, origin, direction, diameter=p.get("diameter", 4.0),
+                target_point=p.get("target_point", [0, 0, 0]),
+                target_normal=p.get("target_normal", [0, 0, 1]),
+            ), pre_fillet
+        if extent != "distance":
+            raise HistoryReplayError("hole extent must be distance or to_object")
         return (
             safe.hole(
                 body,
                 origin,
                 direction,
-                diameter=float(p.get("diameter", 4.0)),
-                depth=float(p.get("depth", 10.0)),
+                diameter=p.get("diameter", 4.0),
+                depth=p.get("depth", 10.0),
             ),
             pre_fillet,
         )
@@ -1071,12 +1087,28 @@ class HistoryDAG:
         bodies: dict[str, Any] = {}
         body_ops: dict[str, str] = {}
         pre_fillets: dict[str, Any] = {}
+        hole_seeds: dict[str, tuple] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op == "pattern_feature":
+                    target_id = node.params.get("body_id", replay_active)
+                    seed_id = node.params.get("seed_hole_id")
+                    seed = hole_seeds.get(seed_id) if isinstance(seed_id, str) else None
+                    if seed is None or seed[0] != target_id or target_id not in bodies:
+                        raise HistoryReplayError("feature pattern requires an earlier hole on the active body")
+                    bodies[target_id] = self.safe.pattern_hole_feature(
+                        bodies[target_id], seed[1], seed[2],
+                        count=node.params.get("count", 3), spacing=node.params.get("spacing", 20),
+                        direction=node.params.get("direction", [1, 0, 0]),
+                        compute=node.params.get("compute", "adjust"),
+                    )
+                    pre_fillets[target_id] = None
+                    replay_active = target_id
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
@@ -1112,6 +1144,13 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
+                if node.op == "hole":
+                    seed_params = copy.deepcopy(node.params)
+                    if resolved.get("point"):
+                        seed_params["origin"] = list(resolved["point"])
+                    if resolved.get("normal"):
+                        seed_params["direction"] = list(resolved["normal"])
+                    hole_seeds[nid] = (target_id, target_body, seed_params)
                 if legacy_sample_mirror:
                     bodies[nid] = result
                     body_ops[nid] = node.op
