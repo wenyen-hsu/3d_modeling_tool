@@ -954,11 +954,11 @@ class Session:
 
     @_session_locked
     def select(self, kind: str | None, ident: int | None, body_id: object = None, point=None) -> dict:
-        if kind in ("face", "edge") and ident is not None:
+        if kind in ("face", "edge", "vertex") and ident is not None:
             if self.assembly is not None:
-                raise ValueError("face and edge selections are unavailable while an assembly is displayed")
+                raise ValueError("face, edge and vertex selections are unavailable while an assembly is displayed")
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
-                raise ValueError("face and edge selections must reference the active body")
+                raise ValueError("face, edge and vertex selections must reference the active body")
             if body_id is None and len(self.dag.bodies) > 1:
                 raise ValueError("body_id is required for face or edge selection with multiple bodies")
             if type(ident) is not int:
@@ -974,7 +974,13 @@ class Session:
                 selection = {"kind": kind, "id": selected_id}
                 if point is not None:
                     try:
-                        hit = self.dag.safe.face_hit(self.dag.bodies[body_id], selected_id, point)
+                        if surfaces[selected_id].get("kind") in ("plane", "cylinder"):
+                            hit = self.dag.safe.face_hit(self.dag.bodies[body_id], selected_id, point)
+                        else:
+                            evaluated = self.dag.safe.evaluate_face_point(
+                                self.dag.bodies[body_id], selected_id, point, project_hit=True
+                            )
+                            hit = {"point": list(evaluated["point"]), "surface": surfaces[selected_id]}
                         selected_point = hit["point"]
                         selection["body_id"] = body_id
                         selection["surface"] = hit["surface"]
@@ -989,9 +995,9 @@ class Session:
                     selection["point"] = selected_point
                 self.dag.selection = selection
             else:
-                frames = body_mesh.get("edge_frames") or []
+                frames = body_mesh.get("vertices" if kind == "vertex" else "edge_frames") or []
                 if selected_id < 0 or selected_id >= len(frames):
-                    raise ValueError("edge selection is stale or unavailable")
+                    raise ValueError(f"{kind} selection is stale or unavailable")
                 self.dag.selection = {"kind": kind, "id": selected_id}
         else:
             self.dag.selection = None

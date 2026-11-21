@@ -1,8 +1,19 @@
 import copy
+import json
 import math
 import sys
 import unittest
 from pathlib import Path
+
+from OCP.BRepAdaptor import BRepAdaptor_Surface, BRepAdaptor_Curve
+from OCP.BRep import BRep_Builder
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+from OCP.GC import GC_MakeArcOfCircle
+from OCP.TopoDS import TopoDS_Compound
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeTorus
+from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_BSplineCurve
+from OCP.TopLoc import TopLoc_Location
+from OCP.gp import gp_Pnt, gp_Trsf, gp_Vec
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -10,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.phase0 import safe
 from scripts.phase1.viewer import HistoryDAG, HistoryReplayError, Session
-from scripts.phase2.history import CONSTRUCTION_PLANE_OPS
+from scripts.phase2.history import CONSTRUCTION_PLANE_OPS, query_from_selection, picked_query_from_selection, resolve_query, HistoryReplayError as QueryResolutionError
 
 
 def assert_frame(test, frame):
@@ -30,6 +41,344 @@ def assert_frame(test, frame):
 
 
 class ConstructionPlaneAcceptance(unittest.TestCase):
+    def test_curved_wire_stationing_projection_and_rejections(self):
+        arc = BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(gp_Pnt(2, 0, 0), gp_Pnt(math.sqrt(2), math.sqrt(2), 0), gp_Pnt(0, 2, 0)).Value()).Edge()
+        frame = safe.plane_on_wire([arc], fraction=.35)
+        angle = .35*math.pi/2
+        for actual, expected in zip(frame["origin"], [2*math.cos(angle), 2*math.sin(angle), 0]):
+            self.assertAlmostEqual(actual, expected, places=6)
+        for actual, expected in zip(frame["normal"], [-math.sin(angle), math.cos(angle), 0]):
+            self.assertAlmostEqual(actual, expected, places=6)
+        self.assertEqual(frame["xdir"], (0.0, 0.0, 1.0))
+        assert_frame(self, frame)
+        line = BRepBuilderAPI_MakeEdge(gp_Pnt(-2, 0, 0), gp_Pnt(2, 0, 0)).Edge()
+        corner = safe.plane_on_wire([line.Reversed(), arc.Reversed()], extent_mode="distance", distance=4)
+        self.assertAlmostEqual(corner["normal"][1], 1)
+        self.assertAlmostEqual(corner["path_length"], 4+math.pi, places=6)
+        self.assertAlmostEqual(safe.plane_on_wire([line, arc], extent_mode="to_object", target_point=[0, 0, 0])["station"], 2)
+        target = safe.plane_on_wire([arc], extent_mode="to_object", target_point=[4, 4, 6])
+        self.assertAlmostEqual(target["origin"][0], math.sqrt(2), places=6)
+        transform = gp_Trsf()
+        transform.SetTranslation(gp_Vec(3, 4, 5))
+        located = safe.plane_on_wire([arc.Moved(TopLoc_Location(transform))], extent_mode="to_object", target_point=[7, 8, 11])
+        self.assertLess(math.dist(located["origin"], [3+math.sqrt(2), 4+math.sqrt(2), 5]), 1e-6)
+        self.assertAlmostEqual(safe.plane_on_wire([line, arc], extent_mode="to_object", target_point=[2, 0, 0])["normal"][1], 1)
+        circle = safe.sketch_path_edges([{"kind": "circle", "center": [0, 0, 0], "normal": [0, 0, 1], "xdir": [1, 0, 0], "radius": 2}])
+        for ratio in (0, 1):
+            self.assertAlmostEqual(safe.plane_on_wire(circle, fraction=ratio)["origin"][0], 2)
+        self.assertAlmostEqual(safe.plane_on_wire(circle, fraction=.25)["origin"][1], 2)
+        for kwargs in ({"extent_mode": "distance", "distance": -1}, {"extent_mode": "distance", "distance": 100}, {"fraction": 1.1}):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.plane_on_wire([arc], **kwargs)
+        with self.assertRaisesRegex(safe.KernelAssertError, "tied"):
+            safe.plane_on_wire(circle, extent_mode="to_object", target_point=[0, 0, 10])
+        def lines(points):
+            return safe.sketch_path_edges([{"kind": "line", "points": [a, b]} for a, b in zip(points, points[1:])])
+        with self.assertRaisesRegex(safe.KernelAssertError, "tied"):
+            safe.plane_on_wire(lines([[-1, 0, 0], [-1, 2, 0], [1, 2, 0], [1, 0, 0]]), extent_mode="to_object", target_point=[0, .5, 0])
+        with self.assertRaisesRegex(safe.KernelAssertError, "disconnected"):
+            safe.plane_on_wire([line, *lines([[9, 0, 0], [10, 0, 0]])])
+        with self.assertRaisesRegex(safe.KernelAssertError, "branch"):
+            safe.plane_on_wire([line, *lines([[2, 0, 0], [2, 2, 0]]), *lines([[2, 0, 0], [3, 0, 0]])])
+        vertical = safe.plane_on_wire(lines([[0, 0, 0], [0, 0, 4]]))
+        self.assertEqual(vertical["xdir"], (1.0, 0.0, 0.0))
+
+    def test_bspline_loft_edge_path(self):
+        sections = [[[x+dx, y, z] for x, y in ((0, 0), (8, 0), (8, 8), (0, 8))]
+                    for dx, z in ((0, 0), (4, 5), (0, 10))]
+        body = safe.loft(sections)
+        edges = safe.model_path_edges(body, list(range(len(safe.tessellate(body)["edges"]))))
+        edge = next(edge for edge in edges if BRepAdaptor_Curve(edge).GetType() == GeomAbs_BSplineCurve)
+        first = safe.plane_on_wire([edge], fraction=.37)
+        second = safe.plane_on_wire([edge], extent_mode="distance", distance=first["station"]+1e-4)
+        tangent = safe._unit([b-a for a, b in zip(first["origin"], second["origin"])])
+        self.assertGreater(sum(a*b for a, b in zip(tangent, first["normal"])), .999999)
+        assert_frame(self, first)
+        projected = safe.plane_on_wire([edge], extent_mode="to_object", target_point=first["origin"])
+        self.assertLess(math.dist(projected["origin"], first["origin"]), 1e-5)
+
+    def test_live_sketch_and_model_path_references(self):
+        session = Session()
+        session.apply("box")
+        points = {"p0": [-2, 0], "p1": [0, 0], "p2": [4, 2], "p3": [8, 0]}
+        session.apply("sketch", {"plane_ref": "world-xy", "points": points, "lines": {"l1": ["p0", "p1"]}, "circles": {},
+                      "splines": {"s1": {"points": ["p1", "p2", "p3"], "samples": 20, "closed": False}}, "constraints": []})
+        sketch_id = session.dag.order[-1]
+        ref = {"sketch_id": sketch_id, "entity_ids": ["l1", "s1"]}
+        session.apply("plane_along_path", {"path_mode": "sketch", "sketch_path": ref, "extent_mode": "fraction", "fraction": .37})
+        plane_id = session.dag.order[-1]
+        session.apply("sketch")
+        session.apply("sketch_extrude")
+        old = copy.deepcopy(session.dag.plane)
+        points["p2"] = [4, 4]
+        session.edit(sketch_id, {"points": points})
+        self.assertNotEqual(old["origin"], session.dag.plane["origin"])
+        self.assertIn(sketch_id, session.dag.nodes)
+        reopened = Session()
+        reopened.load_document(session.save_document())
+        self.assertEqual(session.mesh["bbox"], reopened.mesh["bbox"])
+        before = session.payload(), session._document_bytes()[1]
+        with self.assertRaises(HistoryReplayError):
+            session.edit(sketch_id, {"splines": {}})
+        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        for bad in ({"sketch_id": "missing", "entity_ids": ["s1"]}, {"sketch_id": sketch_id, "entity_ids": ["absent"]}):
+            with self.assertRaises(HistoryReplayError):
+                session.edit(plane_id, {"sketch_path": bad})
+            self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        circle_session = Session()
+        circle_session.apply("sketch", {"plane_ref": "world-xy", "points": {"p1": [0, 0]}, "lines": {},
+                             "splines": {}, "circles": {"c1": {"center": "p1", "r": 2}}})
+        circle_session.apply("plane_along_path", {"sketch_path": {"sketch_id": circle_session.dag.order[-1], "entity_ids": ["c1"]},
+                                                  "extent_mode": "fraction", "fraction": .25})
+        self.assertAlmostEqual(circle_session.dag.plane["origin"][1], 2)
+        session = Session()
+        first = session.apply("cylinder")["active_body_id"]
+        mesh = session.mesh
+        circle = next(f for f in mesh["edge_frames"] if not f["is_straight"])
+        query = picked_query_from_selection({"kind": "edge", "id": circle["id"]}, mesh)
+        refs = [{"body_id": first, "query": query}]
+        second = session.apply("box", {"new_body": True})["active_body_id"]
+        other = {"body_id": second, "query": picked_query_from_selection({"kind": "edge", "id": 0}, session.mesh)}
+        session.apply("plane_along_path", {"path_edges": refs, "extent_mode": "fraction", "fraction": .2})
+        plane_id = session.dag.order[-1]
+        old = copy.deepcopy(session.dag.plane)
+        session.edit(first, {"radius": 7})
+        self.assertNotEqual(old["origin"], session.dag.plane["origin"])
+        reopened.load_document(session.save_document())
+        self.assertEqual(reopened.dag.nodes[plane_id].params["path_edges"], refs)
+        before = session.payload(), session._document_bytes()[1]
+        with self.assertRaisesRegex(HistoryReplayError, "same body"):
+            session.edit(plane_id, {"path_edges": refs+[other]})
+        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        for patch in ({"distance": -1, "extent_mode": "distance"}, {"fraction": 1.1}, {"path_edges": []}, {"path_edges": refs+refs}):
+            with self.assertRaises(HistoryReplayError):
+                session.edit(plane_id, patch)
+            self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+
+    def test_topological_edge_and_vertex_export(self):
+        arcs = [BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(gp_Pnt(1, 0, 0), gp_Pnt(0, y, 0), gp_Pnt(-1, 0, 0)).Value()).Edge()
+                for y in (-1, 1)]
+        compound, builder = TopoDS_Compound(), BRep_Builder()
+        builder.MakeCompound(compound)
+        line = BRepBuilderAPI_MakeEdge(gp_Pnt(4, 0, 0), gp_Pnt(5, 0, 0)).Edge()
+        for edge in [*arcs, line, arcs[0].Reversed()]:
+            builder.Add(compound, edge)
+        polylines, edges = safe._unique_edge_polylines(compound, .05)
+        self.assertEqual(len(edges), 3)
+        self.assertNotEqual(polylines[0], polylines[2])
+        self.assertTrue(edges[1].IsSame(line))
+        self.assertTrue(edges[2].IsSame(arcs[1]))
+        mesh = safe.tessellate(safe.box())
+        self.assertEqual(len(mesh["edge_frames"]), 12)
+        self.assertEqual(len(mesh["vertices"]), 8)
+        self.assertEqual(mesh["edge_frames"], safe.tessellate(safe.box())["edge_frames"])
+        for vertex in mesh["vertices"]:
+            query = query_from_selection({"kind": "vertex", "id": vertex["id"]}, mesh)
+            self.assertEqual(query, {"kind": "vertex", "near": vertex["position"]})
+            self.assertEqual(resolve_query(mesh, query)["point"], vertex["position"])
+        self.assertIsNone(query_from_selection({"kind": "vertex", "id": 100}, mesh))
+        with self.assertRaises(QueryResolutionError):
+            resolve_query({"vertices": []}, {"kind": "vertex", "near": [0, 0, 0]})
+        query = picked_query_from_selection({"kind": "vertex", "id": 0}, mesh)
+        reordered = copy.deepcopy(mesh)
+        reordered["vertices"].reverse()
+        for index, vertex in enumerate(reordered["vertices"]):
+            vertex["id"] = index
+        self.assertEqual(resolve_query(reordered, query)["point"], mesh["vertices"][0]["position"])
+        reordered["vertices"][-1]["position"][0] += 1
+        with self.assertRaisesRegex(QueryResolutionError, "missing or ambiguous"):
+            resolve_query(reordered, query)
+
+    def test_picked_references_replay_persist_and_reject_atomically(self):
+        for method in ("plane_points", "plane_two_edges", "plane_angle", "plane_along_path"):
+            with self.subTest(method=method):
+                session = Session()
+                body_id = session.apply("box")["active_body_id"]
+                mesh = session.mesh
+
+                def ref(kind, a, b=None):
+                    frames = mesh["vertices" if kind == "vertex" else "edge_frames"]
+                    frame = next(f for f in frames if (f["position"] == a if kind == "vertex" else
+                                 {tuple(f["start"]), tuple(f["end"])} == {tuple(a), tuple(b)}))
+                    return {"body_id": body_id, "query": picked_query_from_selection({"kind": kind, "id": frame["id"]}, mesh)}
+
+                if method == "plane_points":
+                    refs = {key: ref("vertex", point) for key, point in zip("abc", ([10, 0, 0], [10, 10, 0], [10, 0, 10]))}
+                elif method == "plane_two_edges":
+                    refs = {"edge_a": ref("edge", [10, 0, 10], [10, 10, 10]),
+                            "edge_b": ref("edge", [0, 0, 10], [10, 0, 10])}
+                else:
+                    refs = {"axis" if method == "plane_angle" else "path": ref("edge", [10, 0, 0], [10, 10, 0])}
+                session.apply(method, {"picked_refs": refs, "angle_deg": 41, "extent_mode": "fraction", "fraction": .63})
+                plane_id, plane_ref = session.dag.order[-1], session.dag.plane["ref"]
+                session.apply("sketch")
+                source_id = session.dag.order[-1]
+                session.apply("sketch_extrude", {"distance": 3.7})
+                old_frame, old_mesh = copy.deepcopy(session.dag.plane), copy.deepcopy(session.mesh)
+                session.edit(body_id, {"length": 17})
+                self.assertNotEqual(old_frame, session.dag.plane)
+                self.assertNotEqual(old_mesh["bbox"], session.mesh["bbox"])
+                self.assertAlmostEqual(old_mesh["volume"], session.mesh["volume"], places=6)
+                self.assertEqual(session.dag.nodes[plane_id].params["picked_refs"], refs)
+                self.assertEqual(session.dag.nodes[session.dag.order[-1]].params["source_sketch_id"], source_id)
+                self.assertEqual(session.dag.current_sketch()["plane"]["ref"], plane_ref)
+                reopened = Session()
+                reopened.load_document(session.save_document())
+                self.assertEqual(reopened.mesh["bbox"], session.mesh["bbox"])
+                slot = next(iter(refs))
+                for patch in ({"body_id": "missing"}, {"query": {"kind": "face", "near": [0, 0, 0]}},
+                              {"query": {**refs[slot]["query"], "count": 100}}, {"query": {**refs[slot]["query"], "index": -1}},
+                              {"query": {**refs[slot]["query"], "relative": []}},
+                              {"query": {**refs[slot]["query"], "relative": [[math.nan, 0, 0]]}}):
+                    invalid = copy.deepcopy(refs)
+                    invalid[slot].update(patch)
+                    before = session.payload(), session._document_bytes()[1]
+                    with self.assertRaises(HistoryReplayError):
+                        session.edit(plane_id, {"picked_refs": invalid})
+                    self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        session = Session()
+        body = session.apply("cylinder")["active_body_id"]
+        curve = next(f for f in session.mesh["edge_frames"] if not f["is_straight"])
+        before = session.payload(), session._document_bytes()[1]
+        with self.assertRaisesRegex(HistoryReplayError, "straight edge"):
+            session.apply("plane_angle", {"picked_refs": {"axis": {"body_id": body, "query":
+                picked_query_from_selection({"kind": "edge", "id": curve["id"]}, session.mesh)}}})
+        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+
+    def test_cross_body_vertex_references_and_topology_change_guard(self):
+        session = Session()
+        first = session.apply("box")["active_body_id"]
+        first_mesh = copy.deepcopy(session.mesh)
+        second = session.apply("box", {"origin": [0, 20, 0], "new_body": True})["active_body_id"]
+        refs = {}
+        for slot, body_id, mesh, point in (("a", first, first_mesh, [10, 0, 0]),
+                                           ("b", second, session.mesh, [10, 20, 0]),
+                                           ("c", second, session.mesh, [10, 20, 10])):
+            vertex = next(v for v in mesh["vertices"] if v["position"] == point)
+            refs[slot] = {"body_id": body_id, "query": picked_query_from_selection({"kind": "vertex", "id": vertex["id"]}, mesh)}
+        session.select("vertex", refs["b"]["query"]["index"], second)
+        self.assertEqual(session.dag.selection["kind"], "vertex")
+        before = session.payload(), session._document_bytes()[1]
+        with self.assertRaises(ValueError):
+            session.select("vertex", 100, second)
+        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        session.apply("plane_points", {"picked_refs": refs})
+        self.assertAlmostEqual(abs(session.dag.plane["normal"][0]), 1)
+        session = Session()
+        body_id = session.apply("box")["active_body_id"]
+        session.apply("pattern_rect", {"count_u": 2, "count_v": 1, "spacing_u": 20})
+        pattern_id = session.dag.order[-1]
+        mesh = session.mesh
+        refs = {}
+        for slot, point in zip("abc", ([10, 0, 0], [10, 10, 0], [10, 0, 10])):
+            vertex = next(v for v in mesh["vertices"] if v["position"] == point)
+            refs[slot] = {"body_id": body_id, "query": picked_query_from_selection({"kind": "vertex", "id": vertex["id"]}, mesh)}
+        session.apply("plane_points", {"picked_refs": refs})
+        before = session.payload(), session._document_bytes()[1]
+        with self.assertRaisesRegex(HistoryReplayError, "topology changed"):
+            session.edit(pattern_id, {"count_u": 3})
+        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+
+    def test_general_face_normals_and_perpendicular_angles(self):
+        cone = safe.revolve_contour([[0, 0], [4, 0], [0, 4]], plane=safe.plane_frame([0, 0, 0], [0, -1, 0], [1, 0, 0]),
+                                    axis_origin=[0, 0, 0], axis_dir=[0, 0, 1])
+        sections = [[[x+dx, y, z] for x, y in ((0, 0), (8, 0), (8, 8), (0, 8))]
+                    for dx, z in ((0, 0), (4, 5), (0, 10))]
+        fixtures = (
+            (cone, [math.sqrt(2), math.sqrt(2), 2], [.5, .5, math.sqrt(.5)]),
+            (safe.sphere(), [3, 0, 4], [.6, 0, .8]),
+            (safe.loft(sections), [3, 4, 2.5], safe._unit([-1, 0, .8])),
+            (safe.Solid("occt", BRepPrimAPI_MakeTorus(5, 2).Shape()), [7, 0, 0], [1, 0, 0]),
+            (safe.box(), [0, 5, 5], [-1, 0, 0]),
+        )
+        for body, point, analytic_normal in fixtures:
+            with self.subTest(point=point):
+                matching = []
+                for face_id in range(body.face_count()):
+                    try:
+                        evaluated = safe.evaluate_face_point(body, face_id, point)
+                    except safe.KernelAssertError:
+                        continue
+                    matching.append((face_id, evaluated))
+                self.assertEqual(len(matching), 1)
+                face_id, evaluated = matching[0]
+                tangent = safe.tangent_plane_on_face(body, face_id, point)
+                assert_frame(self, tangent)
+                self.assertAlmostEqual(sum(a*b for a, b in zip(tangent["normal"], analytic_normal)), 1, places=6)
+                first = safe.perpendicular_plane_on_face(body, face_id, point, 17)
+                second = safe.perpendicular_plane_on_face(body, face_id, point, 58)
+                for plane in (first, second):
+                    assert_frame(self, plane)
+                    self.assertAlmostEqual(sum(a*b for a, b in zip(plane["normal"], evaluated["normal"])), 0, places=7)
+                self.assertAlmostEqual(sum(a*b for a, b in zip(first["normal"], second["normal"])),
+                                       math.cos(math.radians(41)), places=7)
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.evaluate_face_point(body, face_id, [point[i]+.1*analytic_normal[i] for i in range(3)])
+
+        apex_body = safe.Solid("occt", BRepPrimAPI_MakeCone(4, 0, 4).Shape())
+        cone_face = next(i for i, f in enumerate(safe._occt_faces(apex_body.raw))
+                         if BRepAdaptor_Surface(f).GetType() == GeomAbs_Cone)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.evaluate_face_point(apex_body, cone_face, [0, 0, 4])
+        for pole in ([0, 0, 5], [0, 0, -5]):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), 0, pole)
+        for point in (None, [], [1, 2], [math.nan, 0, 0]):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), 0, point)
+        for face_id in (-1, True, 10):
+            with self.assertRaises(safe.KernelAssertError):
+                safe.evaluate_face_point(safe.sphere(), face_id, [3, 0, 4])
+        with self.assertRaises(safe.KernelAssertError):
+            safe.evaluate_face_point(safe.box(), 0, [0, 100, 100])
+        moved = gp_Trsf()
+        moved.SetTranslation(gp_Vec(10, -3, 7))
+        sphere = safe.sphere()
+        located = safe.Solid("occt", sphere.raw.Moved(TopLoc_Location(moved)))
+        located_frame = safe.tangent_plane_on_face(located, 0, [13, -3, 11])
+        self.assertAlmostEqual(located_frame["normal"][0], .6, places=7)
+        reversed_body = safe.Solid("occt", sphere.raw.Reversed())
+        reversed_frame = safe.tangent_plane_on_face(reversed_body, 0, [3, 0, 4])
+        self.assertAlmostEqual(reversed_frame["normal"][0], -.6, places=7)
+
+    def test_curved_face_edit_recomputes_and_round_trips_atomically(self):
+        for method in ("plane_tangent", "plane_perpendicular"):
+            with self.subTest(method=method):
+                session = Session()
+                body_id = session.apply("sphere")["active_body_id"]
+                session.select("face", 0, body_id, [3, 0, 4])
+                self.assertAlmostEqual(session.dag.selection["point"][0], 3, places=6)
+                params = {"point": [3, 0, 4]}
+                if method == "plane_perpendicular":
+                    params.update(reference_mode="face", angle_deg=17)
+                session.apply(method, params)
+                node_id, ref = session.dag.order[-1], session.dag.plane["ref"]
+                session.apply("sketch")
+                sketch_id = session.dag.order[-1]
+                session.apply("sketch_extrude", {"distance": 3.7})
+                feature_id = session.dag.order[-1]
+                old_frame, old_mesh = copy.deepcopy(session.dag.plane), copy.deepcopy(session.mesh)
+                session.edit(node_id, {"point": [0, 3, 4], **({"angle_deg": 58} if method == "plane_perpendicular" else {})})
+                self.assertEqual(session.dag.nodes[node_id].params["body_id"], body_id)
+                self.assertEqual(session.dag.nodes[feature_id].params["source_sketch_id"], sketch_id)
+                self.assertEqual(session.dag.current_sketch()["plane"]["ref"], ref)
+                self.assertNotEqual(old_frame, session.dag.plane)
+                self.assertNotEqual(old_mesh["bbox"], session.mesh["bbox"])
+                self.assertAlmostEqual(old_mesh["volume"], session.mesh["volume"], places=6)
+                saved = session.save_document()
+                reopened = Session()
+                reopened.load_document(saved)
+                self.assertEqual(reopened.dag.to_list(), json.loads(json.dumps(session.dag.to_list())))
+                self.assertEqual(reopened.mesh["bbox"], session.mesh["bbox"])
+                for point in ([0, 0, 5], [0, 0, 6]):
+                    before = session.payload(), session._document_bytes()[1]
+                    with self.assertRaises(HistoryReplayError):
+                        session.edit(node_id, {"point": point})
+                    self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+                other = session.apply("sphere", {"new_body": True})["active_body_id"]
+                session.select("face", 0, other)
+                self._assert_face_rebind_failure_is_atomic(session, node_id, {"point": [0, 3, 4]})
+
     def test_offset_angle_and_stable_identity(self):
         dag = HistoryDAG(safe)
         offset = dag.add("plane_offset", {

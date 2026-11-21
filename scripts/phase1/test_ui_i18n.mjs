@@ -292,6 +292,75 @@ test("path orientation uses its own create and timeline labels without changing 
   }
 });
 
+test("loft history accepts section JSON and rejects malformed text without coercion", () => {
+  const context = vm.createContext({});
+  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  const input = { value: "[[[0,0,0]],[[1,1,5]]]" };
+  const row = { querySelector: () => input };
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] })),
+    '{"sections":[[[0,0,0]],[[1,1,5]]]}');
+  input.value = "null";
+  assert.equal(context.collectParams(row, { editable: ["sections"] }).sections, null);
+  input.value = "[]";
+  assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] }).sections), "[]");
+  input.value = "not JSON";
+  assert.throws(() => context.collectParams(row, { editable: ["sections"] }), /JSON/);
+});
+
+test("curved face controls honor combined placement conditions", () => {
+  const controls = { reference_mode: { value: "face" }, face_mode: { value: "point" } };
+  const fields = ["reference_mode=plane|face_mode=legacy", "reference_mode=face&face_mode=point", "missing=point"]
+    .map((condition) => ({ dataset: { planeCondition: condition }, hidden: false }));
+  const root = {
+    querySelectorAll: () => fields,
+    querySelector: (selector) => controls[selector.match(/="([^"]+)"/)[1]],
+  };
+  const context = vm.createContext({ document: { getElementById: () => root } });
+  vm.runInContext(declaration(indexSource, "function updateConstructionPlaneFieldVisibility() {"), context);
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [true, false, true]);
+  controls.reference_mode.value = "plane";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+  controls.reference_mode.value = "face";
+  controls.face_mode.value = "legacy";
+  context.updateConstructionPlaneFieldVisibility();
+  assert.deepEqual(fields.map((field) => field.hidden), [false, true, true]);
+});
+
+test("Use picked point follows face selection even when its panel was already open", () => {
+  const button = { disabled: false };
+  const context = vm.createContext({ document: { getElementById: () => button }, current: null });
+  vm.runInContext(declaration(indexSource, "function syncConstructionPlanePickedPoint() {"), context);
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, true);
+  context.current = { selection: { kind: "face", point: [1, 2, 3] } };
+  context.syncConstructionPlanePickedPoint();
+  assert.equal(button.disabled, false);
+  for (const selection of [null, { kind: "edge", point: [1, 2, 3] }, { kind: "face" }]) {
+    context.current.selection = selection;
+    context.syncConstructionPlanePickedPoint();
+    assert.equal(button.disabled, true);
+  }
+});
+
+test("construction reference arming exposes vertices only for vertex slots and can cancel", () => {
+  const buttons = ["a", "edge_a"].map((slot) => ({ dataset: { constructionPick: slot }, active: false,
+    classList: { toggle(name, active) { buttons.find((button) => button.classList === this).active = active; } } }));
+  const context = vm.createContext({ document: { querySelectorAll: () => buttons }, vertexPoints: { visible: false },
+    constructionPickSlot: null, selectionKindMessages: {}, enumLabel: (kind) => kind, setStatus() {} });
+  vm.runInContext(declaration(indexSource, "function armConstructionReference(slot, kind) {"), context);
+  context.armConstructionReference("a", "vertex");
+  assert.equal(context.vertexPoints.visible, true);
+  assert.deepEqual(buttons.map((button) => button.active), [true, false]);
+  context.armConstructionReference("edge_a", "edge");
+  assert.equal(context.vertexPoints.visible, false);
+  assert.deepEqual(buttons.map((button) => button.active), [false, true]);
+  context.armConstructionReference(null, null);
+  assert.equal(context.constructionPickSlot, null);
+  assert.deepEqual(buttons.map((button) => button.active), [false, false]);
+});
+
 test("language changes relabel typed joint coordinates without replacing their values", () => {
   const workbench = loadWorkbench();
   workbench.jointPose.value = "31.25";
