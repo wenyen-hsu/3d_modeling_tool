@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import sys
 import unittest
@@ -9,10 +10,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from OCP.BRepGProp import BRepGProp
+from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.GeomAbs import GeomAbs_BSplineCurve
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopoDS import TopoDS
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
 from viewer import Session
+import test_hole_thread as hole_thread
 
 
 def combine(parts):
@@ -190,7 +197,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             [0, 0, mass * (100.75 - 2 * center ** 2)],
         ]
         self.close(measured["volume_mm3"], mass)
-        self.close(measured["volume_mm3"], body.volume())
+        self.assertEqual(measured["volume_mm3"], body.volume())
         for i in range(3):
             self.close(measured["centroid_mm"][i], [center, center, 5][i])
             for j in range(3):
@@ -199,6 +206,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
     def test_curved_moments_fall_back_on_inaccurate_or_failed_quadrature(self):
         safe, body = self.curved_sweep()
         gauss, gk = BRepGProp.VolumeProperties_s, BRepGProp.VolumePropertiesGK_s
+        volume = body.volume()
         def fallback(shape, props, accuracy, closed, spans, centroid, inertia=False):
             if centroid:
                 self.assertTrue(inertia)
@@ -211,7 +219,117 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                     patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
                 props = safe._mass_properties(body.raw, centroid=True)
                 self.close(props.Mass(), 5 * math.pi ** 2)
+                self.assertEqual(props.Mass(), volume)
                 self.assertTrue(integrate.call_args.args[5])
+
+    def test_moment_disagreement_uses_full_gk_and_preserves_scalar_volume(self):
+        safe, body = self.curved_sweep()
+        gauss, gk = BRepGProp.VolumeProperties_s, BRepGProp.VolumePropertiesGK_s
+        volume = body.volume()
+        center = 2 / math.pi * (10 + 1 / 40)
+        c, s = math.cos(.1), math.sin(.1)
+        rotated = safe.transform_native_solid(body, [
+            [1, 0, 0, 0], [0, c, -s, center * (1 - c) + 5 * s],
+            [0, s, c, 5 * (1 - c) - center * s], [0, 0, 0, 1],
+        ])
+        for mismatch, incorrect in (("centroid", safe.translate(body, (1, 0, 0))), ("inertia", rotated)):
+            calls = 0
+            compared = []
+            def disagree(shape, props, accuracy):
+                nonlocal calls
+                calls += 1
+                error = gauss(incorrect.raw if calls == 1 else shape, props, accuracy)
+                center, inertia = props.CentreOfMass(), props.MatrixOfInertia()
+                compared.append({"volume": props.Mass(), "centroid": [center.X(), center.Y(), center.Z()],
+                                 "inertia": [[inertia.Value(i, j) for j in range(1, 4)] for i in range(1, 4)]})
+                return error
+            def fallback(shape, props, accuracy, closed, spans, centroid, inertia=False):
+                if centroid:
+                    self.assertTrue(inertia)
+                    return gauss(shape, props, 1e-10)
+                return gk(shape, props, accuracy, closed, spans, centroid)
+            with self.subTest(mismatch=mismatch), \
+                    patch.object(BRepGProp, "VolumeProperties_s", side_effect=disagree), \
+                    patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
+                props = safe._mass_properties(body.raw, centroid=True)
+                self.assertEqual(props.Mass(), volume)
+                self.assertEqual(calls, 2)
+                self.assertTrue(integrate.call_args.args[5])
+                self.close(props.CentreOfMass().X(), 2 / math.pi * (10 + 1 / 40))
+                self.close(compared[0]["volume"], compared[1]["volume"])
+                if mismatch == "centroid":
+                    self.assertGreater(abs(compared[0]["centroid"][0] - compared[1]["centroid"][0]), .5)
+                else:
+                    for i in range(3):
+                        self.close(compared[0]["centroid"][i], compared[1]["centroid"][i])
+                    self.assertGreater(abs(compared[0]["inertia"][1][2] - compared[1]["inertia"][1][2]), 1)
+                if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
+                    directory = Path(artifact_dir) / "mass-full-gk"
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / f"fallback-{mismatch}.json").write_text(json.dumps({
+                        "compared": compared, "full_gk_fallback_called": True,
+                        "canonical_scalar": volume, "returned_scalar": props.Mass(),
+                    }, indent=2))
+
+    def test_curved_mass_moments_match_full_gk_for_threads_and_asymmetric_spline(self):
+        safe = hole_thread.safe
+        spec = safe.thread_specification("M10x1.5")
+        fixtures = []
+        for internal in (False, True):
+            blank = safe.cylinder((0, 0, 0), 8 if internal else 5, 10)
+            if internal:
+                blank = safe.boolean_difference(blank, safe.cylinder((0, 0, -1), spec["tap_drill"] / 2, 12))
+            surface = next(face for face in safe.tessellate(blank)["face_surfaces"]
+                           if face["kind"] == "cylinder"
+                           and abs(face["radius"] - (spec["tap_drill"] / 2 if internal else 5)) < 1e-6)
+            query = safe.cylindrical_face_query(blank, surface["id"], [surface["radius"], 0, 5])
+            threaded = safe.thread(blank, query, designation="M10x1.5", pitch=1.5,
+                                   fit_class="6H" if internal else "6g", mode="modeled", hand="left",
+                                   full_length=False, length=6, offset=1)
+            fixtures.append(("internal-thread" if internal else "external-thread", safe, threaded))
+            if not internal:
+                removed = safe.boolean_difference(blank, threaded)
+                window = safe.cylinder((0, 0, 1), 9, 6)
+                fixtures.append(("bspline-removed-window", safe, safe.boolean_intersection(removed, window)))
+        sweep_safe, sweep = self.curved_sweep()
+        c, s = math.cos(.47), math.sin(.47)
+        asymmetric = sweep_safe.transform_native_solid(sweep, [
+            [1, 0, 0, 13], [0, c, -s, -7], [0, s, c, 4], [0, 0, 0, 1],
+        ])
+        fixtures.append(("asymmetric-spline-sweep", sweep_safe, asymmetric))
+        def values(props):
+            center, inertia = props.CentreOfMass(), props.MatrixOfInertia()
+            return {"volume": props.Mass(), "centroid": [center.X(), center.Y(), center.Z()],
+                    "inertia": [[inertia.Value(i, j) for j in range(1, 4)] for i in range(1, 4)]}
+        for name, safe, body in fixtures:
+            with self.subTest(fixture=name):
+                edges = safe._brep_features().subshapes(body.raw, TopAbs_EDGE)
+                bsplines = sum(BRepAdaptor_Curve(TopoDS.Edge_s(edge)).GetType() == GeomAbs_BSplineCurve for edge in edges)
+                self.assertGreater(bsplines, 0)
+                with patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as integrate:
+                    fast = safe._mass_properties(body.raw, centroid=True)
+                fallback_used = any(call.args[5] for call in integrate.call_args_list)
+                reference = GProp_GProps()
+                error = BRepGProp.VolumePropertiesGK_s(body.raw, reference, safe.VOLUME_ACCURACY, False, True, True, True)
+                actual, expected = values(fast), values(reference)
+                record = {"fixture": name, "bspline_edges": bsplines, "full_gk_error": error,
+                          "fallback_used": fallback_used, "fast": actual, "full_gk": expected}
+                if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
+                    directory = Path(artifact_dir) / "mass-full-gk"
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / f"{name}.json").write_text(json.dumps(record, indent=2))
+                print("FULL_GK_MASS " + json.dumps(record), flush=True)
+                self.assertGreaterEqual(error, 0)
+                self.assertLessEqual(error, safe.VOLUME_ACCURACY)
+                self.assertEqual(fast.Mass(), body.volume())
+                self.close(actual["volume"], expected["volume"])
+                for i in range(3):
+                    self.close(actual["centroid"][i], expected["centroid"][i])
+                    for j in range(3):
+                        self.close(actual["inertia"][i][j], expected["inertia"][i][j])
+                if name == "asymmetric-spline-sweep":
+                    self.assertFalse(fallback_used)
+                    self.assertTrue(all(abs(actual["inertia"][i][j]) > 1e-4 for i in range(3) for j in range(i)))
 
     def test_curved_moments_reject_failed_reference_volume(self):
         safe, body = self.curved_sweep()

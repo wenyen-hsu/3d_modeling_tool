@@ -241,6 +241,30 @@ def require_kernel():
     return sm
 
 
+class _MassProperties:
+    def __init__(self, volume, moments):
+        self._volume = volume
+        self._moments = moments
+
+    def Mass(self):
+        return self._volume
+
+    def CentreOfMass(self):
+        return self._moments.CentreOfMass()
+
+    def MatrixOfInertia(self):
+        return self._moments.MatrixOfInertia()
+
+
+def _moments_agree(first, second, accuracy):
+    a, b = first.CentreOfMass(), second.CentreOfMass()
+    values = [(a.X(), b.X()), (a.Y(), b.Y()), (a.Z(), b.Z())]
+    a, b = first.MatrixOfInertia(), second.MatrixOfInertia()
+    values.extend((a.Value(i, j), b.Value(i, j)) for i in range(1, 4) for j in range(1, 4))
+    return all(math.isfinite(a) and math.isfinite(b)
+               and math.isclose(a, b, rel_tol=accuracy, abs_tol=accuracy) for a, b in values)
+
+
 def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepGProp import BRepGProp
@@ -259,29 +283,37 @@ def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
             if error < 0 or not math.isfinite(error):
                 raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
             if centroid:
+                volume = props.Mass()
                 moments = GProp_GProps()
                 try:
                     error = BRepGProp.VolumeProperties_s(shape, moments, min(1e-10, relative_accuracy))
                     if (0 <= error <= relative_accuracy
                             and math.isclose(moments.Mass(), props.Mass(), rel_tol=relative_accuracy)):
-                        return moments
+                        refined = GProp_GProps()
+                        error = BRepGProp.VolumeProperties_s(shape, refined, min(1e-12, relative_accuracy))
+                        if (0 <= error <= relative_accuracy
+                                and math.isclose(refined.Mass(), volume, rel_tol=relative_accuracy)
+                                and _moments_agree(moments, refined, relative_accuracy)):
+                            return _MassProperties(volume, refined)
                 except Exception:
                     pass
                 props = GProp_GProps()
                 error = BRepGProp.VolumePropertiesGK_s(shape, props, relative_accuracy, False, True, True, True)
-                if error < 0 or not math.isfinite(error):
+                if error < 0 or not math.isfinite(error) or error > relative_accuracy:
                     raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+                return _MassProperties(volume, props)
             return props
         edges.Next()
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Plane
 
+    BRepGProp.VolumeProperties_s(shape, props)
     if centroid and any(BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane for face in _occt_faces(shape)):
-        error = BRepGProp.VolumeProperties_s(shape, props, 1e-10)
+        moments = GProp_GProps()
+        error = BRepGProp.VolumeProperties_s(shape, moments, 1e-10)
         if not math.isfinite(error) or error > VOLUME_ACCURACY:
             raise MeasurementUnavailable("native mass integration did not reach the required accuracy")
-    else:
-        BRepGProp.VolumeProperties_s(shape, props)
+        return _MassProperties(props.Mass(), moments)
     return props
 
 
