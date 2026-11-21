@@ -118,3 +118,23 @@ test("native schema load failure is visible; index connects Apply to the existin
   assert.match(source, /addEventListener\("native-brep:apply"/);
   assert.match(source, /post\("\/api\/session\/apply", \{ op: detail.op, args: detail.args \}\)/);
 });
+
+test("schema-owned enum labels support new sweep/loft modes without hard-coded UI translations", async () => {
+  const { root, host, listeners, setLocale } = mockWorkbench();
+  root.fetch = async () => ({ ok: true, json: async () => ({ native_brep: {
+    native_sweep: { label: { en: "Sweep", "zh-TW": "掃掠" }, params: {
+      guide_mode: { type: "string", default: "rail", enum: ["rail", "surface"],
+        label: { en: "Guide", "zh-TW": "導引" }, enumLabels: {
+          rail: { en: "Guide rail", "zh-TW": "導軌" }, surface: { en: "Guide surface", "zh-TW": "導引面" },
+        } },
+    } },
+  } }) });
+  await panel.mount(root);
+  const input = host.children[2].children[0].children[0].children[1];
+  assert.deepEqual(input.options.map((option) => option.textContent), ["Guide rail", "Guide surface"]);
+  input.value = "surface";
+  setLocale("zh-TW");
+  listeners["workbench:languagechange"]();
+  assert.deepEqual(input.options.map((option) => option.textContent), ["導軌", "導引面"]);
+  assert.equal(input.value, "surface");
+});

@@ -57,6 +57,11 @@ def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid"
     return out
 
 
+def native_path_metrics(op: str, params: dict) -> dict:
+    _require_occt()
+    return _brep_features().path_metrics(op, params)
+
+
 def native_compound(bodies, ids):
     if not ids or any(ident not in bodies or bodies[ident].backend != "occt" for ident in ids):
         raise KernelAssertError("component references missing native bodies")
@@ -153,7 +158,7 @@ class Solid:
         from OCP.GProp import GProp_GProps
 
         props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.raw, props)
+        BRepGProp.VolumeProperties_s(self.raw, props, 1e-10)
         return float(props.Mass())
 
     def bounding_box(self, tight: bool = True):
@@ -567,7 +572,17 @@ def measure_solid(body: Solid) -> dict:
         if not occt_body.is_manifold_solid():
             raise MeasurementUnavailable("B-Rep is not a valid manifold solid")
         props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(occt_body.raw, props)
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_BSplineSurface
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopoDS import TopoDS
+
+        spline = any(BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_BSplineSurface
+                     for face in _brep_features().subshapes(occt_body.raw, TopAbs_FACE))
+        if spline:
+            BRepGProp.VolumeProperties_s(occt_body.raw, props, 1e-10)
+        else:
+            BRepGProp.VolumeProperties_s(occt_body.raw, props)
         volume = float(props.Mass())
         center = props.CentreOfMass()
         centroid = [float(center.X()), float(center.Y()), float(center.Z())]

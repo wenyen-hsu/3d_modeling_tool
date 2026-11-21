@@ -94,6 +94,85 @@ MODIFY_SCHEMAS = {
 SCHEMAS.update({op: {"label": {"en": en, "zh-TW": zh}, "params": params}
                 for op, (en, zh, params) in MODIFY_SCHEMAS.items()})
 
+PATH_SCHEMAS = {
+    "native_sweep": ("Sweep", "掃掠", {
+        "path_mode": field("string", "arc", "Path", "路徑", enum=["arc", "line"]),
+        "source_mode": field("string", "profile", "Source", "來源", enum=["profile", "solid"]),
+        "source_body_id": field("string", "", "Source body", "來源本體", reference="body"),
+        "radius": field("number", 2, "Profile radius", "輪廓半徑", **POSITIVE),
+        "path_radius": field("number", 10, "Arc radius", "弧半徑", **POSITIVE),
+        "angle_deg": field("number", 90, "Arc angle", "弧角度", **POSITIVE, maximum=360),
+        "length": field("number", 10, "Line length", "直線長度", **POSITIVE),
+        "guide_mode": field("string", "none", "Guide", "導引", enum=["none", "rail", "surface"]),
+        "rail": field("json", [[2, 0, 0], [4, 0, 20]], "Guide rail endpoints", "導軌端點"),
+        "guide_normal": field("vector3", [0, 1, 0], "Guide plane normal", "導引平面法向"),
+        "end_radius": field("number", 4, "End radius", "終點半徑", **POSITIVE),
+        "new_body": field("boolean", False, "Keep existing bodies", "保留既有本體"),
+    }),
+    "native_loft": ("Circular Loft", "圓形放樣", {
+        "sections": field("json", [{"id": "s0", "z": 0, "radius": 5}, {"id": "s1", "z": 10, "radius": 10}], "Circular sections", "圓形截面"),
+        "mode": field("string", "g0", "Loft mode", "放樣模式", enum=["g0", "g1", "g2", "rails", "centerline", "closed"]),
+        "rails": field("json", [], "Rails", "導軌"),
+        "centerline": field("json", [[0, 0, 0], [0, 0, 5], [0, 0, 10]], "Centerline", "中心線"),
+        "section_ids": field("json", [], "Section references (empty: all)", "截面參照（空白：全部）"),
+        "support_body_id": field("string", "", "G1/G2 adjacent cylindrical body", "G1/G2 相鄰圓柱本體", reference="body"),
+        "support_face_id": FACE,
+        "loop_radius": field("number", 10, "Closed centerline radius", "閉合中心線半徑", **POSITIVE),
+        "new_body": field("boolean", False, "Keep existing bodies", "保留既有本體"),
+    }),
+    "pipe": ("Pipe", "管", {"outer_radius": field("number", 3, "Outer radius", "外半徑", **POSITIVE), "inner_radius": field("number", 2, "Inner radius", "內半徑", minimum=0), "length": field("number", 10, "Length", "長度", **POSITIVE)}),
+    "boundary_fill": ("Boundary Fill", "邊界填充", {"planes": field("json", [
+        [[0, 0, 0], [-1, 0, 0]], [[10, 0, 0], [1, 0, 0]],
+        [[0, 0, 0], [0, -1, 0]], [[0, 10, 0], [0, 1, 0]],
+        [[0, 0, 0], [0, 0, -1]], [[0, 0, 10], [0, 0, 1]],
+    ], "Outward boundary planes [point, normal]", "朝外邊界平面［點、法向］")}),
+}
+COIL_PARAMS = {
+    "radius": field("number", 5, "Center radius", "中心半徑", **POSITIVE),
+    "wire_radius": field("number", 1, "Wire radius", "線材半徑", **POSITIVE),
+    "revolutions": field("number", 4, "Revolutions", "圈數", **POSITIVE),
+    "height": field("number", 20, "Path height", "路徑高度", **POSITIVE),
+    "pitch": field("number", 5, "Pitch", "螺距", **POSITIVE),
+}
+for _name, _en, _zh in [("coil_revolution_height", "Coil: Revolution & Height", "線圈：圈數與高度"),
+                         ("coil_revolution_pitch", "Coil: Revolution & Pitch", "線圈：圈數與螺距"),
+                         ("coil_height_pitch", "Coil: Height & Pitch", "線圈：高度與螺距")]:
+    PATH_SCHEMAS[_name] = (_en, _zh, copy.deepcopy(COIL_PARAMS))
+PATH_SCHEMAS["coil_spiral"] = ("Planar Spiral", "平面螺線", {
+    **copy.deepcopy(COIL_PARAMS), "wire_radius": field("number", .4, "Wire radius", "線材半徑", **POSITIVE),
+    "revolutions": field("number", 3, "Revolutions", "圈數", **POSITIVE),
+    "pitch": field("number", 2, "Radial pitch", "徑向螺距", **POSITIVE),
+})
+for _name, _thickness, _en, _zh in [("rib", 2, "Rib", "肋"), ("web", 4, "Web", "腹板")]:
+    PATH_SCHEMAS[_name] = (_en, _zh, {
+        "center": field("vector3", [7, 5, 0], "Centerline center", "中心線中心"),
+        "direction": field("vector3", [1, 0, 0], "Direction (XY)", "方向（XY）"),
+        "length": field("number", 10, "Span", "跨度", **POSITIVE),
+        "height": field("number", 10, "Height", "高度", **POSITIVE),
+        "thickness": field("number", _thickness, "Thickness", "厚度", **POSITIVE),
+    })
+PATH_SCHEMAS["emboss"] = ("Emboss", "壓印", {
+    "center": field("vector3", [10, 10, 2], "Profile center", "輪廓中心"),
+    "radius": field("number", 5, "Radius", "半徑", **POSITIVE),
+    "height": field("number", 1, "Relief height", "凸起高度", **POSITIVE),
+})
+SCHEMAS.update({op: {"label": {"en": en, "zh-TW": zh}, "params": params}
+                for op, (en, zh, params) in PATH_SCHEMAS.items()})
+PATH_CHOICES = {
+    "arc": ("Arc", "圓弧"), "line": ("Line", "直線"), "profile": ("Profile", "輪廓"),
+    "solid": ("Solid body", "實體本體"), "none": ("None", "無"), "rail": ("Guide rail", "導軌"),
+    "surface": ("Guide surface", "導引面"), "g0": ("G0 · positional", "G0・位置連續"),
+    "g1": ("G1 · tangent to cylinder", "G1・與圓柱相切"),
+    "g2": ("G2 · curvature matched to cylinder", "G2・與圓柱曲率連續"),
+    "rails": ("Two rails", "雙導軌"), "centerline": ("Centerline", "中心線"),
+    "closed": ("Periodic closed loft", "週期閉合放樣"),
+}
+for _op in PATH_SCHEMAS:
+    for _spec in SCHEMAS[_op]["params"].values():
+        if "enum" in _spec:
+            _spec["enumLabels"] = {value: {"en": PATH_CHOICES[value][0], "zh-TW": PATH_CHOICES[value][1]}
+                                   for value in _spec["enum"]}
+
 
 def schemas():
     return copy.deepcopy(SCHEMAS)
@@ -316,6 +395,363 @@ def face_by_id(shape, ident):
     return TopoDS.Face_s(faces[ident])
 
 
+def circle_wire(radius, center=(0, 0, 0), normal=(0, 0, 1)):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    circle = gp_Circ(gp_Ax2(gp_Pnt(*center), gp_Dir(*normal)), number(radius, "radius", positive=True))
+    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire()
+
+
+def line_wire(points):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
+    from OCP.gp import gp_Pnt
+
+    if not isinstance(points, (list, tuple)) or len(points) < 2:
+        raise ValueError("path needs at least two points")
+    builder = BRepBuilderAPI_MakePolygon()
+    for point in points:
+        builder.Add(gp_Pnt(*vector(point, "path point")))
+    if not builder.IsDone():
+        raise ValueError("invalid path")
+    return builder.Wire()
+
+
+def pipe_shell(spine, profiles, *, auxiliary=None, support=None, scale=None):
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+    from OCP.Law import Law_Linear
+
+    builder = BRepOffsetAPI_MakePipeShell(spine)
+    builder.SetTolerance(1e-8, 1e-8, 1e-8)
+    builder.SetMaxDegree(11)
+    builder.SetMaxSegments(1000)
+    if auxiliary is not None:
+        builder.SetMode(auxiliary, True)
+    elif support is not None:
+        if not builder.SetMode(support):
+            raise ValueError("guide surface does not support every spine edge")
+    else:
+        builder.SetMode(True)
+    if scale is not None:
+        law = Law_Linear()
+        law.Set(0, 1, 1, scale)
+        builder.SetLaw(profiles[0], law, False, True)
+    else:
+        for profile in profiles:
+            builder.Add(profile, False, True)
+    builder.Build()
+    if not builder.IsDone() or not builder.MakeSolid():
+        raise ValueError("pipe shell did not produce a closed solid")
+    return builder.Shape()
+
+
+def swept_feature(p, bodies):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Geom import Geom_Plane
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Circ, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d, gp_Vec
+
+    if p["source_mode"] == "solid":
+        if p["path_mode"] != "line" or p["guide_mode"] != "none":
+            raise ValueError("solid-source sweep supports straight translations without guides only")
+        source = native_body(bodies, p["source_body_id"])
+        validate_shape(source)
+        result = source
+        for raw in subshapes(source, TopAbs_FACE):
+            face = TopoDS.Face_s(raw)
+            surface = BRepAdaptor_Surface(face)
+            if surface.GetType() != GeomAbs_Plane:
+                raise ValueError("solid-source sweep currently requires planar source faces")
+            outward_z = surface.Plane().Axis().Direction().Z() * (-1 if face.Orientation() == TopAbs_REVERSED else 1)
+            if outward_z > 1e-9:
+                result = boolean(result, BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, p["length"])).Shape(), "union")
+        return result
+    if p["path_mode"] == "arc":
+        if p["guide_mode"] != "none":
+            raise ValueError("guided circular sweeps require a noncircular guide contract")
+        if p["radius"] >= p["path_radius"]:
+            raise ValueError("profile radius reaches the arc center: self-intersecting sweep")
+        circle = gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), p["path_radius"])
+        spine = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle, 0, math.radians(p["angle_deg"])).Edge()).Wire()
+        return pipe_shell(spine, [circle_wire(p["radius"], (p["path_radius"], 0, 0), (0, 1, 0))])
+    length = p["length"]
+    profile = circle_wire(p["radius"])
+    if p["guide_mode"] == "surface":
+        normal = vector(p["guide_normal"], "guide normal")
+        if abs(normal[0]) > 1e-9 or abs(normal[2]) > 1e-9 or abs(normal[1]) < 1e-9:
+            raise ValueError("guide surface must be the y=0 plane containing the spine")
+        surface = Geom_Plane(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0)))
+        curve = Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(0, 1))
+        spine = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve, surface, 0, length).Edge()).Wire()
+        BRepLib.BuildCurves3d_s(spine)
+        support = BRepBuilderAPI_MakeFace(surface, 1e-8).Face()
+        return pipe_shell(spine, [profile], support=support)
+    spine = line_wire([[0, 0, 0], [0, 0, length]])
+    if p["guide_mode"] == "rail":
+        rail = p["rail"]
+        expected = [(p["radius"], 0, 0), (p["end_radius"], 0, length)]
+        if not isinstance(rail, list) or len(rail) != 2 or any(
+                abs(a-b) > 1e-7 for point, target in zip(rail, expected)
+                for a, b in zip(vector(point, "rail point"), target)):
+            raise ValueError("guide rail must meet the start/end profile on the y=0 guide plane")
+        return pipe_shell(spine, [profile], auxiliary=line_wire(rail), scale=p["end_radius"] / p["radius"])
+    return pipe_shell(spine, [profile])
+
+
+def loft_feature(p, bodies):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    sections = p["sections"]
+    if not isinstance(sections, list) or len(sections) < 2 or any(not isinstance(s, dict) for s in sections):
+        raise ValueError("loft needs at least two section definitions")
+    ids = [s.get("id") for s in sections]
+    if any(not isinstance(ident, str) or not ident for ident in ids) or len(set(ids)) != len(ids):
+        raise ValueError("sections need unique IDs")
+    refs = p["section_ids"]
+    if refs:
+        if not isinstance(refs, list) or len(set(refs)) != len(refs) or any(ident not in ids for ident in refs):
+            raise ValueError("deleted or duplicate loft section reference")
+        sections = [sections[ids.index(ident)] for ident in refs]
+    if len(sections) < 2:
+        raise ValueError("loft needs two or more sections")
+    radii = [number(s.get("radius"), "section radius", positive=True) for s in sections]
+    mode = p["mode"]
+    if mode == "closed":
+        angles = [number(s.get("angle_deg"), "closed section angle", minimum=0) for s in sections]
+        if len(sections) < 3 or angles[0] != 0 or angles[-1] >= 360 or any(a >= b for a, b in zip(angles, angles[1:])):
+            raise ValueError("closed loft needs at least three cyclic sections with increasing angles in [0,360)")
+        radius = p["loop_radius"]
+        if max(radii) >= radius:
+            raise ValueError("closed loft profiles intersect the centerline axis")
+        spine = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), radius)).Edge()).Wire()
+        profiles = []
+        for angle, section_radius in zip(angles, radii):
+            theta = math.radians(angle)
+            profiles.append(circle_wire(section_radius, (radius*math.cos(theta), radius*math.sin(theta), 0), (-math.sin(theta), math.cos(theta), 0)))
+        return pipe_shell(spine, profiles)
+    heights = [number(s.get("z"), "section height") for s in sections]
+    if any(a >= b for a, b in zip(heights, heights[1:])):
+        raise ValueError("loft sections must have strictly increasing heights")
+    if mode in ("g1", "g2"):
+        return constrained_circular_loft(p, bodies, heights, radii)
+    profiles = [circle_wire(radius, (0, 0, height)) for radius, height in zip(radii, heights)]
+    if mode in ("rails", "centerline"):
+        centers = [(0, 0, z) for z in heights]
+        auxiliary = None
+        if mode == "centerline":
+            if not isinstance(p["centerline"], list) or len(p["centerline"]) != len(centers) or any(
+                    abs(a-b) > 1e-7 for point, target in zip(p["centerline"], centers)
+                    for a,b in zip(vector(point, "centerline point"), target)):
+                raise ValueError("centerline must pass through every circular section center")
+            centers = p["centerline"]
+        else:
+            rails = p["rails"]
+            if not isinstance(rails, list) or len(rails) != 2:
+                raise ValueError("circular loft needs two opposite rails")
+            for sign, rail in zip((1, -1), rails):
+                if not isinstance(rail, list) or len(rail) != len(sections) or any(
+                        abs(a-b) > 1e-7 for point, r, z in zip(rail, radii, heights)
+                        for a,b in zip(vector(point, "rail point"), (sign*r, 0, z))):
+                    raise ValueError("rails must meet all circular sections on opposite sides")
+            auxiliary = line_wire(rails[0])
+        return pipe_shell(line_wire(centers), profiles, auxiliary=auxiliary)
+    builder = BRepOffsetAPI_ThruSections(True, True, 1e-8)
+    builder.SetContinuity(GeomAbs_C0)
+    for profile in profiles:
+        builder.AddWire(profile)
+    builder.Build()
+    if not builder.IsDone():
+        raise ValueError("loft failed")
+    return builder.Shape()
+
+
+def constrained_circular_loft(p, bodies, heights, radii):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom import Geom_BSplineSurface, Geom_Circle, Geom_TrimmedCurve
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.GeomConvert import GeomConvert
+    from OCP.GeomFill import GeomFill_Profiler
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+
+    if len(heights) != 2 or not p["support_body_id"]:
+        raise ValueError("G1/G2 loft requires two circular sections and an adjacent cylindrical support face")
+    support = BRepAdaptor_Surface(face_by_id(native_body(bodies, p["support_body_id"]), p["support_face_id"]))
+    if support.GetType() != GeomAbs_Cylinder:
+        raise ValueError("G1/G2 loft currently requires a cylindrical support face, not an arbitrary support surface")
+    cylinder = support.Cylinder()
+    axis, origin = cylinder.Axis().Direction(), cylinder.Location()
+    top = support.Value(support.FirstUParameter(), support.LastVParameter())
+    if (axis.Z() < 1-1e-9 or math.hypot(origin.X(), origin.Y()) > 1e-7
+            or abs(cylinder.Radius()-radii[0]) > 1e-7 or abs(top.Z()-heights[0]) > 1e-7):
+        raise ValueError("support must end at the first coaxial section with matching radius and +Z tangent")
+    profiler = GeomFill_Profiler()
+    for radius, z in zip(radii, heights):
+        circle = Geom_Circle(gp_Circ(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), radius))
+        curve = GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(circle, 0, 2*math.pi))
+        profiler.AddCurve(curve)
+    profiler.Perform(1e-9)
+    first, last = profiler.Curve(1), profiler.Curve(2)
+    degree = 2 if p["mode"] == "g1" else 3
+    poles = TColgp_Array2OfPnt(1, profiler.NbPoles(), 1, degree+1)
+    weights = TColStd_Array2OfReal(1, profiler.NbPoles(), 1, degree+1)
+    for i in range(1, profiler.NbPoles()+1):
+        for j in range(degree+1):
+            pole = last.Pole(i) if j == degree else first.Pole(i)
+            poles.SetValue(i, j+1, gp_Pnt(pole.X(), pole.Y(), heights[0] + (heights[1]-heights[0])*j/degree))
+            weights.SetValue(i, j+1, first.Weight(i))
+    uknots = TColStd_Array1OfReal(1, first.NbKnots())
+    umults = TColStd_Array1OfInteger(1, first.NbKnots())
+    for i in range(1, first.NbKnots()+1):
+        uknots.SetValue(i, first.Knot(i))
+        umults.SetValue(i, first.Multiplicity(i))
+    vknots, vmults = TColStd_Array1OfReal(1, 2), TColStd_Array1OfInteger(1, 2)
+    for i, value in enumerate((0, 1), 1):
+        vknots.SetValue(i, value)
+        vmults.SetValue(i, degree+1)
+    surface = Geom_BSplineSurface(poles, weights, uknots, vknots, umults, vmults, first.Degree(), degree)
+    sewing = BRepBuilderAPI_Sewing(1e-7)
+    sewing.Add(BRepBuilderAPI_MakeFace(surface, 1e-8).Face())
+    for radius, z in zip(radii, heights):
+        sewing.Add(BRepBuilderAPI_MakeFace(circle_wire(radius, (0, 0, z))).Face())
+    sewing.Perform()
+    shells = subshapes(sewing.SewedShape(), TopAbs_SHELL)
+    if len(shells) != 1:
+        raise ValueError("constrained loft did not sew into one shell")
+    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shells[0])).Solid()
+    if not BRepLib.OrientClosedSolid_s(solid):
+        raise ValueError("constrained loft is not closed")
+    return solid
+
+
+def coil_path(op, p):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
+    from OCP.BRepLib import BRepLib
+    from OCP.Geom import Geom_CylindricalSurface
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.GeomAPI import GeomAPI_Interpolate
+    from OCP.TColgp import TColgp_HArray1OfPnt
+    from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d
+
+    turns, height, pitch = (p[key] for key in ("revolutions", "height", "pitch"))
+    if op == "coil_revolution_height":
+        pitch = height / turns
+    elif op == "coil_revolution_pitch":
+        height = turns * pitch
+    elif op == "coil_height_pitch":
+        turns = height / pitch
+    if turns > 32:
+        raise ValueError("coil is limited to 32 turns per feature")
+    if p["wire_radius"] >= p["radius"] or 2*p["wire_radius"] >= pitch:
+        raise ValueError("coil wire overlaps adjacent turns or the axis")
+    if op == "coil_spiral":
+        count = max(32, math.ceil(turns * 128))
+        points = TColgp_HArray1OfPnt(1, count + 1)
+        for index in range(count + 1):
+            fraction = index / count
+            angle = 2*math.pi*turns*fraction
+            radius = p["radius"] + pitch*turns*fraction
+            points.SetValue(index+1, gp_Pnt(radius*math.cos(angle), radius*math.sin(angle), 0))
+        interpolator = GeomAPI_Interpolate(points, False, 1e-8)
+        interpolator.Perform()
+        if not interpolator.IsDone():
+            raise ValueError("spiral interpolation failed")
+        curve = interpolator.Curve()
+        edge = BRepBuilderAPI_MakeEdge(curve).Edge()
+        height = 0
+    else:
+        surface = Geom_CylindricalSurface(gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), p["radius"])
+        curve = Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(2*math.pi, pitch))
+        edge = BRepBuilderAPI_MakeEdge(curve, surface, 0, turns*math.hypot(2*math.pi, pitch)).Edge()
+        BRepLib.BuildCurves3d_s(edge, 1e-8)
+    return BRepBuilderAPI_MakeWire(edge).Wire(), {"revolutions": turns, "height": height, "pitch": pitch}
+
+
+def coil_feature(op, p):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    spine, _ = coil_path(op, p)
+    curve = BRepAdaptor_Curve(TopoDS.Edge_s(subshapes(spine, TopAbs_EDGE)[0]))
+    point, tangent = gp_Pnt(), gp_Vec()
+    curve.D1(curve.FirstParameter(), point, tangent)
+    return pipe_shell(spine, [circle_wire(p["wire_radius"], (point.X(), point.Y(), point.Z()), (tangent.X(), tangent.Y(), tangent.Z()))])
+
+
+def boundary_cell(planes):
+    import itertools
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
+    from OCP.BRepLib import BRepLib
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopoDS import TopoDS
+
+    def dot(a, b):
+        return sum(x*y for x,y in zip(a,b))
+
+    def cross(a, b):
+        return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
+
+    if not isinstance(planes, list) or not 4 <= len(planes) <= 32:
+        raise ValueError("boundary cell requires 4..32 outward planes")
+    constraints = []
+    for plane in planes:
+        if not isinstance(plane, list) or len(plane) != 2:
+            raise ValueError("boundary plane needs a point and outward normal")
+        point, normal = vector(plane[0], "plane point"), vector(plane[1], "plane normal")
+        length = math.sqrt(dot(normal, normal))
+        if length < 1e-12:
+            raise ValueError("zero boundary normal")
+        normal = tuple(x/length for x in normal)
+        constraints.append((normal, dot(point, normal)))
+    vertices = []
+    for (a, da), (b, db), (c, dc) in itertools.combinations(constraints, 3):
+        determinant = dot(a, cross(b, c))
+        if abs(determinant) < 1e-10:
+            continue
+        point = tuple((da*x+db*y+dc*z)/determinant for x,y,z in zip(cross(b,c), cross(c,a), cross(a,b)))
+        if all(dot(n, point) <= d+1e-7 for n,d in constraints) and not any(math.dist(point, old) < 1e-7 for old in vertices):
+            vertices.append(point)
+    if len(vertices) < 4:
+        raise ValueError("boundary planes do not enclose a finite cell")
+    sewing = BRepBuilderAPI_Sewing(1e-7)
+    for normal, distance in constraints:
+        points = [point for point in vertices if abs(dot(normal, point)-distance) < 1e-7]
+        if len(points) < 3:
+            raise ValueError("missing or redundant boundary face")
+        center = tuple(sum(p[i] for p in points)/len(points) for i in range(3))
+        axis = (1,0,0) if abs(normal[0]) < .9 else (0,1,0)
+        u = cross(normal, axis)
+        v = cross(normal, u)
+        points.sort(key=lambda p: math.atan2(dot(tuple(x-y for x,y in zip(p,center)),v), dot(tuple(x-y for x,y in zip(p,center)),u)))
+        sewing.Add(polygon_face(points))
+    sewing.Perform()
+    shells = subshapes(sewing.SewedShape(), TopAbs_SHELL)
+    if len(shells) != 1:
+        raise ValueError("boundary faces do not form one shell")
+    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shells[0])).Solid()
+    if not BRepLib.OrientClosedSolid_s(solid):
+        raise ValueError("boundary shell is not closed")
+    validate_shape(solid)
+    return solid
+
+
 def modify(op, p, shape, edges=()):
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Section, BRepAlgoAPI_Splitter
@@ -332,6 +768,8 @@ def modify(op, p, shape, edges=()):
     from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
     validate_params(op, p)
+    if op in ("rib", "web", "emboss"):
+        return attached_feature(op, p, shape)
     if op in ("fillet", "chamfer"):
         value = number(p["radius" if op == "fillet" else "distance"], "blend size", positive=True)
         builder = BRepFilletAPI_MakeFillet(shape) if op == "fillet" else BRepFilletAPI_MakeChamfer(shape)
@@ -431,6 +869,49 @@ def modify(op, p, shape, edges=()):
     return builder.Shape()
 
 
+def attached_feature(op, p, host):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    if op == "emboss":
+        feature = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*vector(p["center"], "center")), gp_Dir(0, 0, 1)), p["radius"], p["height"]).Shape()
+    else:
+        center = vector(p["center"], "center")
+        direction = vector(p["direction"], "direction")
+        length = math.hypot(direction[0], direction[1])
+        if length < 1e-12 or abs(direction[2]) > 1e-9:
+            raise ValueError("rib/web centerline must have a nonzero XY direction")
+        dx, dy = direction[0]/length, direction[1]/length
+        points = [(center[0] + dx*x-dy*y, center[1] + dy*x+dx*y, center[2])
+                  for x,y in [(-p["length"]/2, -p["thickness"]/2), (p["length"]/2, -p["thickness"]/2),
+                              (p["length"]/2, p["thickness"]/2), (-p["length"]/2, p["thickness"]/2)]]
+        feature = prism(points, p["height"], (0, 0, 1))
+    result = boolean(host, feature, "union")
+    if len(subshapes(result, TopAbs_SOLID)) != 1:
+        raise ValueError(f"{op} must connect the host into one solid; detached features are refused")
+    return result
+
+
+def path_metrics(op, params):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopoDS import TopoDS
+
+    p = {name: copy.deepcopy(spec["default"]) for name, spec in SCHEMAS[op]["params"].items()}
+    p.update(params)
+    validate_params(op, p)
+    spine, derived = coil_path(op, p)
+    edge = TopoDS.Edge_s(subshapes(spine, TopAbs_EDGE)[0])
+    curve = BRepAdaptor_Curve(edge)
+    a, b = curve.Value(curve.FirstParameter()), curve.Value(curve.LastParameter())
+    props = GProp_GProps()
+    BRepGProp.LinearProperties_s(spine, props)
+    return {**derived, "start": [a.X(), a.Y(), a.Z()], "end": [b.X(), b.Y(), b.Z()], "length": props.Mass()}
+
+
 def build(op, params, bodies=None):
     from OCP.BRepPrimAPI import (
         BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeRevol,
@@ -441,6 +922,23 @@ def build(op, params, bodies=None):
     validate_params(op, params)
     p = {name: copy.deepcopy(spec["default"]) for name, spec in SCHEMAS[op]["params"].items()}
     p.update(params)
+    if op == "native_sweep":
+        return swept_feature(p, bodies or {})
+    if op == "native_loft":
+        return loft_feature(p, bodies or {})
+    if op.startswith("coil_"):
+        return coil_feature(op, p)
+    if op == "boundary_fill":
+        return boundary_cell(p["planes"])
+    if op == "pipe":
+        if p["inner_radius"] >= p["outer_radius"]:
+            raise ValueError("pipe requires positive wall thickness")
+        spine = line_wire([[0, 0, 0], [0, 0, p["length"]]])
+        outer = pipe_shell(spine, [circle_wire(p["outer_radius"])])
+        if p["inner_radius"] == 0:
+            return outer
+        inner = pipe_shell(spine, [circle_wire(p["inner_radius"])])
+        return boolean(outer, inner, "difference")
     if op == "native_extrude":
         return extrude(p, bodies or {})
     origin = gp_Pnt(*vector(p.get("origin", [0, 0, 0]), "origin"))

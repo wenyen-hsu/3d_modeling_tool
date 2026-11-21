@@ -16,13 +16,17 @@ from urllib.request import Request, urlopen
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRep import BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepGProp import BRepGProp
+from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
-from OCP.GeomAbs import GeomAbs_Cylinder
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Vec
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
@@ -51,6 +55,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
     def volume(self, expected, ident=None):
         body = self.session.dag.bodies[ident or self.session.dag.active_body_id]
         self.close(body.volume(), expected)
+        self.close(self.session.dag.safe.measure_solid(body)["volume_mm3"], expected)
 
     def bbox(self, lo, hi, ident=None):
         body = self.session.dag.bodies[ident or self.session.dag.active_body_id]
@@ -480,6 +485,274 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.volume(1000)
         self.roundtrip()
 
+    def test_sweep(self):
+        self.create("native_sweep")
+        self.volume(20 * math.pi ** 2)
+        self.assertEqual(len(self.session.dag.bodies), 1)
+        self.rejected(lambda: self.session.apply("native_sweep", {"radius": 11}))
+        self.roundtrip()
+
+    def test_loft(self):
+        self.create("native_loft")
+        self.volume(1750 * math.pi / 3)
+        self.bbox([-10, -10, 0], [10, 10, 10])
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": [
+            {"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 0, "radius": 10}]}))
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": []}))
+        self.roundtrip()
+
+    def separated_walls(self):
+        first = self.create("box", length=2)
+        second = self.create("box", origin=[12, 0, 0], length=2, new_body=True)
+        self.create("combine", operation="union", target_body_id=first, tool_body_ids=[second], keep_tools=False)
+        self.volume(400)
+
+    def test_rib(self):
+        self.separated_walls()
+        self.rejected(lambda: self.session.apply("rib", {"center": [25, 5, 0]}))
+        self.create("rib")
+        self.volume(600)
+        self.bbox([0, 0, 0], [14, 10, 10])
+        self.assertEqual(len(self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_SOLID)), 1)
+        self.roundtrip()
+
+    def test_web(self):
+        self.separated_walls()
+        self.rejected(lambda: self.session.apply("web", {"thickness": 0}))
+        self.create("web")
+        self.volume(800)
+        self.roundtrip()
+
+    def test_emboss(self):
+        self.create("box", length=20, width=20, height=2)
+        self.rejected(lambda: self.session.apply("emboss", {"center": [30, 30, 2]}))
+        self.create("emboss")
+        self.volume(800 + 25 * math.pi)
+        self.bbox([0, 0, 0], [20, 20, 3])
+        self.roundtrip()
+
+    def coil_acceptance(self, op, **params):
+        ident = self.create(op, **params)
+        stored = self.session.dag.nodes[ident].params
+        metrics = self.session.dag.safe.native_path_metrics(op, stored)
+        self.close(metrics["height"], params.get("height", 20))
+        self.close(metrics["pitch"], 5)
+        self.close(metrics["revolutions"], params.get("height", 20) / 5)
+        self.close(metrics["end"][2] - metrics["start"][2], metrics["height"])
+        bounds = self.session.dag.body.bounding_box()
+        self.assertGreater(bounds[1][2] - bounds[0][2], metrics["height"])
+        caps = []
+        exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+        while exp.More():
+            face = TopoDS.Face_s(exp.Current())
+            if BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane:
+                props = GProp_GProps()
+                BRepGProp.SurfaceProperties_s(face, props)
+                caps.append(props.CentreOfMass().Z())
+            exp.Next()
+        self.assertEqual(len(caps), 2)
+        self.close(max(caps) - min(caps), metrics["height"])
+        self.rejected(lambda: self.session.apply(op, {"pitch": 0}))
+        self.roundtrip()
+        return ident, metrics
+
+    def test_coil_revolution_height(self):
+        ident, metrics = self.coil_acceptance("coil_revolution_height", revolutions=4, height=20)
+        self.assertEqual(self.session.dag.nodes[ident].params["revolutions"], 4)
+        self.assertEqual(self.session.dag.nodes[ident].params["height"], 20)
+        self.close(metrics["pitch"], 5)
+        self.coil_acceptance("coil_revolution_height", revolutions=3.8, height=19)
+
+    def test_coil_revolution_pitch(self):
+        ident, metrics = self.coil_acceptance("coil_revolution_pitch", revolutions=4, pitch=5)
+        self.assertEqual(self.session.dag.nodes[ident].params["revolutions"], 4)
+        self.assertEqual(self.session.dag.nodes[ident].params["pitch"], 5)
+        self.close(metrics["height"], 20)
+        self.coil_acceptance("coil_revolution_pitch", revolutions=3.8, pitch=5, height=19)
+
+    def test_coil_height_pitch(self):
+        ident, metrics = self.coil_acceptance("coil_height_pitch", height=20, pitch=5)
+        self.assertEqual(self.session.dag.nodes[ident].params["height"], 20)
+        self.assertEqual(self.session.dag.nodes[ident].params["pitch"], 5)
+        self.close(metrics["revolutions"], 4)
+        self.coil_acceptance("coil_height_pitch", height=19, pitch=5)
+
+    def test_coil_spiral(self):
+        self.create("coil_spiral")
+        metrics = self.session.dag.safe.native_path_metrics("coil_spiral", {})
+        self.close(math.hypot(*metrics["start"][:2]), 5)
+        self.close(math.hypot(*metrics["end"][:2]), 11)
+        self.close(metrics["revolutions"], 3)
+        self.close(metrics["end"][2] - metrics["start"][2], 0)
+        caps = []
+        exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+        while exp.More():
+            face = TopoDS.Face_s(exp.Current())
+            if BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane:
+                props = GProp_GProps()
+                BRepGProp.SurfaceProperties_s(face, props)
+                center = props.CentreOfMass()
+                caps.append(math.hypot(center.X(), center.Y()))
+            exp.Next()
+        self.assertEqual(len(caps), 2)
+        for radius, expected in zip(sorted(caps), [5, 11]):
+            self.close(radius, expected)
+        self.rejected(lambda: self.session.apply("coil_spiral", {"wire_radius": 0}))
+        self.rejected(lambda: self.session.apply("coil_spiral", {"pitch": 0}))
+        self.roundtrip()
+
+    def test_pipe(self):
+        self.create("pipe")
+        self.volume(50 * math.pi)
+        self.bbox([-3, -3, 0], [3, 3, 10])
+        self.assertEqual(self.session.dag.body.face_count(), 4)
+        self.rejected(lambda: self.session.apply("pipe", {"inner_radius": 3}))
+        self.roundtrip()
+
+    def test_boundary_fill(self):
+        self.create("boundary_fill")
+        self.volume(1000)
+        self.bbox([0, 0, 0], [10, 10, 10])
+        self.assertEqual(self.session.dag.body.face_count(), 6)
+        planes = copy.deepcopy(viewer._hist.NATIVE_SCHEMAS["boundary_fill"]["params"]["planes"]["default"])
+        self.rejected(lambda: self.session.apply("boundary_fill", {"planes": planes[:-1]}))
+        self.rejected(lambda: self.session.apply("boundary_fill", {"planes": []}))
+        self.roundtrip()
+
+    def test_sweep_single_path_profile_vs_solid_body(self):
+        self.create("native_sweep", path_mode="line", length=10)
+        self.volume(40 * math.pi)
+        self.roundtrip()
+        source = self.create("box", length=2, width=2, height=2)
+        self.rejected(lambda: self.session.apply("native_sweep", {"path_mode": "line", "source_mode": "solid", "source_body_id": "SHEET-STALE"}))
+        face = TopoDS.Face_s(TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE).Current())
+        with patch.object(self.session.dag.safe._brep_features(), "native_body", return_value=face):
+            self.rejected(lambda: self.session.apply("native_sweep", {"path_mode": "line", "source_mode": "solid", "source_body_id": source}))
+        self.create("native_sweep", path_mode="line", source_mode="solid", source_body_id=source, length=10)
+        self.volume(48)
+        self.bbox([0, 0, 0], [2, 2, 12])
+        self.assertEqual(len(self.session.dag.bodies), 1)
+        self.roundtrip()
+
+    def test_sweep_guide_rail_guide_surface_profile_scaling(self):
+        self.create("native_sweep", path_mode="line", length=20, guide_mode="rail")
+        self.volume(560 * math.pi / 3)
+        self.bbox([-4, -4, 0], [4, 4, 20])
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("native_sweep", {"path_mode": "line", "length": 20,
+            "guide_mode": "rail", "rail": [[2, 3, 0], [4, 3, 20]]}))
+        self.create("native_sweep", path_mode="line", length=20, guide_mode="surface")
+        self.volume(80 * math.pi)
+        self.bbox([-2, -2, 0], [2, 2, 20])
+        self.roundtrip()
+
+    def section_radius(self, z, radius):
+        section = BRepAlgoAPI_Section(self.session.dag.body.raw, gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), False)
+        section.Build()
+        self.assertTrue(section.IsDone())
+        box = Bnd_Box()
+        BRepBndLib.AddOptimal_s(section.Shape(), box, False, False)
+        xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
+        for actual in (-xmin, -ymin, xmax, ymax):
+            self.close(actual, radius)
+        self.close(zmin, z)
+        self.close(zmax, z)
+
+    def test_loft_g0_g1_g2_rails_centerline_closed(self):
+        self.create("native_loft", sections=[{"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 10, "radius": 5 + 10/12}])
+        self.section_radius(0, 5)
+        exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+        angles = []
+        while exp.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(exp.Current()))
+            if surface.GetType() != GeomAbs_Plane:
+                point, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+                surface.D1((surface.FirstUParameter() + surface.LastUParameter())/2, surface.FirstVParameter(), point, du, dv)
+                tangent = max((du, dv), key=lambda vec: abs(vec.Z()))
+                angles.append(math.acos(min(1, abs(tangent.Z())/tangent.Magnitude())))
+            exp.Next()
+        self.assertTrue(angles)
+        for angle in angles:
+            self.close(angle, math.atan(1/12))
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("native_loft", {"section_ids": ["s0", "SECTION-STALE"]}))
+        for mode in ("g1", "g2"):
+            def missing_support():
+                with self.assertRaisesRegex(HistoryReplayError, "adjacent cylindrical support face"):
+                    self.session.apply("native_loft", {"mode": mode})
+                return {"ok": False}
+            self.rejected(missing_support)
+            source = self.create("cylinder", origin=[0, 0, -10], radius=5, height=10)
+            exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+            face_id = 0
+            while exp.More():
+                support = BRepAdaptor_Surface(TopoDS.Face_s(exp.Current()))
+                if support.GetType() == GeomAbs_Cylinder:
+                    break
+                face_id += 1
+                exp.Next()
+            self.assertTrue(exp.More())
+            delta = 100/72
+            self.create("native_loft", mode=mode, support_body_id=source, support_face_id=face_id,
+                sections=[{"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 10, "radius": 5+delta}])
+            degree = 2 if mode == "g1" else 3
+            self.volume(math.pi*10*(25 + 10*delta/(degree+1) + delta**2/(2*degree+1)))
+            exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+            measured = 0
+            while exp.More():
+                surface = BRepAdaptor_Surface(TopoDS.Face_s(exp.Current()))
+                if surface.GetType() != GeomAbs_Plane:
+                    for fraction in (.05, .23, .49, .72, .95):
+                        point, du, dv, duu, dvv, duv = gp_Pnt(), gp_Vec(), gp_Vec(), gp_Vec(), gp_Vec(), gp_Vec()
+                        surface.D2(surface.FirstUParameter() + fraction*(surface.LastUParameter()-surface.FirstUParameter()),
+                                   surface.FirstVParameter(), point, du, dv, duu, dvv, duv)
+                        other, su, sv, suu, svv, suv = gp_Pnt(), gp_Vec(), gp_Vec(), gp_Vec(), gp_Vec(), gp_Vec()
+                        support.D2(math.atan2(point.Y(), point.X()), support.LastVParameter(), other, su, sv, suu, svv, suv)
+                        self.assertLessEqual(point.Distance(other), 1e-6)
+                        angle = math.acos(max(-1, min(1, dv.Dot(sv)/(dv.Magnitude()*sv.Magnitude()))))
+                        self.assertLessEqual(angle, 1e-4)
+                        curvature = dvv.Multiplied(1/dv.SquareMagnitude()).Subtracted(dv.Multiplied(dv.Dot(dvv)/dv.SquareMagnitude()**2))
+                        support_curvature = svv.Multiplied(1/sv.SquareMagnitude()).Subtracted(sv.Multiplied(sv.Dot(svv)/sv.SquareMagnitude()**2))
+                        difference = curvature.Subtracted(support_curvature).Magnitude()
+                        if mode == "g1":
+                            self.close(difference, 1/36)
+                            self.assertGreater(difference, 1e-4)
+                        else:
+                            self.assertLessEqual(difference, 1e-5)
+                        measured += 1
+                exp.Next()
+            self.assertEqual(measured, 5)
+            self.roundtrip()
+        source = self.create("box")
+        def unsupported_support():
+            with self.assertRaisesRegex(HistoryReplayError, "cylindrical support face, not an arbitrary support surface"):
+                self.session.apply("native_loft", {"mode": "g2", "support_body_id": source, "support_face_id": 0})
+            return {"ok": False}
+        self.rejected(unsupported_support)
+        sections = [{"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 5, "radius": 7.5}, {"id": "c", "z": 10, "radius": 10}]
+        rails = [[[5, 0, 0], [7.5, 0, 5], [10, 0, 10]], [[-5, 0, 0], [-7.5, 0, 5], [-10, 0, 10]]]
+        for mode in ("rails", "centerline"):
+            self.create("native_loft", mode=mode, sections=sections, rails=rails)
+            self.volume(1750 * math.pi / 3)
+            for z, radius in [(0, 5), (5, 7.5), (10, 10)]:
+                self.section_radius(z, radius)
+            self.roundtrip()
+        bad_rails = copy.deepcopy(rails)
+        bad_rails[1][1][1] = 1
+        self.rejected(lambda: self.session.apply("native_loft", {"mode": "rails", "sections": sections, "rails": bad_rails}))
+        cyclic = [{"id": str(i), "angle_deg": i * 120, "radius": 1} for i in range(3)]
+        self.create("native_loft", mode="closed", sections=cyclic)
+        self.volume(20 * math.pi ** 2)
+        exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_FACE)
+        while exp.More():
+            self.assertNotEqual(BRepAdaptor_Surface(TopoDS.Face_s(exp.Current())).GetType(), GeomAbs_Plane)
+            exp.Next()
+        self.rejected(lambda: self.session.apply("native_loft", {"mode": "closed", "sections": cyclic[:2]}))
+        self.roundtrip()
+        self.create("native_loft", sections=[{"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 10, "radius": 5}])
+        self.volume(250 * math.pi)
+        self.roundtrip()
+
     def test_extrude_start_profile_offset_object(self):
         for mode, offset in [("profile", 0), ("offset", 2)]:
             with self.subTest(mode=mode):
@@ -555,7 +828,8 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             code, payload = request("/api/ops")
             self.assertEqual(code, 200)
             self.assertEqual(set(payload["native_brep"]), {"box", "cylinder", "sphere", "torus", "revolve", "native_extrude", "combine",
-                "press_pull", "fillet", "chamfer", "shell", "draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "delete_feature"})
+                "press_pull", "fillet", "chamfer", "shell", "draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "delete_feature",
+                "native_sweep", "native_loft", "rib", "web", "emboss", "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill"})
             for schema in payload["native_brep"].values():
                 self.assertEqual(set(schema["label"]), {"en", "zh-TW"})
                 for spec in schema["params"].values():

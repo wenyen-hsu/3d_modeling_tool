@@ -80,6 +80,9 @@
           tables[locale][`op.${op}`] = schema.label[locale];
           for (const [name, spec] of Object.entries(schema.params)) {
             tables[locale][`field.${op}.${name}`] = spec.label[locale];
+            for (const [value, labels] of Object.entries(spec.enumLabels || {})) {
+              tables[locale][`choice.${op}.${name}.${value}`] = labels[locale];
+            }
           }
         }
       }
@@ -128,7 +131,9 @@
               const option = element("option", value);
               option.value = value;
               input.appendChild(option);
-              labels.push({ node: option, key: value, prefix: "nativeBrep" });
+              labels.push(spec.enumLabels?.[value]
+                ? { node: option, key: `choice.${picker.value}.${name}.${value}`, prefix: "nativeBrepSchema" }
+                : { node: option, key: value, prefix: "nativeBrep" });
             }
           } else if (spec.type === "boolean") input.type = "checkbox";
           else if (["number", "integer"].includes(spec.type)) {

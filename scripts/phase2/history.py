@@ -234,8 +234,9 @@ def _load_safe():
 
 
 NATIVE_SCHEMAS = _load_safe().brep_feature_schemas()
-NATIVE_CREATE_OPS = ("sphere", "torus", "native_extrude", "native_compound")
-NATIVE_MODIFY_OPS = ("draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy")
+NATIVE_CREATE_OPS = ("sphere", "torus", "native_extrude", "native_compound", "native_sweep", "native_loft",
+                     "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill")
+NATIVE_MODIFY_OPS = ("draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "rib", "web", "emboss")
 CREATE_OPS += NATIVE_CREATE_OPS
 MODIFY_OPS += NATIVE_MODIFY_OPS
 BODY_TARGET_OPS += NATIVE_MODIFY_OPS
@@ -467,7 +468,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             or op == "shell" and p.get("open_top")
             or op == "press_pull" and "face_id" in p):
         return safe.native_modify(op, p, body, resolved), body.copy() if op == "fillet" else pre_fillet
-    if op in ("box", "cylinder", "sphere", "torus", "revolve", "native_extrude"):
+    if op in NATIVE_CREATE_OPS or op in ("box", "cylinder", "revolve"):
         return safe.native_feature(op, p, bodies), None
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
@@ -1163,7 +1164,9 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            if not ((op == "native_sweep" and params.get("source_mode") == "solid")
+                    or (op == "native_loft" and params.get("mode") in ("g1", "g2"))):
+                self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
@@ -1248,7 +1251,7 @@ class HistoryDAG:
         if node_id not in self.nodes:
             raise HistoryReplayError("unknown feature to delete")
         index = self.order.index(node_id)
-        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id")
+        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id")
         for ident in self.order[index + 1:]:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]
