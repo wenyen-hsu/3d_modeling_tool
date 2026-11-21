@@ -1084,13 +1084,29 @@ class Session:
             "drive", "animate", "edit_joint", "lock_joint", "suppress_joint", "add_motion_link",
             "add_contact_set", "measure_dof", "contact_distances", "set_coordinates",
         }
-        if action not in methods | {"add_component", "unground"}:
+        if action not in methods | {"add_component", "unground", "fixture"}:
             raise ValueError(f"unknown kinematics action {action!r}")
         proposed = copy.copy(self)
         proposed.kinematics = self.kinematics._candidate() if self.kinematics else _kinematics.Assembly()
         proposed.kinematic_components = copy.deepcopy(self.kinematic_components)
         proposed._measurement_cache = dict(self._measurement_cache)
-        if action == "add_component":
+        if action == "fixture":
+            if arguments:
+                raise ValueError("fixture does not accept additional fields")
+            source = HistoryDAG()
+            source.reset()
+            proposed.kinematics = _kinematics.Assembly("FX-F7-JOINTS")
+            proposed.kinematic_components = {}
+            for cid, x, grounded in (("BASE", 0, True), ("LINK", 15, False)):
+                proposed.kinematics.add_component(cid, source.body, _kinematics.frame((x, 0, 0)), grounded)
+                proposed.kinematic_components[cid] = {
+                    "id": cid, "name": cid, "material": dict(DEFAULT_MATERIAL),
+                    "history": _history_definitions(source), "body_id": source.active_body_id,
+                }
+            proposed.kinematics.add_origin("base_origin", "BASE")
+            proposed.kinematics.add_origin("link_origin", "LINK")
+            result = {"fixture": "FX-F7-JOINTS"}
+        elif action == "add_component":
             if set(arguments) - {"cid", "name", "body_id", "pose", "grounded", "material"}:
                 raise ValueError("unsupported component capture fields")
             cid = _kinematics.identifier(arguments.get("cid"))

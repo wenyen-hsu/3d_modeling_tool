@@ -527,6 +527,41 @@ class F7AssemblySessionTests(unittest.TestCase):
         self.assertAlmostEqual(self.session.assembly.joints["hinge"].target, 15)
         self.assertIsNone(self.session.kinematics)
 
+    def test_f7_fixture_replaces_only_kinematics_and_is_transactional(self):
+        self.request("/api/assembly", {"action": "revolute"})
+        legacy = self.session.assembly.definition()
+        modeled = copy.deepcopy(self.session.dag.to_list())
+        selection = copy.deepcopy(self.session.dag.selection)
+        self.kin("move_component", cid="LINK", pose=pose(99))
+        self.request("/api/document/save", {})
+        saved_bytes = self.backup.read_bytes()
+        fixture = self.kin("fixture")["kinematics"]
+        self.assertEqual(fixture["name"], "FX-F7-JOINTS")
+        self.assertEqual(fixture["components"]["BASE"], {"pose": pose(), "grounded": True})
+        self.assertEqual(fixture["components"]["LINK"], {"pose": pose(15), "grounded": False})
+        vertices = np.array(fixture["geometry"]["BASE"]["positions"]).reshape(-1, 3)
+        np.testing.assert_allclose(vertices.min(axis=0), [0, 0, 0], atol=1e-9)
+        np.testing.assert_allclose(vertices.max(axis=0), [10, 10, 10], atol=1e-9)
+        self.assertAlmostEqual(fixture["geometry"]["BASE"]["volume"], 1000, places=6)
+        self.assertEqual(set(fixture["origins"]), {"base_origin", "link_origin"})
+        self.assertEqual(self.session.assembly.definition(), legacy)
+        self.assertEqual(self.session.dag.to_list(), modeled)
+        self.assertEqual(self.session.dag.selection, selection)
+        self.assertEqual(self.backup.read_bytes(), saved_bytes)
+        self.reject("fixture", unexpected=True)
+        original = kernel.Assembly.add_origin
+
+        def fail_child(assembly, oid, *args, **kwargs):
+            if oid == "link_origin":
+                raise RuntimeError("injected fixture origin failure")
+            return original(assembly, oid, *args, **kwargs)
+
+        with patch.object(kernel.Assembly, "add_origin", fail_child):
+            self.reject("fixture")
+        saved = self.request("/api/document/save", {})
+        self.request("/api/document/open", {"document": saved})
+        self.assertEqual(self.request("/api/document"), saved)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
