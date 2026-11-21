@@ -884,6 +884,7 @@
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
     window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
+    window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
     updateDocumentTitle();
 
@@ -1470,6 +1471,10 @@
         list.appendChild(row);
       });
       updateSketchConstraintFields();
+    }
+
+    function rerenderSketchConstraintsForLocale() {
+      if (current && current.sketch) renderSketchConstraints(current.sketch);
     }
 
     function updateSketchConstraintFields() {
