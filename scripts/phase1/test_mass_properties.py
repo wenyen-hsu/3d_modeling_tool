@@ -150,6 +150,40 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                                full_length=False, length=6, offset=1)
         return safe, blank, threaded
 
+    def test_command_reuses_fresh_measurement_and_invalidates_changed_body(self):
+        session = Session()
+        session.dag.load_definitions([])
+        safe = session.dag.safe
+        with patch.object(safe, "measure_solid", wraps=safe.measure_solid) as measured:
+            session.payload()
+            self.assertEqual(measured.call_count, 0)
+            first = session.apply("box", {"length": 2, "width": 3, "height": 4})
+            self.assertEqual(measured.call_count, 1)
+            self.close(first["physical"]["model"]["volume_mm3"], 24)
+            session.payload()
+            self.assertEqual(measured.call_count, 1)
+            edited = session.edit(first["history"][-1]["id"], {"length": 4})
+            self.assertEqual(measured.call_count, 2)
+            self.close(edited["physical"]["model"]["volume_mm3"], 48)
+            self.close(edited["physical"]["model"]["centroid_mm"][0], 2)
+
+    def test_command_measurement_cache_follows_upstream_plane_edit(self):
+        session = Session()
+        session.dag.load_definitions([])
+        plane = session.apply("plane_points", {"a": [1, 2, 3], "b": [11, 2, 3], "c": [1, 12, 4]})
+        plane_id = plane["history"][-1]["id"]
+        session.apply("sketch", {"plane_ref": plane["plane"]["ref"]})
+        safe = session.dag.safe
+        with patch.object(safe, "measure_solid", wraps=safe.measure_solid) as measured:
+            first = session.apply("sketch_extrude", {"distance": 4, "result_mode": "separate"})
+            self.assertEqual(measured.call_count, 1)
+            edited = session.edit(plane_id, {"a": [1, 2, 8], "b": [11, 2, 8], "c": [1, 12, 9]})
+            self.assertEqual(measured.call_count, 2)
+            before, after = first["physical"]["model"], edited["physical"]["model"]
+            self.close(after["volume_mm3"], before["volume_mm3"])
+            for index, delta in enumerate((0, 0, 5)):
+                self.close(after["centroid_mm"][index], before["centroid_mm"][index] + delta)
+
     def test_removed_window_has_real_mass_properties_after_adaptive_refinement(self):
         safe, blank, threaded = self.threaded_fixture()
         removed = safe.boolean_difference(blank, threaded)
@@ -318,6 +352,78 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 self.close(props.Mass(), 5 * math.pi ** 2)
                 self.assertEqual(props.Mass(), volume)
                 self.assertTrue(integrate.call_args.args[5])
+
+    def test_gauss_volume_pair_must_agree_even_when_each_matches_gk(self):
+        safe, body = self.curved_sweep()
+        volume = body.volume()
+        gauss = BRepGProp.VolumeProperties_s
+        compared = []
+        def disagree(shape, props, accuracy):
+            reference = GProp_GProps()
+            gauss(shape, reference, accuracy)
+            target = volume * (1 + (-.75e-6 if not compared else .75e-6))
+            props.Add(reference, target / reference.Mass())
+            compared.append(props.Mass())
+            return 0.0
+        def fallback(shape, props, accuracy, closed, spans, centroid, inertia):
+            self.assertTrue(centroid and inertia)
+            return gauss(shape, props, 1e-10)
+        with patch.object(BRepGProp, "VolumeProperties_s", side_effect=disagree), \
+                patch.object(safe, "_moments_agree", return_value=True), \
+                patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=fallback) as integrate:
+            props = safe._mass_properties(body.raw, centroid=True)
+        self.assertEqual(len(compared), 2)
+        self.assertTrue(all(math.isclose(candidate, volume, rel_tol=safe.VOLUME_ACCURACY) for candidate in compared))
+        self.assertFalse(math.isclose(*compared, rel_tol=safe.VOLUME_ACCURACY))
+        integrate.assert_called_once()
+        self.assertEqual(props.Mass(), volume)
+
+    def test_plane_extrude_rejects_inconsistent_gauss_despite_tiny_error_estimates(self):
+        session = Session()
+        session.dag.load_definitions([])
+        plane = session.apply("plane_points", {"a": [1, 2, 3], "b": [11, 2, 3], "c": [1, 12, 4]})
+        session.apply("sketch", {"plane_ref": plane["plane"]["ref"]})
+        sketch = session.sketch_action("spline", {"points": [[1, 2], [3, 1], [5, 2], [3, 3]], "closed": True})
+        session.apply("sketch_extrude", {"distance": 4, "result_mode": "separate",
+                                         "region_ids": [region["id"] for region in sketch["sketch"]["regions"]]})
+        safe = session.dag.safe
+        body = min(session.dag.bodies.values(), key=lambda candidate: candidate.volume())
+        def values(props):
+            center, inertia = props.CentreOfMass(), props.MatrixOfInertia()
+            return {"volume": props.Mass(), "centroid": [center.X(), center.Y(), center.Z()],
+                    "inertia": [[inertia.Value(i, j) for j in range(1, 4)] for i in range(1, 4)]}
+        evaluations, records = [], []
+        for accuracy in (1e-10, 1e-12):
+            props = GProp_GProps()
+            error = BRepGProp.VolumeProperties_s(body.raw, props, accuracy)
+            evaluations.append(props)
+            records.append({"accuracy": accuracy, "reported_error": error, "properties": values(props)})
+            self.assertGreaterEqual(error, 0)
+            self.assertLess(error, safe.VOLUME_ACCURACY)
+        with self.capture_gk(safe) as trace:
+            returned = safe._mass_properties(body.raw, centroid=True)
+        fallback = any(row["scope"] == "whole" and row["centroid"] for row in trace)
+        actual = values(returned)
+        deltas = [{"volume": abs(record["properties"]["volume"] - actual["volume"]),
+                   "centroid": [abs(a-b) for a, b in zip(record["properties"]["centroid"], actual["centroid"])],
+                   "inertia": [[abs(record["properties"]["inertia"][i][j] - actual["inertia"][i][j])
+                                for j in range(3)] for i in range(3)]} for record in records]
+        self.precision_artifact("plane-three-points-gauss-inconsistency", {
+            "gauss_evaluations": records, "gk_integrations": trace,
+            "gk_error_estimates": self.scalar_error_estimates(trace),
+            "scalar_refinement_taken": any(row["scope"] == "face" and row["accuracy"] < safe.VOLUME_ACCURACY for row in trace),
+            "gauss_vs_full_gk_absolute_deltas": deltas, "full_gk_fallback_called": fallback,
+            "returned": actual, "comparison_tolerance": safe.VOLUME_ACCURACY,
+        })
+        self.assertTrue(fallback)
+        self.assertFalse(math.isclose(evaluations[0].Mass(), evaluations[1].Mass(), rel_tol=safe.VOLUME_ACCURACY))
+        self.assertTrue(all(not math.isclose(candidate.Mass(), returned.Mass(), rel_tol=safe.VOLUME_ACCURACY)
+                            for candidate in evaluations))
+        self.assertEqual(returned.Mass(), body.volume())
+        self.close(returned.Mass(), 4 * 82 / 15)
+        frame = plane["plane"]
+        for i, coordinate in enumerate(actual["centroid"]):
+            self.close(coordinate, frame["origin"][i] + 3*frame["xdir"][i] + 2*frame["ydir"][i] + 2*frame["normal"][i])
 
     def test_moment_disagreement_uses_full_gk_and_preserves_scalar_volume(self):
         safe, body = self.curved_sweep()

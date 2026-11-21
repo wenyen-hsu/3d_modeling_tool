@@ -385,6 +385,7 @@ def _mass_properties(shape, relative_accuracy=VOLUME_ACCURACY, centroid=False):
                         error = BRepGProp.VolumeProperties_s(shape, refined, min(1e-12, relative_accuracy))
                         if (0 <= error <= relative_accuracy
                                 and math.isclose(refined.Mass(), volume, rel_tol=relative_accuracy)
+                                and math.isclose(moments.Mass(), refined.Mass(), rel_tol=relative_accuracy)
                                 and _moments_agree(moments, refined, relative_accuracy)):
                             return _MassProperties(volume, refined)
                 except Exception:

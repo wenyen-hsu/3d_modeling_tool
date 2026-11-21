@@ -1030,7 +1030,10 @@ class Session:
                     self._document_bytes()
                 self._mark_document_modified()
                 self._surface_measurement = None
-                self._measurement_cache = {}
+                self._measurement_cache = {
+                    key: measurement for key, measurement in self._measurement_cache.items()
+                    if measurement is not snapshot["measurement_cache"].get(key)
+                }
                 payload = self.payload()
                 if isinstance(result, dict) and "imported_mesh_id" in result:
                     payload["imported_mesh_id"] = result["imported_mesh_id"]
