@@ -968,6 +968,15 @@ class StepHttpTests(unittest.TestCase):
         plate_id, root_id = sorted(self.session.dag.bodies,
                                    key=lambda key: self.session.dag.bodies[key].bounding_box()[0][0])
         self.session.select_body(plate_id)
+        original_mesh = self.session.payload()
+        self.assertEqual([edge["id"] for edge in original_mesh["edge_frames"]], list(range(12)))
+        self.assertEqual({tuple(vertex["position"]) for vertex in original_mesh["vertices"]},
+                         {(x, y, z) for x in (0., 12.) for y in (0., 4.) for z in (0., 2.)})
+        self.session.select("vertex", 0, plate_id)
+        vertex_selection = copy.deepcopy(self.session.dag.selection)
+        with self.assertRaises(ValueError):
+            self.session.select("vertex", 8, plate_id)
+        self.assertEqual(self.session.dag.selection, vertex_selection)
         top = next(surface for surface in self.session.dag.mesh["face_surfaces"]
                    if surface["kind"] == "plane" and surface["normal"][2] > .99)
         self.session.select("face", top["id"], plate_id, [8., 2., 2.])
@@ -1028,6 +1037,10 @@ class StepHttpTests(unittest.TestCase):
             for key, body in self.session.dag.bodies.items():
                 self.assertTrue(body.native_exact, key)
                 self.assertAlmostEqual(body.volume(), 8. if key == root_id else volume, delta=1e-5)
+                mesh = self.session.dag.body_meshes[key]
+                self.assertEqual(len(mesh["vertices"]), 8 if key == root_id else 10)
+                self.assertEqual([edge["id"] for edge in mesh["edge_frames"]],
+                                 list(range(12 if key == root_id else 15)))
             exported = self._export_step("all")
             self._assert_step_matches(exported, expected)
             return exported
