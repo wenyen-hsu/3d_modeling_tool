@@ -357,6 +357,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
     else:
         required |= {"undo_redo", "integrity"}
         allowed |= {"undo_redo", "integrity"}
+        allowed.add("active_body_id")
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -537,9 +538,13 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
     ]
 
 
-def _fresh_dag(definitions: list[dict]) -> HistoryDAG:
+def _fresh_dag(definitions: list[dict], body_id: str | None = None) -> HistoryDAG:
     dag = HistoryDAG()
     dag.load_definitions(definitions)
+    if body_id is not None:
+        if type(body_id) is not str or body_id not in dag.bodies:
+            raise HistoryReplayError(f"component references missing body id {body_id!r}")
+        dag.select_body(body_id)
     return dag
 
 
@@ -583,6 +588,12 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
 def _validate_document_shapes(document: dict) -> None:
     material_keys = {"name", "density_kg_m3"}
     history_keys = {"id", "op", "params", "query", "parents"}
+    if (
+        "active_body_id" in document
+        and document["active_body_id"] is not None
+        and type(document["active_body_id"]) is not str
+    ):
+        raise DocumentError("invalid_document", "active_body_id must be a string or null")
     if type(document.get("material")) is not dict or set(document["material"]) != material_keys:
         raise DocumentError("invalid_document", "document material has an invalid shape")
     if type(document.get("history")) is not list or len(document["history"]) > 1000 or any(
@@ -592,8 +603,11 @@ def _validate_document_shapes(document: dict) -> None:
     if type(document.get("components")) is not list or len(document["components"]) > MAX_COMPONENTS:
         raise DocumentError("invalid_document", "document components must be a list")
     for component in document["components"]:
-        if type(component) is not dict or set(component) != {"id", "name", "material", "history"}:
+        component_keys = {"id", "name", "material", "history"}
+        if type(component) is not dict or set(component) not in (component_keys, component_keys | {"body_id"}):
             raise DocumentError("invalid_document", "component snapshot has an invalid shape")
+        if "body_id" in component and type(component["body_id"]) is not str:
+            raise DocumentError("invalid_document", "component body_id must be a string")
         if type(component["material"]) is not dict or set(component["material"]) != material_keys:
             raise DocumentError("invalid_document", "component material has an invalid shape")
         if type(component["history"]) is not list or len(component["history"]) > 1000 or any(
@@ -653,6 +667,7 @@ class Session:
             "checksum": None,
         }
         self._validated_document_digest: str | None = None
+        self._persist_active_body_selection = False
         self.components: dict[str, dict] = {}
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
@@ -715,10 +730,13 @@ class Session:
             result = operation()
             if isinstance(result, dict) and result.get("ok") is False:
                 error = str(result.get("error") or "Modeling operation failed")
+                sketch_diagnostics = copy.deepcopy(result.get("sketch_diagnostics"))
                 self._restore_modeling_command(snapshot, error)
                 failed = self.payload()
                 failed["ok"] = False
                 failed["error"] = error
+                if sketch_diagnostics is not None:
+                    failed["sketch_diagnostics"] = sketch_diagnostics
                 return failed
             definitions = _history_definitions(self.dag)
             if definitions != snapshot["definitions"]:
@@ -731,7 +749,14 @@ class Session:
                 return self.payload()
             return result
         except Exception as exc:
+            sketch_diagnostics = copy.deepcopy(getattr(exc, "sketch_diagnostics", None))
             self._restore_modeling_command(snapshot, str(exc))
+            if sketch_diagnostics is not None:
+                failed = self.payload()
+                failed["ok"] = False
+                failed["error"] = str(exc)
+                failed["sketch_diagnostics"] = sketch_diagnostics
+                return failed
             raise
         finally:
             self._modeling_command_depth = 0
@@ -781,6 +806,8 @@ class Session:
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
+        if op == "combine" and self.assembly is not None:
+            raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":
             if self.assembly is not None:
@@ -833,11 +860,31 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None) -> dict:
+    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
         if kind in ("face", "edge") and ident is not None:
-            self.dag.selection = {"kind": kind, "id": int(ident)}
+            if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
+                raise ValueError("face and edge selections must reference the active body")
+            if body_id is None and len(self.dag.bodies) > 1:
+                raise ValueError("body_id is required for face or edge selection with multiple bodies")
+            selected_id = int(ident)
+            self.dag.selection = {"kind": kind, "id": selected_id}
         else:
             self.dag.selection = None
+        return self.payload()
+
+    @_session_locked
+    def select_body(self, body_id: object) -> dict:
+        if type(body_id) is not str:
+            raise ValueError("body_id must be a string")
+        previous_body_id = self.dag.active_body_id
+        try:
+            self.dag.select_body(body_id)
+        except HistoryReplayError as exc:
+            raise ValueError(str(exc)) from exc
+        self._surface_measurement = None
+        if self.dag.active_body_id != previous_body_id:
+            self._persist_active_body_selection = True
+            self._mark_document_modified()
         return self.payload()
 
     @_session_locked
@@ -852,6 +899,7 @@ class Session:
         self.dag.reset()
         self.undo_stack = []
         self.redo_stack = []
+        self._persist_active_body_selection = False
         self.assembly = None
         self.components = {}
         self.component_bodies = {}
@@ -866,6 +914,8 @@ class Session:
             return self.payload()
         current = _history_definitions(self.dag)
         candidate = _fresh_dag(copy.deepcopy(source[-1]))
+        if self.dag.active_body_id in candidate.bodies:
+            candidate.select_body(self.dag.active_body_id)
         candidate.selection = None
         source.pop()
         destination.append(current)
@@ -914,45 +964,44 @@ class Session:
             return self._check_interference(data)
         if action == "drive":
             jid = data.get("joint")
-            if jid is None:
+            if not isinstance(jid, str) or not jid:
                 raise JointError("select a joint to drive")
-            joint = self.assembly.joints[jid]
+            joint = self.assembly.joints.get(jid)
+            if joint is None:
+                raise JointError(f"unknown joint {jid!r}")
             if joint.kind == "prismatic":
                 start, end = data.get("start", 0.0), data.get("end", 5.0)
             elif joint.kind == "spherical":
-                if data.get("axis"):
+                if "axis" in data:
                     start = data.get("start", 0.0)
                     end = data.get("end", 90.0)
+                elif "start" not in data and "end" not in data:
+                    start, end = [0.0, 0.0, 0.0], [30.0, 45.0, 60.0]
                 else:
-                    start = data.get("start") or [0.0, 0.0, 0.0]
-                    end = data.get("end") or [30.0, 45.0, 60.0]
+                    start, end = data.get("start", 0.0), data.get("end", 90.0)
             else:
                 start, end = data.get("start", 0.0), data.get("end", 90.0)
-            drive_options = {"axis": data["axis"]} if data.get("axis") else {}
+            drive_options = {"axis": data["axis"]} if "axis" in data else {}
             steps = data.get("steps", 8)
             self.assembly.drive(jid, start, end, steps, **drive_options)
             self._mark_document_modified()
             return self.payload()
         if action == "set_q":
-            slide = data.get("slide")
-            slide_y = data.get("slide_y")
-            jid = str(data.get("joint") or "")
+            allowed = {"action", "joint", "value", "slide", "slide_y", "rx", "ry", "rz", "rpy"}
+            unsupported = set(data) - allowed
+            if unsupported:
+                raise JointError(
+                    f"unsupported set_q argument(s): {', '.join(sorted(unsupported))}"
+                )
+            coordinate_names = {"value", "slide", "slide_y", "rx", "ry", "rz", "rpy"}
+            if any(data[name] is None for name in coordinate_names if name in data):
+                raise JointError("set_q coordinates must not be null")
+            jid = data.get("joint") or ""
             kwargs: dict = {}
-            if slide is not None:
-                kwargs["slide"] = slide
-            if slide_y is not None:
-                kwargs["slide_y"] = slide_y
-            if data.get("rpy") is not None:
-                kwargs["rpy"] = data["rpy"]
-            if data.get("rx") is not None:
-                kwargs["rx"] = data["rx"]
-            if data.get("ry") is not None:
-                kwargs["ry"] = data["ry"]
-            if data.get("rz") is not None:
-                kwargs["rz"] = data["rz"]
-            value = data.get("value")
-            if value is None and not kwargs:
-                value = 0.0
+            for name in coordinate_names - {"value"}:
+                if name in data:
+                    kwargs[name] = data[name]
+            value = data["value"] if "value" in data else None
             self.assembly.set_q(jid, value, **kwargs)
             self._mark_document_modified()
             return self.payload()
@@ -1344,12 +1393,12 @@ class Session:
                     raise ValueError(f"joint {jid!r} target is below its lower limit")
                 if joint.upper is not None and target > joint.upper:
                     raise ValueError(f"joint {jid!r} target is above its upper limit")
-                assembly.set_q(
-                    jid,
-                    target,
-                    slide=slide,
-                    slide_y=slide_y,
-                )
+                if joint.kind in ("cylindrical", "pin_slot"):
+                    assembly.set_q(jid, target, slide=slide)
+                elif joint.kind == "planar":
+                    assembly.set_q(jid, target, slide=slide, slide_y=slide_y)
+                else:
+                    assembly.set_q(jid, target)
         return assembly
 
     @_session_locked
@@ -1363,16 +1412,27 @@ class Session:
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ValueError("component name must contain 1–100 characters")
         material = _material(data.get("material") or self.material)
-        source = _fresh_dag(_history_definitions(self.dag))
+        definitions = _history_definitions(self.dag)
+        source = _fresh_dag(definitions)
+        replay_default_body_id = source.active_body_id
+        body_id = data.get("body_id", self.dag.active_body_id)
+        if type(body_id) is not str:
+            raise ValueError("body_id must be a string")
+        if body_id not in source.bodies:
+            raise ValueError(f"unknown body id {body_id!r}")
+        source.select_body(body_id)
         if source.body is None:
             raise ValueError("the current part has no solid to capture")
         proposed_components = copy.deepcopy(self.components)
-        proposed_components[pid] = {
+        component = {
             "id": pid,
             "name": name.strip(),
             "material": material,
             "history": _history_definitions(source),
         }
+        if len(source.bodies) > 1 or body_id != replay_default_body_id:
+            component["body_id"] = body_id
+        proposed_components[pid] = component
         proposed_bodies = dict(self.component_bodies)
         proposed_bodies[pid] = source.body
         identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
@@ -1451,6 +1511,8 @@ class Session:
             "assembly": self.assembly.definition() if self.assembly else None,
             "undo_redo": undo_redo,
         }
+        if self._persist_active_body_selection:
+            document["active_body_id"] = self.dag.active_body_id
         return _encode_document_v2(document)
 
     @_session_locked
@@ -1543,6 +1605,20 @@ class Session:
         history = document.get("history")
         undo_stack, redo_stack = _validated_undo_redo(document)
         candidate_dag = _fresh_dag(history)
+        has_active_body_id = "active_body_id" in document
+        if has_active_body_id:
+            active_body_id = document["active_body_id"]
+            if active_body_id is None:
+                if candidate_dag.bodies:
+                    raise DocumentError(
+                        "invalid_document", "active_body_id cannot be null when solid bodies exist"
+                    )
+            elif type(active_body_id) is not str or active_body_id not in candidate_dag.bodies:
+                raise DocumentError(
+                    "invalid_document", f"active_body_id references unknown body {active_body_id!r}"
+                )
+            else:
+                candidate_dag.select_body(active_body_id)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -1558,15 +1634,21 @@ class Session:
             if not isinstance(part_name, str) or not part_name.strip() or len(part_name) > 100:
                 raise ValueError(f"component {pid!r} name must contain 1–100 characters")
             component_material = _material(raw.get("material"))
-            part_dag = _fresh_dag(raw.get("history"))
+            try:
+                part_dag = _fresh_dag(raw.get("history"), raw.get("body_id"))
+            except HistoryReplayError as exc:
+                raise DocumentError("invalid_document", f"component {pid!r} is invalid: {exc}") from exc
             if part_dag.body is None:
                 raise ValueError(f"component {pid!r} history does not produce a solid")
-            candidate_components[pid] = {
+            component = {
                 "id": pid,
                 "name": part_name.strip(),
                 "material": component_material,
                 "history": _history_definitions(part_dag),
             }
+            if "body_id" in raw:
+                component["body_id"] = raw["body_id"]
+            candidate_components[pid] = component
             candidate_bodies[pid] = part_dag.body
         raw_assembly = document.get("assembly")
         if raw_assembly is None:
@@ -1593,6 +1675,8 @@ class Session:
                 "redo": copy.deepcopy(redo_stack),
             },
         }
+        if has_active_body_id:
+            normalized_document["active_body_id"] = document["active_body_id"]
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
@@ -1603,6 +1687,7 @@ class Session:
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
+        self._persist_active_body_selection = has_active_body_id
         self.undo_stack = undo_stack
         self.redo_stack = redo_stack
         self.components = candidate_components
@@ -1812,6 +1897,16 @@ class Session:
     @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
+        mesh["bodies"] = [
+            {
+                "id": body_id,
+                "op": self.dag.nodes[body_id].op,
+                "mesh": copy.deepcopy(body_mesh),
+            }
+            for body_id, body_mesh in self.dag.body_meshes.items()
+        ]
+        mesh["active_body_id"] = self.dag.active_body_id
+        mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
         mesh["history"] = self.dag.to_list()
@@ -1850,11 +1945,11 @@ class Session:
         for pid, uv in sk["points"].items():
             pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
         circles3 = []
-        for circ in sk.get("circles", {}).values():
+        for cid, circ in (sk.get("circles") or {}).items():
             c = pts3.get(circ["center"])
             if not c:
                 continue
-            circles3.append({"center": c, "r": float(circ["r"]), "id": circ.get("center")})
+            circles3.append({"center": c, "r": float(circ["r"]), "id": cid})
         skmod = _hist._sketch
         splines = {}
         for sid, sp in (sk.get("splines") or {}).items():
@@ -1864,7 +1959,9 @@ class Session:
                 for uv in samples_uv
             ]
             splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
+        solved = sk.get("_solved") or {}
         return {
+            "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
@@ -1873,10 +1970,19 @@ class Session:
             "splines": splines,
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
-            "status": (sk.get("_solved") or {}).get("status"),
-            "dof": (sk.get("_solved") or {}).get("dof"),
-            "can_drag": (sk.get("_solved") or {}).get("can_drag"),
-            "diagnosis": (sk.get("_solved") or {}).get("diagnosis"),
+            "parameters": sk.get("parameters") or {},
+            "status": solved.get("status"),
+            "dof": solved.get("dof"),
+            "rank": solved.get("rank"),
+            "can_drag": solved.get("can_drag"),
+            "ok": solved.get("ok"),
+            "diagnosis": solved.get("diagnosis"),
+            "residual": solved.get("residual"),
+            "constraint_residuals": solved.get("constraint_residuals") or {},
+            "constraint_row_residuals": solved.get("constraint_row_residuals") or {},
+            "conflict_constraint_ids": solved.get("conflict_constraint_ids") or [],
+            "redundant_constraint_ids": solved.get("redundant_constraint_ids") or [],
+            "failure_type": solved.get("failure_type"),
             "plane": plane,
         }
 
@@ -1898,7 +2004,41 @@ class Session:
                 args["plane_ref"] = self.dag.plane["name"]
             self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
-        sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
+        sk = copy.deepcopy(self.dag.nodes[nid].params)
+        solved_keys = (
+            "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
+            "constraint_residuals", "constraint_row_residuals", "conflict_constraint_ids",
+            "redundant_constraint_ids", "conflict_analysis", "failure_type",
+        )
+
+        def failed(solved, message):
+            payload = self.payload()
+            payload["ok"] = False
+            payload["error"] = message or "Sketch operation failed"
+            payload["sketch_diagnostics"] = {key: copy.deepcopy(solved.get(key)) for key in solved_keys}
+            return payload
+
+        def commit(solved):
+            if not solved.get("ok"):
+                return failed(solved, solved.get("diagnosis"))
+            updated = copy.deepcopy(sk)
+            updated["_solved"] = {
+                key: copy.deepcopy(solved.get(key)) for key in solved_keys
+            }
+            sketch_index = self.dag.order.index(nid)
+            downstream_feature = False
+            for downstream_id in self.dag.order[sketch_index + 1:]:
+                op = self.dag.nodes[downstream_id].op
+                if op == "sketch":
+                    break
+                if op in ("sketch_extrude", "sketch_revolve"):
+                    downstream_feature = True
+                    break
+            if downstream_feature:
+                return self.edit(nid, updated)
+            self.dag.nodes[nid].params = updated
+            return self.payload()
+
         if action == "line":
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":
@@ -1906,6 +2046,38 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "constrain":
+            kind = data.get("kind")
+            allowed = (
+                "a", "b", "line", "value", "expression", "id", "mode", "line_side",
+                "endpoint", "other_endpoint", "target",
+            )
+            extra = {key: data[key] for key in allowed if key in data and data[key] is not None}
+            skmod.add_constraint(sk, kind, **extra)
+            return commit(skmod.solve(sk))
+        elif action == "fix_origin":
+            skmod.add_constraint(sk, "fix", a=data.get("id"), target=[0.0, 0.0])
+            return commit(skmod.solve(sk))
+        elif action == "unfix":
+            skmod.remove_constraints(sk, entity=str(data.get("id")), kind="fix")
+            return commit(skmod.solve(sk))
+        elif action == "update_constraint":
+            cid = str(data.get("id") or "")
+            updates = {key: data[key] for key in (
+                "kind", "a", "b", "line", "value", "expression", "mode", "line_side",
+                "endpoint", "other_endpoint"
+            ) if key in data}
+            skmod.update_constraint(sk, cid, updates)
+            return commit(skmod.solve(sk))
+        elif action == "delete_constraint":
+            skmod.remove_constraints(sk, cid=str(data.get("id") or ""))
+            return commit(skmod.solve(sk))
+        elif action in ("set_parameter", "update_parameter"):
+            skmod.set_parameter(sk, str(data.get("name") or ""), data.get("expression"))
+            return commit(skmod.solve(sk))
+        elif action == "delete_parameter":
+            skmod.remove_parameter(sk, str(data.get("name") or ""))
+            return commit(skmod.solve(sk))
         elif action == "project":
             if self.dag.body is None:
                 raise ValueError("project edges needs a solid body")
@@ -1917,45 +2089,13 @@ class Session:
                 plane=sk.get("plane") or self.dag.plane,
                 safe=self.dag.safe,
             )
-        elif action == "constrain":
-            kind = data.get("kind")
-            extra = {k: data[k] for k in ("a", "b", "value", "id") if k in data and data[k] is not None}
-            skmod.add_constraint(sk, kind, **extra)
-            solved = skmod.solve(sk)
-            self.dag.nodes[nid].params = sk
-            self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-            }
-            if solved["status"] == "overconstrained":
-                payload = self.payload()
-                payload["ok"] = False
-                payload["error"] = solved.get("diagnosis") or "over-constrained"
-                return payload
-            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
-                return self.edit(nid, sk)
-            return self.payload()
         elif action == "drag":
             solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
-            self.dag.nodes[nid].params = sk
-            self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-            }
-            if not solved.get("ok"):
-                payload = self.payload()
-                payload["ok"] = False
-                payload["error"] = solved.get("diagnosis") or "cannot drag"
-                return payload
-            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
-                return self.edit(nid, sk)
-            return self.payload()
+            return commit(solved)
         else:
             raise ValueError(f"unknown sketch action {action!r}")
         solved = skmod.solve(sk)
-        self.dag.nodes[nid].params = sk
-        self.dag.nodes[nid].params["_solved"] = {
-            k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-        }
-        return self.payload()
+        return commit(solved)
 
     @_session_locked
     def fail_payload(self, exc: BaseException) -> dict:
@@ -4117,7 +4257,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/session/select":
-                self._json(200, SESSION.select(data.get("kind"), data.get("id")))
+                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id")))
+                return
+            if parsed.path == "/api/session/active-body":
+                self._json(200, SESSION.select_body(data.get("body_id")))
                 return
             if parsed.path == "/api/session/replay":
                 self._json(200, SESSION.replay())

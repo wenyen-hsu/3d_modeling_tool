@@ -119,7 +119,10 @@ class UndoRedoTests(unittest.TestCase):
 
         result = session.sketch_action("constrain", {"kind": "vertical", "a": line_id})
         self.assertFalse(result["ok"])
-        self.assertIn("over", result["error"].lower())
+        self.assertIn("unsatisfied constraints", result["error"].lower())
+        diagnostics = result["sketch_diagnostics"]
+        self.assertEqual(diagnostics["failure_type"], "inconsistent_constraints")
+        self.assertEqual(set(diagnostics["conflict_constraint_ids"]), {"c_w", "c8"})
         self.assertEqual(self.state(), before)
 
     def test_sketch_action_coalesces_nested_apply_and_edit(self) -> None:

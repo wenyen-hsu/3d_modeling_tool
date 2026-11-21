@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+
+const require = createRequire(import.meta.url);
+const BodyCombine = require("./static/body-combine.js");
 
 const moduleSource = readFileSync(
   fileURLToPath(new URL("./static/ui-i18n.js", import.meta.url)),
@@ -29,6 +33,34 @@ function element(tagName, attributes = {}, value = "") {
   };
 }
 
+function declaration(source, prefix) {
+  const start = source.indexOf(prefix);
+  assert.notEqual(start, -1, `${prefix} exists`);
+  const open = prefix.startsWith("function ")
+    ? start + prefix.lastIndexOf("{")
+    : source.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === "{") depth += 1;
+    if (source[index] === "}") depth -= 1;
+    if (depth === 0) return source.slice(start, index + 1);
+  }
+  throw new Error(`unterminated declaration: ${prefix}`);
+}
+
+function jointAuthoringHintRenderer(workbench) {
+  const source = [
+    `${declaration(indexSource, "const jointControlSpecs = ")};`,
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function renderJointAuthoringLimitHint() {"),
+    "globalThis.specs = jointControlSpecs;",
+    "globalThis.render = renderJointAuthoringLimitHint;",
+  ].join("\n");
+  const context = vm.createContext({ document: workbench.document, workbenchUI: workbench.ui });
+  vm.runInContext(source, context);
+  return { render: context.render, specs: JSON.parse(JSON.stringify(context.specs)) };
+}
+
 function loadWorkbench({
   language = "en",
   storedLocale,
@@ -39,20 +71,37 @@ function loadWorkbench({
   const translated = element("SPAN", { "data-i18n": "workbench.save_document" });
   const attributed = element("BUTTON", { "data-i18n-title": "workbench.new_sketch" });
   const untouched = element("INPUT", {}, "unsaved value");
+  const jointPose = element("INPUT", { "data-i18n-aria-label": "workbench.coordinate_angle" }, "23.75");
+  const authoringHint = element("SPAN");
+  const jointKind = element("SELECT", {}, "fixed");
+  const driveJoint = element("SELECT", {}, "joint_1");
+  const driveAxis = element("SELECT", {}, "slide_y");
+  const driveStart = element("INPUT", {}, "-3.75");
+  const driveEnd = element("INPUT", {}, "4.5");
   const selector = element("SELECT");
   const model = { name: "Untitled", dimensions: [1, 2, 3] };
   const camera = { position: [4, 5, 6], target: [0, 0, 0] };
-  const elements = [translated, attributed, untouched, selector];
+  const elements = [
+    translated, attributed, untouched, jointPose, authoringHint, jointKind,
+    driveJoint, driveAxis, driveStart, driveEnd, selector,
+  ];
+  const byId = new Map([
+    ["joint-authoring-limit-hint", authoringHint], ["joint-kind", jointKind],
+    ["drive-joint", driveJoint], ["drive-axis", driveAxis],
+    ["drive-start", driveStart], ["drive-end", driveEnd],
+  ]);
+  let persistedLocale = storedLocale || null;
   const events = [];
   const requests = [];
   const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
+  const listeners = new Map();
   const document = {
     documentElement: {
       lang: "",
       getAttribute(name) { return htmlAttributes.has(name) ? htmlAttributes.get(name) : null; },
       setAttribute(name, value) { htmlAttributes.set(name, String(value)); },
     },
-    getElementById(id) { return id === "workbench-locale" ? selector : null; },
+    getElementById(id) { return id === "workbench-locale" ? selector : byId.get(id) || null; },
     querySelectorAll(selectorText) {
       const match = /^\[([^\]]+)\]$/.exec(selectorText);
       return match ? elements.filter((item) => item.hasAttribute(match[1])) : [];
@@ -64,7 +113,15 @@ function loadWorkbench({
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init.detail; }
     },
-    dispatchEvent(event) { events.push(event); },
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const callback of listeners.get(event.type) || []) callback(event);
+    },
     fetch(url, options) {
       requests.push({ url, options });
       return fetchRejects
@@ -76,12 +133,19 @@ function loadWorkbench({
     Object.defineProperty(window, "localStorage", { get() { throw new Error("storage disabled"); } });
   } else {
     window.localStorage = {
-      getItem(key) { return key === "cadworkbench.locale" ? storedLocale || null : null; },
-      setItem(key, value) { this.last = [key, value]; },
+      getItem(key) { return key === "cadworkbench.locale" ? persistedLocale : null; },
+      setItem(key, value) {
+        if (key === "cadworkbench.locale") persistedLocale = value;
+        this.last = [key, value];
+      },
     };
   }
   vm.runInNewContext(moduleSource, { window });
-  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests };
+  return {
+    ui: window.WorkbenchUI, window, document, translated, attributed, untouched, jointPose,
+    authoringHint, jointKind, driveJoint, driveAxis, driveStart, driveEnd,
+    selector, model, camera, events, elements, requests, listeners,
+  };
 }
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
@@ -98,6 +162,115 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("language changes relabel typed joint coordinates without replacing their values", () => {
+  const workbench = loadWorkbench();
+  workbench.jointPose.value = "31.25";
+  workbench.ui.setLocale("zh-TW");
+  assert.equal(workbench.jointPose.value, "31.25");
+  assert.equal(
+    workbench.jointPose.getAttribute("aria-label"),
+    workbench.ui.t("workbench.coordinate_angle", {}, "workbench")
+  );
+});
+
+test("Combine target and tool labels render localized body text across locale switches", () => {
+  const { ui } = loadWorkbench();
+  const shape = { $message: "workbench.box", params: {} };
+  const labels = [{ textContent: "" }, { textContent: "" }];
+  for (const [locale, expected] of [
+    ["en", "Box · n2"],
+    ["zh-TW", "方塊 · n2"],
+    ["en", "Box · n2"],
+  ]) {
+    ui.setLocale(locale);
+    labels.forEach((label) => {
+      label.textContent = BodyCombine.formatBodyLabel(
+        shape,
+        "n2",
+        (key, params) => ui.t(key, params)
+      );
+    });
+    assert.deepEqual(labels.map((label) => label.textContent), [expected, expected]);
+  }
+});
+test("sketch panel text markers use the translator's span contract", () => {
+  const panelStart = indexSource.indexOf('<section class="workbench-panel"');
+  const panelEnd = indexSource.indexOf("</section>", panelStart);
+  assert.ok(panelStart >= 0 && panelEnd > panelStart);
+  const panel = indexSource.slice(panelStart, panelEnd);
+  const markers = [...panel.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bdata-i18n="([^"]+)"/gi)];
+  assert.ok(markers.length > 0);
+  for (const [, tagName, key] of markers) {
+    assert.equal(tagName.toUpperCase(), "SPAN", `${key} must use a span for text translation`);
+  }
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_selection_hint"));
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_entity_ids"));
+});
+test("sketch sidebar status interpolates the translated state and DOF", () => {
+  const { ui } = loadWorkbench();
+  const summary = ui.t("workbench.sketch_status_summary", {
+    status: ui.t("workbench.sketch_underconstrained"),
+    dof: 2,
+    residual: "—",
+  });
+  assert.equal(summary, "Under-constrained · DOF 2 · residual —");
+  assert.notEqual(summary, "[object Object]");
+  assert.match(indexSource, /const summaryLines = \[workbenchUI\.t\("workbench\.sketch_status_summary"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_conflict_ids"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_redundancy_ids"/);
+});
+
+test("sketch node changes reset constraint and parameter drafts", () => {
+  const showStart = indexSource.indexOf("function show(mesh) {");
+  const showEnd = indexSource.indexOf("\n    function ", showStart + 1);
+  const showSource = indexSource.slice(showStart, showEnd);
+  assert.match(showSource, /clearSketchConstraintEditor\(\{ clearEntities: true, clearParameters: true \}\)/);
+  assert.match(showSource, /sketchPick = \[\];/);
+
+  const clearStart = indexSource.indexOf("function clearSketchConstraintEditor");
+  const clearEnd = indexSource.indexOf("\n    function fieldValue", clearStart);
+  const clearSource = indexSource.slice(clearStart, clearEnd);
+  for (const field of [
+    '"sketch-constraint-kind"', '"sketch-dimension-value"', '"sketch-axis-line"',
+    '"sketch-tangent-mode"', '"sketch-line-side"', '"sketch-endpoint"',
+    '"sketch-other-endpoint"', '"sketch-parameter-name"', '"sketch-parameter-expression"',
+  ]) assert.match(clearSource, new RegExp(`getElementById\\(${field}\\)`));
+  assert.match(clearSource, /if \(clearParameters\)/);
+  assert.match(indexSource, /sketch-new-constraint[\s\S]*clearSketchConstraintEditor\(\{ clearEntities: true \}\)/);
+});
+
+test("locale changes rerender dynamic sketch UI from current accepted state", () => {
+  const state = loadWorkbench();
+  const sketch = { constraints: [{ id: "c1", kind: "horizontal" }], points: { p1: [1, 2] } };
+  const current = { sketch, history: [{ op: "sketch" }] };
+  const selection = ["p1"];
+  const drafts = { dimension: "width*3/4", parameter: "width=16" };
+  const renders = [];
+  const helperStart = indexSource.indexOf("function rerenderSketchConstraintsForLocale() {");
+  const helperEnd = indexSource.indexOf("\n    function ", helperStart + 1);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const binding = 'window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);';
+  assert.ok(indexSource.includes(binding));
+  const context = vm.createContext({
+    window: state.window,
+    current,
+    sketchPick: selection,
+    editorDrafts: drafts,
+    renderSketchConstraints: (value) => renders.push(value),
+  });
+  vm.runInContext(indexSource.slice(helperStart, helperEnd) + `\n${binding}`, context);
+
+  state.ui.setLocale("zh-TW");
+  state.ui.setLocale("en");
+
+  assert.deepEqual(renders, [sketch, sketch]);
+  assert.equal(context.current, current);
+  assert.equal(context.current.sketch, sketch);
+  assert.deepEqual(Array.from(context.sketchPick), selection);
+  assert.equal(context.editorDrafts, drafts);
+  assert.equal(state.listeners.get("workbench:languagechange").length, 1);
 });
 
 test("substitution, English fallback, and key fallback are safe", () => {
@@ -220,6 +393,67 @@ test("server locale bootstrap wins over stale origin storage", () => {
   assert.equal(state.ui.getLocale(), "zh-TW");
   assert.equal(state.document.documentElement.lang, "zh-TW");
   assert.equal(state.selector.value, "zh-TW");
+});
+
+test("AS-002 authoring limits follow persisted locale through startup, recovery, and reload", () => {
+  assert.match(indexSource, /<span id="joint-authoring-limit-hint" class="hint"><\/span>/);
+  const directions = [["zh-TW", "en"], ["en", "zh-TW"]];
+  for (const [initialLocale, otherLocale] of directions) {
+    const workbench = loadWorkbench({
+      language: "en-US",
+      storedLocale: otherLocale,
+      serverLocale: initialLocale,
+    });
+    const renderer = jointAuthoringHintRenderer(workbench);
+    assert.equal(workbench.ui.getLocale(), initialLocale);
+
+    const controlValues = () => ({
+      pose: workbench.jointPose.value,
+      driveJoint: workbench.driveJoint.value,
+      coordinate: workbench.driveAxis.value,
+      start: workbench.driveStart.value,
+      end: workbench.driveEnd.value,
+    });
+    const valuesBefore = controlValues();
+    for (const [kind, spec] of Object.entries(renderer.specs)) {
+      workbench.jointKind.value = kind;
+      renderer.render();
+      assert.equal(workbench.authoringHint.getAttribute("data-i18n"), spec.limits);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+      workbench.ui.setLocale(otherLocale);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+      assert.equal(controlValues().pose, valuesBefore.pose);
+      assert.equal(controlValues().driveJoint, valuesBefore.driveJoint);
+      assert.equal(controlValues().coordinate, valuesBefore.coordinate);
+      assert.equal(controlValues().start, valuesBefore.start);
+      assert.equal(controlValues().end, valuesBefore.end);
+      workbench.ui.setLocale(initialLocale);
+      assert.equal(workbench.authoringHint.textContent, workbench.ui.t(spec.limits));
+    }
+
+    workbench.jointKind.value = "fixed";
+    renderer.render();
+    workbench.ui.setLocale(otherLocale);
+    workbench.jointKind.value = "fixed";
+    renderer.render();
+    assert.equal(workbench.authoringHint.textContent, workbench.ui.t("workbench.joint_limits_fixed"));
+
+    const reloaded = loadWorkbench({
+      language: "en-US",
+      storedLocale: workbench.window.localStorage.getItem("cadworkbench.locale"),
+    });
+    const reloadRenderer = jointAuthoringHintRenderer(reloaded);
+    reloadRenderer.render();
+    assert.equal(reloaded.ui.getLocale(), otherLocale);
+    assert.equal(reloaded.authoringHint.textContent, reloaded.ui.t("workbench.joint_limits_fixed"));
+    reloaded.ui.setLocale(initialLocale);
+    assert.equal(reloaded.authoringHint.textContent, reloaded.ui.t("workbench.joint_limits_fixed"));
+    assert.equal(reloaded.jointPose.value, "23.75");
+    assert.equal(reloaded.driveJoint.value, "joint_1");
+    assert.equal(reloaded.driveAxis.value, "slide_y");
+    assert.equal(reloaded.driveStart.value, "-3.75");
+    assert.equal(reloaded.driveEnd.value, "4.5");
+  }
 });
 
 test("navigator default and disabled storage do not block locale changes", () => {

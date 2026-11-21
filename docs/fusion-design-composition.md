@@ -70,7 +70,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | Fusion Design 能力 | 公開 API／Help 說法 | 本倉庫現況（`safe.py`／phase1–5） | 落差 |
 |---|---|---|---|
 | SOLID 實體原語／擠出／旋轉／簡單掃掠 | `boxFeatures`／`extrudeFeatures`／`revolveFeatures`／`sweepFeatures` | 已有（含斜向擠出包裝） | 無重大落差 |
-| 布林 Combine | `combineFeatures` | `boolean_*`（OCCT 優先以利後續倒圓辨識） | 無重大落差 |
+| 布林 Combine | `combineFeatures` | Viewer SO-006：穩定建立節點 body ID、明確 target + 一或多個 tool、Join／Cut／Intersect、Keep tools；底層使用 `boolean_*` | 一般用途的多實體流程已接；複合實體不拆成可分別編輯片段，仍非 Fusion 等同或原生 Mac 驗證 |
 | Fillet | `filletFeatures` | `fillet_own_edges`／`fillet_by_ids` | 無重大落差 |
 | **Chamfer** | `chamferFeatures` | **`chamfer_own_edges`／`chamfer_by_ids`（已接）** | **已清** |
 | Shell／平面切割／Press Pull／Mirror | shell／split／move／mirror Features | 已有；usd→OCCT 以面重建／原語捷徑補橋 | 已清 silent cut／轉換缺口 |
@@ -84,7 +84,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、草圖樣條／投影邊、Ball 三自由度與 Pin-Slot／Planar；曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、草圖樣條／投影邊、Ball 三自由度、Pin-Slot／Planar，以及限制範圍內的多實體 Combine；曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍，亦不宣稱 Fusion 等同。
 
 ---
 

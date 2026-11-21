@@ -161,10 +161,12 @@
     }
     .tree-head button:hover { border-color: var(--accent); }
     .tree-head button:disabled { opacity: 0.45; cursor: wait; }
-    .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
+    .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; min-width: 0; }
+    .workbench-panel > * { min-width: 0; max-width: 100%; }
     .workbench-panel[hidden] { display: none; }
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
+    .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -174,8 +176,16 @@
       border-radius: 3px; padding: 4px 7px; font: 10px inherit; cursor: pointer;
     }
     .workbench-panel button:hover, .component-row button:hover { border-color: var(--accent); }
-    .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; min-width: 0; }
     .workbench-panel .field-row input { width: 100%; }
+    .workbench-panel .field-row > * { min-width: 0; }
+    .workbench-panel .joint-drive-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
+    .workbench-panel .joint-drive-controls > * { min-width: 0; width: 100%; }
+    .workbench-panel #drive-joint, .workbench-panel #drive-axis { grid-column: 1 / -1; }
+    .workbench-panel #drive-selected-joint { white-space: normal; }
+    .workbench-panel .joint-coordinate-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 4px; }
+    .workbench-panel .joint-coordinate-fields label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    #joint-transform-readout { margin: 0; width: 100%; max-width: 100%; min-width: 0; overflow-wrap: anywhere; font: 12px/1.35 monospace; white-space: pre-wrap; }
     .workbench-panel .interference-sample-controls {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
       align-items: end;
@@ -191,8 +201,20 @@
     .workbench-panel .press-pull-distance input { box-sizing: border-box; min-width: 0; }
     .workbench-panel .press-pull-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .workbench-panel .press-pull-controls button { min-width: 0; white-space: normal; }
+    .workbench-panel .sketch-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+    .workbench-panel .sketch-actions button { min-width: 0; white-space: normal; }
+    .workbench-panel .sketch-constraint-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; border-top: 1px solid var(--hair); padding-top: 4px; }
+    .workbench-panel .sketch-constraint-row span { overflow-wrap: anywhere; }
     .workbench-panel .readout { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
     .workbench-panel .readout.error { color: var(--warn); }
+    .body-list, .body-tools { display: grid; gap: 4px; }
+    .body-list button { text-align: left; border: 1px solid var(--hair); background: #20252a; color: var(--muted); padding: 5px; }
+    .body-list button.active { border-color: var(--accent); color: var(--text); background: #243140; }
+    .body-tools label { display: flex; grid-template-columns: none; align-items: center; gap: 5px; }
+    .body-tools input, .keep-tools input { width: auto; }
+    .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
+    .body-fields label { display: grid; grid-template-columns: minmax(24px, 30%) minmax(0, 1fr); }
+    #box-body-fields[hidden], #cylinder-body-fields[hidden] { display: none; }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
     .component-row strong { color: var(--text); font-size: 10px; }
     .component-row .component-physical { color: var(--muted); font-size: 10px; line-height: 1.4; }
@@ -323,6 +345,7 @@
           <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
           <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
           <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
+          <button id="sk-open-spline" type="button" data-i18n-title="workbench.open_spline" title="Open spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.open_spline_short">Open spline</span></button>
           <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
           <button data-constrain="coincident" data-i18n-title="workbench.coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span data-i18n="workbench.coinc_short">Coinc.</span></button>
           <button data-constrain="horizontal" data-i18n-title="workbench.horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span data-i18n="workbench.horizontal_short">Horiz</span></button>
@@ -344,7 +367,7 @@
           <button data-op="sweep" data-i18n-title="workbench.sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.sweep">Sweep</span></button>
           <button data-op="loft" data-i18n-title="workbench.loft" title="Loft"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.loft">Loft</span></button>
           <button data-op="contour" data-i18n-title="workbench.contour_extrude" title="Contour extrude"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.contour">Contour</span></button>
-          <button data-op="boolean" data-i18n-title="workbench.boolean" title="Boolean"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.boolean">Boolean</span></button>
+          <button id="open-combine-panel" type="button" data-i18n-title="workbench.combine" title="Combine"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.combine">Combine</span></button>
           <button data-op="mirror" data-i18n-title="workbench.mirror" title="Mirror"><svg><use href="#i-mirror"/></svg><span data-i18n="workbench.mirror">Mirror</span></button>
         </div>
       </div>
@@ -411,12 +434,97 @@
       </div>
     </nav>
     <section id="logpane">
+      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
+        <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
+        <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
+        <div id="sketch-constraint-summary" class="hint" aria-live="polite"></div>
+        <div class="hint"><span data-i18n="workbench.sketch_entity_ids">Available entity IDs</span></div>
+        <div id="sketch-entity-list" class="readout" aria-live="polite"></div>
+        <label><span data-i18n="workbench.sketch_entities">Entity IDs</span><input id="sketch-entity-ids" autocomplete="off" placeholder="p1, l1, k1" data-i18n-placeholder="workbench.sketch_ids_placeholder" /></label>
+        <label data-sketch-field="constraint-id" hidden><span data-i18n="workbench.sketch_constraint_id">Constraint ID (edit)</span><input id="sketch-constraint-id" autocomplete="off" /></label>
+        <label><span data-i18n="workbench.sketch_constraint_kind">Constraint / dimension</span><select id="sketch-constraint-kind">
+          <option value="coincident" data-i18n-option="workbench.coincident">Coincident</option>
+          <option value="horizontal" data-i18n-option="workbench.horizontal">Horizontal</option>
+          <option value="vertical" data-i18n-option="workbench.vertical">Vertical</option>
+          <option value="parallel" data-i18n-option="workbench.parallel">Parallel</option>
+          <option value="perpendicular" data-i18n-option="workbench.perpendicular">Perpendicular</option>
+          <option value="tangent" data-i18n-option="workbench.tangent">Tangent</option>
+          <option value="equal" data-i18n-option="workbench.equal">Equal</option>
+          <option value="fix" data-i18n-option="workbench.fix">Fix</option>
+          <option value="midpoint" data-i18n-option="workbench.midpoint_constraint">Midpoint</option>
+          <option value="concentric" data-i18n-option="workbench.concentric">Concentric</option>
+          <option value="collinear" data-i18n-option="workbench.collinear">Collinear</option>
+          <option value="symmetry" data-i18n-option="workbench.symmetry">Symmetry</option>
+          <option value="curvature" data-i18n-option="workbench.curvature">Curvature (G2)</option>
+          <option value="distance" data-i18n-option="workbench.linear_dimension">Distance</option>
+          <option value="horizontal_distance" data-i18n-option="workbench.horizontal_distance">Horizontal distance</option>
+          <option value="vertical_distance" data-i18n-option="workbench.vertical_distance">Vertical distance</option>
+          <option value="radius" data-i18n-option="workbench.radial_dimension">Radius</option>
+          <option value="diameter" data-i18n-option="workbench.diameter">Diameter</option>
+          <option value="angle" data-i18n-option="workbench.angle_dimension">Directed angle</option>
+        </select></label>
+        <label data-sketch-field="dimension" hidden><span data-i18n="workbench.sketch_value">Value / expression</span><input id="sketch-dimension-value" type="text" inputmode="decimal" autocomplete="off" placeholder="10 or width/2" /></label>
+        <label data-sketch-field="symmetry-axis" hidden><span data-i18n="workbench.sketch_axis_line">Symmetry axis line ID</span><input id="sketch-axis-line" autocomplete="off" /></label>
+        <label data-sketch-field="tangent-mode" hidden><span data-i18n="workbench.sketch_tangent_mode">Circle tangency</span><select id="sketch-tangent-mode"><option value="external" data-i18n-option="workbench.external">External</option><option value="internal" data-i18n-option="workbench.internal">Internal</option></select></label>
+        <label data-sketch-field="line-side" hidden><span data-i18n="workbench.sketch_line_side">Line side</span><select id="sketch-line-side"><option value="auto" data-i18n-option="workbench.automatic">Nearest side</option><option value="left" data-i18n-option="workbench.left">Left</option><option value="right" data-i18n-option="workbench.right">Right</option></select></label>
+        <label data-sketch-field="curvature-endpoint" hidden><span data-i18n="workbench.sketch_endpoint">Spline endpoint</span><select id="sketch-endpoint"><option value="start" data-i18n-option="workbench.start">Start</option><option value="end" data-i18n-option="workbench.end">End</option></select></label>
+        <label data-sketch-field="other-endpoint" hidden><span data-i18n="workbench.sketch_other_endpoint">Target line / spline endpoint</span><select id="sketch-other-endpoint"><option value="start" data-i18n-option="workbench.start">Start</option><option value="end" data-i18n-option="workbench.end">End</option></select></label>
+        <div class="sketch-actions">
+          <button id="sketch-apply-constraint" type="button"><span data-i18n="workbench.sketch_apply">Apply / edit constraint</span></button>
+          <button id="sketch-new-constraint" type="button"><span data-i18n="workbench.sketch_new">New / cancel edit</span></button>
+          <button id="sketch-fix-origin" type="button"><span data-i18n="workbench.sketch_fix_origin">Fix point at origin</span></button>
+          <button id="sketch-unfix" type="button"><span data-i18n="workbench.sketch_unfix">Unfix selected</span></button>
+        </div>
+        <label><span data-i18n="workbench.sketch_parameter_name">Parameter name</span><input id="sketch-parameter-name" autocomplete="off" /></label>
+        <label><span data-i18n="workbench.sketch_parameter_expression">Parameter expression</span><input id="sketch-parameter-expression" type="text" autocomplete="off" /></label>
+        <div class="sketch-actions">
+          <button id="sketch-set-parameter" type="button"><span data-i18n="workbench.sketch_set_parameter">Add / update parameter</span></button>
+          <button id="sketch-delete-parameter" type="button"><span data-i18n="workbench.sketch_delete_parameter">Delete parameter</span></button>
+        </div>
+        <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.part_properties" aria-label="Part properties">
         <h2><span data-i18n="workbench.part_properties">Part properties · mm / kg/m³</span></h2>
         <label><span data-i18n="workbench.material">Material</span><input id="material-name" value="Steel" maxlength="100" /></label>
         <label><span data-i18n="workbench.density">Density</span><input id="material-density" type="number" min="0.001" step="any" value="7850" /></label>
         <button id="apply-material" type="button"><span data-i18n="workbench.apply_material">Apply material</span></button>
         <div id="part-physical" class="readout"><span id="part-physical-text" data-i18n="workbench.physical_loading">Mass properties loading…</span></div>
+        <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
+      </section>
+      <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
+        <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
+        <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
+        <div id="body-list" class="body-list" aria-live="polite"></div>
+        <h2><span data-i18n="workbench.create_independent_body">Create independent body</span></h2>
+        <label><span data-i18n="workbench.body_shape">Shape</span><select id="new-body-kind"><option value="box" data-i18n-option="workbench.box">Box</option><option value="cylinder" data-i18n-option="workbench.cylinder">Cylinder</option></select></label>
+        <div class="hint"><span data-i18n="workbench.body_origin_hint">Origin offset (mm): X, Y, Z</span></div>
+        <div class="field-row body-fields">
+          <label><span>X</span><input id="body-origin-x" type="number" step="any" value="20" /></label>
+          <label><span>Y</span><input id="body-origin-y" type="number" step="any" value="0" /></label>
+          <label><span>Z</span><input id="body-origin-z" type="number" step="any" value="0" /></label>
+        </div>
+        <div id="box-body-fields" class="field-row body-fields">
+          <label><span data-i18n="workbench.parameter_length">Length</span><input id="body-box-length" type="number" min="0.000001" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.parameter_width">Width</span><input id="body-box-width" type="number" min="0.000001" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.parameter_height">Height</span><input id="body-box-height" type="number" min="0.000001" step="any" value="10" /></label>
+        </div>
+        <div id="cylinder-body-fields" class="field-row body-fields" hidden>
+          <label><span data-i18n="workbench.parameter_radius">Radius</span><input id="body-cylinder-radius" type="number" min="0.000001" step="any" value="5" /></label>
+          <label><span data-i18n="workbench.parameter_height">Height</span><input id="body-cylinder-height" type="number" min="0.000001" step="any" value="10" /></label>
+        </div>
+        <button id="create-independent-body" type="button"><span data-i18n="workbench.create_body">Create body</span></button>
+        <h2><span data-i18n="workbench.combine">Combine</span></h2>
+        <label><span data-i18n="workbench.combine_target">Target body</span><select id="combine-target"></select></label>
+        <label><span data-i18n="workbench.combine_operation">Operation</span><select id="combine-operation">
+          <option value="union" data-i18n-option="workbench.combine_join">Join</option>
+          <option value="difference" data-i18n-option="workbench.combine_cut">Cut</option>
+          <option value="intersection" data-i18n-option="workbench.combine_intersect">Intersect</option>
+        </select></label>
+        <div><div class="hint"><span data-i18n="workbench.combine_tools">Tool bodies</span></div><div id="combine-tools" class="body-tools"></div></div>
+        <label class="keep-tools"><input id="combine-keep-tools" type="checkbox" /><span data-i18n="workbench.combine_keep_tools">Keep tools</span></label>
+        <button id="combine-apply" type="button"><span data-i18n="workbench.combine_selected">Combine selected bodies</span></button>
+        <div class="hint"><span data-i18n="workbench.composite_body_hint">Disconnected positive-volume results remain one composite body; this does not split editable fragments.</span></div>
+        <div class="hint"><span data-i18n="workbench.assembly_body_scope">Assembly components remain separate and are not Combine operands.</span></div>
       </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
@@ -449,12 +557,20 @@
           <option value="spherical" data-i18n-option="workbench.ball">Ball</option>
         </select></label>
         <div class="hint"><span data-i18n="workbench.joint_frame_hint">Global joint origin (mm), axis and optional limits (degrees except Slider: mm)</span></div>
+        <span id="joint-authoring-limit-hint" class="hint"></span>
         <div class="field-row" data-i18n-aria-label="workbench.joint_origin" aria-label="Joint origin"><input id="joint-ox" type="number" value="0" data-i18n-aria-label="workbench.origin_x" aria-label="Origin X" /><input id="joint-oy" type="number" value="0" data-i18n-aria-label="workbench.origin_y" aria-label="Origin Y" /><input id="joint-oz" type="number" value="0" data-i18n-aria-label="workbench.origin_z" aria-label="Origin Z" /></div>
         <div class="field-row" data-i18n-aria-label="workbench.joint_axis" aria-label="Joint axis"><input id="joint-ax" type="number" value="0" data-i18n-aria-label="workbench.axis_x" aria-label="Axis X" /><input id="joint-ay" type="number" value="0" data-i18n-aria-label="workbench.axis_y" aria-label="Axis Y" /><input id="joint-az" type="number" value="1" data-i18n-aria-label="workbench.axis_z" aria-label="Axis Z" /></div>
         <div class="field-row"><input id="joint-lower" type="number" data-i18n-placeholder="workbench.lower_limit" placeholder="Lower" data-i18n-aria-label="workbench.joint_lower_limit" aria-label="Joint lower limit" /><input id="joint-upper" type="number" data-i18n-placeholder="workbench.upper_limit" placeholder="Upper" data-i18n-aria-label="workbench.joint_upper_limit" aria-label="Joint upper limit" /><button id="capture-component" type="button"><span data-i18n="workbench.capture_part">Capture current part</span></button></div>
         <div id="component-list"></div>
-        <div class="field-row"><select id="drive-joint" data-i18n-aria-label="workbench.joint_to_drive" aria-label="Joint to drive"><option value="" data-i18n-option="workbench.select_joint">Select joint</option></select><input id="drive-start" type="number" value="0" data-i18n-aria-label="workbench.drive_start" aria-label="Drive start" /><input id="drive-end" type="number" value="90" data-i18n-aria-label="workbench.drive_end" aria-label="Drive end" /></div>
-        <div class="field-row"><select id="drive-axis" data-i18n-aria-label="workbench.ball_drive_axis" aria-label="Ball drive axis"><option value="rx" data-i18n-option="workbench.ball_x">Ball X</option><option value="ry" data-i18n-option="workbench.ball_y">Ball Y</option><option value="rz" selected data-i18n-option="workbench.ball_z">Ball Z</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" data-i18n-aria-label="workbench.drive_steps" aria-label="Drive steps" /><button id="drive-selected-joint" type="button"><span data-i18n="workbench.drive_selected_short">Drive selected</span></button></div>
+        <div class="field-row joint-drive-controls"><select id="drive-joint" data-i18n-aria-label="workbench.joint_to_drive" aria-label="Joint to drive"><option value="" data-i18n-option="workbench.select_joint">Select joint</option></select><input id="drive-start" type="number" step="any" inputmode="decimal" autocomplete="off" value="0" data-i18n-aria-label="workbench.drive_start" aria-label="Drive start" /><input id="drive-end" type="number" step="any" inputmode="decimal" autocomplete="off" value="90" data-i18n-aria-label="workbench.drive_end" aria-label="Drive end" /></div>
+        <div class="field-row joint-drive-controls"><select id="drive-axis" data-i18n-aria-label="workbench.drive_coordinate" aria-label="Drive coordinate"><option value="" data-i18n-option="workbench.select_joint">Select joint</option></select><input id="drive-steps" type="number" min="1" max="100" step="1" value="8" data-i18n-aria-label="workbench.drive_steps" aria-label="Drive steps" /><button id="drive-selected-joint" type="button"><span data-i18n="workbench.drive_selected_short">Drive selected</span></button></div>
+        <div id="joint-coordinate-hint" class="hint" aria-live="polite"></div>
+        <div id="joint-dof-readout" class="readout" aria-live="polite"></div>
+        <div id="joint-frame-readout" class="hint" aria-live="polite"><span id="joint-frame-details"></span><span> · </span><span id="joint-frame-convention"></span></div>
+        <div id="joint-limit-readout" class="hint" aria-live="polite"></div>
+        <div id="joint-pose-fields" class="joint-coordinate-fields"></div>
+        <button id="set-joint-pose" type="button"><span data-i18n="workbench.set_joint_pose">Set pose</span></button>
+        <div id="joint-state-readout" class="readout" aria-live="polite"><div id="joint-target-readout"></div><div data-i18n="workbench.child_transform">Child transform (4×4, mm)</div><pre id="joint-transform-readout">—</pre></div>
         <div class="field-row interference-sample-controls"><label><span data-i18n="workbench.interference_samples">Sample poses</span><input id="interference-samples" type="number" min="2" max="101" step="1" value="21" data-i18n-aria-label="workbench.interference_samples" aria-label="Sample poses" /></label><button id="check-interference" type="button"><span data-i18n="workbench.check_interference">Check sampled travel</span></button></div>
         <div class="hint"><span data-i18n="workbench.interference_controls_hint">Samples authored travel limits for Slider/Revolute only. Sampled poses only; continuous travel is not guaranteed and face/edge contact is excluded.</span></div>
         <div id="interference-readout" class="readout" aria-live="polite"><span id="interference-result-summary" data-i18n="workbench.interference_result_empty">No sampled travel result.</span></div>
@@ -490,6 +606,7 @@
   <script src="/static/history-shortcuts.js"></script>
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
+  <script src="/static/body-combine.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -703,7 +820,11 @@
       documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
       documentFileInput.disabled = workbenchBusy;
       documentFileInput.closest(".file-button").setAttribute("aria-disabled", String(workbenchBusy));
+      if (!workbenchBusy && current) renderBodies(current);
       document.getElementById("document-name").disabled = workbenchBusy;
+      const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
+        .find((item) => item.id === document.getElementById("drive-joint").value);
+      updateJointControlDisabledState(selectedJoint);
       updateHistoryButtons();
       renderPressPullPanel();
     }
@@ -712,7 +833,8 @@
       sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
-      loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.boolean",
+      loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
+      cylinder: "workbench.cylinder", combine: "workbench.combine",
       mirror: "workbench.mirror", fillet: "workbench.fillet", chamfer: "workbench.chamfer",
       shell: "workbench.shell", planar_cut: "workbench.planar_cut", translate: "workbench.move",
       press_pull: "workbench.press_pull", hole: "workbench.hole", pattern_rect: "workbench.rectangular_pattern",
@@ -752,8 +874,16 @@
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
-      parallel: "workbench.parallel", tangent: "workbench.tangent", distance: "workbench.linear_dimension",
-      radius: "workbench.radial_dimension",
+      parallel: "workbench.parallel", perpendicular: "workbench.perpendicular", tangent: "workbench.tangent",
+      equal: "workbench.equal", fix: "workbench.fix", midpoint: "workbench.midpoint_constraint",
+      concentric: "workbench.concentric", collinear: "workbench.collinear", symmetry: "workbench.symmetry",
+      curvature: "workbench.curvature", distance: "workbench.linear_dimension",
+      horizontal_distance: "workbench.horizontal_distance", vertical_distance: "workbench.vertical_distance",
+      radius: "workbench.radial_dimension", diameter: "workbench.diameter", angle: "workbench.angle_dimension",
+    };
+    const entityKindMessages = {
+      point: "workbench.sketch_entity_point", line: "workbench.sketch_entity_line",
+      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline",
     };
 
     function operationLabel(operation) {
@@ -773,6 +903,188 @@
 
     function jointTypeLabel(joint) {
       return enumLabel(joint.kind, jointTypeMessages) || joint.fusion;
+    }
+
+    const jointControlSpecs = {
+      fixed: { dof: 0, drives: [], pose: [], frame: "workbench.joint_frame_fixed", limits: "workbench.joint_limits_fixed", defaultDrive: "" },
+      revolute: { dof: 1, drives: ["angle"], pose: ["angle"], frame: "workbench.joint_frame_revolute", limits: "workbench.joint_limits_scalar", defaultDrive: "angle" },
+      prismatic: { dof: 1, drives: ["distance"], pose: ["distance"], frame: "workbench.joint_frame_prismatic", limits: "workbench.joint_limits_scalar", defaultDrive: "distance" },
+      cylindrical: { dof: 2, drives: ["angle", "slide"], pose: ["angle", "slide"], frame: "workbench.joint_frame_cylindrical", limits: "workbench.joint_limits_primary", defaultDrive: "angle" },
+      pin_slot: { dof: 2, drives: ["angle", "slide"], pose: ["angle", "slide"], frame: "workbench.joint_frame_pin_slot", limits: "workbench.joint_limits_primary", defaultDrive: "angle" },
+      planar: { dof: 3, drives: ["angle", "slide_x", "slide_y"], pose: ["angle", "slide_x", "slide_y"], frame: "workbench.joint_frame_planar", limits: "workbench.joint_limits_primary", defaultDrive: "angle" },
+      spherical: { dof: 3, drives: ["rx", "ry", "rz"], pose: ["rx", "ry", "rz"], frame: "workbench.joint_frame_spherical", limits: "workbench.joint_limits_ball", defaultDrive: "rz" },
+    };
+    const jointCoordinateKeys = {
+      angle: "workbench.coordinate_angle",
+      distance: "workbench.coordinate_distance",
+      slide: "workbench.coordinate_slide",
+      slide_x: "workbench.coordinate_slide_x",
+      slide_y: "workbench.coordinate_slide_y",
+      rx: "workbench.coordinate_rx",
+      ry: "workbench.coordinate_ry",
+      rz: "workbench.coordinate_rz",
+    };
+    const jointPoseArguments = {
+      angle: "value", distance: "value", slide: "slide", slide_x: "slide",
+      slide_y: "slide_y", rx: "rx", ry: "ry", rz: "rz",
+    };
+
+    function jointCoordinateValue(joint, coordinate) {
+      if (["angle", "distance"].includes(coordinate)) return joint.target;
+      if (coordinate === "slide" || coordinate === "slide_x") return joint.slide;
+      if (coordinate === "slide_y") return joint.slide_y;
+      const index = { rx: 0, ry: 1, rz: 2 }[coordinate];
+      return index === undefined ? null : (Array.isArray(joint.target) ? joint.target[index] : null);
+    }
+
+    function updateJointControlDisabledState(joint) {
+      const spec = joint && jointControlSpecs[joint.kind];
+      const movable = !!joint && !!spec && spec.dof > 0;
+      document.getElementById("drive-axis").disabled = !movable || workbenchBusy;
+      for (const id of ["drive-start", "drive-end", "drive-steps"]) {
+        document.getElementById(id).disabled = !movable || workbenchBusy;
+      }
+      document.getElementById("drive-selected-joint").disabled = !movable || workbenchBusy;
+      document.getElementById("set-joint-pose").disabled = !movable || workbenchBusy;
+    }
+
+    function renderDriveUnitHint(joint) {
+      const coordinate = document.getElementById("drive-axis").value;
+      const key = jointCoordinateKeys[coordinate];
+      const hint = document.getElementById("joint-coordinate-hint");
+      if (!joint || !key) {
+        setText(hint, "workbench.joint_coordinate_empty");
+        return;
+      }
+      setText(hint, "workbench.drive_unit_hint", { coordinate: localized(key) });
+    }
+
+    function renderJointAuthoringLimitHint() {
+      const kind = document.getElementById("joint-kind").value;
+      const spec = jointControlSpecs[kind];
+      if (spec) setText(document.getElementById("joint-authoring-limit-hint"), spec.limits);
+    }
+
+    function jointLimitDetails(joint) {
+      if (joint.kind === "fixed") return ["workbench.joint_limits_fixed", {}];
+      if (joint.kind === "spherical") return ["workbench.joint_limits_ball", {}];
+      const linear = joint.kind === "prismatic";
+      const lower = joint.lower == null ? (linear ? -1000000 : -180) : joint.lower;
+      const upper = joint.upper == null ? (linear ? 1000000 : 180) : joint.upper;
+      return [
+        linear ? "workbench.joint_limits_range_linear" : "workbench.joint_limits_range_angular",
+        { lower: String(lower), upper: String(upper), unit: linear ? "mm" : "deg" },
+      ];
+    }
+
+    function renderJointReadouts(mesh = current) {
+      const assembly = mesh && mesh.assembly;
+      const joints = (assembly && assembly.joints) || [];
+      const joint = joints.find((item) => item.id === document.getElementById("drive-joint").value);
+      const spec = joint && jointControlSpecs[joint.kind];
+      const dofReadout = document.getElementById("joint-dof-readout");
+      const frameDetails = document.getElementById("joint-frame-details");
+      const frameConvention = document.getElementById("joint-frame-convention");
+      const limitReadout = document.getElementById("joint-limit-readout");
+      const targetReadout = document.getElementById("joint-target-readout");
+      const transformReadout = document.getElementById("joint-transform-readout");
+      if (!joint || !spec) {
+        setText(dofReadout, "workbench.joint_coordinate_empty");
+        frameDetails.textContent = "";
+        frameConvention.textContent = "";
+        limitReadout.textContent = "";
+        targetReadout.textContent = "";
+        transformReadout.textContent = "—";
+        renderDriveUnitHint(null);
+        return;
+      }
+      setText(dofReadout, "workbench.joint_dof_summary", {
+        kind: jointTypeLabel(joint), dof: spec.dof,
+      });
+      setText(frameDetails, "workbench.joint_frame_details", {
+        origin: joint.origin.map((value) => Number(value).toFixed(3)).join(", "),
+        axis: joint.axis.map((value) => Number(value).toFixed(3)).join(", "),
+      });
+      setText(frameConvention, spec.frame);
+      const [limitKey, limitParams] = jointLimitDetails(joint);
+      setText(limitReadout, limitKey, limitParams);
+      targetReadout.replaceChildren();
+      spec.pose.forEach((coordinate, index) => {
+        const value = jointCoordinateValue(joint, coordinate);
+        if (index) targetReadout.appendChild(document.createTextNode(" · "));
+        const valueReadout = document.createElement("span");
+        setText(valueReadout, "workbench.joint_target_value", {
+          coordinate: localized(jointCoordinateKeys[coordinate]),
+          value: Number(value).toFixed(6),
+        });
+        targetReadout.appendChild(valueReadout);
+      });
+      const child = (assembly.parts || []).find((part) => part.id === joint.child);
+      const matrix = child && child.xform;
+      transformReadout.textContent = Array.isArray(matrix) && matrix.length === 4
+        ? matrix.map((row, index) => `r${index}: ${row.slice(0, 2).map((value) => Number(value).toFixed(6)).join(" ")}\n    ${row.slice(2).map((value) => Number(value).toFixed(6)).join(" ")}`).join("\n")
+        : "—";
+      renderDriveUnitHint(joint);
+    }
+
+    function refreshJointReadoutsOnLocaleChange() {
+      renderJointReadouts(current);
+    }
+
+    function renderJointControls(mesh = current) {
+      const assembly = mesh && mesh.assembly;
+      const joints = (assembly && assembly.joints) || [];
+      const driveSelect = document.getElementById("drive-joint");
+      const joint = joints.find((item) => item.id === driveSelect.value);
+      const spec = joint && jointControlSpecs[joint.kind];
+      const axisSelect = document.getElementById("drive-axis");
+      const previousCoordinate = axisSelect.value;
+      axisSelect.replaceChildren();
+      if (!joint) {
+        const option = document.createElement("option");
+        option.value = "";
+        setOptionText(option, "workbench.select_joint");
+        axisSelect.appendChild(option);
+      } else if (!spec || spec.dof === 0) {
+        const option = document.createElement("option");
+        option.value = "";
+        setOptionText(option, "workbench.coordinate_none");
+        axisSelect.appendChild(option);
+      } else {
+        spec.drives.forEach((coordinate) => {
+          const option = document.createElement("option");
+          option.value = coordinate;
+          setOptionText(option, jointCoordinateKeys[coordinate]);
+          axisSelect.appendChild(option);
+        });
+        axisSelect.value = spec.drives.includes(previousCoordinate)
+          ? previousCoordinate : spec.defaultDrive;
+      }
+
+      const poseFields = document.getElementById("joint-pose-fields");
+      poseFields.replaceChildren();
+      if (joint && spec) {
+        spec.pose.forEach((coordinate) => {
+          const label = document.createElement("label");
+          const text = document.createElement("span");
+          setText(text, jointCoordinateKeys[coordinate]);
+          const input = document.createElement("input");
+          input.type = "number";
+          input.step = "any";
+          input.inputMode = "decimal";
+          input.autocomplete = "off";
+          input.dataset.coordinate = jointPoseArguments[coordinate];
+          const target = jointCoordinateValue(joint, coordinate);
+          input.value = target !== null && Number.isFinite(Number(target)) ? String(target) : "";
+          setTranslatedAttribute(input, "aria-label", jointCoordinateKeys[coordinate]);
+          label.append(text, input);
+          poseFields.appendChild(label);
+        });
+      }
+
+      updateJointControlDisabledState(joint);
+
+      renderJointReadouts(mesh);
     }
 
     function setStatus(key, params = {}) {
@@ -821,6 +1133,11 @@
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
     window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
+    window.addEventListener("workbench:languagechange", refreshJointReadoutsOnLocaleChange);
+    window.addEventListener("workbench:languagechange", () => {
+      if (current) renderBodies(current);
+    });
+    window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
     updateDocumentTitle();
 
@@ -846,15 +1163,18 @@
     const pointer = new THREE.Vector2();
     let partGroup = new THREE.Group();
     let faceMesh = null;
+    let bodyFaceMeshes = [];
     let edgeLines = [];
     let planeHelper = null;
     let workGroup = null;
     let sketchGroup = null;
     let current = null;
     let assemblyDisplayed = false;
+    const combineToolSelection = new Set();
     let sketchTool = null;
     let sketchPending = [];
     let sketchPick = [];
+    let sketchEditorNodeId = null;
     scene.add(partGroup);
 
     function resize() {
@@ -944,15 +1264,97 @@
       return mesh;
     }
 
+    function renderBodies(mesh) {
+      const bodies = mesh.bodies || [];
+      const list = document.getElementById("body-list");
+      const target = document.getElementById("combine-target");
+      const tools = document.getElementById("combine-tools");
+      const combineButton = document.getElementById("combine-apply");
+      const oldTarget = target.value;
+      list.replaceChildren();
+      target.replaceChildren();
+      tools.replaceChildren();
+      bodies.forEach((body) => {
+        const entry = document.createElement("button");
+        entry.type = "button";
+        entry.classList.toggle("active", body.id === mesh.active_body_id);
+        setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
+          shape: operationLabel(body.op),
+          id: body.id,
+          volume: Number(body.mesh.volume || 0).toFixed(3),
+        });
+        entry.addEventListener("click", () => selectBody(body.id));
+        list.appendChild(entry);
+
+        const option = document.createElement("option");
+        option.value = body.id;
+        const bodyLabel = BodyCombine.formatBodyLabel(
+          operationLabel(body.op),
+          body.id,
+          (key, params) => workbenchUI.t(key, params)
+        );
+        option.textContent = bodyLabel;
+        target.appendChild(option);
+
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = body.id;
+        checkbox.checked = combineToolSelection.has(body.id);
+        checkbox.disabled = body.id === (oldTarget || mesh.active_body_id) || !!mesh.assembly;
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) combineToolSelection.add(body.id);
+          else combineToolSelection.delete(body.id);
+          renderBodies(mesh);
+        });
+        const name = document.createElement("span");
+        name.textContent = bodyLabel;
+        label.append(checkbox, name);
+        tools.appendChild(label);
+      });
+      if (!bodies.length) {
+        const empty = document.createElement("div");
+        setText(empty, "workbench.body_list_empty");
+        list.appendChild(empty);
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = localized("workbench.body_list_empty");
+        target.appendChild(option);
+      }
+      const selectedTarget = bodies.some((body) => body.id === oldTarget)
+        ? oldTarget
+        : (mesh.active_body_id || (bodies[0] && bodies[0].id) || "");
+      target.value = selectedTarget;
+      combineToolSelection.forEach((bodyId) => {
+        if (!bodies.some((body) => body.id === bodyId) || bodyId === selectedTarget) {
+          combineToolSelection.delete(bodyId);
+        }
+      });
+      tools.querySelectorAll("input[type=checkbox]").forEach((checkbox) => {
+        checkbox.checked = combineToolSelection.has(checkbox.value);
+        checkbox.disabled = checkbox.value === selectedTarget || !!mesh.assembly;
+      });
+      target.disabled = bodies.length < 2 || !!mesh.assembly;
+      combineButton.disabled = bodies.length < 2 || !combineToolSelection.size || !!mesh.assembly;
+    }
+
     function show(mesh) {
       cancelPressPull(false);
       clearInterferenceResult();
       clearStaticInterferenceResult();
+      const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
+      if (sketchNodeId !== sketchEditorNodeId) {
+        clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
+        sketchPick = [];
+        sketchEditorNodeId = sketchNodeId;
+      }
       current = mesh;
+      renderBodies(mesh);
       renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
       partGroup = new THREE.Group();
       faceMesh = null;
+      bodyFaceMeshes = [];
       edgeLines = [];
       const asm = mesh.assembly;
       if (asm && asm.parts && asm.parts.length) {
@@ -963,20 +1365,40 @@
         });
       } else {
         assemblyDisplayed = false;
-        faceMesh = addSolid(partGroup, mesh.positions, mesh.indices, mesh.edges, 0x8aa4b8);
-        const colors = new Float32Array((mesh.positions.length / 3) * 3);
-        for (let i = 0; i < colors.length; i += 3) {
-          colors[i] = 0.54; colors[i + 1] = 0.64; colors[i + 2] = 0.72;
-        }
-        faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-        edgeLines = partGroup.children.filter((c) => c.isLineSegments);
+        const bodies = mesh.bodies && mesh.bodies.length
+          ? mesh.bodies
+          : [{ id: mesh.active_body_id, mesh }];
+        const colors = [0x8aa4b8, 0xd4a574, 0x7ad0c0, 0xc47ad0, 0xd0c85f];
+        bodies.forEach((body, index) => {
+          const bodyMesh = body.mesh || mesh;
+          const active = body.id === mesh.active_body_id;
+          const firstChild = partGroup.children.length;
+          const rendered = addSolid(
+            partGroup,
+            bodyMesh.positions,
+            bodyMesh.indices,
+            bodyMesh.edges,
+            active ? 0x55b7c8 : colors[index % colors.length],
+          );
+          bodyFaceMeshes.push(rendered);
+          if (active) {
+            faceMesh = rendered;
+            const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);
+            for (let i = 0; i < vertexColors.length; i += 3) {
+              vertexColors[i] = 0.36; vertexColors[i + 1] = 0.76; vertexColors[i + 2] = 0.82;
+            }
+            faceMesh.geometry.setAttribute("color", new THREE.Float32BufferAttribute(vertexColors, 3));
+            edgeLines = partGroup.children.slice(firstChild + 1).filter((child) => child.isLineSegments);
+          }
+        });
       }
       scene.add(partGroup);
       paintSelection(mesh.selection);
-      showPlane(mesh.plane, mesh.bbox);
+      showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
       showSketch(mesh.sketch);
-      let box = (mesh.assembly && mesh.assembly.bbox) || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
+      renderSketchConstraints(mesh.sketch);
+      let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
         box = {
@@ -1007,23 +1429,32 @@
           underconstrained: "workbench.sketch_underconstrained",
           overconstrained: "workbench.sketch_overconstrained",
           failed: "workbench.sketch_failed",
+          degenerate: "workbench.sketch_failed",
+          numerical_failure: "workbench.sketch_failed",
         };
         const stateKey = sketchStates[sk.status];
         const sketchStatus = stateKey ? localized(stateKey) : (sk.status || "");
         details.push(localized("workbench.sketch_summary", {
           status: sketchStatus,
           dof: sk.dof ?? "?",
+          residual: Number.isFinite(sk.residual) ? Number(sk.residual).toExponential(2) : "—",
         }));
         if (sk.diagnosis) {
           details.push(localized("workbench.status_sketch_diagnosis", { diagnosis: sk.diagnosis }));
         }
+        if (Array.isArray(sk.conflict_constraint_ids) && sk.conflict_constraint_ids.length) {
+          details.push(localized("workbench.status_sketch_rejected", { ids: sk.conflict_constraint_ids.join(", ") }));
+        }
       }
       if (mesh.assembly && mesh.assembly.joints) {
         mesh.assembly.joints.forEach((joint) => {
+          const target = Array.isArray(joint.target)
+            ? joint.target.map((value) => Number(value).toFixed(1)).join(", ")
+            : Number(joint.target).toFixed(1);
           details.push(" · ", localized("workbench.joint_target", {
             joint: jointTypeLabel(joint),
             id: joint.id,
-            target: Number(joint.target).toFixed(1),
+            target,
           }));
         });
       }
@@ -1186,6 +1617,7 @@
         driveSelect.appendChild(option);
       });
       if ([...driveSelect.options].some((option) => option.value === driveValue)) driveSelect.value = driveValue;
+      renderJointControls(mesh);
     }
 
     function showWorks(works) {
@@ -1247,7 +1679,10 @@
         }
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        sketchGroup.add(new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 })));
+        const curve = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 }));
+        curve.userData.sketchId = circ.id;
+        curve.userData.sketchKind = "circle";
+        sketchGroup.add(curve);
       });
       Object.entries(pts3).forEach(([pid, xyz]) => {
         const mark = new THREE.Mesh(
@@ -1259,7 +1694,193 @@
         mark.userData.sketchKind = "point";
         sketchGroup.add(mark);
       });
+      Object.entries(sketch.splines || {}).forEach(([sid, spline]) => {
+        const samples = spline.samples3 || [];
+        if (samples.length < 2) return;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flatMap((point) => point), 3));
+        const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9bd37b }));
+        curve.userData.sketchId = sid;
+        curve.userData.sketchKind = "spline";
+        sketchGroup.add(curve);
+      });
       scene.add(sketchGroup);
+    }
+
+    function renderSketchConstraints(sketch) {
+      const list = document.getElementById("sketch-constraint-list");
+      if (!list) return;
+      list.replaceChildren();
+      const entityList = document.getElementById("sketch-entity-list");
+      if (entityList) entityList.replaceChildren();
+      const summary = document.getElementById("sketch-constraint-summary");
+      if (!sketch) {
+        if (summary) summary.textContent = "";
+        clearSketchConstraintEditor({ clearEntities: true });
+        return;
+      }
+      const statusKey = sketch.status === "solved" ? "workbench.sketch_solved"
+        : sketch.status === "underconstrained" ? "workbench.sketch_underconstrained"
+          : sketch.status === "overconstrained" ? "workbench.sketch_overconstrained" : "workbench.sketch_failed";
+      const residual = sketch.residual != null && Number.isFinite(Number(sketch.residual))
+        ? Number(sketch.residual).toExponential(2) : "—";
+      const summaryLines = [workbenchUI.t("workbench.sketch_status_summary", {
+        status: workbenchUI.t(statusKey), dof: sketch.dof ?? "—", residual,
+      })];
+      const conflicts = sketch.conflict_constraint_ids || [];
+      const redundant = sketch.redundant_constraint_ids || [];
+      if (conflicts.length) summaryLines.push(workbenchUI.t("workbench.sketch_conflict_ids", { ids: conflicts.join(", ") }));
+      if (redundant.length) summaryLines.push(workbenchUI.t("workbench.sketch_redundancy_ids", { ids: redundant.join(", ") }));
+      if (summary) summary.textContent = summaryLines.join(" · ");
+      const constraints = sketch.constraints || [];
+      const parameters = sketch.parameters || {};
+      const entities = [
+        ...Object.keys(sketch.points || {}).map((id) => [id, "point"]),
+        ...Object.keys(sketch.lines || {}).map((id) => [id, "line"]),
+        ...Object.keys(sketch.circles || {}).map((id) => [id, "circle"]),
+        ...Object.keys(sketch.splines || {}).map((id) => [id, "spline"]),
+      ];
+      if (entityList) {
+        if (!entities.length) entityList.textContent = workbenchUI.t("workbench.sketch_no_entities");
+        entities.forEach(([id, kind]) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = id + " · " + workbenchUI.t(entityKindMessages[kind]);
+          button.addEventListener("click", () => {
+            if (document.getElementById("sketch-constraint-kind").value === "symmetry" && kind === "line") {
+              document.getElementById("sketch-axis-line").value = id;
+              updateSketchConstraintFields();
+              return;
+            }
+            const input = document.getElementById("sketch-entity-ids");
+            const ids = input.value.split(/[\s,]+/).filter(Boolean);
+            if (!ids.includes(id)) ids.push(id);
+            input.value = ids.join(", ");
+            updateSketchConstraintFields();
+            input.focus();
+          });
+          entityList.appendChild(button);
+        });
+      }
+      if (!constraints.length && !Object.keys(parameters).length) {
+        list.textContent = workbenchUI.t("workbench.sketch_list_empty");
+        return;
+      }
+      constraints.forEach((constraint) => {
+        const row = document.createElement("div");
+        row.className = "sketch-constraint-row";
+        const label = document.createElement("span");
+        const value = constraint.expression ?? constraint.value;
+        const kindKey = constraintMessages[constraint.kind];
+        const kindLabel = kindKey ? workbenchUI.t(kindKey) : constraint.kind;
+        label.textContent = constraint.id + " · " + kindLabel + (value === undefined ? "" : " = " + value);
+        row.appendChild(label);
+        const edit = document.createElement("button");
+        setText(edit, "workbench.edit");
+        edit.type = "button";
+        edit.addEventListener("click", () => {
+          document.getElementById("sketch-constraint-id").value = constraint.id;
+          document.getElementById("sketch-constraint-kind").value = constraint.kind;
+          document.getElementById("sketch-entity-ids").value = [constraint.a, constraint.b].filter(Boolean).join(", ");
+          document.getElementById("sketch-axis-line").value = constraint.line || "";
+          document.getElementById("sketch-dimension-value").value = value ?? "";
+          document.getElementById("sketch-tangent-mode").value = constraint.mode || "external";
+          document.getElementById("sketch-line-side").value = constraint.line_side === -1 ? "right"
+            : constraint.line_side === 1 ? "left" : "auto";
+          document.getElementById("sketch-endpoint").value = constraint.endpoint || "start";
+          document.getElementById("sketch-other-endpoint").value = constraint.other_endpoint || "start";
+          updateSketchConstraintFields();
+        });
+        const remove = document.createElement("button");
+        setText(remove, "workbench.delete");
+        remove.type = "button";
+        remove.addEventListener("click", async () => {
+          await sketchPost({ action: "delete_constraint", id: constraint.id });
+          if (document.getElementById("sketch-constraint-id").value === constraint.id) {
+            clearSketchConstraintEditor({ clearEntities: true });
+            sketchPick = [];
+          }
+        });
+        row.append(edit, remove);
+        list.appendChild(row);
+      });
+      Object.entries(parameters).forEach(([name, expression]) => {
+        const row = document.createElement("div");
+        row.className = "sketch-constraint-row";
+        const label = document.createElement("span");
+        label.textContent = `${name} = ${expression}`;
+        row.appendChild(label);
+        const edit = document.createElement("button");
+        setText(edit, "workbench.edit");
+        edit.type = "button";
+        edit.addEventListener("click", () => {
+          document.getElementById("sketch-parameter-name").value = name;
+          document.getElementById("sketch-parameter-expression").value = expression;
+        });
+        const remove = document.createElement("button");
+        setText(remove, "workbench.delete");
+        remove.type = "button";
+        remove.addEventListener("click", () => sketchPost({ action: "delete_parameter", name }));
+        row.append(edit, remove);
+        list.appendChild(row);
+      });
+      updateSketchConstraintFields();
+    }
+
+    function rerenderSketchConstraintsForLocale() {
+      if (current && current.sketch) renderSketchConstraints(current.sketch);
+    }
+
+    function updateSketchConstraintFields() {
+      const kind = document.getElementById("sketch-constraint-kind").value;
+      const ids = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean).slice(0, 2);
+      const sketch = current && current.sketch;
+      const types = ids.map((id) => sketch && sketch.points && id in sketch.points ? "point"
+        : sketch && sketch.lines && id in sketch.lines ? "line"
+          : sketch && sketch.circles && id in sketch.circles ? "circle"
+            : sketch && sketch.splines && id in sketch.splines ? "spline" : null);
+      const circlePair = types.length >= 2 && types.filter((type) => type === "circle").length === 2;
+      const lineCirclePair = types.length >= 2 && types.includes("line") && types.includes("circle");
+      const visible = {
+        "constraint-id": !!document.getElementById("sketch-constraint-id").value.trim(),
+        dimension: ["distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"].includes(kind),
+        "symmetry-axis": kind === "symmetry",
+        "tangent-mode": kind === "tangent" && circlePair,
+        "line-side": kind === "tangent" && lineCirclePair,
+        "curvature-endpoint": kind === "curvature",
+        "other-endpoint": kind === "curvature" && ["line", "spline"].includes(types[1]),
+      };
+      document.querySelectorAll("[data-sketch-field]").forEach((field) => {
+        field.hidden = !visible[field.dataset.sketchField];
+      });
+    }
+
+    function clearSketchConstraintEditor({ clearEntities = false, clearParameters = false } = {}) {
+      const constraintId = document.getElementById("sketch-constraint-id");
+      const entityIds = document.getElementById("sketch-entity-ids");
+      const kind = document.getElementById("sketch-constraint-kind");
+      const dimension = document.getElementById("sketch-dimension-value");
+      const axisLine = document.getElementById("sketch-axis-line");
+      const tangentMode = document.getElementById("sketch-tangent-mode");
+      const lineSide = document.getElementById("sketch-line-side");
+      const endpoint = document.getElementById("sketch-endpoint");
+      const otherEndpoint = document.getElementById("sketch-other-endpoint");
+      if (constraintId) constraintId.value = "";
+      if (clearEntities && entityIds) entityIds.value = "";
+      if (kind) kind.value = "coincident";
+      if (dimension) dimension.value = "";
+      if (axisLine) axisLine.value = "";
+      if (tangentMode) tangentMode.value = "external";
+      if (lineSide) lineSide.value = "auto";
+      if (endpoint) endpoint.value = "start";
+      if (otherEndpoint) otherEndpoint.value = "start";
+      if (clearParameters) {
+        const parameterName = document.getElementById("sketch-parameter-name");
+        const parameterExpression = document.getElementById("sketch-parameter-expression");
+        if (parameterName) parameterName.value = "";
+        if (parameterExpression) parameterExpression.value = "";
+      }
+      if (constraintId) updateSketchConstraintFields();
     }
 
     function fieldValue(node, key) {
@@ -1476,7 +2097,10 @@
       renderPressPullPanel();
       setWorkbenchBusy(true);
       try {
-        const selected = await post("/api/session/select", pick);
+        const selected = await post("/api/session/select", {
+          ...pick,
+          body_id: current && current.active_body_id,
+        });
         updateSelectionOnly(selected);
       } catch (err) {
         if (pressPullPick && pressPullPending) {
@@ -1508,6 +2132,11 @@
 
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
+      const rejected = data && data.sketch_diagnostics && data.sketch_diagnostics.conflict_constraint_ids;
+      if (rejected && rejected.length) {
+        setStatus("workbench.status_sketch_rejected", { ids: rejected.join(", ") });
+        return;
+      }
       const failureStatus = workbenchUI.documentFailureStatus(data, fallback);
       setStatus(failureStatus.key, failureStatus.params);
     }
@@ -1575,11 +2204,69 @@
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
       try {
-        show(await post("/api/session/apply", { op, args: args || {} }));
+        const result = await post("/api/session/apply", { op, args: args || {} });
+        show(result);
+        if (result.ok && op === "sketch") {
+          clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
+          sketchPick = [];
+        }
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
         setWorkbenchBusy(false);
+      }
+    }
+
+    async function selectBody(bodyId) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/active-body", { body_id: bodyId }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    function createIndependentBody() {
+      if (workbenchBusy) return;
+      const kind = document.getElementById("new-body-kind").value;
+      const origin = ["body-origin-x", "body-origin-y", "body-origin-z"]
+        .map((id) => Number(document.getElementById(id).value));
+      const dimensions = kind === "box"
+        ? {
+          length: Number(document.getElementById("body-box-length").value),
+          width: Number(document.getElementById("body-box-width").value),
+          height: Number(document.getElementById("body-box-height").value),
+        }
+        : {
+          radius: Number(document.getElementById("body-cylinder-radius").value),
+          height: Number(document.getElementById("body-cylinder-height").value),
+        };
+      try {
+        apply(kind, BodyCombine.createBodyArgs(kind, origin, dimensions));
+      } catch (_) {
+        setStatus("workbench.body_parameters_invalid");
+      }
+    }
+
+    function combineSelectedBodies() {
+      if (workbenchBusy) return;
+      const targetBodyId = document.getElementById("combine-target").value;
+      const toolBodyIds = Array.from(document.querySelectorAll("#combine-tools input:checked"))
+        .map((input) => input.value);
+      try {
+        const args = BodyCombine.buildCombineArgs(
+          document.getElementById("combine-operation").value,
+          targetBodyId,
+          toolBodyIds,
+          document.getElementById("combine-keep-tools").checked,
+        );
+        apply("combine", args);
+      } catch (_) {
+        setStatus("workbench.combine_invalid_selection");
       }
     }
 
@@ -1724,6 +2411,10 @@
       }
     });
 
+    const jointKindSelect = document.getElementById("joint-kind");
+    jointKindSelect.addEventListener("change", renderJointAuthoringLimitHint);
+    renderJointAuthoringLimitHint();
+
     document.getElementById("capture-component").addEventListener("click", () => {
       const number = (id) => Number(document.getElementById(id).value);
       const blankNumber = (id) => {
@@ -1753,29 +2444,84 @@
     });
 
     function driveSelectedJoint() {
+      if (workbenchBusy) return;
       const jointId = document.getElementById("drive-joint").value;
-      if (!jointId) {
-        setStatus("workbench.status_select_joint");
+      const joint = ((current && current.assembly && current.assembly.joints) || []).find((item) => item.id === jointId);
+      const spec = joint && jointControlSpecs[joint.kind];
+      if (!joint || !spec || spec.dof === 0) {
+        setStatus("workbench.status_joint_select");
         return;
       }
-      const joint = ((current && current.assembly && current.assembly.joints) || []).find((item) => item.id === jointId);
-      const prismatic = joint && joint.kind === "prismatic";
+      const startText = document.getElementById("drive-start").value.trim();
+      const endText = document.getElementById("drive-end").value.trim();
+      const start = Number(startText);
+      const end = Number(endText);
+      if (!startText || !endText || !Number.isFinite(start) || !Number.isFinite(end)) {
+        setStatus("workbench.status_joint_invalid_number");
+        return;
+      }
+      const stepsText = document.getElementById("drive-steps").value.trim();
+      const steps = Number(stepsText);
+      if (!stepsText || !Number.isInteger(steps) || steps < 1 || steps > 100) {
+        setStatus("workbench.status_drive_invalid_steps");
+        return;
+      }
+      const coordinate = document.getElementById("drive-axis").value;
+      if (!spec.drives.includes(coordinate)) {
+        setStatus("workbench.status_joint_select");
+        return;
+      }
       const body = {
         action: "drive",
         joint: jointId,
-        start: Number(document.getElementById("drive-start").value),
-        end: Number(document.getElementById("drive-end").value),
-        steps: Number(document.getElementById("drive-steps").value),
+        axis: coordinate,
+        start,
+        end,
+        steps,
       };
-      if (prismatic && !document.getElementById("drive-end").value) body.end = 5;
-      if (joint && joint.kind === "spherical") body.axis = document.getElementById("drive-axis").value;
       assemblyPost(body);
     }
     document.getElementById("drive-selected-joint").addEventListener("click", driveSelectedJoint);
 
+    function setSelectedJointPose() {
+      if (workbenchBusy) return;
+      const jointId = document.getElementById("drive-joint").value;
+      const joint = ((current && current.assembly && current.assembly.joints) || []).find((item) => item.id === jointId);
+      const spec = joint && jointControlSpecs[joint.kind];
+      if (!joint || !spec || spec.dof === 0) {
+        setStatus("workbench.status_joint_select");
+        return;
+      }
+      const fields = [...document.querySelectorAll("#joint-pose-fields input[data-coordinate]")];
+      const body = { action: "set_q", joint: jointId };
+      for (const field of fields) {
+        const raw = field.value.trim();
+        const value = Number(raw);
+        if (!raw || !Number.isFinite(value)) {
+          setStatus("workbench.status_joint_invalid_number");
+          return;
+        }
+        body[field.dataset.coordinate] = value;
+      }
+      if (!fields.length) {
+        setStatus("workbench.status_joint_select");
+        return;
+      }
+      assemblyPost(body);
+    }
+    document.getElementById("set-joint-pose").addEventListener("click", setSelectedJointPose);
+
     const driveJointSelect = document.getElementById("drive-joint");
     const interferenceSamples = document.getElementById("interference-samples");
-    driveJointSelect.addEventListener("change", clearInterferenceResult);
+    driveJointSelect.addEventListener("change", () => {
+      clearInterferenceResult();
+      renderJointControls(current);
+    });
+    document.getElementById("drive-axis").addEventListener("change", () => {
+      const joint = ((current && current.assembly && current.assembly.joints) || [])
+        .find((item) => item.id === driveJointSelect.value);
+      renderDriveUnitHint(joint);
+    });
     interferenceSamples.addEventListener("input", clearInterferenceResult);
     document.getElementById("check-interference").addEventListener("click", async () => {
       clearInterferenceResult();
@@ -1852,6 +2598,22 @@
     document.querySelectorAll("button[data-op]").forEach((b) => {
       if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
     });
+    document.getElementById("open-combine-panel").addEventListener("click", () => {
+      document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById("combine-target").focus();
+    });
+    document.getElementById("create-independent-body").addEventListener("click", createIndependentBody);
+    document.getElementById("combine-apply").addEventListener("click", combineSelectedBodies);
+    document.getElementById("new-body-kind").addEventListener("change", (event) => {
+      const isBox = event.target.value === "box";
+      document.getElementById("box-body-fields").hidden = !isBox;
+      document.getElementById("cylinder-body-fields").hidden = isBox;
+    });
+    document.getElementById("combine-target").addEventListener("change", () => {
+      const targetId = document.getElementById("combine-target").value;
+      combineToolSelection.delete(targetId);
+      if (current) renderBodies(current);
+    });
     document.querySelector('button[data-op="press_pull"]').addEventListener("click", openPressPull);
     pressPullDistanceInput.addEventListener("input", () => {
       pressPullError = null;
@@ -1919,6 +2681,7 @@
     document.getElementById("asm-drive").addEventListener("click", driveSelectedJoint);
 
     async function assemblyPost(body) {
+      if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_assembly", { action: actionLabel(body.action) });
@@ -1937,6 +2700,10 @@
     document.getElementById("sk-circle").addEventListener("click", () => {
       sketchTool = "circle"; sketchPending = [];
       setStatus("workbench.status_sketch_circle");
+    });
+    document.getElementById("sk-open-spline").addEventListener("click", () => {
+      sketchTool = "spline"; sketchPending = [];
+      setStatus("workbench.status_open_spline");
     });
     document.getElementById("sk-spline").addEventListener("click", async () => {
       await sketchPost({
@@ -1958,39 +2725,133 @@
       if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
-      try { show(await post("/api/sketch", body)); }
+      try {
+        const result = await post("/api/sketch", body);
+        show(result);
+        if (result.ok && ["constrain", "update_constraint", "delete_constraint", "fix_origin", "unfix"].includes(body.action)) {
+          clearSketchConstraintEditor({ clearEntities: true });
+          sketchPick = [];
+        }
+      }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
     }
 
     async function constrain(kind) {
-      const needTwo = ["coincident", "parallel", "tangent", "distance"].includes(kind);
-      if (needTwo && sketchPick.length < 2) {
+      const needsTwo = ["coincident", "parallel", "perpendicular", "tangent", "equal", "midpoint", "concentric", "collinear", "symmetry", "curvature", "angle"].includes(kind);
+      if (needsTwo && sketchPick.length < 2) {
         setStatus("workbench.status_pick_two", {
           constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
         });
         return;
       }
-      if (!needTwo && sketchPick.length < 1) {
+      if (!needsTwo && sketchPick.length < 1) {
         setStatus("workbench.status_pick_one", {
           constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
         });
         return;
       }
       const payload = { action: "constrain", kind, a: sketchPick[0] };
-      if (needTwo) payload.b = sketchPick[1];
-      if (kind === "distance" && current && current.sketch) {
+      if (needsTwo || sketchPick.length > 1) payload.b = sketchPick[1];
+      if (kind === "distance" && current && current.sketch && sketchPick.length > 1) {
         const pts = current.sketch.points || {};
         const a = pts[sketchPick[0]], b = pts[sketchPick[1]];
         if (a && b) payload.value = Math.hypot(a[0] - b[0], a[1] - b[1]);
       }
-      if (kind === "radius" && current && current.sketch) {
+      if (kind === "distance" && current && current.sketch && sketchPick.length === 1) {
+        const ends = current.sketch.lines && current.sketch.lines[sketchPick[0]];
+        const pts = current.sketch.points || {};
+        if (ends && pts[ends[0]] && pts[ends[1]]) payload.value = Math.hypot(
+          pts[ends[0]][0] - pts[ends[1]][0], pts[ends[0]][1] - pts[ends[1]][1]
+        );
+      }
+      if (["radius", "diameter"].includes(kind) && current && current.sketch) {
         const circ = current.sketch.circles[sketchPick[0]];
-        if (circ) payload.value = circ.r;
+        if (circ) payload.value = kind === "diameter" ? 2 * circ.r : circ.r;
+      }
+      if (kind === "tangent") {
+        const types = [sketchPick[0], sketchPick[1]].map((id) => current && current.sketch && current.sketch.circles && id in current.sketch.circles ? "circle"
+          : current && current.sketch && current.sketch.lines && id in current.sketch.lines ? "line" : null);
+        if (types.filter((type) => type === "circle").length === 2) {
+          payload.mode = document.getElementById("sketch-tangent-mode").value;
+        } else if (types.includes("line") && types.includes("circle")) {
+          payload.line_side = document.getElementById("sketch-line-side").value;
+        }
       }
       sketchPick = [];
       await sketchPost(payload);
     }
+
+    function sketchIds() {
+      const entered = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean);
+      return entered.length ? entered : [...sketchPick];
+    }
+
+    document.getElementById("sketch-entity-ids").addEventListener("input", updateSketchConstraintFields);
+    document.getElementById("sketch-constraint-kind").addEventListener("change", updateSketchConstraintFields);
+    document.getElementById("sketch-constraint-id").addEventListener("input", updateSketchConstraintFields);
+    document.getElementById("sketch-new-constraint").addEventListener("click", () => {
+      clearSketchConstraintEditor({ clearEntities: true });
+      sketchPick = [];
+    });
+
+    document.getElementById("sketch-apply-constraint").addEventListener("click", async () => {
+      const ids = sketchIds();
+      const kind = document.getElementById("sketch-constraint-kind").value;
+      const needsTwo = ["coincident", "parallel", "perpendicular", "tangent", "equal", "midpoint", "concentric", "collinear", "symmetry", "curvature", "angle"].includes(kind);
+      if (!ids.length || (needsTwo && ids.length < 2)) {
+        setStatus(ids.length ? "workbench.status_pick_two" : "workbench.status_pick_one", {
+          constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
+        });
+        return;
+      }
+      const payload = { a: ids[0], action: "constrain", kind };
+      if (ids[1]) payload.b = ids[1];
+      if (["distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"].includes(kind)) {
+        payload.expression = document.getElementById("sketch-dimension-value").value;
+      }
+      if (kind === "tangent") {
+        const types = ids.slice(0, 2).map((id) => current && current.sketch && current.sketch.circles && id in current.sketch.circles ? "circle"
+          : current && current.sketch && current.sketch.lines && id in current.sketch.lines ? "line" : null);
+        if (types.filter((type) => type === "circle").length === 2) {
+          payload.mode = document.getElementById("sketch-tangent-mode").value;
+        } else if (types.includes("line") && types.includes("circle")) {
+          payload.line_side = document.getElementById("sketch-line-side").value;
+        }
+      }
+      if (kind === "symmetry") payload.line = document.getElementById("sketch-axis-line").value.trim();
+      if (kind === "curvature") {
+        payload.endpoint = document.getElementById("sketch-endpoint").value;
+        payload.other_endpoint = document.getElementById("sketch-other-endpoint").value;
+      }
+      const constraintId = document.getElementById("sketch-constraint-id").value.trim();
+      if (constraintId) {
+        payload.action = "update_constraint";
+        payload.id = constraintId;
+      }
+      sketchPick = [];
+      await sketchPost(payload);
+    });
+    document.getElementById("sketch-fix-origin").addEventListener("click", () => {
+      const ids = sketchIds();
+      if (!ids.length) { setStatus("workbench.status_pick_one", { constraint: workbenchUI.t("workbench.fix") }); return; }
+      sketchPost({ action: "fix_origin", id: ids[0] });
+    });
+    document.getElementById("sketch-unfix").addEventListener("click", () => {
+      const ids = sketchIds();
+      if (!ids.length) { setStatus("workbench.status_pick_one", { constraint: workbenchUI.t("workbench.sketch_unfix") }); return; }
+      sketchPost({ action: "unfix", id: ids[0] });
+    });
+    document.getElementById("sketch-set-parameter").addEventListener("click", () => {
+      sketchPost({
+        action: "set_parameter",
+        name: document.getElementById("sketch-parameter-name").value.trim(),
+        expression: document.getElementById("sketch-parameter-expression").value,
+      });
+    });
+    document.getElementById("sketch-delete-parameter").addEventListener("click", () => {
+      sketchPost({ action: "delete_parameter", name: document.getElementById("sketch-parameter-name").value.trim() });
+    });
 
     function planeUV(ev, plane) {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -2070,6 +2931,11 @@
         pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
         pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
         raycaster.setFromCamera(pointer, camera);
+        const frontBodyHit = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
+        if (frontBodyHit && frontBodyHit.object !== faceMesh) {
+          await clearPendingFace();
+          return;
+        }
         const faceHit = raycaster.intersectObject(faceMesh, false)[0];
         const facePick = pressPullTools.choosePickTarget({ faceHit, edgeHit: null, current, faceOnly: true });
         if (!facePick) {
@@ -2104,6 +2970,9 @@
               radius: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1,
             });
             sketchPending = [];
+          } else if (sketchTool === "spline" && sketchPending.length >= 4) {
+            await sketchPost({ action: "spline", points: sketchPending.slice(0, 4), closed: false });
+            sketchPending = [];
           }
           return;
         }
@@ -2116,11 +2985,14 @@
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {
           sketchPick.push(skHit.object.userData.sketchId);
+          document.getElementById("sketch-entity-ids").value = sketchPick.join(", ");
           setStatus("workbench.status_sketch_pick", { entities: sketchPick.join(", ") });
           return;
         }
       }
       if (!faceMesh) return;
+      const frontBodyHit = raycaster.intersectObjects(bodyFaceMeshes, false)[0];
+      if (frontBodyHit && frontBodyHit.object !== faceMesh) return;
       const edgeHit = raycaster.intersectObjects(edgeLines, false)[0];
       const faceHit = raycaster.intersectObject(faceMesh, false)[0];
       const pick = pressPullTools.choosePickTarget({ edgeHit, faceHit, current });
