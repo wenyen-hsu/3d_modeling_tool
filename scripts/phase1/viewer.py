@@ -805,6 +805,11 @@ class Session:
         return self._run_modeling_command(lambda: self._apply(op, extra))
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
+        if op in _hist._sheet.OPS:
+            if self.assembly is not None:
+                raise HistoryReplayError("sheet-metal operations are unavailable while an assembly is displayed")
+            if extra is not None and type(extra) is not dict:
+                raise HistoryReplayError("sheet-metal args must be an object")
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
@@ -1919,6 +1924,7 @@ class Session:
             "can_undo": bool(self.undo_stack),
             "can_redo": bool(self.redo_stack),
         }
+        mesh["sheet_metal"] = copy.deepcopy(self.dag.sheet_metal_payload)
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
@@ -4167,6 +4173,7 @@ class Handler(BaseHTTPRequestHandler):
                     "planes": list(PLANE_OPS),
                     "works": list(WORK_OPS),
                     "joints": list(_joints.FUSION_AUTHORED),
+                    "sheet_metal": list(_hist._sheet.OPS),
                 },
             )
             return

@@ -225,6 +225,14 @@
     p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
     #sel, #plane { color: var(--text); }
     .tree-note { padding: 6px 10px 8px; }
+    #sheet-metal-panel { gap: 8px; }
+    #sheet-metal-panel form { display: grid; gap: 6px; }
+    #sheet-metal-panel form[hidden] { display: none; }
+    #sheet-metal-panel textarea { min-width: 0; width: 100%; box-sizing: border-box; color: var(--text); background: #20242a; border: 1px solid var(--line); font: inherit; }
+    #sm-error { color: #ffb3a9; white-space: pre-wrap; margin: 0; }
+    #sm-readout { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 11px; }
+    #sm-readout th, #sm-readout td { padding: 4px; border-bottom: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+    #sm-overlay-legend { color: #ffc75c; margin: 0; font-size: 11px; }
     #view { position: relative; min-width: 0; min-height: 0; background: var(--view); }
     canvas { display: block; width: 100%; height: 100%; }
     #statusbar {
@@ -338,6 +346,10 @@
       <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
     </header>
     <nav id="toolbar">
+      <div id="sm-toolbar-group" class="tg" data-testid="sm-toolbar-group">
+        <div class="tg-name"><span data-i18n="sheetmetal.title">Sheet Metal / 鈑金</span></div>
+        <div class="tg-tools"><button id="open-sheet-metal" data-testid="open-sheet-metal" type="button"><svg><use href="#i-plane"/></svg><span data-i18n="sheetmetal.title">Sheet Metal / 鈑金</span></button></div>
+      </div>
       <div class="tg">
         <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
@@ -581,6 +593,129 @@
         <div id="assembly-physical" class="readout"><span id="assembly-physical-text" data-i18n="workbench.no_assembly">No assembly</span></div>
         <div class="hint"><span data-i18n="workbench.kinematic_hint">Joint-drive kinematics only; no contact, collision response, gravity or FEA.</span></div>
       </section>
+      <section id="sheet-metal-panel" data-testid="sheet-metal-panel" class="workbench-panel" hidden>
+        <h2><span data-i18n="sheetmetal.title">Sheet Metal / 鈑金</span></h2>
+        <p class="hint"><span data-i18n="sheetmetal.hint">mm · degrees · point lists and tables use JSON. Blank overrides use the rule. Select a command; load a history node to edit it.</span></p>
+        <label for="sm-command"><span data-i18n="sheetmetal.command">Command</span><select id="sm-command" data-testid="sm-command">
+          <option value="sm_rule" data-i18n-option="sheetmetal.sm_rule">Save rule</option>
+          <option value="sm_base_flange" data-i18n-option="sheetmetal.sm_base_flange">Base flange</option>
+          <option value="sm_edge_flange" data-i18n-option="sheetmetal.sm_edge_flange">Edge flange</option>
+          <option value="sm_contour_flange" data-i18n-option="sheetmetal.sm_contour_flange">Contour flange</option>
+          <option value="sm_convert" data-i18n-option="sheetmetal.sm_convert">Convert plate</option>
+          <option value="sm_fold" data-i18n-option="sheetmetal.sm_fold">Fold</option>
+          <option value="sm_unfold" data-i18n-option="sheetmetal.sm_unfold">Unfold bend</option>
+          <option value="sm_refold" data-i18n-option="sheetmetal.sm_refold">Refold bend</option>
+          <option value="sm_rip" data-i18n-option="sheetmetal.sm_rip">Rip</option>
+          <option value="sm_corner_relief" data-i18n-option="sheetmetal.sm_corner_relief">2-bend corner relief</option>
+          <option value="sm_flat_pattern" data-i18n-option="sheetmetal.sm_flat_pattern">Create flat pattern</option>
+          <option value="sm_update_flat_pattern" data-i18n-option="sheetmetal.sm_update_flat_pattern">Update flat pattern</option>
+          <option value="sm_delete_flat_pattern" data-i18n-option="sheetmetal.sm_delete_flat_pattern">Delete flat pattern</option>
+        </select></label>
+        <form id="sm-rule-form" data-sm-op="sm_rule">
+          <label for="sm-rule-name"><span data-i18n="sheetmetal.sm_rule.name">Name</span><input id="sm-rule-name" data-testid="sm-rule-name" data-sm-field="name" type="text" value="Default" /></label>
+          <label for="sm-rule-description"><span data-i18n="sheetmetal.sm_rule.description">Description</span><input id="sm-rule-description" data-testid="sm-rule-description" data-sm-field="description" type="text" value="" /></label>
+          <label for="sm-rule-material"><span data-i18n="sheetmetal.sm_rule.material">Material</span><input id="sm-rule-material" data-testid="sm-rule-material" data-sm-field="material" type="text" value="Steel" /></label>
+          <label for="sm-rule-thickness"><span data-i18n="sheetmetal.sm_rule.thickness">Thickness t (mm)</span><input id="sm-rule-thickness" data-testid="sm-rule-thickness" data-sm-field="thickness" type="number" step="any" value="1.5" /></label>
+          <label for="sm-rule-bend_radius"><span data-i18n="sheetmetal.sm_rule.bend_radius">Inner radius R (mm)</span><input id="sm-rule-bend_radius" data-testid="sm-rule-bend_radius" data-sm-field="bend_radius" type="number" step="any" value="2" /></label>
+          <label for="sm-rule-k_factor"><span data-i18n="sheetmetal.sm_rule.k_factor">K factor</span><input id="sm-rule-k_factor" data-testid="sm-rule-k_factor" data-sm-field="k_factor" type="number" step="any" value="0.42" /></label>
+          <label for="sm-rule-min_gap"><span data-i18n="sheetmetal.sm_rule.min_gap">Minimum gap (mm)</span><input id="sm-rule-min_gap" data-testid="sm-rule-min_gap" data-sm-field="min_gap" type="number" step="any" value="0.5" /></label>
+          <label for="sm-rule-method"><span data-i18n="sheetmetal.sm_rule.method">Unfold method</span><select id="sm-rule-method" data-testid="sm-rule-method" data-sm-field="method"><option value="k_factor" data-i18n-option="sheetmetal.k_factor">k_factor</option><option value="bend_table" data-i18n-option="sheetmetal.bend_table">bend_table</option></select></label>
+          <label for="sm-rule-table"><span data-i18n="sheetmetal.sm_rule.table">Table name</span><input id="sm-rule-table" data-testid="sm-rule-table" data-sm-field="table" type="text" value="fixture" /></label>
+          <label for="sm-rule-tables"><span data-i18n="sheetmetal.sm_rule.tables">Named tables (JSON)</span><textarea id="sm-rule-tables" data-testid="sm-rule-tables" data-sm-field="tables" rows="2" spellcheck="false">{&quot;fixture&quot;:[{&quot;thickness&quot;:1.5,&quot;bend_radius&quot;:2,&quot;angle&quot;:90,&quot;allowance&quot;:4.131194339470578}]}</textarea></label>
+          <label for="sm-rule-relief_shape"><span data-i18n="sheetmetal.sm_rule.relief_shape">Bend relief shape</span><select id="sm-rule-relief_shape" data-testid="sm-rule-relief_shape" data-sm-field="relief_shape"><option value="straight" data-i18n-option="sheetmetal.straight">straight</option><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="tear" data-i18n-option="sheetmetal.tear">tear</option></select></label>
+          <label for="sm-rule-relief_width"><span data-i18n="sheetmetal.sm_rule.relief_width">Relief width (mm)</span><input id="sm-rule-relief_width" data-testid="sm-rule-relief_width" data-sm-field="relief_width" type="number" step="any" value="2" /></label>
+          <label for="sm-rule-relief_depth"><span data-i18n="sheetmetal.sm_rule.relief_depth">Relief depth (mm)</span><input id="sm-rule-relief_depth" data-testid="sm-rule-relief_depth" data-sm-field="relief_depth" type="number" step="any" value="3" /></label>
+          <label for="sm-rule-remnant"><span data-i18n="sheetmetal.sm_rule.remnant">Remnant (mm)</span><input id="sm-rule-remnant" data-testid="sm-rule-remnant" data-sm-field="remnant" type="number" step="any" value="0" /></label>
+          <label for="sm-rule-corner_shape"><span data-i18n="sheetmetal.sm_rule.corner_shape">Corner relief shape</span><select id="sm-rule-corner_shape" data-testid="sm-rule-corner_shape" data-sm-field="corner_shape"><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="square" data-i18n-option="sheetmetal.square">square</option></select></label>
+          <label for="sm-rule-corner_size"><span data-i18n="sheetmetal.sm_rule.corner_size">Corner size (mm)</span><input id="sm-rule-corner_size" data-testid="sm-rule-corner_size" data-sm-field="corner_size" type="number" step="any" value="2" /></label>
+          <button id="sm-rule-apply" data-testid="sm-rule-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-base_flange-form" data-sm-op="sm_base_flange" hidden>
+          <label for="sm-base_flange-rule"><span data-i18n="sheetmetal.sm_base_flange.rule">Rule</span><select id="sm-base_flange-rule" data-testid="sm-base_flange-rule" data-sm-field="rule" data-sm-source="rules"></select></label>
+          <label for="sm-base_flange-mode"><span data-i18n="sheetmetal.sm_base_flange.mode">Profile mode</span><select id="sm-base_flange-mode" data-testid="sm-base_flange-mode" data-sm-field="mode"><option value="rectangle" data-i18n-option="sheetmetal.rectangle">rectangle</option><option value="polygon" data-i18n-option="sheetmetal.polygon">polygon</option></select></label>
+          <label for="sm-base_flange-width"><span data-i18n="sheetmetal.sm_base_flange.width">Rectangle W (mm)</span><input id="sm-base_flange-width" data-testid="sm-base_flange-width" data-sm-field="width" type="number" step="any" value="100" /></label>
+          <label for="sm-base_flange-height"><span data-i18n="sheetmetal.sm_base_flange.height">Rectangle H (mm)</span><input id="sm-base_flange-height" data-testid="sm-base_flange-height" data-sm-field="height" type="number" step="any" value="50" /></label>
+          <label for="sm-base_flange-profile"><span data-i18n="sheetmetal.sm_base_flange.profile">Polygon [[x,y],…]</span><textarea id="sm-base_flange-profile" data-testid="sm-base_flange-profile" data-sm-field="profile" rows="2" spellcheck="false">[[0,0],[100,0],[100,50],[0,50]]</textarea></label>
+          <button id="sm-base_flange-apply" data-testid="sm-base_flange-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-edge_flange-form" data-sm-op="sm_edge_flange" hidden>
+          <label for="sm-edge_flange-body_id"><span data-i18n="sheetmetal.sm_edge_flange.body_id">Body</span><select id="sm-edge_flange-body_id" data-testid="sm-edge_flange-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-edge_flange-edge"><span data-i18n="sheetmetal.sm_edge_flange.edge">Base edge index</span><input id="sm-edge_flange-edge" data-testid="sm-edge_flange-edge" data-sm-field="edge" type="number" step="any" value="0" /></label>
+          <label for="sm-edge_flange-angle"><span data-i18n="sheetmetal.sm_edge_flange.angle">Angle (°)</span><input id="sm-edge_flange-angle" data-testid="sm-edge_flange-angle" data-sm-field="angle" type="number" step="any" value="90" /></label>
+          <label for="sm-edge_flange-height"><span data-i18n="sheetmetal.sm_edge_flange.height">Tangent height (mm)</span><input id="sm-edge_flange-height" data-testid="sm-edge_flange-height" data-sm-field="height" type="number" step="any" value="20" /></label>
+          <label for="sm-edge_flange-start"><span data-i18n="sheetmetal.sm_edge_flange.start">Start inset (mm)</span><input id="sm-edge_flange-start" data-testid="sm-edge_flange-start" data-sm-field="start" type="number" step="any" value="0" /></label>
+          <label for="sm-edge_flange-end"><span data-i18n="sheetmetal.sm_edge_flange.end">End inset (mm)</span><input id="sm-edge_flange-end" data-testid="sm-edge_flange-end" data-sm-field="end" type="number" step="any" value="0" /></label>
+          <label for="sm-edge_flange-override_R"><span data-i18n="sheetmetal.sm_edge_flange.override_R">Override R (optional)</span><input id="sm-edge_flange-override_R" data-testid="sm-edge_flange-override_R" data-sm-field="override_R" type="number" step="any" value="" /></label>
+          <label for="sm-edge_flange-override_K"><span data-i18n="sheetmetal.sm_edge_flange.override_K">Override K (optional)</span><input id="sm-edge_flange-override_K" data-testid="sm-edge_flange-override_K" data-sm-field="override_K" type="number" step="any" value="" /></label>
+          <button id="sm-edge_flange-apply" data-testid="sm-edge_flange-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-contour_flange-form" data-sm-op="sm_contour_flange" hidden>
+          <label for="sm-contour_flange-rule"><span data-i18n="sheetmetal.sm_contour_flange.rule">Rule</span><select id="sm-contour_flange-rule" data-testid="sm-contour_flange-rule" data-sm-field="rule" data-sm-source="rules"></select></label>
+          <label for="sm-contour_flange-path"><span data-i18n="sheetmetal.sm_contour_flange.path">Path [[x,z],…]</span><textarea id="sm-contour_flange-path" data-testid="sm-contour_flange-path" data-sm-field="path" rows="2" spellcheck="false">[[0,0],[20,0],[20,30]]</textarea></label>
+          <label for="sm-contour_flange-width"><span data-i18n="sheetmetal.sm_contour_flange.width">Width along Y (mm)</span><input id="sm-contour_flange-width" data-testid="sm-contour_flange-width" data-sm-field="width" type="number" step="any" value="100" /></label>
+          <label for="sm-contour_flange-override_R"><span data-i18n="sheetmetal.sm_contour_flange.override_R">Override R (optional)</span><input id="sm-contour_flange-override_R" data-testid="sm-contour_flange-override_R" data-sm-field="override_R" type="number" step="any" value="" /></label>
+          <label for="sm-contour_flange-override_K"><span data-i18n="sheetmetal.sm_contour_flange.override_K">Override K (optional)</span><input id="sm-contour_flange-override_K" data-testid="sm-contour_flange-override_K" data-sm-field="override_K" type="number" step="any" value="" /></label>
+          <button id="sm-contour_flange-apply" data-testid="sm-contour_flange-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-convert-form" data-sm-op="sm_convert" hidden>
+          <label for="sm-convert-body_id"><span data-i18n="sheetmetal.sm_convert.body_id">Body</span><select id="sm-convert-body_id" data-testid="sm-convert-body_id" data-sm-field="body_id" data-sm-source="bodies"></select></label>
+          <label for="sm-convert-rule"><span data-i18n="sheetmetal.sm_convert.rule">Rule</span><select id="sm-convert-rule" data-testid="sm-convert-rule" data-sm-field="rule" data-sm-source="rules"></select></label>
+          <button id="sm-convert-apply" data-testid="sm-convert-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-fold-form" data-sm-op="sm_fold" hidden>
+          <label for="sm-fold-body_id"><span data-i18n="sheetmetal.sm_fold.body_id">Body</span><select id="sm-fold-body_id" data-testid="sm-fold-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-fold-face"><span data-i18n="sheetmetal.sm_fold.face">Face ID</span><input id="sm-fold-face" data-testid="sm-fold-face" data-sm-field="face" type="text" value="f0" /></label>
+          <label for="sm-fold-line"><span data-i18n="sheetmetal.sm_fold.line">Line [[x,y],[x,y]]</span><textarea id="sm-fold-line" data-testid="sm-fold-line" data-sm-field="line" rows="2" spellcheck="false">[[50,0],[50,50]]</textarea></label>
+          <label for="sm-fold-angle"><span data-i18n="sheetmetal.sm_fold.angle">Angle (°)</span><input id="sm-fold-angle" data-testid="sm-fold-angle" data-sm-field="angle" type="number" step="any" value="90" /></label>
+          <label for="sm-fold-bend_radius"><span data-i18n="sheetmetal.sm_fold.bend_radius">Inner radius (mm)</span><input id="sm-fold-bend_radius" data-testid="sm-fold-bend_radius" data-sm-field="bend_radius" type="number" step="any" value="2" /></label>
+          <button id="sm-fold-apply" data-testid="sm-fold-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-unfold-form" data-sm-op="sm_unfold" hidden>
+          <label for="sm-unfold-body_id"><span data-i18n="sheetmetal.sm_unfold.body_id">Body</span><select id="sm-unfold-body_id" data-testid="sm-unfold-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-unfold-bend_id"><span data-i18n="sheetmetal.sm_unfold.bend_id">Bend </span><select id="sm-unfold-bend_id" data-testid="sm-unfold-bend_id" data-sm-field="bend_id" data-sm-source="bends"></select></label>
+          <button id="sm-unfold-apply" data-testid="sm-unfold-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-refold-form" data-sm-op="sm_refold" hidden>
+          <label for="sm-refold-body_id"><span data-i18n="sheetmetal.sm_refold.body_id">Body</span><select id="sm-refold-body_id" data-testid="sm-refold-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-refold-bend_id"><span data-i18n="sheetmetal.sm_refold.bend_id">Bend </span><select id="sm-refold-bend_id" data-testid="sm-refold-bend_id" data-sm-field="bend_id" data-sm-source="bends"></select></label>
+          <button id="sm-refold-apply" data-testid="sm-refold-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-rip-form" data-sm-op="sm_rip" hidden>
+          <label for="sm-rip-body_id"><span data-i18n="sheetmetal.sm_rip.body_id">Body</span><select id="sm-rip-body_id" data-testid="sm-rip-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-rip-start"><span data-i18n="sheetmetal.sm_rip.start">Start [x,y]</span><textarea id="sm-rip-start" data-testid="sm-rip-start" data-sm-field="start" rows="2" spellcheck="false">[0,25]</textarea></label>
+          <label for="sm-rip-end"><span data-i18n="sheetmetal.sm_rip.end">End [x,y]</span><textarea id="sm-rip-end" data-testid="sm-rip-end" data-sm-field="end" rows="2" spellcheck="false">[100,25]</textarea></label>
+          <label for="sm-rip-gap"><span data-i18n="sheetmetal.sm_rip.gap">Gap (mm; blank = rule)</span><input id="sm-rip-gap" data-testid="sm-rip-gap" data-sm-field="gap" type="number" step="any" value="" /></label>
+          <button id="sm-rip-apply" data-testid="sm-rip-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-corner_relief-form" data-sm-op="sm_corner_relief" hidden>
+          <label for="sm-corner_relief-body_id"><span data-i18n="sheetmetal.sm_corner_relief.body_id">Body</span><select id="sm-corner_relief-body_id" data-testid="sm-corner_relief-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-corner_relief-bend1"><span data-i18n="sheetmetal.sm_corner_relief.bend1">Bend 1</span><select id="sm-corner_relief-bend1" data-testid="sm-corner_relief-bend1" data-sm-field="bend1" data-sm-source="bends"></select></label>
+          <label for="sm-corner_relief-bend2"><span data-i18n="sheetmetal.sm_corner_relief.bend2">Bend 2</span><select id="sm-corner_relief-bend2" data-testid="sm-corner_relief-bend2" data-sm-field="bend2" data-sm-source="bends"></select></label>
+          <label for="sm-corner_relief-shape"><span data-i18n="sheetmetal.sm_corner_relief.shape">Shape</span><select id="sm-corner_relief-shape" data-testid="sm-corner_relief-shape" data-sm-field="shape"><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="square" data-i18n-option="sheetmetal.square">square</option></select></label>
+          <label for="sm-corner_relief-size"><span data-i18n="sheetmetal.sm_corner_relief.size">Size / radius (mm)</span><input id="sm-corner_relief-size" data-testid="sm-corner_relief-size" data-sm-field="size" type="number" step="any" value="2" /></label>
+          <button id="sm-corner_relief-apply" data-testid="sm-corner_relief-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-flat_pattern-form" data-sm-op="sm_flat_pattern" hidden>
+          <label for="sm-flat_pattern-body_id"><span data-i18n="sheetmetal.sm_flat_pattern.body_id">Body</span><select id="sm-flat_pattern-body_id" data-testid="sm-flat_pattern-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <button id="sm-flat_pattern-apply" data-testid="sm-flat_pattern-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-update_flat_pattern-form" data-sm-op="sm_update_flat_pattern" hidden>
+          <label for="sm-update_flat_pattern-flat_id"><span data-i18n="sheetmetal.sm_update_flat_pattern.flat_id">Flat pattern</span><select id="sm-update_flat_pattern-flat_id" data-testid="sm-update_flat_pattern-flat_id" data-sm-field="flat_id" data-sm-source="flats"></select></label>
+          <button id="sm-update_flat_pattern-apply" data-testid="sm-update_flat_pattern-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <form id="sm-delete_flat_pattern-form" data-sm-op="sm_delete_flat_pattern" hidden>
+          <label for="sm-delete_flat_pattern-flat_id"><span data-i18n="sheetmetal.sm_delete_flat_pattern.flat_id">Flat pattern</span><select id="sm-delete_flat_pattern-flat_id" data-testid="sm-delete_flat_pattern-flat_id" data-sm-field="flat_id" data-sm-source="flats"></select></label>
+          <button id="sm-delete_flat_pattern-apply" data-testid="sm-delete_flat_pattern-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
+        </form>
+        <label for="sm-edit-node"><span data-i18n="sheetmetal.edit_node">History node to edit</span><select id="sm-edit-node" data-testid="sm-edit-node"></select></label>
+        <div class="field-row"><button id="sm-load-node" data-testid="sm-load-node" type="button"><span data-i18n="sheetmetal.load">Load node</span></button><button id="sm-save-edit" data-testid="sm-save-edit" type="button"><span data-i18n="sheetmetal.edit">Save edit</span></button></div>
+        <button id="sm-three-bend" data-testid="sm-three-bend" type="button" disabled aria-describedby="sm-three-bend-reason"><span data-i18n="sheetmetal.three">3-bend corner relief (unsupported)</span></button>
+        <p id="sm-three-bend-reason" data-testid="sm-three-bend-reason" class="hint"><span data-i18n="sheetmetal.reason">3-bend corner relief is out of scope: needs flange-on-flange / three mutually-perpendicular bends meeting at one vertex; this model creates edge flanges only on base-face edges.</span></p>
+        <p id="sm-error" data-testid="sm-error" role="alert" aria-live="assertive"></p>
+        <h2><span data-i18n="sheetmetal.readouts">Measured sheets &amp; flat patterns</span></h2>
+        <p id="sm-overlay-legend" data-testid="sm-overlay-legend"><span data-i18n="sheetmetal.overlay">Amber: frozen flat patterns (not selectable)</span></p>
+        <table id="sm-readout" data-testid="sm-readout"><thead><tr><th data-testid="sm-readout-property"><span data-i18n="sheetmetal.property">Property</span></th><th data-testid="sm-readout-value"><span data-i18n="sheetmetal.value">Value</span></th></tr></thead><tbody id="sm-readout-body"></tbody></table>
+      </section>
       <div id="help-panel-host"></div>
       <div id="assistant-panel-host"></div>
       <header class="tree-head">
@@ -607,6 +742,7 @@
   <script src="/static/ui-i18n.js"></script>
   <script src="/static/press-pull.js"></script>
   <script src="/static/body-combine.js"></script>
+  <script src="/static/sheet-metal.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -1162,6 +1298,9 @@
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let partGroup = new THREE.Group();
+    const flatPatternGroup = new THREE.Group();
+    flatPatternGroup.name = "sheet-metal-flat-patterns";
+    scene.add(flatPatternGroup);
     let faceMesh = null;
     let bodyFaceMeshes = [];
     let edgeLines = [];
@@ -1406,6 +1545,8 @@
           max: [Math.max(...xyz.map((p) => p[0])), Math.max(...xyz.map((p) => p[1])), Math.max(...xyz.map((p) => p[2]))],
         };
       }
+      renderSheetMetal(mesh);
+      box = renderFlatPatterns(mesh, box);
       fit(box);
       renderSelectionReadout(mesh);
       const pl = mesh.plane;
@@ -2210,8 +2351,10 @@
           clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
           sketchPick = [];
         }
+        return result;
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+        return null;
       } finally {
         setWorkbenchBusy(false);
       }
@@ -2275,9 +2418,12 @@
       setWorkbenchBusy(true);
       setStatus("workbench.status_replaying");
       try {
-        show(await post("/api/session/edit", { id, params }));
+        const result = await post("/api/session/edit", { id, params });
+        show(result);
+        return result;
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+        return null;
       } finally {
         setWorkbenchBusy(false);
       }
@@ -2602,6 +2748,160 @@
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
       document.getElementById("combine-target").focus();
     });
+
+    function smText(key) { return workbenchUI.t("sheetmetal." + key); }
+
+    function smFailure(error) {
+      document.getElementById("sm-error").textContent = workbenchUI.t("sheetmetal.rejected", { error });
+      setStatus("sheetmetal.rejected", { error });
+    }
+
+    function smChooseCommand() {
+      const op = document.getElementById("sm-command").value;
+      document.querySelectorAll("#sheet-metal-panel form").forEach(form => {
+        form.hidden = form.dataset.smOp !== op;
+      });
+    }
+
+    function smOptions(select, values, fallback = "") {
+      const previous = select.value;
+      select.replaceChildren(...values.map(value => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        return option;
+      }));
+      select.value = values.includes(previous) ? previous : (values.includes(fallback) ? fallback : values[0] || "");
+    }
+
+    function smRefreshBends(form) {
+      const body = form.querySelector('[data-sm-field="body_id"]')?.value;
+      const sheet = current?.sheet_metal?.sheets.find(item => item.id === body);
+      form.querySelectorAll('[data-sm-source="bends"]').forEach(select => {
+        smOptions(select, (sheet?.bends || []).map(bend => bend.id), select.dataset.smField === "bend2" ? "b1" : "b0");
+      });
+    }
+
+    function renderSheetMetal(mesh) {
+      const state = mesh.sheet_metal || { rules: {}, sheets: [], flat_patterns: [] };
+      document.querySelectorAll("#sheet-metal-panel [data-sm-source]").forEach(select => {
+        const source = select.dataset.smSource;
+        if (source === "bends") return;
+        const values = source === "rules" ? Object.keys(state.rules) :
+          source === "sheets" ? state.sheets.map(item => item.id) :
+          source === "flats" ? state.flat_patterns.map(item => item.id) : (mesh.bodies || []).map(item => item.id);
+        smOptions(select, values, mesh.active_body_id);
+      });
+      document.querySelectorAll("#sheet-metal-panel form").forEach(smRefreshBends);
+      smOptions(document.getElementById("sm-edit-node"),
+        (mesh.history || []).filter(node => SheetMetal.commands.some(command => command.op === node.op)).map(node => node.id));
+      const tbody = document.getElementById("sm-readout-body");
+      tbody.replaceChildren();
+      const rows = SheetMetal.readoutRows(state, smText);
+      if (!rows.length) rows.push({ id: "empty", owner: "", label: smText("empty"), value: "—" });
+      for (const row of rows) {
+        const tr = document.createElement("tr");
+        tr.dataset.testid = "sm-" + row.id;
+        for (const [column, content] of [["label", row.owner + " · " + row.label], ["value", row.value]]) {
+          const td = document.createElement("td");
+          td.id = "sm-" + row.id + "-" + column;
+          td.dataset.testid = td.id;
+          if (column === "value" && row.detail) {
+            const details = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.id = "sm-" + row.id + "-expand";
+            summary.dataset.testid = summary.id;
+            summary.textContent = smText("inspect");
+            const value = document.createElement("div");
+            value.textContent = content;
+            details.append(summary, value);
+            td.appendChild(details);
+          } else td.textContent = content;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderFlatPatterns(mesh, modelBox) {
+      flatPatternGroup.traverse(object => {
+        object.geometry?.dispose();
+        if (object.material) object.material.dispose();
+      });
+      flatPatternGroup.clear();
+      const combined = { min: [...modelBox.min], max: [...modelBox.max] };
+      let cursor = modelBox.max[0];
+      for (const flat of mesh.sheet_metal?.flat_patterns || []) {
+        const flatMesh = flat.mesh;
+        if (!flatMesh?.positions?.length || !flatMesh.bbox) continue;
+        const placement = SheetMetal.overlayPlacement({ min: modelBox.min, max: [cursor, ...modelBox.max.slice(1)] }, flatMesh.bbox);
+        const group = new THREE.Group();
+        group.name = "sheet-metal-flat-" + flat.id;
+        const solid = addSolid(group, flatMesh.positions, flatMesh.indices, flatMesh.edges, 0xffc75c);
+        solid.material.vertexColors = false;
+        solid.material.color.setHex(0xffc75c);
+        group.position.set(...placement.offset);
+        group.traverse(object => { object.raycast = () => {}; });
+        flatPatternGroup.add(group);
+        cursor = placement.bbox.max[0];
+        combined.min = combined.min.map((v, i) => Math.min(v, placement.bbox.min[i]));
+        combined.max = combined.max.map((v, i) => Math.max(v, placement.bbox.max[i]));
+      }
+      document.getElementById("sm-overlay-legend").dataset.overlayCount = String(flatPatternGroup.children.length);
+      return combined;
+    }
+
+    function smFormValues(form) {
+      return Object.fromEntries([...form.querySelectorAll("[data-sm-field]")].map(field => [field.dataset.smField, field.value]));
+    }
+
+    async function smSubmit(form, edit = false) {
+      if (workbenchBusy) return;
+      document.getElementById("sm-error").textContent = "";
+      try {
+        const args = SheetMetal.buildArgs(form.dataset.smOp, smFormValues(form));
+        let result;
+        if (edit) {
+          const id = document.getElementById("sm-edit-node").value;
+          const node = current.history.find(item => item.id === id);
+          if (!node || node.op !== form.dataset.smOp) throw new Error(smText("load"));
+          result = await editNode(id, args);
+        } else result = await apply(form.dataset.smOp, args);
+        if (!result) smFailure(document.getElementById("status-text").textContent);
+        else document.getElementById("sm-error").textContent = smText("success");
+      } catch (error) { smFailure(error.message); }
+    }
+
+    document.getElementById("open-sheet-metal").addEventListener("click", () => {
+      const panel = document.getElementById("sheet-metal-panel");
+      panel.hidden = false;
+      panel.scrollIntoView({ block: "start" });
+      document.getElementById("sm-command").focus({ preventScroll: true });
+    });
+    document.getElementById("sm-command").addEventListener("change", smChooseCommand);
+    document.querySelectorAll("#sheet-metal-panel form").forEach(form => {
+      form.addEventListener("submit", event => { event.preventDefault(); smSubmit(form); });
+      form.querySelector('[data-sm-field="body_id"]')?.addEventListener("change", () => smRefreshBends(form));
+    });
+    document.getElementById("sm-load-node").addEventListener("click", () => {
+      const node = current?.history.find(item => item.id === document.getElementById("sm-edit-node").value);
+      if (!node) { smFailure(smText("edit_node")); return; }
+      document.getElementById("sm-command").value = node.op;
+      smChooseCommand();
+      const form = document.querySelector('[data-sm-op="' + node.op + '"]');
+      const values = SheetMetal.valuesFromNode(node);
+      const body = form.querySelector('[data-sm-field="body_id"]');
+      if (body) { body.value = values.body_id; smRefreshBends(form); }
+      form.querySelectorAll("[data-sm-field]").forEach(field => {
+        if (values[field.dataset.smField] !== undefined) field.value = values[field.dataset.smField];
+      });
+      form.scrollIntoView({ block: "start" });
+    });
+    document.getElementById("sm-save-edit").addEventListener("click", () => {
+      smSubmit(document.querySelector('#sheet-metal-panel form:not([hidden])'), true);
+    });
+    window.addEventListener("workbench:languagechange", () => { if (current) renderSheetMetal(current); });
+
     document.getElementById("create-independent-body").addEventListener("click", createIndependentBody);
     document.getElementById("combine-apply").addEventListener("click", combineSelectedBodies);
     document.getElementById("new-body-kind").addEventListener("change", (event) => {
