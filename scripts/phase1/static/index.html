@@ -1368,13 +1368,13 @@
           : sketch.status === "overconstrained" ? "workbench.sketch_overconstrained" : "workbench.sketch_failed";
       const residual = sketch.residual != null && Number.isFinite(Number(sketch.residual))
         ? Number(sketch.residual).toExponential(2) : "—";
-      const summaryLines = [localized("workbench.sketch_status_summary", {
+      const summaryLines = [workbenchUI.t("workbench.sketch_status_summary", {
         status: workbenchUI.t(statusKey), dof: sketch.dof ?? "—", residual,
       })];
       const conflicts = sketch.conflict_constraint_ids || [];
       const redundant = sketch.redundant_constraint_ids || [];
-      if (conflicts.length) summaryLines.push(localized("workbench.sketch_conflict_ids", { ids: conflicts.join(", ") }));
-      if (redundant.length) summaryLines.push(localized("workbench.sketch_redundancy_ids", { ids: redundant.join(", ") }));
+      if (conflicts.length) summaryLines.push(workbenchUI.t("workbench.sketch_conflict_ids", { ids: conflicts.join(", ") }));
+      if (redundant.length) summaryLines.push(workbenchUI.t("workbench.sketch_redundancy_ids", { ids: redundant.join(", ") }));
       if (summary) summary.textContent = summaryLines.join(" · ");
       const constraints = sketch.constraints || [];
       const parameters = sketch.parameters || {};
