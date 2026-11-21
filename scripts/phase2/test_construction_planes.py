@@ -306,6 +306,74 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
             curved.apply("plane_perpendicular", {"reference_mode": "face", "plane_ref": None})
         self.assertEqual(curved.log, prior)
 
+    def test_sketch_features_retain_face_plane_body_dependencies(self):
+        cases = (
+            ("plane_tangent", "sketch_extrude"),
+            ("plane_tangent", "sketch_revolve"),
+            ("plane_offset", "sketch_extrude"),
+            ("plane_perpendicular", "sketch_extrude"),
+        )
+        for plane_op, feature_op in cases:
+            with self.subTest(plane_op=plane_op, feature_op=feature_op):
+                session = Session()
+                session.apply("box")
+                earlier_body_id = session.dag.active_body_id
+                session.apply("plane_angle", {
+                    "plane_ref": "world-xy", "axis_mode": "endpoints",
+                    "axis_a": [0, 0, 0], "axis_b": [10, 0, 0], "angle_deg": 30,
+                })
+                angle_ref = session.dag.plane["ref"]
+                session.apply("cylinder", {
+                    "origin": [20, -4, 3], "radius": 5, "height": 14, "new_body": True,
+                })
+                cylinder_id = session.dag.active_body_id
+                face_id = None
+                for index in range(len(session.mesh["face_frames"])):
+                    try:
+                        if plane_op == "plane_tangent":
+                            safe.tangent_plane_on_cylinder(session.dag.body, index, [23, 0, 9])
+                        else:
+                            safe.planar_face_work_plane(session.dag.body, index)
+                    except Exception:
+                        continue
+                    face_id = index
+                    break
+                self.assertIsNotNone(face_id)
+                session.select("face", face_id, cylinder_id)
+                if plane_op == "plane_tangent":
+                    params = {"point": [23, 0, 9]}
+                elif plane_op == "plane_offset":
+                    params = {"reference_mode": "face", "distance": 1.0}
+                else:
+                    params = {
+                        "reference_mode": "face", "plane_ref": None,
+                        "direction_u": 1.0, "direction_v": 0.0, "u": 0.0, "v": 0.0,
+                    }
+                self.assertTrue(session.apply(plane_op, params)["ok"])
+                face_plane_id = session.dag.order[-1]
+                self.assertEqual(session.dag.nodes[face_plane_id].params["body_id"], cylinder_id)
+                session.apply("plane_select", {"plane_ref": angle_ref})
+                session.apply("sketch")
+                sketch_id = session.dag.order[-1]
+                feature_params = {"distance": 4.0} if feature_op == "sketch_extrude" else {"axis_ref": "world-x"}
+                result = session.apply(feature_op, feature_params)
+
+                feature_id = session.dag.order[-1]
+                self.assertTrue(result["ok"])
+                self.assertIn(earlier_body_id, session.dag.order)
+                self.assertIn(cylinder_id, session.dag.order)
+                self.assertEqual(session.dag.nodes[face_plane_id].params["body_id"], cylinder_id)
+                self.assertEqual(session.dag.nodes[feature_id].params["source_sketch_id"], sketch_id)
+                self.assertEqual(session.dag.active_body_id, feature_id)
+                self.assertEqual(session.dag.current_sketch()["plane"]["ref"], angle_ref)
+
+                reopened = Session()
+                reopened.load_document(session.save_document())
+                self.assertIn(cylinder_id, reopened.dag.order)
+                self.assertEqual(reopened.dag.nodes[face_plane_id].params["body_id"], cylinder_id)
+                self.assertEqual(reopened.dag.nodes[feature_id].params["source_sketch_id"], sketch_id)
+                self.assertEqual(reopened.dag.current_sketch()["plane"]["ref"], angle_ref)
+
     def test_midplane_and_perpendicular(self):
         dag = HistoryDAG(safe)
         upper = dag.add("plane_offset", {
