@@ -113,6 +113,7 @@ class ExchangeOpenTests(unittest.TestCase):
         self.check_file("iges-open.igs")
         session = viewer.SESSION
         body_id = session.dag.active_body_id
+        self.assertTrue(session.dag.bodies[body_id].native_exact)
         self.assertIn(body_id, session.dag.configuration_aspects()["bodies"])
         session.parameters_action("replace", {"rows": [
             {"name": "HoleDepth", "type": "number", "unit": "mm", "expression": "5"},

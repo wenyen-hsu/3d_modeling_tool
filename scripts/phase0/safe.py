@@ -1031,6 +1031,7 @@ def import_exchange_solid(suffix: str, source: bytes) -> Solid:
                 solid = _iges_solid(str(path), source)
     if not math.isfinite(assert_solid(solid, label=f"{suffix.upper()} import")):
         raise ValueError("imported solid must have a finite volume")
+    solid.native_exact = True
     return solid
 
 

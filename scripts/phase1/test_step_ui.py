@@ -14,7 +14,11 @@ class StepUiTests(unittest.TestCase):
     def test_step_controls_are_separate_from_json_document_open_save(self) -> None:
         self.assertRegex(
             self.html,
-            r'id="open-document"[^>]*accept="\.cadworkbench\.json,application/json"',
+            r'id="open-document"[^>]*accept="\.cadworkbench\.json,application/json(?:,[^"]*)?"',
+        )
+        self.assertNotRegex(
+            self.html,
+            r'id="open-document"[^>]*accept="[^"]*\.(?:step|stp)(?:,|")',
         )
         self.assertRegex(
             self.html,
