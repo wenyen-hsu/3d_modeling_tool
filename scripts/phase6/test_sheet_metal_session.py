@@ -147,9 +147,74 @@ class SheetMetalSessionTests(unittest.TestCase):
         body = self.corner(inset=True)
         self.rejected("sm_corner_relief", {"body_id": body, "bends": ["b0", "b1"], "shape": "round", "size": 2}, "common corner")
 
-    def test_three_bend_corner_relief_rejected(self):
+    def three_corner(self, parallel=False):
         body = self.corner()
-        self.rejected("sm_corner_relief", {"body_id": body, "bends": ["b0", "b1", "b2"], "size": 2}, "flange-on-flange")
+        if parallel:
+            self.apply("sm_edge_flange", body_id=body, edge=2, angle=90, height=20)
+        else:
+            self.apply("sm_edge_flange", body_id=body, face="f1", edge=3, angle=-90, height=20)
+        return body
+
+    def test_flange_on_flange_valid_and_invalid(self):
+        body = self.corner()
+        self.assertEqual(self.sheet(body)["face_ids"], ["f0", "f1", "f2"])
+        for face, edge, angle, message in (
+                ("missing", 0, 90, "unknown flange face"),
+                ("f1", 2, 90, "attached parent-bend edge"),
+                ("f1", 3, 90, "self-intersecting")):
+            self.rejected("sm_edge_flange", dict(body_id=body, face=face, edge=edge, angle=angle, height=20), message)
+        self.apply("sm_edge_flange", body_id=body, face="f1", edge=3, angle=-90, height=20)
+        self.assertEqual(self.sheet(body)["bends"][-1]["parent"], "f1")
+        self.assertEqual(self.sheet(body)["face_ids"], ["f0", "f1", "f2", "f3"])
+        self.rejected("sm_edge_flange", dict(body_id=body, face="f1", edge=3, angle=-90, height=20), "already has a bend")
+
+    def test_three_bend_modes_roundtrip_undo_and_flat(self):
+        body = self.three_corner()
+        for mode in sm.CORNER_MODES:
+            with self.subTest(mode=mode):
+                before = copy.deepcopy(self.session.payload()["sheet_metal"])
+                self.apply("sm_corner_relief", body_id=body, bends=["b0", "b1", "b2"], shape=mode, size=2)
+                sheet = self.sheet(body)
+                metrics = sheet["measurements"]
+                self.assertTrue(metrics["folded_valid"] and metrics["flat_valid"])
+                self.assertEqual(metrics["relief_cut_area"] == 0, mode == "no_replacement")
+                self.assertEqual(len(metrics["corner_clearances"]), 3)
+                self.assertTrue(all(gap > 0 for gap in metrics["corner_clearances"].values()))
+                self.session.undo()
+                self.assertEqual(self.session.payload()["sheet_metal"], before)
+                self.session.redo()
+                self.assertEqual(self.sheet(body), sheet)
+                flat = self.flat(body)
+                expected = copy.deepcopy(self.session.payload()["sheet_metal"])
+                self.session.save_document_to_backup()
+                document = self.session.save_document()
+                self.session.load_document(document)
+                self.assertEqual(self.session.payload()["sheet_metal"], expected)
+                self.assertGreater(self.pattern(flat)["area"], 0)
+                self.session.undo()
+                self.session.undo()
+                self.assertEqual(self.session.payload()["sheet_metal"], before)
+
+    def test_three_bend_invalid_modes_are_atomic(self):
+        body = self.three_corner(parallel=True)
+        for mode in sm.CORNER_MODES:
+            self.rejected("sm_corner_relief", dict(body_id=body, bends=["b0", "b1", "b2"], shape=mode, size=2),
+                          "degenerate 3-bend corner: bend b0 direction is collinear/parallel with bend b2")
+        self.rejected("sm_corner_relief", dict(body_id=body, bends=["b0", "b0", "missing"]),
+                      "three distinct known bends")
+
+    def test_legacy_sheet_document_keeps_revision_and_omitted_face(self):
+        rule = sm.default_rule()
+        rule.pop("corner_relief_3")
+        self.apply("sm_rule", rule=rule)
+        body = self.base()
+        self.apply("sm_edge_flange", body_id=body, edge=0, angle=90, height=20)
+        revision = self.sheet(body)["revision"]
+        document = self.session.save_document()
+        self.session.load_document(document)
+        self.assertEqual(self.sheet(body)["revision"], revision)
+        self.assertNotIn("corner_relief_3", self.session.dag.sheet_metal["sheets"][body].rule)
+        self.assertNotIn("face", self.session.payload()["history"][-1]["params"])
 
     def test_base_flange_valid(self):
         before = len(self.session.dag.bodies)
