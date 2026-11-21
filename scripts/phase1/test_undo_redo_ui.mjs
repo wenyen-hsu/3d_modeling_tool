@@ -103,6 +103,56 @@ test("busy state restores buttons and refreshes history and Press/Pull controls"
   assert.match(showSource, /updateHistoryButtons\(mesh\)/);
 });
 
+test("sketch pattern buttons recompute availability after opening or creating a sketch while busy", () => {
+  const busyStart = indexSource.indexOf("function setWorkbenchBusy(busy) {");
+  const busyEnd = indexSource.indexOf("const operationMessages", busyStart);
+  const patternsStart = indexSource.indexOf("function renderSketchPatterns(mesh) {");
+  const patternsEnd = indexSource.indexOf("function displaySketchPatternKind", patternsStart);
+  assert.ok(busyStart >= 0 && busyEnd > busyStart);
+  assert.ok(patternsStart >= 0 && patternsEnd > patternsStart);
+  for (const initial of [{}, { faces: 6, sketch: null }]) {
+    const buttons = ["mirror", "rect", "circ"].map(() => ({ disabled: false, closest() { return null; } }));
+    const unrelated = { disabled: true, closest() { return null; } };
+    const field = { value: "", closest() { return { setAttribute() {} }; } };
+    const select = { value: "", replaceChildren() {}, appendChild() {} };
+    const context = {
+      current: initial, workbenchBusy: false, busyButtonStates: new Map(), backupAvailable: false,
+      documentRecoveryButton: {}, documentFileInput: field, sketchPatternPanel: { hidden: true },
+      document: {
+        querySelectorAll(selector) { return selector === "[data-sketch-pattern]" ? buttons : [...buttons, unrelated]; },
+        getElementById() { return field; },
+      },
+      skpat() { return select; }, Option: function () {}, localized() {}, sketchPatternLabels: {},
+      renderBodies() {}, updateJointControlDisabledState() {}, updateHistoryButtons() {}, renderPressPullPanel() {},
+    };
+    vm.createContext(context);
+    vm.runInContext(indexSource.slice(busyStart, busyEnd) + indexSource.slice(patternsStart, patternsEnd), context);
+    const assertDisabled = (disabled) => buttons.forEach((button) => assert.equal(button.disabled, disabled));
+    context.renderSketchPatterns(context.current);
+    assertDisabled(true);
+    context.setWorkbenchBusy(true);
+    context.current = { sketch: { patterns: {} } };
+    context.renderSketchPatterns(context.current);
+    assertDisabled(true);
+    context.setWorkbenchBusy(false);
+    assertDisabled(false);
+    assert.equal(unrelated.disabled, true);
+
+    // A failed operation keeps the existing sketch available after busy ends.
+    context.setWorkbenchBusy(true);
+    assertDisabled(true);
+    context.setWorkbenchBusy(false);
+    assertDisabled(false);
+    for (const mesh of [{ sketch: {}, assembly: { joints: [] } }, { sketch: null }]) {
+      context.setWorkbenchBusy(true);
+      context.current = mesh;
+      context.renderSketchPatterns(mesh);
+      context.setWorkbenchBusy(false);
+      assertDisabled(true);
+    }
+  }
+});
+
 test("history and sketch/model actions cancel drafts after busy guards", () => {
   const assertGuardedCancellation = (startMarker, endMarker) => {
     const start = indexSource.indexOf(startMarker);

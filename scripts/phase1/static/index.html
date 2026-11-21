@@ -997,7 +997,10 @@
       documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
       documentFileInput.disabled = workbenchBusy;
       documentFileInput.closest(".file-button").setAttribute("aria-disabled", String(workbenchBusy));
-      if (!workbenchBusy && current) renderBodies(current);
+      if (!workbenchBusy && current) {
+        renderBodies(current);
+        renderSketchPatterns(current);
+      }
       document.getElementById("document-name").disabled = workbenchBusy;
       const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
         .find((item) => item.id === document.getElementById("drive-joint").value);
@@ -3248,7 +3251,7 @@
       });
       if (mesh?.sketch?.patterns?.[previous]) select.value = previous;
       document.querySelectorAll("[data-sketch-pattern]").forEach((button) => {
-        button.disabled = !mesh?.sketch || !!mesh?.assembly;
+        button.disabled = workbenchBusy || !mesh?.sketch || !!mesh?.assembly;
       });
       if (!mesh?.sketch || mesh?.assembly) sketchPatternPanel.hidden = true;
     }
