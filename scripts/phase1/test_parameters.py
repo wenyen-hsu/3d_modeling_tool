@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import tempfile
 import threading
 import unittest
@@ -443,7 +444,12 @@ class ParameterAcceptanceTests(unittest.TestCase):
             self.assertEqual(set(self.session.dag.bodies), {plate, aux})
             self.assertTrue(self.session.dag.bodies[plate].native_exact)
             self.assertAlmostEqual(self.volume(plate), volume, places=6)
-            solids = _read_step_solids(self.session.export_step("active"))
+            exported = self.session.export_step("active")
+            if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
+                destination = Path(artifact_dir)
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / f"rule-theme-{configuration_id.lower()}.step").write_bytes(exported)
+            solids = _read_step_solids(exported)
             self.assertEqual(len(solids), 1)
             actual, expected = _metrics(solids[0]), _metrics(oracle)
             self.assertTrue(actual["valid"])
