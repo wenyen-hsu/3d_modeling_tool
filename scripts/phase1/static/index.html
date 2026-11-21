@@ -666,6 +666,20 @@
       return { $message: key, params };
     }
 
+    let meshImportStatus = null;
+
+    function renderMeshImportStatus() {
+      if (!meshImportStatus) return;
+      const status = document.getElementById("mesh-import-status");
+      setText(status, meshImportStatus.$message, meshImportStatus.params);
+      status.classList.toggle("error", meshImportStatus.$message === "workbench.mesh_import_failed");
+    }
+
+    function setMeshImportStatus(key, params = {}) {
+      meshImportStatus = localized(key, params);
+      renderMeshImportStatus();
+    }
+
     function renderInterferenceResult() {
       const readout = document.getElementById("interference-readout");
       if (!readout) return;
@@ -1145,6 +1159,7 @@
     window.addEventListener("workbench:languagechange", updateDocumentTitle);
     window.addEventListener("workbench:languagechange", renderInterferenceResult);
     window.addEventListener("workbench:languagechange", renderStaticInterferenceResult);
+    window.addEventListener("workbench:languagechange", renderMeshImportStatus);
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
     window.addEventListener("workbench:languagechange", refreshJointReadoutsOnLocaleChange);
     window.addEventListener("workbench:languagechange", () => {
@@ -2342,9 +2357,7 @@
       if (!file || workbenchBusy) return;
       const units = document.getElementById("mesh-units").value;
       const scale = document.getElementById("mesh-scale").value;
-      const status = document.getElementById("mesh-import-status");
-      setText(status, "workbench.mesh_uploading");
-      status.classList.remove("error");
+      setMeshImportStatus("workbench.mesh_uploading");
       setWorkbenchBusy(true);
       try {
         const query = new URLSearchParams({ filename: file.name, units, scale });
@@ -2361,13 +2374,12 @@
         }
         show(payload);
         const body = payload.mesh_bodies[payload.imported_mesh_id];
-        setText(status, "workbench.mesh_imported", {
+        setMeshImportStatus("workbench.mesh_imported", {
           name: body.source_name,
           triangles: body.triangle_count,
         });
       } catch (err) {
-        setText(status, "workbench.mesh_import_failed", { reason: err.message });
-        status.classList.add("error");
+        setMeshImportStatus("workbench.mesh_import_failed", { reason: err.message });
       } finally {
         setWorkbenchBusy(false);
         document.getElementById("mesh-file-input").value = "";

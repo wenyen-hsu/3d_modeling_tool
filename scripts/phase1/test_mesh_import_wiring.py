@@ -18,7 +18,17 @@ class MeshImportWiringTests(unittest.TestCase):
         upload = html.split("async function insertMeshFile(file) {", 1)[1].split('document.getElementById("insert-mesh")', 1)[0]
         self.assertNotIn("status.textContent", upload)
         for key in ("uploading", "imported", "import_failed"):
-            self.assertIn(f'setText(status, "workbench.mesh_{key}"', upload)
+            self.assertIn(f'setMeshImportStatus("workbench.mesh_{key}"', upload)
+
+    def test_mesh_status_descriptor_is_rendered_again_on_language_change(self) -> None:
+        html = (ROOT / "scripts/phase1/static/index.html").read_text(encoding="utf-8")
+        self.assertIn("let meshImportStatus = null;", html)
+        self.assertIn("meshImportStatus = localized(key, params);", html)
+        self.assertIn('addEventListener("workbench:languagechange", renderMeshImportStatus)', html)
+        render = html.split("function renderMeshImportStatus() {", 1)[1].split("function setMeshImportStatus", 1)[0]
+        self.assertIn("if (!meshImportStatus) return;", render)
+        self.assertIn("setText(status, meshImportStatus.$message, meshImportStatus.params);", render)
+        self.assertIn('status.classList.toggle("error", meshImportStatus.$message === "workbench.mesh_import_failed")', render)
 
     def test_mesh_rows_refresh_on_language_change_and_history_has_translated_label(self) -> None:
         html = (ROOT / "scripts/phase1/static/index.html").read_text(encoding="utf-8")
