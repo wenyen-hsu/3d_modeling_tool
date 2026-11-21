@@ -265,10 +265,87 @@ def _moments_agree(first, second, accuracy):
                and math.isclose(a, b, rel_tol=accuracy, abs_tol=accuracy) for a, b in values)
 
 
+def _gk_face_properties(face, origin, accuracy):
+    from OCP.BRepGProp import BRepGProp_Domain, BRepGProp_Face, BRepGProp_VinertGK
+
+    props = BRepGProp_VinertGK()
+    props.SetLocation(origin)
+    surface = BRepGProp_Face(True)
+    surface.Load(face)
+    if face.NbChildren() == 0:
+        error = props.Perform(surface, accuracy, False, False)
+    else:
+        domain = BRepGProp_Domain()
+        domain.Init(face)
+        error = props.Perform(surface, domain, accuracy, False, False)
+    return props, error
+
+
+def _gk_scalar_properties(shape, relative_accuracy):
+    from OCP.BRep import BRep_Tool
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED, TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.gp import gp_Pnt, gp_XYZ
+
+    vertices = TopExp_Explorer(shape, TopAbs_VERTEX)
+    xyz, count = gp_XYZ(0, 0, 0), 0
+    while vertices.More():
+        xyz.Add(BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.Current())).XYZ())
+        count += 1
+        vertices.Next()
+    if count:
+        xyz = xyz.Divided(count)
+    else:
+        faces = TopExp_Explorer(shape, TopAbs_FACE)
+        while faces.More():
+            location = TopLoc_Location()
+            triangles = BRep_Tool.Triangulation_s(TopoDS.Face_s(faces.Current()), location)
+            if triangles is not None and triangles.NbNodes():
+                xyz = triangles.Node(1).Transformed(location.Transformation()).XYZ()
+                break
+            faces.Next()
+    origin = gp_Pnt(xyz)
+    location = gp_Pnt(0, 0, 0).Transformed(shape.Location().Transformation())
+    def integrate(face, accuracy):
+        props, error = _gk_face_properties(face, origin, accuracy)
+        if error < 0 or not math.isfinite(error) or not math.isfinite(props.Mass()):
+            raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+        return face, props, error, accuracy
+    states = []
+    faces = TopExp_Explorer(shape, TopAbs_FACE)
+    while faces.More():
+        face = TopoDS.Face_s(faces.Current())
+        if face.Orientation() in (TopAbs_FORWARD, TopAbs_REVERSED) and BRep_Tool.Surface_s(face) is not None:
+            states.append(integrate(face, relative_accuracy))
+        faces.Next()
+    while True:
+        props = GProp_GProps(location)
+        for _, part, _, _ in states:
+            props.Add(part)
+        error = sum(state[2] for state in states)
+        if not math.isfinite(error) or not math.isfinite(props.Mass()):
+            raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+        if props.Mass() > math.ulp(1.):
+            error /= props.Mass()
+        if error <= relative_accuracy:
+            return props
+        candidates = [index for index, state in enumerate(states) if state[2] > 0 and state[3] > 1e-12]
+        if not candidates:
+            raise MeasurementUnavailable("OCCT could not integrate exact solid mass properties")
+        index = max(candidates, key=lambda index: states[index][2])
+        face, _, _, accuracy = states[index]
+        states[index] = integrate(face, max(1e-12, accuracy / 10))
+
+
 def _gk_mass_properties(shape, relative_accuracy, centroid=False):
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
+    if not centroid:
+        return _gk_scalar_properties(shape, relative_accuracy)
     accuracy = min(1e-10, relative_accuracy) if centroid else relative_accuracy
     while True:
         props = GProp_GProps()

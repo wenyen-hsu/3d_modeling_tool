@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,6 +76,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
         if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
             root = Path(__file__).resolve().parents[2]
             record["head"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            record["source_commit"] = record["head"]
             record["dirty"] = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip())
             checkout = json.loads((Path(artifact_dir).parent / "checkout.json").read_text())
             self.assertEqual(record["head"], checkout["HEAD"])
@@ -82,6 +84,56 @@ class DefaultMassPropertiesTests(unittest.TestCase):
             directory = Path(artifact_dir) / "mass-full-gk"
             directory.mkdir(parents=True, exist_ok=True)
             (directory / f"{name}.json").write_text(json.dumps(record, indent=2))
+
+    @contextmanager
+    def capture_gk(self, safe):
+        scalar, face, whole = safe._gk_scalar_properties, safe._gk_face_properties, BRepGProp.VolumePropertiesGK_s
+        trace, faces, groups = [], [], []
+        current = None
+        def integrate_scalar(*args):
+            nonlocal current
+            current = len(groups)
+            groups.append(current)
+            try:
+                return scalar(*args)
+            finally:
+                current = None
+        def integrate_face(*args):
+            props, error = face(*args)
+            ident = next((index for index, (group, candidate) in enumerate(faces)
+                          if group == current and candidate.IsEqual(args[0])), len(faces))
+            if ident == len(faces):
+                faces.append((current, args[0]))
+            trace.append({"scope": "face", "integration": current, "face": ident,
+                          "accuracy": args[2], "error": error, "error_kind": "absolute",
+                          "centroid": False, "volume": props.Mass()})
+            return props, error
+        def integrate_whole(*args):
+            error = whole(*args)
+            trace.append({"scope": "whole", "accuracy": args[2], "centroid": args[5],
+                          "error": error, "error_kind": "relative", "volume": args[1].Mass()})
+            return error
+        with patch.object(safe, "_gk_scalar_properties", side_effect=integrate_scalar), \
+                patch.object(safe, "_gk_face_properties", side_effect=integrate_face), \
+                patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate_whole):
+            yield trace
+
+    def scalar_error_estimates(self, trace):
+        groups = {}
+        for row in trace:
+            if row["scope"] != "face":
+                continue
+            initial, final = groups.setdefault(row["integration"], ({}, {}))
+            initial.setdefault(row["face"], row)
+            final[row["face"]] = row
+        def error(rows):
+            volume = sum(row["volume"] for row in rows.values())
+            estimate = sum(row["error"] for row in rows.values())
+            return estimate / volume if volume > math.ulp(1.) else estimate
+        return [{"integration": group, "initial_relative_error": error(initial),
+                 "final_relative_error": error(final), "face_count": len(initial),
+                 "refined_faces": [face for face in initial if final[face]["accuracy"] < initial[face]["accuracy"]]}
+                for group, (initial, final) in groups.items()]
 
     def threaded_fixture(self, internal=False):
         safe = hole_thread.safe
@@ -102,21 +154,18 @@ class DefaultMassPropertiesTests(unittest.TestCase):
         safe, blank, threaded = self.threaded_fixture()
         removed = safe.boolean_difference(blank, threaded)
         body = safe.boolean_intersection(removed, safe.cylinder((0, 0, 1), 9, 6))
-        gk, trace = BRepGProp.VolumePropertiesGK_s, []
-        def integrate(*args):
-            error = gk(*args)
-            trace.append({"accuracy": args[2], "centroid": args[5], "error": error, "volume": args[1].Mass()})
-            return error
-        with patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate):
+        with self.capture_gk(safe) as trace:
             measured = safe.measure_solid(body)
         self.assertTrue(measured["available"], measured)
         self.assertTrue(math.isfinite(measured["volume_mm3"]))
         self.assertGreater(measured["volume_mm3"], 0)
         self.assertEqual(measured["volume_mm3"], body.volume())
-        self.assertTrue(any(row["error"] > safe.VOLUME_ACCURACY for row in trace))
-        self.assertTrue(any(row["accuracy"] < safe.VOLUME_ACCURACY and not row["centroid"] for row in trace))
+        errors = self.scalar_error_estimates(trace)
+        self.assertTrue(any(row["initial_relative_error"] > safe.VOLUME_ACCURACY for row in errors))
+        self.assertTrue(all(row["final_relative_error"] <= safe.VOLUME_ACCURACY for row in errors))
+        self.assertTrue(any(row["refined_faces"] for row in errors))
         self.precision_artifact("removed-window-measured", {"measurement": measured, "gk_integrations": trace,
-                                                         "scalar_refinement_taken": True})
+                                                         "gk_error_estimates": errors, "scalar_refinement_taken": True})
 
     def properties(self, session, expected):
         payload = session.payload()
@@ -231,11 +280,12 @@ class DefaultMassPropertiesTests(unittest.TestCase):
 
     def test_curved_sweep_volume_centroid_and_inertia(self):
         safe, body = self.curved_sweep()
-        with patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as integrate:
+        with patch.object(safe, "_gk_face_properties", wraps=safe._gk_face_properties) as integrate, \
+                patch.object(BRepGProp, "VolumePropertiesGK_s", wraps=BRepGProp.VolumePropertiesGK_s) as whole:
             measured = safe.measure_solid(body)
         self.assertTrue(measured["available"], measured.get("reason"))
         self.assertTrue(integrate.called)
-        self.assertTrue(all(not call.args[5] for call in integrate.call_args_list))
+        self.assertTrue(all(not call.args[5] for call in whole.call_args_list))
         mass = 5 * math.pi ** 2
         center = 2 / math.pi * (10 + 1 / 40)
         expected = [
@@ -310,13 +360,10 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                     for i in range(3):
                         self.close(compared[0]["centroid"][i], compared[1]["centroid"][i])
                     self.assertGreater(abs(compared[0]["inertia"][1][2] - compared[1]["inertia"][1][2]), 1)
-                if artifact_dir := os.environ.get("CAD_GATE_ARTIFACT_DIR"):
-                    directory = Path(artifact_dir) / "mass-full-gk"
-                    directory.mkdir(parents=True, exist_ok=True)
-                    (directory / f"fallback-{mismatch}.json").write_text(json.dumps({
-                        "compared": compared, "full_gk_fallback_called": True,
-                        "canonical_scalar": volume, "returned_scalar": props.Mass(),
-                    }, indent=2))
+                self.precision_artifact(f"fallback-{mismatch}", {
+                    "compared": compared, "full_gk_fallback_called": True,
+                    "canonical_scalar": volume, "returned_scalar": props.Mass(),
+                })
 
     def test_curved_mass_moments_match_full_gk_for_threads_and_asymmetric_spline(self):
         fixtures = []
@@ -342,18 +389,12 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 edges = safe._brep_features().subshapes(body.raw, TopAbs_EDGE)
                 bsplines = sum(BRepAdaptor_Curve(TopoDS.Edge_s(edge)).GetType() == GeomAbs_BSplineCurve for edge in edges)
                 self.assertGreater(bsplines, 0)
-                gk, gauss = BRepGProp.VolumePropertiesGK_s, BRepGProp.VolumeProperties_s
-                gk_trace, gauss_trace = [], []
-                def integrate_gk(*args):
-                    error = gk(*args)
-                    gk_trace.append({"accuracy": args[2], "centroid": args[5], "error": error,
-                                     "volume": args[1].Mass()})
-                    return error
+                gauss, gauss_trace = BRepGProp.VolumeProperties_s, []
                 def integrate_gauss(*args):
                     error = gauss(*args)
                     gauss_trace.append({"accuracy": args[2], "error": error, "properties": values(args[1])})
                     return error
-                with patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate_gk), \
+                with self.capture_gk(safe) as gk_trace, \
                         patch.object(BRepGProp, "VolumeProperties_s", side_effect=integrate_gauss):
                     fast = safe._mass_properties(body.raw, centroid=True)
                 fallback_used = any(row["centroid"] for row in gk_trace)
@@ -368,6 +409,7 @@ class DefaultMassPropertiesTests(unittest.TestCase):
                 record = {"fixture": name, "bspline_edges": bsplines, "full_gk_error": error,
                           "full_gk_accuracy": 1e-10, "comparison_tolerance": safe.VOLUME_ACCURACY,
                           "gk_integrations": gk_trace, "gauss_integrations": gauss_trace,
+                          "gk_error_estimates": self.scalar_error_estimates(gk_trace),
                           "scalar_refinement_taken": any(row["accuracy"] < safe.VOLUME_ACCURACY
                                                          and not row["centroid"] for row in gk_trace),
                           "gauss_vs_full_gk_absolute_deltas": deltas,
@@ -389,30 +431,40 @@ class DefaultMassPropertiesTests(unittest.TestCase):
     def test_curved_moments_reject_failed_reference_volume(self):
         safe, body = self.curved_sweep()
         for failure in (-1.0, float("nan"), float("inf")):
-            with self.subTest(failure=failure), patch.object(BRepGProp, "VolumePropertiesGK_s", return_value=failure):
+            with self.subTest(failure=failure), patch.object(safe, "_gk_face_properties", return_value=(GProp_GProps(), failure)):
                 with self.assertRaises(safe.MeasurementUnavailable):
                     safe._mass_properties(body.raw, centroid=True)
 
-    def test_gk_refines_only_when_reported_error_exceeds_accuracy(self):
+    def test_gk_refines_only_faces_exceeding_the_error_budget(self):
         safe, body = self.curved_sweep()
-        gk = BRepGProp.VolumePropertiesGK_s
-        for errors in ([0.0], [2e-6, 0.0], [2e-6] * 4):
-            pending = iter(errors)
+        integrate_face = safe._gk_face_properties
+        volume = body.volume()
+        for mode in ("accurate", "refine", "unresolved"):
+            first, calls = [], []
             def integrate(*args):
-                gk(*args)
-                return next(pending)
-            with self.subTest(errors=errors), patch.object(BRepGProp, "VolumePropertiesGK_s", side_effect=integrate) as call:
-                if len(errors) == 4:
+                props, _ = integrate_face(*args)
+                if not first:
+                    first.append(args[0])
+                calls.append((args[0], args[2]))
+                inaccurate = args[0].IsEqual(first[0]) and mode != "accurate"
+                error = 2 * volume * safe.VOLUME_ACCURACY if inaccurate and (mode == "unresolved" or args[2] == safe.VOLUME_ACCURACY) else 0.
+                return props, error
+            with self.subTest(mode=mode), patch.object(safe, "_gk_face_properties", side_effect=integrate):
+                if mode == "unresolved":
                     with self.assertRaises(safe.MeasurementUnavailable):
                         safe._mass_properties(body.raw)
                 else:
                     self.close(safe._mass_properties(body.raw).Mass(), 5 * math.pi ** 2)
-                self.assertEqual(len(call.call_args_list), len(errors))
-                self.assertEqual(call.call_args_list[0].args[2], safe.VOLUME_ACCURACY)
-                if len(errors) > 1:
-                    self.assertEqual(call.call_args_list[1].args[2], safe.VOLUME_ACCURACY * .01)
-                if len(errors) == 4:
-                    self.assertEqual(call.call_args_list[-1].args[2], 1e-12)
+                self.assertEqual(calls[0][1], safe.VOLUME_ACCURACY)
+                refined = [(face, accuracy) for face, accuracy in calls if accuracy < safe.VOLUME_ACCURACY]
+                self.assertTrue(all(face.IsEqual(first[0]) for face, _ in refined))
+                if mode == "accurate":
+                    self.assertEqual(refined, [])
+                else:
+                    self.assertEqual(refined[0][1], safe.VOLUME_ACCURACY / 10)
+                if mode == "unresolved":
+                    self.assertEqual(refined[-1][1], 1e-12)
+        self.assertEqual(safe._gk_mass_properties(safe._brep_features().compound([]), safe.VOLUME_ACCURACY).Mass(), 0.)
 
     def test_native_mass_and_interference_analysis_share_the_integrator(self):
         safe, body = self.curved_sweep()

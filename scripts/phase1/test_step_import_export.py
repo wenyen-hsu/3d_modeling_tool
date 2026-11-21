@@ -730,6 +730,23 @@ class StepHttpTests(unittest.TestCase):
                         connection.close()
                     action.assert_not_called()
 
+    def test_predispatch_preferences_errors_preserve_error_envelope(self):
+        for length in ("not-a-length", str(viewer.MAX_PREFERENCE_BYTES + 1), "0"):
+            with self.subTest(length=length), \
+                    patch.object(self.session, "fail_payload", side_effect=AssertionError("preferences must not use session errors")), \
+                    patch.object(viewer, "_write_locale_preference") as persist:
+                connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=15)
+                try:
+                    connection.request("POST", "/api/preferences", headers={"Content-Length": length})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 400)
+                    payload = json.loads(response.read())
+                    self.assertEqual(set(payload), {"ok", "error"})
+                    self.assertFalse(payload["ok"])
+                finally:
+                    connection.close()
+                persist.assert_not_called()
+
     def _post_http(
         self,
         path: str,

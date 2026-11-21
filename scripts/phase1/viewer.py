@@ -5925,6 +5925,9 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path in EXCHANGE_ROUTES:
                 self._exchange_error(parsed.path, exc)
                 return
+            if parsed.path == "/api/preferences" and isinstance(exc, ValueError):
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
             if parsed.path.startswith("/api/selection/"):
                 reason = exc.reason if isinstance(exc, _selection.SelectionRejected) else "invalid_request"
                 self._json(400, {"ok": False, "reason": reason, "error": str(exc)})
