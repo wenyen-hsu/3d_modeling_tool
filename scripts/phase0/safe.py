@@ -12,7 +12,12 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import re
+import struct
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Sequence
@@ -20,6 +25,9 @@ from typing import Any, Sequence
 PINNED_KERNEL = "1.0.0"
 VOLUME_ACCURACY = 1e-6
 ORTHOGONAL_DOT_MIN = 0.999
+EXCHANGE_SOLID_FORMATS = frozenset({"igs", "iges", "ige", "stl", "obj", "3dm", "sat", "fbx"})
+MAX_EXCHANGE_BYTES = 2 * 1024 * 1024
+MAX_EXCHANGE_TRIANGLES = 4096
 
 
 class RefusedProductApi(RuntimeError):
@@ -473,6 +481,272 @@ def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
             "(API success is not a pass)"
         )
     return volume
+
+
+def _solid_from_polygons(polygons) -> Solid:
+    from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon,
+        BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing,
+    )
+    from OCP.BRepLib import BRepLib
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt
+
+    sewing = BRepBuilderAPI_Sewing()
+    count = 0
+    for points in polygons:
+        count += 1
+        if count > MAX_EXCHANGE_TRIANGLES:
+            raise ValueError("polygon import exceeds the 4096 face limit")
+        if (
+            not 3 <= len(points) <= 1024 or len(set(points)) != len(points)
+            or not all(math.isfinite(v) for point in points for v in point)
+        ):
+            raise ValueError("invalid face vertex list")
+        polygon = BRepBuilderAPI_MakePolygon()
+        for point in points:
+            polygon.Add(gp_Pnt(*point))
+        polygon.Close()
+        if not polygon.IsDone():
+            raise ValueError("imported polygon is degenerate")
+        face = BRepBuilderAPI_MakeFace(polygon.Wire())
+        if not face.IsDone():
+            raise ValueError("imported polygon is not a planar face")
+        sewing.Add(face.Face())
+    if not count:
+        raise ValueError("file contains no polygon faces")
+    sewing.Perform()
+    shell = sewing.SewedShape()
+    if (
+        shell.IsNull() or shell.ShapeType() != TopAbs_SHELL
+        or sewing.NbFreeEdges() or sewing.NbMultipleEdges()
+        or sewing.NbDeletedFaces()
+    ):
+        raise ValueError("mesh must contain one closed manifold shell")
+    solid = BRepBuilderAPI_MakeSolid(TopoDS.Shell_s(shell)).Solid()
+    if not BRepLib.OrientClosedSolid_s(solid):
+        raise ValueError("mesh shell cannot be oriented")
+    return Solid("occt", solid)
+
+
+def _ordered_polygon(edges):
+    graph = {}
+    for start, end in edges:
+        if start == end:
+            raise ValueError("boundary has a degenerate edge")
+        graph.setdefault(start, set()).add(end)
+        graph.setdefault(end, set()).add(start)
+    if len(graph) < 3 or any(len(neighbors) != 2 for neighbors in graph.values()):
+        raise ValueError("face requires one closed polygon boundary")
+    start = next(iter(graph))
+    points = [start]
+    previous, current = start, min(graph[start])
+    while current != start and len(points) < len(graph):
+        points.append(current)
+        previous, current = current, next(iter(graph[current] - {previous}))
+    if current != start or len(points) != len(graph):
+        raise ValueError("face has multiple boundaries")
+    return tuple(points)
+
+
+def _rhino_polygons(source: bytes):
+    try:
+        import rhino3dm
+    except ImportError as exc:
+        raise ValueError("Rhino import requires the optional rhino3dm reader") from exc
+
+    model = rhino3dm.File3dm.FromByteArray(source)
+    if (
+        model is None or len(model.Objects) != 1
+        or model.Settings.ModelUnitSystem != rhino3dm.UnitSystem.Millimeters
+    ):
+        raise ValueError("Rhino import requires one object in millimetres")
+    brep = model.Objects[0].Geometry
+    if not isinstance(brep, rhino3dm.Brep) or not (brep.IsValid and brep.IsSolid and brep.IsManifold):
+        raise ValueError("Rhino import requires a closed manifold B-Rep")
+    for face in brep.Faces:
+        if not face.IsPlanar():
+            raise ValueError("Rhino import requires planar faces")
+        copied = face.DuplicateFace(False)
+        edges = []
+        for edge in copied.Edges:
+            if not edge.IsLinear():
+                raise ValueError("Rhino face edges must be straight")
+            p, q = edge.PointAtStart, edge.PointAtEnd
+            edges.append(((p.X, p.Y, p.Z), (q.X, q.Y, q.Z)))
+        yield _ordered_polygon(edges)
+
+
+def _sat_polygons(source: bytes):
+    try:
+        from ezdxf.acis.api import load, mesh_from_body
+    except ImportError as exc:
+        raise ValueError("SAT import requires the optional ezdxf ACIS reader") from exc
+
+    lines = source.decode("ascii").splitlines()
+    if len(lines) < 4 or lines[-1].strip() != "End-of-ACIS-data":
+        raise ValueError("SAT is missing End-of-ACIS-data")
+    if float(lines[2].split()[0]) != 1:
+        raise ValueError("SAT import requires millimetre units")
+    body, = load(lines)
+    lump, = body.lumps()
+    shell, = lump.shells()
+    if not shell.subshell.is_none or not shell.wire.is_none:
+        raise ValueError("SAT import requires one shell without wires or subshells")
+    faces = list(shell.faces())
+    if any(face.surface.type != "plane-surface" or len(list(face.loops())) != 1 for face in faces):
+        raise ValueError("SAT import requires planar faces with one boundary each")
+    mesh, = mesh_from_body(body)
+    if len(mesh.faces) != len(faces):
+        raise ValueError("SAT import requires straight closed face boundaries")
+    for face in mesh.faces:
+        yield tuple(tuple(mesh.vertices[i]) for i in face)
+
+
+def _fbx_triangles(path: Path, source: bytes):
+    reader = os.environ.get("CAD_WORKBENCH_ASSIMP")
+    if not reader or not Path(reader).is_absolute():
+        raise ValueError("FBX import requires an absolute CAD_WORKBENCH_ASSIMP executable path")
+    text = source.decode("ascii")
+    version = re.search(r"(?m)^\s*FBXVersion:\s*(\d+)\s*$", text)
+    units = re.findall(r'(?m)^\s*P:\s*"UnitScaleFactor"[^\n]*,\s*([0-9.eE+-]+)\s*$', text)
+    if (
+        version is None or not 7000 <= int(version[1]) < 8000 or len(units) != 1
+        or not text.rstrip().endswith("}") or text.count("{") != text.count("}")
+    ):
+        raise ValueError("FBX import requires a complete ASCII 7.x scene with a declared unit scale")
+    scale = float(units[0]) * 10
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("FBX unit scale must be positive and finite")
+    output = path.with_suffix(".json")
+    try:
+        subprocess.run(
+            [reader, "export", str(path), str(output), "-fassjson"],
+            cwd=path.parent, check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Assimp could not read the FBX scene") from exc
+    if output.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("FBX scene exceeds the conversion size limit")
+    data = json.loads(output.read_bytes())
+    root = data["rootnode"]
+    node, = root["children"]
+    identity = [1 if i % 5 == 0 else 0 for i in range(16)]
+    if (
+        any(item["transformation"] != identity for item in (root, node))
+        or root.get("meshes") or node.get("children") or node["meshes"] != [0]
+    ):
+        raise ValueError("FBX import requires one untransformed mesh scene node")
+    mesh, = data["meshes"]
+    vertices = [
+        (x * scale, y * scale, z * scale)
+        for x, y, z in zip(*[iter(mesh["vertices"])] * 3, strict=True)
+    ]
+    for face in mesh["faces"]:
+        if len(face) != 3 or min(face) < 0 or max(face) >= len(vertices):
+            raise ValueError("FBX import requires indexed triangles")
+        yield tuple(vertices[index] for index in face)
+
+
+def _obj_triangles(source: bytes):
+    vertices = []
+    for line in source.decode("utf-8-sig").splitlines():
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        kind, *values = fields
+        if kind == "v" and len(values) == 3:
+            vertices.append(tuple(float(v) for v in values))
+        elif kind == "f" and len(values) == 3:
+            triangle = []
+            for ref in values:
+                index = int(ref.split("/", 1)[0])
+                if not index or index > len(vertices) or index < -len(vertices):
+                    raise ValueError("OBJ face references a missing vertex")
+                triangle.append(vertices[index - 1 if index > 0 else index])
+            yield tuple(triangle)
+        elif kind not in {"vn", "vt", "o", "g", "s", "mtllib", "usemtl"}:
+            raise ValueError(f"unsupported OBJ record: {kind}")
+
+
+def _stl_triangles(path: str, source: bytes):
+    from OCP.RWStl import RWStl
+
+    binary_count = struct.unpack_from("<I", source, 80)[0] if len(source) >= 84 else -1
+    if len(source) == 84 + 50 * binary_count:
+        if binary_count > MAX_EXCHANGE_TRIANGLES:
+            raise ValueError("triangle import exceeds the 4096 triangle limit")
+    elif not (
+        source.lstrip().startswith(b"solid ")
+        and source.rstrip().splitlines()[-1].lstrip().startswith(b"endsolid")
+    ):
+        raise ValueError("STL is truncated or has invalid framing")
+    mesh = RWStl.ReadFile_s(path)
+    if mesh is None or not mesh.NbTriangles():
+        raise ValueError("OCCT could not read STL triangles")
+    for i in range(1, mesh.NbTriangles() + 1):
+        yield tuple(
+            (p.X(), p.Y(), p.Z())
+            for j in mesh.Triangle(i).Get()
+            for p in [mesh.Node(j)]
+        )
+
+
+def _iges_solid(path: str, source: bytes) -> Solid:
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.IGESControl import IGESControl_Reader
+    from OCP.TopAbs import TopAbs_SOLID
+
+    lines = source.splitlines()
+    if not lines or len(lines[-1]) != 80 or lines[-1][72:73] != b"T":
+        raise ValueError("IGES is missing its termination record")
+    cursor = 0
+    for i, section in enumerate(b"SGDP"):
+        count_field = lines[-1][i * 8:(i + 1) * 8]
+        if count_field[0] != section:
+            raise ValueError("IGES has an invalid section count")
+        count = int(count_field[1:])
+        if not 0 < count <= len(lines) - cursor - 1:
+            raise ValueError("IGES is missing section records")
+        for sequence, line in enumerate(lines[cursor:cursor + count], 1):
+            if len(line) != 80 or line[72] != section or int(line[73:]) != sequence:
+                raise ValueError("IGES has invalid record framing")
+        cursor += count
+    if cursor != len(lines) - 1:
+        raise ValueError("IGES termination does not match its record count")
+    reader = IGESControl_Reader()
+    if reader.ReadFile(path) != IFSelect_RetDone or reader.TransferRoots() != 1:
+        raise ValueError("OCCT could not transfer one IGES root")
+    shape = reader.OneShape()
+    if shape.IsNull() or shape.ShapeType() != TopAbs_SOLID:
+        raise ValueError("IGES must contain one solid B-Rep")
+    return Solid("occt", shape)
+
+
+def import_exchange_solid(suffix: str, source: bytes) -> Solid:
+    _require_occt()
+    if suffix not in EXCHANGE_SOLID_FORMATS or not 0 < len(source) <= MAX_EXCHANGE_BYTES:
+        raise ValueError("unsupported solid format or input size")
+    if suffix == "obj":
+        solid = _solid_from_polygons(_obj_triangles(source))
+    elif suffix == "3dm":
+        solid = _solid_from_polygons(_rhino_polygons(source))
+    elif suffix == "sat":
+        solid = _solid_from_polygons(_sat_polygons(source))
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / f"source.{suffix}"
+            path.write_bytes(source)
+            if suffix == "stl":
+                solid = _solid_from_polygons(_stl_triangles(str(path), source))
+            elif suffix == "fbx":
+                solid = _solid_from_polygons(_fbx_triangles(path, source))
+            else:
+                solid = _iges_solid(str(path), source)
+    if not math.isfinite(assert_solid(solid, label=f"{suffix.upper()} import")):
+        raise ValueError("imported solid must have a finite volume")
+    return solid
 
 
 def measure_solid(body: Solid) -> dict:

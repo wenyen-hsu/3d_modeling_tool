@@ -332,7 +332,7 @@
       <div class="spacer"></div>
       <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
       <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save + download</span></button>
-      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
+      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json,.igs,.iges,.ige,.obj,.stl,.dxf,.3dm,.sat,.fbx" /></label>
       <button id="recover-document" type="button" disabled data-i18n-title="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it."><span data-i18n="workbench.recover_document">Recover last saved</span></button>
       <span id="document-backup-scope" class="backup-scope" tabindex="0" role="note" data-i18n-title="workbench.document_backup_scope" data-i18n-aria-label="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it." aria-label="Only the latest explicit save is kept on this device; Open does not overwrite it.">ⓘ</span>
       <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
@@ -832,6 +832,7 @@
     const operationMessages = {
       sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
+      import_solid: "workbench.imported_solid",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
       loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
       cylinder: "workbench.cylinder", combine: "workbench.combine",
@@ -2156,10 +2157,10 @@
       return data;
     }
 
-    async function postRawDocument(path, body) {
+    async function postRawDocument(path, body, contentType = "application/json") {
       const res = await fetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": contentType },
         body,
       });
       const data = await res.json();
@@ -2356,7 +2357,10 @@
       }
       setWorkbenchBusy(true);
       try {
-        const loaded = await postRawDocument("/api/document/import", await file.arrayBuffer());
+        const isExchange = /\.(?:igs|iges|ige|obj|stl|dxf|3dm|sat|fbx)$/i.test(file.name);
+        const loaded = isExchange
+          ? await postRawDocument("/api/exchange/open?" + new URLSearchParams({ filename: file.name }), file, "application/octet-stream")
+          : await postRawDocument("/api/document/import", await file.arrayBuffer());
         show(loaded);
         renderDocumentStatus(loaded.document_status);
         setStatus("workbench.status_document_opened", {

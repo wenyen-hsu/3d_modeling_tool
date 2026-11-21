@@ -11,6 +11,7 @@ Sketch is a replay node, so the viewer list may be labeled 時間軸.
 
 from __future__ import annotations
 
+import base64
 import copy
 import importlib.util
 import re
@@ -79,7 +80,8 @@ WORK_OPS = PLANE_OPS + (
     "point_intersect",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
-ALL_OPS += ("combine",)
+ALL_OPS += ("combine", "import_solid")
+BODY_CREATE_OPS = CREATE_OPS + ("import_solid",)
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
@@ -446,6 +448,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     op = node.op
     p = node.params
     plane = works.plane
+    if op == "import_solid":
+        suffix, encoded = p.get("format"), p.get("source")
+        if (
+            type(suffix) is not str or type(encoded) is not str
+            or len(encoded) > 4 * ((safe.MAX_EXCHANGE_BYTES + 2) // 3)
+        ):
+            raise HistoryReplayError("invalid exchange source")
+        return safe.import_exchange_solid(suffix, base64.b64decode(encoded, validate=True)), None
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
@@ -1029,7 +1039,7 @@ class HistoryDAG:
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
                 )
-                if node.op in CREATE_OPS:
+                if node.op in BODY_CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
                         pre_fillets.clear()
@@ -1113,7 +1123,7 @@ class HistoryDAG:
                 self._retain(
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
-        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
+        elif op in BODY_CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
             self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
@@ -1138,7 +1148,7 @@ class HistoryDAG:
         )
         self.nodes[node.id] = node
         self.order.append(node.id)
-        if op in CREATE_OPS:
+        if op in BODY_CREATE_OPS:
             self.active_body_id = node.id
         elif op == "combine":
             self.active_body_id = node.params["target_body_id"]
