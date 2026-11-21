@@ -26,6 +26,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +60,7 @@ def _load_history():
 
 _hist = _load_history()
 _replay_validation = _load_module("replay_validation", HERE / "replay_validation.py")
+_geometry_verification = _load_module("geometry_verification", HERE / "geometry_verification.py")
 CREATE_OPS = _hist.CREATE_OPS
 MODIFY_OPS = _hist.MODIFY_OPS
 PLANE_OPS = _hist.PLANE_OPS
@@ -199,7 +201,7 @@ class DocumentError(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
-        self.status = 413 if code == "document_too_large" else 400
+        self.status = 423 if code == "geometry_verifying" else 413 if code == "document_too_large" else 400
 
 
 def _document_backup_path(preferences_path: Path | None = None) -> Path:
@@ -459,6 +461,8 @@ def _session_locked(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         with self.lock:
+            if getattr(self, "_geometry_verification", {}).get("status") == "unverified" and method.__name__ not in {"payload", "fail_payload", "backup_metadata", "geometry_verification_status"}:
+                raise DocumentError("geometry_verifying", "Verifying geometry… This operation is blocked until verification finishes.")
             return method(self, *args, **kwargs)
 
     return wrapped
@@ -675,6 +679,71 @@ class Session:
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
         self._measurement_cache: dict[int, dict] = {}
+        self._geometry_verification = {"status": "verified", "revision": 0, "notice_key": None}
+        self._verification_event = threading.Event()
+        self._verification_event.set()
+
+    @_session_locked
+    def geometry_verification_status(self) -> dict:
+        return dict(self._geometry_verification)
+
+    def wait_for_geometry_verification(self, timeout=120) -> dict:
+        if not self._verification_event.wait(timeout):
+            raise TimeoutError("geometry verification did not finish")
+        return self.geometry_verification_status()
+
+    def _start_geometry_verification(self, previous):
+        revision = self._geometry_verification["revision"]
+        started = time.monotonic()
+        try:
+            future = _geometry_verification.submit(_history_definitions(self.dag), _hist._replay_cache._state_for(self.dag), self.dag.active_body_id if self._persist_active_body_selection else None)
+        except Exception as exc:
+            self._finish_geometry_verification(revision, previous, started, {"ok": False, "error": str(exc)})
+            return
+
+        def complete():
+            try:
+                result = future.result()
+            except Exception as exc:
+                result = {"ok": False, "error": str(exc)}
+            self._finish_geometry_verification(revision, previous, started, result)
+
+        threading.Thread(target=complete, daemon=True).start()
+
+    def _finish_geometry_verification(self, revision, previous, started, result):
+        with self.lock:
+            if self._geometry_verification.get("revision") != revision:
+                return
+            try:
+                if not result.get("ok"):
+                    raise ValueError(result.get("error") or "history replay failed")
+                replay = HistoryDAG()
+                replay.load_definitions(_history_definitions(self.dag), active_body_id=result["state"]["active_body_id"], validate_only=True)
+                if not _hist._replay_cache._restore_state(replay, result["state"]):
+                    raise ValueError("verified replay result could not be restored")
+                matched = bool(result["matches"])
+                if not matched:
+                    self.dag = replay
+                self.dag._restored_from_embed = False
+                self._surface_measurement = None
+                self._measurement_cache = {id(self.dag.bodies[bid]): value for bid, value in result["measurements"].items()}
+                cache_dag = HistoryDAG()
+                cache_dag.load_definitions(_history_definitions(self.dag), validate_only=True)
+                _hist._replay_cache.store(self.dag, _hist._replay_cache.key_for(cache_dag))
+                self._geometry_verification = {
+                    "status": "verified", "revision": revision,
+                    "notice_key": None if matched else "geometry_replaced",
+                    "replaced": not matched, "elapsed_seconds": time.monotonic() - started,
+                }
+            except Exception as exc:
+                for name, value in previous.items():
+                    setattr(self, name, value)
+                self._geometry_verification = {
+                    "status": "rejected", "revision": revision, "notice_key": "geometry_rejected",
+                    "error": str(exc), "elapsed_seconds": time.monotonic() - started,
+                }
+            finally:
+                self._verification_event.set()
 
     @property
     def log(self) -> list[dict]:
@@ -701,7 +770,8 @@ class Session:
         return {
             "schema_version": DOCUMENT_VERSION,
             "source_version": state.get("source_version"),
-            "state": state.get("state", "new"),
+            "state": self._geometry_verification["status"] if self._geometry_verification["status"] in {"unverified", "rejected"} else state.get("state", "new"),
+            "geometry_verification": dict(self._geometry_verification),
             "checksum": state.get("checksum"),
             "name": self.document_name,
             "feature_count": len(self.dag.order),
@@ -1627,7 +1697,9 @@ class Session:
         if digest != self._validated_document_digest:
             try:
                 validator = Session(document_backup_path=self.document_backup_path)
-                validator.load_document(document)
+                validation_document = dict(document)
+                validation_document.pop("replay_artifact", None)
+                validator.load_document(validation_document)
             except DocumentError:
                 raise
             except Exception as exc:
@@ -1781,6 +1853,12 @@ class Session:
             )
         current_document, _ = _encode_document_v2(normalized_document)
 
+        previous = {key: getattr(self, key) for key in (
+            "document_name", "material", "dag", "_persist_active_body_selection", "undo_stack", "redo_stack",
+            "components", "component_bodies", "assembly", "_surface_measurement", "_measurement_cache",
+            "_validated_document_digest", "_document_integrity_state",
+        )}
+
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
@@ -1802,7 +1880,17 @@ class Session:
         self._set_document_integrity_state(
             state, version, current_document["integrity"]["digest"]
         )
-        return self.payload()
+        unverified = bool(getattr(candidate_dag, "_restored_from_embed", False))
+        self._geometry_verification = {
+            "status": "unverified" if unverified else "verified",
+            "revision": self._geometry_verification["revision"] + 1,
+            "notice_key": "geometry_verifying" if unverified else "geometry_replayed" if document.get("replay_artifact") else None,
+        }
+        self._verification_event.clear() if unverified else self._verification_event.set()
+        initial = self.payload()
+        if unverified:
+            self._start_geometry_verification(previous)
+        return initial
 
     def _measure_part(self, body, material: dict) -> dict:
         measurement = self._measure_body(body)
@@ -2020,7 +2108,15 @@ class Session:
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
-        mesh["physical"] = self._physical_payload()
+        pending = self._geometry_verification["status"] == "unverified"
+        if pending:
+            mesh["volume"] = None
+            for body in mesh["bodies"]:
+                body["mesh"]["volume"] = None
+            mesh["physical"] = {"part": {"available": False, "reason_key": "geometry_verifying"}, "assembly": {"available": False, "reason_key": "geometry_verifying"}}
+        else:
+            mesh["physical"] = self._physical_payload()
+        mesh["geometry_verification"] = dict(self._geometry_verification)
         mesh["document"] = {
             "name": self.document_name,
             "units": "mm",
@@ -4273,6 +4369,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/session":
             self._json(200, SESSION.payload())
             return
+        if parsed.path == "/api/document/verification":
+            self._json(200, SESSION.geometry_verification_status())
+            return
         if self.path == "/api/mcp/snapshot":
             server_address = self.server.server_address[0]
             if not _is_loopback_address(server_address) or not _is_loopback_address(
@@ -4292,8 +4391,8 @@ class Handler(BaseHTTPRequestHandler):
                     allow_nan=False,
                     separators=(",", ":"),
                 ).encode("utf-8")
-            except Exception:
-                self._json(500, {"ok": False, "error": "MCP snapshot unavailable"})
+            except Exception as exc:
+                self._json(exc.status if isinstance(exc, DocumentError) else 500, {"ok": False, "error": str(exc) if isinstance(exc, DocumentError) else "MCP snapshot unavailable", "code": exc.code if isinstance(exc, DocumentError) else "snapshot_unavailable"})
                 return
             if len(body) > MAX_MCP_SNAPSHOT_BYTES:
                 self._json(413, {"ok": False, "error": "MCP snapshot exceeds the 4 MiB limit"})

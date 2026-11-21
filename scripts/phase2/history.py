@@ -1080,13 +1080,14 @@ class HistoryDAG:
         self.selection = None
         self.active_body_id = active_body_id
         self.last_error = None
+        self._restored_from_embed = False
         if validate_only:
             return empty_mesh()
         key = _replay_cache.key_for(self) if use_cache else None
         if _replay_cache.restore(self, key):
             return self.mesh
         if _replay_cache.restore_embed(self, replay_artifact):
-            _replay_cache.store(self, key)
+            self._restored_from_embed = True
             return self.mesh
         mesh = self.rebuild()
         _replay_cache.store(self, key)

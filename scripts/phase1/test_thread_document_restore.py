@@ -47,6 +47,7 @@ class PortableRestoreTests(unittest.TestCase):
         restored = viewer.Session()
         with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}), patch.object(viewer._hist, "run_node", side_effect=AssertionError("embedded Open replayed")):
             restored.load_document(document)
+            self.assertEqual(restored.wait_for_geometry_verification()["status"], "verified")
         self.assertEqual(source.save_document(), restored.save_document())
         self.assertEqual(source.dag.mesh, restored.dag.mesh)
         self.assertEqual(source.dag.body.face_count(), restored.dag.body.face_count())
@@ -125,10 +126,12 @@ class PortableRestoreTests(unittest.TestCase):
         embedded = source.save_document(include_replay=True)
         restored = viewer.Session()
         restored.load_document(embedded)
+        self.assertEqual(restored.wait_for_geometry_verification()["status"], "verified")
         self.assertEqual(restored.dag.active_body_id, canonical)
         explicit = copy.deepcopy(embedded)
         explicit["active_body_id"] = first
         restored.load_document(viewer._encode_document_v2(explicit)[0])
+        self.assertEqual(restored.wait_for_geometry_verification()["status"], "verified")
         self.assertEqual(restored.dag.active_body_id, first)
         with patch.object(viewer._hist, "run_node", side_effect=AssertionError("cache miss")):
             restored.load_document(logical)
@@ -150,6 +153,7 @@ class PortableRestoreTests(unittest.TestCase):
             restored = viewer.Session()
             with patch.object(viewer._hist, "run_node", side_effect=AssertionError("Open eagerly replayed")):
                 restored.load_document(self.saved)
+                self.assertEqual(restored.wait_for_geometry_verification()["status"], "verified")
             for expected in reversed(eager[:-1]):
                 restored.undo()
                 self.assert_geometry(restored.dag, expected)
@@ -172,6 +176,7 @@ class PortableRestoreTests(unittest.TestCase):
                 elapsed = time.perf_counter() - start
                 self.assertTrue(result["ok"])
                 self.assertLess(elapsed, 5)
+                self.assertEqual(viewer.SESSION.wait_for_geometry_verification()["status"], "verified")
                 self.assert_geometry(viewer.SESSION.dag, self.source.dag)
                 self.assertFalse(list(Path(self.directory.name).iterdir()))
                 print(f"COLD EMBEDDED TEN-FEATURE HTTP OPEN {elapsed:.6f}s (<5s); legacy={len(self.legacy_bytes)} bytes saved={len(self.saved_bytes)} bytes", flush=True)
@@ -183,6 +188,7 @@ class PortableRestoreTests(unittest.TestCase):
     def test_ui_save_after_edit_and_undo_cold_open_under_four_seconds(self):
         source = viewer.Session(document_backup_path=Path(self.directory.name) / "ui-save.json")
         source.load_document(self.saved)
+        self.assertEqual(source.wait_for_geometry_verification()["status"], "verified")
         node = source.dag.order[-1]
         source.edit(node, {"length": 5})
         source.undo()
@@ -203,6 +209,7 @@ class PortableRestoreTests(unittest.TestCase):
                 elapsed = time.perf_counter() - start
                 self.assertTrue(result["ok"])
                 self.assertLess(elapsed, 4)
+                self.assertEqual(viewer.SESSION.wait_for_geometry_verification()["status"], "verified")
                 self.assert_geometry(viewer.SESSION.dag, source.dag)
                 print(f"UI SAVE AFTER EDIT/UNDO/REDO COLD HTTP OPEN {elapsed:.6f}s (<4s)", flush=True)
         finally:

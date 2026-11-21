@@ -74,6 +74,33 @@ def decode_native_solid(data: bytes) -> Solid:
     return body
 
 
+def replay_boundary_distance_matches(left: Solid, right: Solid, tolerance: float = 1e-6) -> bool:
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS_Compound
+    from OCP.gp import gp_Pnt
+
+    for source, target in ((left, right), (right, left)):
+        boundary = TopoDS_Compound()
+        builder = BRep_Builder()
+        builder.MakeCompound(boundary)
+        explorer = TopExp_Explorer(target.raw, TopAbs_FACE)
+        while explorer.More():
+            builder.Add(boundary, explorer.Current())
+            explorer.Next()
+        points = tessellate(source)["positions"]
+        count = len(points) // 3
+        for index in range(0, count, max(1, count // 32)):
+            vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*points[index * 3:index * 3 + 3])).Vertex()
+            distance = BRepExtrema_DistShapeShape(vertex, boundary)
+            if not distance.IsDone() or distance.Value() > tolerance:
+                return False
+    return True
+
+
 def validate_replay_mesh(body: Solid, mesh: dict) -> None:
     actual = tessellate(body)
 

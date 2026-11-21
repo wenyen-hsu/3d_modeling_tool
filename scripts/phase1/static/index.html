@@ -886,6 +886,8 @@
 
     const busyButtonStates = new WeakMap();
     let workbenchBusy = false;
+    let geometryVerificationPending = false;
+    let geometryVerificationPoll = null;
     let backupAvailable = false;
     let backupMetadataRequest = 0;
     let documentStatusRevision = 0;
@@ -902,11 +904,11 @@
     }
 
     function setWorkbenchBusy(busy) {
-      workbenchBusy = !!busy;
+      workbenchBusy = !!busy || geometryVerificationPending;
       document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
         if (button === documentRecoveryButton) return;
         if (button.closest("#help-panel-host, #assistant-panel-host")) return;
-        if (busy) {
+        if (workbenchBusy) {
           if (!busyButtonStates.has(button)) busyButtonStates.set(button, button.disabled);
           button.disabled = true;
         } else if (busyButtonStates.has(button)) {
@@ -1200,6 +1202,15 @@
 
     function renderDocumentStatus(status) {
       if (!status || status.state === "new") return;
+      const verification = status.geometry_verification || {};
+      const wasPending = geometryVerificationPending;
+      geometryVerificationPending = verification.status === "unverified";
+      if (geometryVerificationPending) pollGeometryVerification();
+      if (geometryVerificationPending || wasPending) setWorkbenchBusy(false);
+      if (verification.notice_key) {
+        setDocumentStatus(`workbench.${verification.notice_key}`);
+        return;
+      }
       const keys = {
         saved: "workbench.document_status_saved",
         migrated: "workbench.document_status_migrated",
@@ -1216,6 +1227,25 @@
         features: status.feature_count || 0,
         checksum: status.checksum || "—",
       });
+    }
+
+    function pollGeometryVerification() {
+      if (geometryVerificationPoll !== null) return;
+      geometryVerificationPoll = setTimeout(async () => {
+        geometryVerificationPoll = null;
+        try {
+          const response = await fetch("/api/document/verification");
+          if (!response.ok) throw new Error("verification status unavailable");
+          const verification = await response.json();
+          if (verification.status !== "unverified") {
+            const finalResponse = await fetch("/api/session");
+            if (!finalResponse.ok) throw new Error("verified document unavailable");
+            show(await finalResponse.json());
+            return;
+          }
+        } catch (_) {}
+        if (geometryVerificationPending) pollGeometryVerification();
+      }, 500);
     }
 
     function updateDocumentTitle() {
@@ -1381,7 +1411,7 @@
         setText(entry, body.id === mesh.active_body_id ? "workbench.body_entry_active" : "workbench.body_entry", {
           shape: operationLabel(body.op),
           id: body.id,
-          volume: Number(body.mesh.volume || 0).toFixed(3),
+          volume: body.mesh.volume == null ? "—" : Number(body.mesh.volume).toFixed(3),
         });
         entry.addEventListener("click", () => selectBody(body.id));
         list.appendChild(entry);
@@ -1575,7 +1605,7 @@
       }
       setText(statusText, "workbench.status_summary", {
         operation: operationLabel(mesh.op),
-        volume: Number(mesh.volume).toFixed(3),
+        volume: mesh.volume == null ? "—" : Number(mesh.volume).toFixed(3),
         faces: mesh.faces,
         topology: localized(mesh.manifold ? "workbench.manifold" : "workbench.not_manifold"),
         backend: mesh.backend,
@@ -1611,7 +1641,7 @@
         });
       } else {
         setText(partReadoutText, "workbench.unavailable", {
-          reason: part.reason || localized("workbench.unsupported_measurement"),
+          reason: part.reason_key ? localized(`workbench.${part.reason_key}`) : part.reason || localized("workbench.unsupported_measurement"),
         });
       }
 
