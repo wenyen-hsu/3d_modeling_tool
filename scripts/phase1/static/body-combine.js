@@ -55,5 +55,10 @@
     };
   }
 
-  return Object.freeze({ buildCombineArgs, createBodyArgs });
+  function formatBodyLabel(shape, id, translate) {
+    if (typeof translate !== "function") throw new TypeError("translate must be a function");
+    return translate("workbench.combine_body_label", { shape, id });
+  }
+
+  return Object.freeze({ buildCombineArgs, createBodyArgs, formatBodyLabel });
 });
