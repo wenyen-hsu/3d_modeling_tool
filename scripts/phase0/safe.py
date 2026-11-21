@@ -19,6 +19,7 @@ import json
 import copy
 import hashlib
 import importlib.util
+import functools
 import math
 import tempfile
 import threading
@@ -74,6 +75,33 @@ def thread_specification(designation: str, standard: str = THREAD_STANDARD) -> d
     spec = dict(THREAD_SPECIFICATIONS[designation])
     spec.update({"standard": standard, "designation": designation})
     return spec
+
+
+def modeling_error_details(exc, operation):
+    codes = {"pattern_feature": "feature_pattern_rejected", "pattern_construction": "construction_pattern_rejected",
+             "sketch_extrude": "sketch_region_rejected", "sketch_revolve": "sketch_region_rejected",
+             "sketch_profile": "sketch_region_rejected", "sketch_pattern": "sketch_pattern_rejected"}
+    cause, seen = exc, set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if getattr(cause, "code", None) in codes.values():
+            return {"code": cause.code, "params": dict(cause.params)}
+        if cause.__cause__ is None:
+            break
+        cause = cause.__cause__
+    if not isinstance(operation, str) or operation not in codes:
+        return {}
+    text = str(cause).lower()
+    reason = "invalid_geometry"
+    for phrase, value in (("edge fingerprint", "edge_fingerprint_stale"), ("open contour", "open_profile"),
+            ("no closed profile", "no_closed_regions"), ("region", "invalid_region_selection"),
+            ("compute", "invalid_compute"), ("count", "invalid_count"), ("finite", "invalid_number"),
+            ("axis", "invalid_direction"), ("direction", "invalid_direction"),
+            ("path", "stale_path"), ("reference", "invalid_reference"), ("seed", "invalid_reference")):
+        if phrase in text:
+            reason = value
+            break
+    return {"code": codes[operation], "params": {"operation": operation, "reason_code": reason}}
 
 
 def usd_brep_available() -> bool:
@@ -1662,24 +1690,43 @@ def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> 
     return {"name": name, "kind": "xyz", "origin": _vec3(xyz)}
 
 
-def pattern_construction_copies(seed: dict, *, count: int, spacing: float, direction=None) -> list[dict]:
-    """Translate construction definitions only; count includes the unchanged seed."""
+def pattern_construction_copies(seed: dict, *, count: int, spacing: float = 5, direction=None,
+                                layout="linear", axis_origin=(0, 0, 0), axis_dir=(0, 0, 1),
+                                angle_deg=360, curve=None, path_start=(0, 0, 0), path_end=(24, 0, 0),
+                                orientation="identical", reverse=False, path_fraction=1) -> list[dict]:
+    """Transform construction definitions only; count includes the unchanged seed."""
     count = _pattern_count(count, "construction pattern count")
-    spacing = _finite_number(spacing, "construction pattern spacing")
     origin = _strict_vector(seed["origin"], "construction seed origin")
     for key in ("normal", "direction", "xdir"):
         if key in seed:
             _strict_vector(seed[key], f"construction seed {key}", nonzero=True)
-    if direction is None:
-        direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
-    unit = _strict_unit(direction, "construction pattern direction")
+    if layout == "circular":
+        transforms = _circular_transforms(count=count, angle_deg=angle_deg,
+            axis_origin=axis_origin, axis_dir=_strict_unit(axis_dir, "construction rotation axis"))
+    elif layout == "path":
+        transforms = _path_transforms(count=count, curve=curve, path_start=path_start, path_end=path_end,
+            orientation=orientation, reverse=reverse, path_fraction=path_fraction)
+    elif layout != "linear":
+        raise KernelAssertError("construction layout must be linear, circular, or path")
+    else:
+        spacing = _finite_number(spacing, "construction pattern spacing")
+        if direction is None:
+            direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
+        unit = _strict_unit(direction, "construction pattern direction")
+        copies = []
+        for instance in range(1, count):
+            item = copy.deepcopy(seed)
+            item["origin"] = _strict_vector(tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+                                            "construction pattern station")
+            copies.append(item)
+        return copies
     copies = []
-    for instance in range(1, count):
+    for transform in transforms:
         item = copy.deepcopy(seed)
-        item["origin"] = _strict_vector(
-            tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
-            "construction pattern station",
-        )
+        item["origin"] = _strict_vector(_feature_point(origin, transform), "construction pattern station")
+        for key in ("normal", "direction", "xdir"):
+            if key in seed:
+                item[key] = _strict_vector(_feature_point(seed[key], transform, True), f"construction {key}", nonzero=True)
         copies.append(item)
     return copies
 
@@ -2559,6 +2606,215 @@ def chamfer_by_ids(body: Solid, edge_ids: Sequence[int], *, distance: float = 1.
     return out
 
 
+def _sketch_profile_edges(sk):
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    module = _sketch_profiles_module()
+    plane = work_plane("xy")
+    excluded = set(sk.get("construction_lines", [])) | set(sk.get("construction", [])) | set(sk.get("centerlines", []))
+    excluded.update(row["path"] for row in sk.get("texts", {}).values()
+                    if row.get("mode") == "path" and not sk.get("splines", {}).get(row["path"], {}).get("closed"))
+    edges = [(ident, module.entity_edge(sk, collection, row, plane))
+             for collection in ("lines", "circles", "arcs", "splines", "ellipses", "conics")
+             for ident, row in sk.get(collection, {}).items() if ident not in excluded]
+    for ident, row in sk.get("texts", {}).items():
+        if ident in excluded or "outlines_uv" not in row:
+            continue
+        iterator = TopExp_Explorer(module.text_shape(row), TopAbs_EDGE)
+        while iterator.More():
+            edges.append((ident, TopoDS.Edge_s(iterator.Current())))
+            iterator.Next()
+    if not edges:
+        raise KernelAssertError("sketch has no closed profile regions")
+    if len(edges) > 2000:
+        raise KernelAssertError("profile exceeds 2000 native curve segments")
+    return edges
+
+
+def sketch_arc_polylines(sk, plane):
+    if not sk.get("arcs"):
+        return {}
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+
+    result = {}
+    if sk.get("arcs"):
+        for ident, edge in _sketch_profile_edges({"points": sk["points"], "arcs": sk["arcs"]}):
+            curve = BRepAdaptor_Curve(edge)
+            result[ident] = [plane_point_uv(plane, *curve.Value(curve.FirstParameter() +
+                (curve.LastParameter()-curve.FirstParameter())*i/32).Coord()[:2]) for i in range(33)]
+    return result
+
+
+def sketch_regions(sk):
+    """Return atomic native planar faces with source-boundary fingerprints."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepTools import BRepTools
+    from OCP.Bnd import Bnd_Box
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE, TopAbs_INTERNAL
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pln, gp_Pnt, gp_Dir
+
+    def shapes(shape, kind):
+        iterator = TopExp_Explorer(shape, kind)
+        result = []
+        while iterator.More():
+            result.append(iterator.Current())
+            iterator.Next()
+        return result
+
+    sources = _sketch_profile_edges(sk)
+    box = Bnd_Box()
+    tools = TopTools_ListOfShape()
+    for _, edge in sources:
+        tools.Append(edge)
+        BRepBndLib.Add_s(edge, box)
+    xmin, ymin, _, xmax, ymax, _ = box.Get()
+    margin = max(xmax-xmin, ymax-ymin, 1)
+    frame = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)),
+        xmin-margin, xmax+margin, ymin-margin, ymax+margin).Face()
+    arguments = TopTools_ListOfShape()
+    arguments.Append(frame)
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(arguments)
+    splitter.SetTools(tools)
+    splitter.SetNonDestructive(True)
+    splitter.Build()
+    if not splitter.IsDone():
+        raise KernelAssertError("native planar region decomposition failed")
+    pieces = []
+    for ident, edge in sources:
+        replacements = list(splitter.Modified(edge)) or [edge]
+        for replacement in replacements:
+            pieces.extend((ident, part) for part in shapes(replacement, TopAbs_EDGE))
+    identities = []
+
+    def token(edge):
+        for i, known in enumerate(identities):
+            if edge.IsSame(known):
+                return i
+        identities.append(edge)
+        return len(identities)-1
+
+    records, covered = [], set()
+    for raw in shapes(splitter.Shape(), TopAbs_FACE):
+        face = TopoDS.Face_s(raw)
+        bounds = Bnd_Box()
+        BRepBndLib.Add_s(face, bounds)
+        x0, y0, _, x1, y1, _ = bounds.Get()
+        if x0 < xmin-margin/2 or y0 < ymin-margin/2 or x1 > xmax+margin/2 or y1 > ymax+margin/2:
+            continue
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props, 1e-10)
+        if props.Mass() <= 1e-9:
+            continue
+        boundaries, provenance, sides, valid_edges = [], set(), set(), []
+        outer = BRepTools.OuterWire_s(face)
+        for wire in shapes(face, TopAbs_WIRE):
+            if not BRep_Tool.IsClosed_s(wire):
+                continue
+            edge_list = [edge for edge in shapes(wire, TopAbs_EDGE) if edge.Orientation() != TopAbs_INTERNAL]
+            signature = frozenset(token(edge) for edge in edge_list)
+            boundaries.append((wire.IsSame(outer), signature))
+            valid_edges.extend(edge_list)
+        for i, (ident, part) in enumerate(pieces):
+            for edge in valid_edges:
+                if part.IsSame(edge):
+                    covered.add(i)
+                    provenance.add(ident)
+                    sides.add((ident, part.Orientation() == edge.Orientation()))
+        if not provenance:
+            raise KernelAssertError("profile region has no source boundary")
+        center = props.CentreOfMass().Coord()[:2]
+        fingerprint = tuple(sorted(_feature_edge_reference(TopoDS.Edge_s(edge)) for edge in valid_edges))
+        records.append({"_face": face, "_boundaries": boundaries, "_sources": tuple(sorted(provenance)), "_sides": tuple(sorted(sides)),
+                        "fingerprint": hashlib.sha256(repr(fingerprint).encode()).hexdigest(),
+                        "area": props.Mass(), "centroid_uv": list(center)})
+    if not records or len(covered) != len(pieces):
+        raise KernelAssertError("sketch has an open contour or zero-area profile")
+    source_order = list(dict.fromkeys(ident for ident, _ in sources))
+    records.sort(key=lambda row: (min(source_order.index(ident) for ident in row["_sources"]),
+                                  row["centroid_uv"][0], row["centroid_uv"][1], -row["area"]))
+    for record in records:
+        outer = next(signature for is_outer, signature in record["_boundaries"] if is_outer)
+        parent = next((row for row in records if row is not record and any(not is_outer and signature == outer
+                       for is_outer, signature in row["_boundaries"])), None)
+        record["_parent"] = parent
+    for record in records:
+        depth, parent = 0, record["_parent"]
+        while parent is not None:
+            depth += 1
+            if depth > len(records):
+                raise KernelAssertError("cyclic profile nesting")
+            parent = parent["_parent"]
+        record["default_selected"] = depth % 2 == 0
+        key = record["_sources"]
+        if sum(row["_sources"] == key for row in records) > 1:
+            key = (*key, record["_sides"])
+            if sum(row["_sources"] == record["_sources"] and row["_sides"] == record["_sides"] for row in records) > 1:
+                key = (*key, record["fingerprint"])
+        record["id"] = "region-" + hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+        record["body_key"] = record["_sources"][0] if len(record["_sources"]) == 1 and record["_sources"][0] in sk.get("circles", {}) else record["id"]
+    return records
+
+
+def sketch_region_summary(sk):
+    try:
+        return {"regions": [{key: row[key] for key in ("id", "area", "centroid_uv", "fingerprint", "default_selected")}
+                            for row in sketch_regions(sk)], "region_error": None}
+    except Exception as exc:
+        details = modeling_error_details(exc, "sketch_profile")
+        return {"regions": [], "region_error": str(exc), "region_error_code": details["code"], "region_error_params": details["params"]}
+
+
+def sweep_sketch_regions(regions, *, region_ids=None, plane=None, distance=4, direction=None,
+                         revolve=False, angle_deg=360, axis_origin=None, axis_dir=None):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+    from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    if region_ids is None:
+        chosen = [row for row in regions if row["default_selected"]]
+    else:
+        if (not isinstance(region_ids, list) or not region_ids or any(not isinstance(ident, str) for ident in region_ids)
+                or len(set(region_ids)) != len(region_ids)):
+            raise KernelAssertError("select one or more distinct nonzero-area region IDs")
+        chosen = [row for row in regions if row["id"] in region_ids]
+        if len(chosen) != len(region_ids):
+            raise KernelAssertError("selected profile region is missing, stale, or zero-area")
+    plane = plane or work_plane("xy")
+    tr = gp_Trsf()
+    tr.SetDisplacement(gp_Ax3(), gp_Ax3(gp_Pnt(*plane["origin"]), gp_Dir(*plane["normal"]), gp_Dir(*plane["xdir"])))
+    if revolve:
+        span = _finite_number(angle_deg, "profile revolve angle")
+        if not 0 < abs(span) <= 360:
+            raise KernelAssertError("profile revolve span must be nonzero within +/-360")
+        axis = gp_Ax1(gp_Pnt(*(axis_origin if axis_origin is not None else plane["origin"])),
+                      gp_Dir(*_strict_unit(axis_dir if axis_dir is not None else _cross(plane["xdir"], plane["normal"]), "revolve axis")))
+    else:
+        depth = _finite_number(distance, "profile distance")
+        vector = _strict_unit(direction if direction is not None else plane["normal"], "profile direction")
+        if abs(depth) <= 1e-9 or abs(_dot3(vector, plane["normal"])) <= 1e-9:
+            raise KernelAssertError("profile extrusion must have nonzero distance out of the plane")
+    results = []
+    for row in chosen:
+        face = BRepBuilderAPI_Transform(row["_face"], tr, True).Shape()
+        raw = (BRepPrimAPI_MakeRevol(face, axis, math.radians(span)).Shape() if revolve
+               else BRepPrimAPI_MakePrism(face, gp_Vec(*(depth*v for v in vector))).Shape())
+        solid = Solid("occt", raw, native_exact=True)
+        validate_native_solid(solid)
+        results.append(solid)
+    return results, [row["body_key"] for row in chosen]
+
+
 def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=None) -> list[Solid]:
     """Extrude disjoint circular sketch regions as separate exact native bodies."""
     plane = plane or work_plane("xy")
@@ -2593,14 +2849,19 @@ def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=Non
     return results
 
 
-def _sketch_profile_faces(sketch: dict, plane: dict):
-    plane = dict(plane, xdir=plane.get("xdir") or _arbitrary_xdir(plane["normal"]))
+@functools.lru_cache(maxsize=1)
+def _sketch_profiles_module():
     path = Path(__file__).resolve().parent.parent / "phase3" / "sketch_profiles.py"
     spec = importlib.util.spec_from_file_location("sketch_profiles", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _sketch_profile_faces(sketch: dict, plane: dict):
+    plane = dict(plane, xdir=plane.get("xdir") or _arbitrary_xdir(plane["normal"]))
     try:
-        return module.profile_faces(sketch, plane)
+        return _sketch_profiles_module().profile_faces(sketch, plane)
     except (ValueError, RuntimeError) as exc:
         raise KernelAssertError(f"exact sketch profile: {exc}") from exc
 
@@ -2966,6 +3227,7 @@ def hole(
     thread_radial: Sequence[float] | None = None,
     start_clearance: float = 0.01,
     end_clearance: float = 0.0,
+    _tool_only: bool = False,
 ) -> Solid:
     """Cut a simple, counterbore, countersink, or tapped native hole."""
     diameter = _finite_positive(diameter, "hole diameter")
@@ -2988,7 +3250,8 @@ def hole(
         through = math.sqrt(sum((float(hi[i]) - float(lo[i])) ** 2 for i in range(3))) + 2.0
     start = tuple(origin[i] - start_clearance * direction_u[i] for i in range(3))
     cutter = _oriented_cylinder(start, direction_u, diameter / 2.0, through + start_clearance + end_clearance)
-    out = boolean_difference(body, cutter)
+    combine = boolean_union if _tool_only else boolean_difference
+    out = cutter if _tool_only else boolean_difference(body, cutter)
 
     if style == "counterbore":
         cb_diameter = _finite_positive(counterbore_diameter, "counterbore diameter")
@@ -2996,7 +3259,7 @@ def hole(
         if cb_diameter <= diameter or cb_depth >= through:
             raise KernelAssertError("counterbore dimensions are incompatible with the hole")
         cbore = _oriented_cylinder(start, direction_u, cb_diameter / 2.0, cb_depth + start_clearance)
-        out = boolean_difference(out, cbore)
+        out = combine(out, cbore)
 
     if style == "countersink":
         sink_diameter = _finite_positive(countersink_diameter, "countersink diameter")
@@ -3017,7 +3280,7 @@ def hole(
             diameter / 2.0,
             sink_depth + start_clearance,
         ).Shape()
-        out = boolean_difference(out, Solid("occt", cone))
+        out = combine(out, Solid("occt", cone))
 
     if style == "tapped":
         spec = thread_specification(thread_designation, thread_standard)
@@ -3047,9 +3310,11 @@ def hole(
                 (spec["major_diameter"] - diameter) / 2.0,
                 thread_hand,
             )
-            out = boolean_difference(out, tool)
+            out = combine(out, tool)
 
     assert_solid(out, label="hole")
+    if _tool_only:
+        return out
     if abs(body.volume() - out.volume()) <= 1e-8:
         raise KernelAssertError("hole did not change the body")
     return out
@@ -3356,8 +3621,261 @@ def _fuse_occt(left: Solid, right: Solid, label: str) -> Solid:
     return out
 
 
-def pattern_rectangular_copies(
-    body: Solid,
+def _pattern_copies(body, transforms):
+    copies = []
+    for transform in transforms:
+        moved = _transform_solid(body, transform)
+        assert_solid(moved, label="pattern copy")
+        copies.append(moved)
+    return copies
+
+
+def feature_layout_transforms(params, curve=None):
+    layout = params.get("layout", "linear")
+    if layout == "linear":
+        return _rectangular_transforms(count_u=params.get("count", 3), count_v=1,
+            spacing_u=params.get("spacing", 20), spacing_v=0, dir_u=params.get("direction", [1, 0, 0]))
+    if layout == "rectangular":
+        return _rectangular_transforms(**{key: params[key] for key in
+            ("count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v") if key in params})
+    if layout == "circular":
+        return _circular_transforms(**{key: params[key] for key in
+            ("count", "angle_deg", "axis_origin", "axis_dir") if key in params})
+    if layout == "path":
+        return _path_transforms(curve=curve, **{key: params[key] for key in
+            ("count", "path_start", "path_end", "orientation", "reverse", "path_fraction") if key in params})
+    raise KernelAssertError("feature layout must be linear, rectangular, circular, or path")
+
+
+def _feature_line_stations(body, origin, axis):
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+
+    intersections = IntCurvesFace_ShapeIntersector()
+    intersections.Load(body.raw, 1e-7)
+    intersections.Perform(gp_Lin(gp_Pnt(*origin), gp_Dir(*axis)), -1e100, 1e100)
+    if not intersections.IsDone() or intersections.NbPnt() < 2:
+        raise KernelAssertError("hole axis must intersect the target body")
+    stations = [intersections.WParameter(i) for i in range(1, intersections.NbPnt() + 1)]
+    entry, exit = min(stations), max(stations)
+    if exit - entry <= 1e-7:
+        raise KernelAssertError("hole axis has no positive material extent")
+    return tuple(origin[i] + entry * axis[i] for i in range(3)), exit - entry
+
+
+def hole_feature_tool(body, params):
+    origin = _strict_vector(params.get("origin", [10, 10, 0]), "hole origin")
+    axis = _strict_unit(params.get("direction", [0, 0, 1]), "hole direction")
+    extent = params.get("extent", "distance")
+    clearance, end = 0.01, 0.0
+    if extent in ("distance", "blind"):
+        entry = origin
+        depth = _finite_number(params.get("depth", 10), "hole depth")
+    elif extent == "through":
+        entry, depth = _feature_line_stations(body, origin, axis)
+        clearance = math.dist(*body.bounding_box()) + 1
+        end = clearance
+    elif extent == "to_object":
+        entry, axis, depth = hole_to_object_parameters(body, origin, axis,
+            params.get("target_point", [0, 0, 0]), params.get("target_normal", [0, 0, 1]))
+        clearance = math.dist(*body.bounding_box()) + 1
+    else:
+        raise KernelAssertError("hole extent must be distance, blind, through, or to_object; curved targets are unsupported")
+    diameter = _finite_number(params.get("diameter", 4), "hole diameter")
+    if diameter <= 0 or depth <= 0:
+        raise KernelAssertError("hole diameter and depth must be positive")
+    options = {key: params[key] for key in (
+        "style", "depth_mode", "counterbore_diameter", "counterbore_depth", "countersink_diameter",
+        "countersink_angle", "thread_standard", "thread_designation", "thread_pitch", "thread_fit_class",
+        "thread_mode", "thread_hand", "thread_length", "thread_radial",
+    ) if key in params}
+    return hole(body, entry, axis, diameter=diameter, depth=depth, start_clearance=clearance,
+                end_clearance=end, _tool_only=True, **options), entry
+
+
+def apply_feature_tool(body, tool, operation):
+    if operation not in ("cut", "join"):
+        raise KernelAssertError("feature operation must be cut or join")
+    result = boolean_difference(body, tool) if operation == "cut" else boolean_union(body, tool)
+    change = result.volume() - body.volume()
+    if (operation == "cut" and change >= -1e-8) or (operation == "join" and change <= 1e-8):
+        raise KernelAssertError("feature tool has no material effect at this instance")
+    if operation == "join":
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
+
+        counts = []
+        for item in (body, result):
+            explorer = TopExp_Explorer(item.raw, TopAbs_SOLID)
+            count = 0
+            while explorer.More():
+                count += 1
+                explorer.Next()
+            counts.append(count)
+        if counts[1] > counts[0]:
+            raise KernelAssertError("join feature is disconnected from its target body")
+    return result
+
+
+def _feature_edge_reference(edge):
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.GeomAbs import GeomAbs_Circle
+
+    curve = BRepAdaptor_Curve(edge)
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    if curve.GetType() == GeomAbs_Circle and abs(last - first - 2 * math.pi) < 1e-7:
+        circle = curve.Circle()
+        center = tuple(round(v, 7) or 0.0 for v in circle.Location().Coord())
+        axis = tuple(round(v, 7) or 0.0 for v in circle.Axis().Direction().Coord())
+        signature = ("circle", center, round(circle.Radius(), 7), min(axis, tuple(-v if v else 0.0 for v in axis)))
+        return hashlib.sha256(repr(signature).encode()).hexdigest()
+    samples = tuple(tuple(round(v, 7) or 0.0 for v in curve.Value(first + (last-first)*i/8).Coord()) for i in range(9))
+    signature = (str(curve.GetType()), round(GCPnts_AbscissaPoint.Length_s(curve, first, last), 7), min(samples, samples[::-1]))
+    return hashlib.sha256(repr(signature).encode()).hexdigest()
+
+
+def capture_feature_seed(before, after, op, params, resolved):
+    validate_native_solid(before)
+    validate_native_solid(after)
+    seed = {"op": op, "params": copy.deepcopy(params)}
+    if op == "hole":
+        seed["tool"], seed["entry"] = hole_feature_tool(before, params)
+    elif op in ("extrude", "sketch_extrude") and params.get("operation") in ("cut", "join"):
+        seed["tool"] = resolved["feature_tool"]
+    elif op == "press_pull":
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+        from OCP.GProp import GProp_GProps
+        from OCP.gp import gp_Vec
+
+        face, normal = _best_occt_face(before, params.get("point"), params.get("normal"))
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        seed["point"] = props.CentreOfMass().Coord()
+        seed["normal"] = normal
+        distance = _finite_number(params.get("distance", 2), "press-pull distance")
+        seed["operation"] = "join" if distance > 0 else "cut"
+        seed["tool"] = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * distance for v in normal))).Shape())
+    elif op in ("fillet", "chamfer"):
+        _, edges = _unique_edge_polylines(before.raw, 0.2)
+        ids = resolved.get("edge_ids") or []
+        seed["edges"] = [edges[i] for i in ids] if ids else _occt_vertical_edges(before.raw)
+        if not seed["edges"]:
+            raise KernelAssertError("seed feature has no addressable edges")
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+
+        seed["deltas"] = []
+        for left, right, operation in ((before, after, "cut"), (after, before, "join")):
+            difference = BRepAlgoAPI_Cut(left.raw, right.raw)
+            if not difference.IsDone():
+                raise KernelAssertError("seed feature tool extraction failed")
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(difference.Shape(), props)
+            if props.Mass() > 1e-8:
+                seed["deltas"].append((operation, Solid("occt", difference.Shape())))
+        if not seed["deltas"]:
+            raise KernelAssertError("seed feature has no material change")
+    else:
+        raise KernelAssertError("seed must be a hole, cut/join extrusion, press-pull, fillet, or chamfer")
+    return seed
+
+
+def _feature_point(point, transform, direction=False):
+    from OCP.gp import gp_Pnt, gp_Vec
+
+    vector = gp_Vec(*point) if direction else gp_Pnt(*point)
+    return vector.Transformed(transform).Coord()
+
+
+def _feature_face(body, point, normal):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    from OCP.gp import gp_Dir, gp_Pnt
+
+    matches = []
+    for face in _occt_faces(body.raw):
+        surface = BRepAdaptor_Surface(face)
+        if surface.GetType() != GeomAbs_Plane:
+            continue
+        plane = surface.Plane()
+        if plane.Distance(gp_Pnt(*point)) > 1e-6 or abs(plane.Axis().Direction().Dot(gp_Dir(*normal))) < 1 - 1e-8:
+            continue
+        if BRepClass_FaceClassifier(face, gp_Pnt(*point), 1e-6).State() in (TopAbs_IN, TopAbs_ON):
+            matches.append(face)
+    if len(matches) != 1:
+        raise KernelAssertError("press-pull face reference is missing or ambiguous")
+    return matches[0]
+
+
+def pattern_feature(body, seed, params, curve=None):
+    compute = params.get("compute", "adjust")
+    if compute not in ("adjust", "identical"):
+        raise KernelAssertError("feature compute must be adjust or identical; optimized is unsupported")
+    validate_native_solid(body)
+    transforms = feature_layout_transforms(params, curve)
+    op, original = seed["op"], seed["params"]
+    result = body.copy()
+    for instance, transform in enumerate(transforms, 1):
+        try:
+            if op == "hole":
+                p = copy.deepcopy(original)
+                p["origin"] = _feature_point(p["origin"], transform)
+                p["direction"] = _feature_point(p["direction"], transform, True)
+                if p.get("thread_radial") is not None:
+                    p["thread_radial"] = _feature_point(p["thread_radial"], transform, True)
+                if compute == "adjust":
+                    tool, _ = hole_feature_tool(result, p)
+                else:
+                    tool = _transform_solid(seed["tool"], transform)
+                    if p.get("extent", "distance") in ("to_object", "through"):
+                        entry, _ = _feature_line_stations(result, p["origin"], p["direction"])
+                        anchor = _feature_point(seed["entry"], transform)
+                        tool = translate(tool, [entry[i] - anchor[i] for i in range(3)])
+                result = apply_feature_tool(result, tool, "cut")
+            elif op in ("fillet", "chamfer"):
+                from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+                from OCP.TopoDS import TopoDS
+
+                expected = [_feature_edge_reference(TopoDS.Edge_s(BRepBuilderAPI_Transform(edge, transform, True).Shape())) for edge in seed["edges"]]
+                _, edges = _unique_edge_polylines(result.raw, 0.2)
+                references = [_feature_edge_reference(edge) for edge in edges]
+                ids = []
+                for reference in expected:
+                    matches = [i for i, value in enumerate(references) if value == reference]
+                    if len(matches) != 1:
+                        raise KernelAssertError("edge fingerprint is missing, ambiguous, or stale")
+                    ids.append(matches[0])
+                if compute == "adjust":
+                    result = fillet_by_ids(result, ids, radius=original.get("radius", 1)) if op == "fillet" else chamfer_by_ids(result, ids, distance=original.get("distance", 1))
+                else:
+                    for operation, tool in seed["deltas"]:
+                        result = apply_feature_tool(result, _transform_solid(tool, transform), operation)
+            elif op == "press_pull" and compute == "adjust":
+                from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+                from OCP.gp import gp_Vec
+
+                point = _feature_point(seed["point"], transform)
+                normal = _feature_point(seed["normal"], transform, True)
+                face = _feature_face(result, point, normal)
+                tool = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * original["distance"] for v in normal))).Shape())
+                result = apply_feature_tool(result, tool, seed["operation"])
+            else:
+                result = apply_feature_tool(result, _transform_solid(seed["tool"], transform), seed.get("operation", original.get("operation")))
+        except Exception as exc:
+            error = KernelAssertError(f"feature pattern instance {instance} ({op}): {exc}")
+            details = modeling_error_details(exc, "pattern_feature")
+            error.code = details["code"]
+            error.params = {**details["params"], "instance": instance, "feature_type": op}
+            raise error from exc
+    return result
+
+
+def _rectangular_transforms(
     *,
     count_u: int = 3,
     count_v: int = 2,
@@ -3365,8 +3883,8 @@ def pattern_rectangular_copies(
     spacing_v: float = 12.0,
     dir_u: Sequence[float] = (1.0, 0.0, 0.0),
     dir_v: Sequence[float] = (0.0, 1.0, 0.0),
-) -> list[Solid]:
-    """Return transformed copies, excluding the unchanged seed body."""
+) -> list:
+    """Return native transforms, excluding the seed instance."""
     count_u = _pattern_count(count_u, "pattern_rectangular count_u")
     count_v = _pattern_count(count_v, "pattern_rectangular count_v")
     if count_u * count_v > 100:
@@ -3398,10 +3916,21 @@ def pattern_rectangular_copies(
             offset = _strict_vector(offset, "pattern_rectangular offset")
             tr = gp_Trsf()
             tr.SetTranslation(gp_Vec(*offset))
-            moved = _transform_solid(body, tr)
-            assert_solid(moved, label="pattern_rectangular copy")
-            copies.append(moved)
+            copies.append(tr)
     return copies
+
+
+def pattern_rectangular_copies(
+    body: Solid,
+    *,
+    count_u: int = 3,
+    count_v: int = 2,
+    spacing_u: float = 12.0,
+    spacing_v: float = 12.0,
+    dir_u: Sequence[float] = (1.0, 0.0, 0.0),
+    dir_v: Sequence[float] = (0.0, 1.0, 0.0),
+) -> list[Solid]:
+    return _pattern_copies(body, _rectangular_transforms(count_u=count_u, count_v=count_v, spacing_u=spacing_u, spacing_v=spacing_v, dir_u=dir_u, dir_v=dir_v))
 
 
 def pattern_rectangular(
@@ -3433,15 +3962,14 @@ def pattern_rectangular(
     return acc
 
 
-def pattern_circular_copies(
-    body: Solid,
+def _circular_transforms(
     *,
     count: int = 4,
     angle_deg: float = 360.0,
     axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
     axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
-) -> list[Solid]:
-    """Return rotated copies, excluding the unchanged seed body."""
+) -> list:
+    """Return native transforms, excluding the seed instance."""
     count = _pattern_count(count, "pattern_circular count")
     span = _finite_number(angle_deg, "pattern_circular angle_deg")
     if span == 0 or abs(span) > 360:
@@ -3460,10 +3988,19 @@ def pattern_circular_copies(
     for i in range(1, count):
         tr = gp_Trsf()
         tr.SetRotation(axis, math.radians(step * i))
-        moved = _transform_solid(body, tr)
-        assert_solid(moved, label="pattern_circular copy")
-        copies.append(moved)
+        copies.append(tr)
     return copies
+
+
+def pattern_circular_copies(
+    body: Solid,
+    *,
+    count: int = 4,
+    angle_deg: float = 360.0,
+    axis_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    axis_dir: Sequence[float] = (0.0, 0.0, 1.0),
+) -> list[Solid]:
+    return _pattern_copies(body, _circular_transforms(count=count, angle_deg=angle_deg, axis_origin=axis_origin, axis_dir=axis_dir))
 
 
 def pattern_circular(
@@ -3591,8 +4128,7 @@ def sketch_path_wire(sketch: dict, reference: str, polyline=None):
     return wire.Wire()
 
 
-def pattern_path_copies(
-    body: Solid,
+def _path_transforms(
     *,
     count: int = 3,
     path_start: Sequence[float] = (0.0, 0.0, 0.0),
@@ -3601,8 +4137,8 @@ def pattern_path_copies(
     orientation: str = "identical",
     reverse: bool = False,
     path_fraction: float = 1.0,
-) -> list[Solid]:
-    """Equal OCCT arc-length stations; tangent alignment uses shortest-arc rotation."""
+) -> list:
+    """Return native transforms, excluding the seed instance."""
     count = _pattern_count(count, "pattern_path count")
     if orientation not in ("identical", "path_direction") or type(reverse) is not bool:
         raise KernelAssertError("invalid path orientation or reverse flag")
@@ -3624,12 +4160,8 @@ def pattern_path_copies(
             offset = tuple(component * (i / (count - 1)) * fraction * (-1 if reverse else 1) for component in delta)
             tr = gp_Trsf()
             tr.SetTranslation(gp_Vec(*offset))
-            moved = _transform_solid(body, tr)
-            assert_solid(moved, label="pattern_path copy")
-            copies.append(moved)
+            copies.append(tr)
         return copies
-    if body.backend != "occt":
-        raise KernelAssertError("linked paths require a retained native OCCT seed body")
     from OCP.BRepAdaptor import BRepAdaptor_CompCurve
     from OCP.GCPnts import GCPnts_AbscissaPoint
     from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
@@ -3671,10 +4203,24 @@ def pattern_path_copies(
                 tr.SetRotation(gp_Quaternion(start_tangent, tangent))
         rotated_start = start_point.Transformed(tr)
         tr.SetTranslationPart(gp_Vec(rotated_start, point))
-        moved = _transform_solid(body, tr)
-        assert_solid(moved, label="pattern_path copy")
-        copies.append(moved)
+        copies.append(tr)
     return copies
+
+
+def pattern_path_copies(
+    body: Solid,
+    *,
+    count: int = 3,
+    path_start: Sequence[float] = (0.0, 0.0, 0.0),
+    path_end: Sequence[float] = (24.0, 0.0, 0.0),
+    curve=None,
+    orientation: str = "identical",
+    reverse: bool = False,
+    path_fraction: float = 1.0,
+) -> list[Solid]:
+    if curve is not None and body.backend != "occt":
+        raise KernelAssertError("linked paths require a retained native OCCT seed body")
+    return _pattern_copies(body, _path_transforms(count=count, path_start=path_start, path_end=path_end, curve=curve, orientation=orientation, reverse=reverse, path_fraction=path_fraction))
 
 
 def pattern_path(

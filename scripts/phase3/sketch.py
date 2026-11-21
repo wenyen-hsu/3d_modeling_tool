@@ -579,6 +579,8 @@ def to_system(sk: dict) -> ConstraintSystem:
         sys_.add_circle(aid, arc["center"], math.dist(center, start))
         for endpoint in ("start", "end"):
             sys_.add_constraint("coincident", a=arc[endpoint], b=aid, id=f"{aid}:{endpoint}")
+        if "points" in arc:
+            sys_.add_constraint("coincident", a=arc["points"][1], b=aid, id=f"{aid}:through")
     for sid, spline in (sk.get("splines") or {}).items():
         sys_.add_spline(sid, spline.get("points") or [], closed=spline.get("closed", False))
         sys_.splines[sid]["kind"] = spline.get("kind", "fit")
@@ -602,6 +604,7 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
     """Create or regenerate owned entities and solver relations atomically."""
     candidate = copy.deepcopy(sk)
     groups = candidate.setdefault("patterns", {})
+    candidate.setdefault("arcs", {})
     if kind not in ("mirror", "rect", "circ"):
         raise SolverError("unknown sketch pattern type")
     allowed = {"entities", "suppressed"} | {
@@ -648,14 +651,13 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
     sources = {}
     points = set()
     for ident in entities:
-        collection = next((key for key in ("points", "lines", "circles", "splines") if ident in candidate[key]), None)
+        collection = next((key for key in ("points", "lines", "circles", "splines", "arcs") if ident in candidate[key]), None)
         if collection is None:
             raise SolverError(f"missing sketch entity {ident!r}")
         sources[ident] = collection
         value = candidate[collection][ident]
-        points.update([ident] if collection == "points" else value if collection == "lines"
-                      else [value["center"]] if collection == "circles" else value["points"])
-    owned = {key: [] for key in ("points", "lines", "circles", "splines")}
+        points.update(value["points"] if collection == "arcs" and "points" in value else _tools()._refs(candidate, ident))
+    owned = {key: [] for key in ("points", "lines", "circles", "splines", "arcs")}
 
     def put(collection, ident, value):
         _ensure_entity_id_available(candidate, ident, collection)
@@ -715,7 +717,7 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
             raise SolverError("circular sketch pattern span must be nonzero within +/-360 degrees")
         for ident, collection in sources.items():
             value = candidate[collection][ident]
-            ids = [ident] if collection == "points" else value if collection == "lines" else [value["center"]] if collection == "circles" else value["points"]
+            ids = _tools()._refs(candidate, ident)
             reference = [sum(candidate["points"][pid][i] for pid in ids) / len(ids) for i in range(2)]
             if math.dist(reference, center) <= 1e-9:
                 raise SolverError("circular sketch pattern radius must be nonzero")
@@ -754,6 +756,18 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
             elif collection == "circles":
                 put(collection, copied, {"center": mapping[value["center"]], "r": value["r"]})
                 relation(f"radius-{instance}-{ident}", "equal", a=ident, b=copied)
+            elif collection == "arcs":
+                row = copy.deepcopy(value)
+                for key in ("center", "start", "end"):
+                    if row[key] in mapping:
+                        row[key] = mapping[row[key]]
+                    else:
+                        del row[key]
+                if "points" in row:
+                    row["points"] = [mapping[pid] for pid in row["points"]]
+                if kind == "mirror":
+                    row["ccw"] = not row["ccw"]
+                put(collection, copied, row)
             else:
                 put(collection, copied, {**copy.deepcopy(value), "points": [mapping[pid] for pid in value["points"]]})
     groups[pattern_id] = {"kind": kind, "params": config, "owned": owned}
@@ -861,6 +875,7 @@ def apply_solved(sk: dict, solved: dict) -> dict:
     for cid, circ in solved.get("circles", {}).items():
         if cid in sk["circles"]:
             sk["circles"][cid]["r"] = float(circ["r"])
+    _tools().refresh_three_point_arcs(sk)
     return sk
 
 
@@ -934,6 +949,17 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
         lower, upper = knots[degree], knots[-degree-1]
         return [(curve(t)/denominator(t)).tolist() for t in (lower+(upper-lower)*i/128 for i in range(129))]
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
+
+
+def add_arc(sk: dict, points, aid: str | None = None) -> str:
+    """Define an analytic three-point arc from solved sketch point references."""
+    if len(points) != 3 or any(pid not in sk["points"] for pid in points):
+        raise SolverError("arc requires start, middle and end sketch point IDs")
+    aid = aid or _nid(sk, "arc")
+    _ensure_entity_id_available(sk, aid, "arcs")
+    sk.setdefault("arcs", {})[aid] = {"points": list(points)}
+    _tools().refresh_three_point_arcs(sk)
+    return aid
 
 
 def closed_loop_uv(sk: dict) -> list[list[float]]:

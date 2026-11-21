@@ -629,6 +629,7 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
   await page.locator("#sketch-tool-cancel").click();
   const extruded = page.waitForResponse((r) => r.url().endsWith("/api/session/apply"));
   await page.locator('[data-op="sketch_extrude"]').click();
+  if (await page.locator("#profile-panel").count()) await page.locator("#profile-apply").click();
   const solid = await (await extruded).json();
   assert.equal(solid.ok, true, solid.error);
   near(solid.volume, (16 * 4 + Math.PI * 4) * 4, 0.4);

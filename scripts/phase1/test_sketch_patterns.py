@@ -188,7 +188,7 @@ class SketchPatternTests(unittest.TestCase):
                        ("pattern_rect", {"params": {"entities": ["seed"], "count_u": 1.5}}),
                        ("pattern_circ", {"params": {"entities": ["seed"], "center": [0, 0]}}),
                        ("update_pattern", {"id": group, "params": {"spacing_u": float("nan")}}),
-                       ("update_pattern", {"id": group, "params": {"spacing_u": 1}}),
+                       ("update_pattern", {"id": group, "params": {"spacing_u": float("inf")}}),
                        ("update_pattern", {"id": group, "params": {"dir_u": [0, 0]}}),
                        ("update_pattern", {"id": group, "params": {"suppressed": [0]}}),
                        ("update_pattern", {"id": group, "params": {"entities": []}})]

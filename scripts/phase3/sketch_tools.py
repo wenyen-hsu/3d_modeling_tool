@@ -747,7 +747,9 @@ def _refs(sk, eid):
     for key, fields in (("circles", ("center",)), ("arcs", ("center", "start", "end")),
                         ("ellipses", ("center", "major", "start", "end")), ("conics", ("start", "apex", "end"))):
         if eid in sk[key]:
-            return [sk[key][eid][field] for field in fields if field in sk[key][eid]]
+            row = sk[key][eid]
+            return list(dict.fromkeys([row[field] for field in fields if field in row]
+                                      + (row.get("points", []) if key == "arcs" else [])))
     if eid in sk["splines"]:
         return sk["splines"][eid]["points"]
     if eid in sk["texts"]:
@@ -1165,8 +1167,25 @@ def text_on_path(sk, text, path, height, font=None):
                                "font": font_path, "outlines_uv": loops}, "t")
 
 
+def refresh_three_point_arcs(sk):
+    for row in sk.get("arcs", {}).values():
+        if "points" not in row:
+            continue
+        points = row["points"]
+        if len(points) != 3:
+            raise SolverError("arc requires start, middle and end sketch point IDs")
+        a, b, c = [xy(sk, pid) for pid in points]
+        center, _ = circumcircle(a, b, c)
+        if "center" not in row:
+            row["center"] = point(sk, center)
+        else:
+            sk["points"][row["center"]] = center
+        row.update(start=points[0], end=points[2], ccw=cross(sub(b, a), sub(c, b)) > 0)
+
+
 def validate_entities(sk):
     try:
+        refresh_three_point_arcs(sk)
         for row in sk.get("arcs", {}).values():
             c, a, b = [xy(sk, row[key]) for key in ("center", "start", "end")]
             positive(math.dist(c, a), "arc radius")

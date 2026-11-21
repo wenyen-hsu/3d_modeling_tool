@@ -2388,6 +2388,12 @@ class Session:
         }
         mesh["configurations"] = self.dag.configurations()
         mesh["configuration_columns"] = self.dag.configuration_columns()
+        for row in mesh["history"]:
+            if row["op"] in ("sketch_extrude", "sketch_revolve"):
+                source = self.dag.nodes.get(row["params"].get("source_sketch_id"))
+                sk = _hist.resolve_sketch_inputs(source.params if source else row["params"].get("sketch") or {}, parameters)
+                _hist._sketch.solve(sk)
+                row["profile_summary"] = self.dag.safe.sketch_region_summary(sk)
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -2475,6 +2481,7 @@ class Session:
             "circles": sk.get("circles") or {},
             "circles3": circles3,
             "splines": splines,
+            **self.dag.safe.sketch_region_summary(sk),
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
@@ -2591,6 +2598,8 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "arc":
+            skmod.add_arc(sk, data.get("points") or [], data.get("id"))
         elif action == "constrain":
             kind = data.get("kind")
             allowed = (
@@ -2671,6 +2680,7 @@ class Session:
             payload["parameter_error"] = (
                 cause.diagnostic if cause is not None else {"code": "replay", "params": {"detail": str(exc)}}
             )
+        payload.update(self.dag.safe.modeling_error_details(exc, None))
         return payload
 
 
@@ -4892,6 +4902,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         parameter_request = parsed.path == "/api/parameters"
+        data = {}
         try:
             if parsed.path == "/api/step/import":
                 self._json(200, SESSION.open_step(self._read_raw_step()))
@@ -5001,6 +5012,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "reason": reason, "error": str(exc)})
                 return
             payload = SESSION.fail_payload(exc, parameter_request=parameter_request)
+            data = data if isinstance(data, dict) else {}
+            operation = None
+            if parsed.path == "/api/session/apply":
+                operation = data.get("op")
+            elif parsed.path == "/api/session/edit":
+                node = SESSION.dag.nodes.get(str(data.get("id") or ""))
+                operation = node.op if node else None
+            elif parsed.path == "/api/sketch" and data.get("action") in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+                operation = "sketch_pattern"
+            details = SESSION.dag.safe.modeling_error_details(exc, operation)
+            if details:
+                payload.update(details)
+                if parsed.path == "/api/session/edit":
+                    payload["params"]["edit_node_id"] = str(data.get("id") or "")
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif isinstance(exc, StepError):

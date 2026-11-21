@@ -94,6 +94,8 @@ def entity_edge(sketch, collection, row, plane):
     elif collection == "circles":
         return BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(p(row["center"]), normal), row["r"])).Edge()
     elif collection == "arcs":
+        if "center" not in row and "points" in row:
+            return BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(*(p(pid) for pid in row["points"])).Value()).Edge()
         center, start, end = [p(row[k]) for k in ("center", "start", "end")]
         axis = gp_Ax2(center, normal if row["ccw"] else normal.Reversed(), gp_Dir(gp_Vec(center, start)))
         circle = gp_Circ(axis, center.Distance(start))

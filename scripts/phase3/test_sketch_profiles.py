@@ -59,7 +59,7 @@ class ExactSketchProfileTests(unittest.TestCase):
     def history(self, sk, operation="sketch_extrude", **params):
         dag = HistoryDAG()
         dag.add("sketch", sk)
-        node = dag.add(operation, dict(params, new_body=True))
+        node = dag.add(operation, dict(result_mode="fused", **params, new_body=True))
         original = dag.bodies[node.id]
         reopened = HistoryDAG()
         reopened.load_definitions(json.loads(json.dumps(dag.to_list())))
@@ -279,6 +279,31 @@ class ExactSketchProfileTests(unittest.TestCase):
         for row in sk["splines"].values():
             row.pop("kind", None)
         self.assertTrue(self.history(sk, distance=3).volume() > 0)
+
+    def test_legacy_saved_profile_replay_preserves_geometry_until_region_opt_in(self):
+        sk = sketch.rectangle(0, 0, 8, 4)
+        sketch.add_circle(sk, [2, -1], 2)
+        dag = HistoryDAG()
+        dag.add("sketch", sk)
+        feature = dag.add("sketch_extrude", {"distance": 3, "result_mode": "fused"})
+        expected_area = 32+8*math.pi/3+math.sqrt(3)
+        self.assertVolume(dag.body, expected_area*3)
+        definitions = json.loads(json.dumps(dag.to_list()))
+        definitions[-1]["params"].pop("result_mode", None)
+        definitions[-1]["params"].pop("region_ids", None)
+        reopened = HistoryDAG()
+        reopened.load_definitions(definitions, active_body_id=feature.id)
+        self.assertEqual(set(reopened.bodies), {feature.id})
+        self.assertVolume(reopened.body, 96)
+        reopened.edit(feature.id, {"distance": 2})
+        self.assertVolume(reopened.body, 64)
+        self.assertNotIn("region_ids", reopened.nodes[feature.id].params)
+        self.assertNotIn("result_mode", reopened.nodes[feature.id].params)
+        reloaded = HistoryDAG()
+        reloaded.load_definitions(json.loads(json.dumps(reopened.to_list())), active_body_id=feature.id)
+        self.assertVolume(reloaded.body, 64)
+        reloaded.edit(feature.id, {"result_mode": "fused"})
+        self.assertVolume(reloaded.body, expected_area*2)
 
     def test_text_font_errors_do_not_replace_exact_faces_with_polylines(self):
         sk = sketch.empty_sketch()

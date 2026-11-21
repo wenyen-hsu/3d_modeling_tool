@@ -258,6 +258,7 @@ class StepImportExportTests(unittest.TestCase):
         sketch.add_constraint(profile, "distance", a="l0", value=10.0)
         sketch.add_circle(profile, (5.0, 7.0), 3.0, "large")
         sketch.add_circle(profile, (5.0, 5.0), 1.0, "small")
+        profile["construction"] = ["large", "small"]
         for circle in ("large", "small"):
             sketch.add_constraint(profile, "fix", a=circle)
         sketch.add_constraint(profile, "tangent", a="large", b="small", mode="internal", id="c33")
@@ -1036,6 +1037,104 @@ class StepHttpTests(unittest.TestCase):
         self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
         self.assertEqual(len(self.session.dag.bodies), 2)
         self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
+
+    def test_configured_general_counterbore_pattern_preserves_native_step(self) -> None:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        def rows(diameter, count):
+            return [{"name": "bore", "type": "number", "unit": "mm", "expression": str(diameter)},
+                    {"name": "copies", "type": "number", "unit": "", "expression": str(count)}]
+
+        for compute in ("adjust", "identical"):
+            with self.subTest(compute=compute):
+                self.session.open_step(_write_independent_step([_box(40., 20., 10.)]))
+                body_id = self.session.dag.active_body_id
+                self.session.parameters_action("replace", {"rows": rows(2, 3)})
+                self.session.apply("hole", {"origin": [5., 5., 10.], "direction": [0., 0., -1.],
+                    "diameter": "bore", "depth": 3., "style": "counterbore",
+                    "counterbore_diameter": 8., "counterbore_depth": 1.})
+                seed = self.session.dag.order[-1]
+                self.session.apply("pattern_feature", {"seed_feature_id": seed, "layout": "linear",
+                    "count": "copies", "spacing": 8., "direction": [1., 0., 0.], "compute": compute})
+                order = self.session.dag.order.copy()
+                for name, diameter, count in (("SMALL", 2, 3), ("LARGE", 4, 4)):
+                    self.session.parameters_action("add_configuration", {"id": name, "rows": rows(diameter, count)})
+
+                def assert_geometry(diameter, count):
+                    shape = _box(40., 20., 10.)
+                    for index in range(count):
+                        axis = gp_Ax2(gp_Pnt(5.+8.*index, 5., 10.), gp_Dir(0., 0., -1.))
+                        for radius, depth in ((diameter/2., 3.), (4., 1.)):
+                            shape = BRepAlgoAPI_Cut(shape, BRepPrimAPI_MakeCylinder(axis, radius, depth).Shape()).Shape()
+                    expected = _metrics(shape)
+                    expected["shape"] = shape
+                    expected["volume"] = 8000.-count*math.pi*(16.+diameter**2/2.)
+                    self.assertEqual(self.session.dag.order, order)
+                    self.assertEqual(self.session.dag.active_body_id, body_id)
+                    self.assertTrue(self.session.dag.bodies[body_id].native_exact)
+                    self.assertAlmostEqual(self.session.dag.bodies[body_id].volume(), expected["volume"], delta=1e-6)
+                    exported = self._export_step("all")
+                    self._assert_step_matches(exported, [expected])
+                    return exported
+
+                self.session.parameters_action("activate_configuration", {"id": "SMALL"})
+                assert_geometry(2, 3)
+                self.session.parameters_action("activate_configuration", {"id": "LARGE"})
+                assert_geometry(4, 4)
+                self.session.undo()
+                assert_geometry(2, 3)
+                self.session.redo()
+                assert_geometry(4, 4)
+                saved = self._save_document_file(f"general-pattern-{compute}.json")
+                self._post_http("/api/document/import", saved)
+                exported = assert_geometry(4, 4)
+                before = copy.deepcopy(self.session.save_document())
+                with self.assertRaises(StepError):
+                    self.session.open_step(b"not a STEP document")
+                self.assertEqual(self.session.save_document(), before)
+                self.session.open_step(exported)
+                self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
+                self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
+
+    def test_exact_ellipse_region_selection_replay_and_step_oracle(self) -> None:
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_GTransform
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_GTrsf, gp_Mat, gp_Pnt
+
+        self.session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 5.})
+        plane = self.session.dag.plane
+        skmod = viewer._hist._sketch
+        profile = skmod.empty_sketch(plane)
+        profile["plane_ref"] = plane["ref"]
+        skmod._tools().ellipse(profile, [0., 0.], [4., 0.], [0., 2.])
+        skmod.add_circle(profile, [10., 0.], 1.)
+        self.session.apply("sketch", profile)
+        region = next(row for row in self.session.payload()["sketch"]["regions"]
+                      if abs(row["area"]-8.*math.pi) < 1e-6)
+        self.session.apply("sketch_extrude", {"distance": 3., "region_ids": [region["id"]], "new_body": True})
+        body_id = self.session.dag.active_body_id
+        self.assertTrue(self.session.dag.bodies[body_id].native_exact)
+        self.session.select_body(body_id)
+        transform = gp_GTrsf()
+        transform.SetVectorialPart(gp_Mat(2., 0., 0., 0., 1., 0., 0., 0., 1.))
+        shape = BRepBuilderAPI_GTransform(BRepPrimAPI_MakeCylinder(
+            gp_Ax2(gp_Pnt(0., 0., 5.), gp_Dir(0., 0., 1.)), 2., 3.).Shape(), transform, True).Shape()
+        expected = {"shape": shape, "volume": 24.*math.pi, "bbox": (-4., -2., 5., 4., 2., 8.),
+                    "centroid": (0., 0., 6.5)}
+        self._assert_step_matches(self._export_step("active"), [expected])
+        before = copy.deepcopy(self.session.save_document())
+        with self.assertRaises(viewer.HistoryReplayError):
+            self.session.edit(body_id, {"region_ids": []})
+        self.assertEqual(self.session.save_document(), before)
+        with self.assertRaises(viewer.HistoryReplayError):
+            self.session.edit(body_id, {"region_ids": ["missing-region"]})
+        self.assertEqual(self.session.save_document(), before)
+        self.assertEqual(self.session.dag.nodes[body_id].params["region_ids"], [region["id"]])
+        saved = self._save_document_file("exact-selected-ellipse.json")
+        self._post_http("/api/document/import", saved)
+        self._assert_step_matches(self._export_step("active"), [expected])
 
     def test_native_hole_plate_patterns_mirror_and_step_contract(self) -> None:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut

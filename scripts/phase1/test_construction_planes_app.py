@@ -444,13 +444,20 @@ def _edit_plane_ui(page, node_id: str, fields: dict[str, Any], rebind_face: bool
         _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
 
 
+def _apply_sketch_feature_ui(page, operation: str) -> None:
+    _loc(page, f'button[data-op="{operation}"]').click()
+    if _loc(page, "#profile-panel").count():
+        _loc(page, "#profile-apply").wait_for(state="visible", timeout=10000)
+        _loc(page, "#profile-apply").click()
+
+
 def _create_profile_and_extrude(page, api: ApiClient, plane_ref: str) -> dict[str, Any]:
     _select_next_plane_ui(page, plane_ref)
     _loc(page, 'button[data-op="sketch"]').click()
     _wait_until(lambda: any(row["op"] == "sketch" for row in api.get("/api/session")["history"]))
     _create_spline_ui(page)
     _wait_until(lambda: bool((api.get("/api/session").get("sketch") or {}).get("splines")))
-    _loc(page, 'button[data-op="sketch_extrude"]').click()
+    _apply_sketch_feature_ui(page, "sketch_extrude")
     _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == "sketch_extrude")
     state = api.get("/api/session")
     feature = next(row for row in reversed(state["history"]) if row["op"] == "sketch_extrude")
@@ -581,7 +588,10 @@ def _setup_curved_ui(page, api: ApiClient, shape: str) -> list[float]:
         operation = "sketch_revolve"
     else:
         operation = shape
-    _loc(page, f'button[data-op="{operation}"]').click()
+    if operation in ("sketch_extrude", "sketch_revolve"):
+        _apply_sketch_feature_ui(page, operation)
+    else:
+        _loc(page, f'button[data-op="{operation}"]').click()
     _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == operation)
     if shape == "loft":
         sections = [[[x+dx, y, z] for x, y in ((0, 0), (8, 0), (8, 8), (0, 8))]

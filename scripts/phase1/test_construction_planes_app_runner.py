@@ -13,6 +13,20 @@ import test_construction_planes_app as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_profile_feature_uses_region_panel_when_available(self):
+        page = object()
+        button, panel, apply = Mock(), Mock(), Mock()
+        for count in (0, 1):
+            apply.reset_mock()
+            button.reset_mock()
+            panel.count.return_value = count
+            for operation in ("sketch_extrude", "sketch_revolve"):
+                with patch.object(runner, "_loc", side_effect=lambda _, selector: (
+                        panel if selector == "#profile-panel" else apply if selector == "#profile-apply" else button)):
+                    runner._apply_sketch_feature_ui(page, operation)
+            self.assertEqual(button.click.call_count, 2)
+            self.assertEqual(apply.click.call_count, 2 if count else 0)
+
     def test_plane_profile_uses_adapted_spline_creation_and_propagates_failure(self):
         page, api = object(), Mock()
         sketch = {"id": "s1", "op": "sketch", "params": {"plane_ref": "plane:p1"}}

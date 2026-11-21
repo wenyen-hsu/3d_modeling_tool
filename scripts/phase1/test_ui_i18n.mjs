@@ -40,6 +40,7 @@ function element(tagName, attributes = {}, value = "") {
     textContent: "",
     getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
     setAttribute(name, next) { attrs.set(name, String(next)); },
+    removeAttribute(name) { attrs.delete(name); },
     hasAttribute(name) { return attrs.has(name); },
     matches(selector) {
       const match = /^\[([^\]]+)\]$/.exec(selector);
@@ -256,7 +257,238 @@ test("construction-plane fit bounds include quad corners and label extents", () 
   assert.match(declaration(indexSource, "function fit(bbox) {"), /camera\.position\.clone\(\)\.sub\(controls\.target\)/);
 });
 
-test("path orientation uses its own create and timeline labels without changing hole compute labels", () => {
+test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
+  const state = loadWorkbench();
+  const regions = [
+    { id: "outer", area: 87.433629, centroid_uv: [5, 5], default_selected: true },
+    { id: "inner", area: 12.566371, centroid_uv: [5, 5], default_selected: false },
+  ];
+  const select = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); state.elements.push(option); } };
+  const selectors = new Map([['profile-regions', select], ...['panel', 'depth-angle', 'result-mode', 'error'].map((key) => [`profile-${key}`, element('DIV')])]);
+  const context = vm.createContext({ workbenchUI: state.ui, workbenchBusy: false, profileOperation: "sketch_extrude", profileNode: null,
+    current: { sketch: { regions } }, document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+  });
+  vm.runInContext(["function setOptionText(element, key, params = {}) {", "function setText(element, key, params = {}) {",
+    "function populateRegionOptions(select, regions, selected) {", "function renderProfileError(sketch) {", "function openProfilePanel(op, node = null) {"].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  assert.deepEqual(select.options.map((option) => [option.value, option.selected]), [["outer", true], ["inner", false]]);
+  context.node = { id: "feature", params: { region_ids: ["inner"], distance: 2, result_mode: "fused" }, profile_summary: { regions } };
+  vm.runInContext("openProfilePanel('sketch_extrude', node)", context);
+  for (const locale of ['en', 'zh-TW', 'en']) {
+    state.ui.setLocale(locale);
+    assert.equal(select.options[0].textContent, state.ui.t('workbench.profile_region_option', { index: 1, area: '87.433629' }));
+    assert.ok(select.options.every((option) => !option.textContent.includes('[object Object]')));
+    assert.deepEqual(select.options.map((option) => option.selected), [false, true]);
+  }
+  context.current = { sketch: { regions: [], region_error: 'open contour' } };
+  vm.runInContext("openProfilePanel('sketch_revolve')", context);
+  assert.equal(select.options.length, 0);
+  assert.equal(selectors.get('profile-error').textContent, 'open contour');
+});
+
+test("Sketch Regions heading, hint and specific contour errors translate live and survive Apply rejection", async () => {
+  const state = loadWorkbench({ language: "zh-TW" });
+  const markup = indexSource.match(/<section\b[^>]*id="profile-panel"[\s\S]*?<\/section>/)[0];
+  assert.match(markup, /<h2>\s*<span data-i18n="workbench.profile_regions">/);
+  assert.match(markup, /<p class="hint">\s*<span data-i18n="workbench.profile_hint">/);
+  assert.match(markup, /<span id="profile-error"><\/span>/);
+  const labels = Array.from(markup.matchAll(/<span data-i18n="(workbench\.profile_[^"]+)">/g),
+    (match) => element("SPAN", { "data-i18n": match[1] }));
+  const error = element("SPAN");
+  state.elements.push(...labels, error);
+  const select = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); },
+    get selectedOptions() { return this.options.filter((option) => option.selected); } };
+  const selectors = new Map([['profile-regions', select], ['profile-error', error],
+    ...['panel', 'depth-angle', 'result-mode'].map((key) => [`profile-${key}`, element('DIV')])]);
+  selectors.get('profile-depth-angle').valueAsNumber = 4;
+  const requests = [];
+  const invalid = { regions: [], region_error: 'sketch has an open contour or zero-area profile' };
+  const context = vm.createContext({ workbenchUI: state.ui, workbenchBusy: false, profileOperation: 'sketch_extrude', profileNode: null,
+    current: { sketch: invalid }, node: { id: 'feature', params: {}, profile_summary: invalid },
+    document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+    apply: async (op, args) => requests.push({ op, args }), editNode: async (id, args) => requests.push({ id, args }),
+  });
+  vm.runInContext(['function setOptionText(element, key, params = {}) {', 'function setText(element, key, params = {}) {',
+    'function populateRegionOptions(select, regions, selected) {', 'function renderProfileError(sketch) {',
+    'function openProfilePanel(op, node = null) {', 'async function submitProfile() {'].map((signature) => declaration(indexSource, signature)).join('\n'), context);
+  for (const editing of [false, true]) {
+    vm.runInContext(`openProfilePanel('sketch_extrude', ${editing ? 'node' : 'null'})`, context);
+    for (const locale of ['zh-TW', 'en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      for (const label of labels) assert.equal(label.textContent, state.ui.t(label.getAttribute('data-i18n')));
+      assert.equal(labels[0].textContent, locale === 'zh-TW' ? '草圖區域' : 'Sketch regions');
+      assert.equal(error.textContent, locale === 'zh-TW' ? '草圖含有未封閉的輪廓或零面積的輪廓。' : 'Sketch has an open contour or zero-area profile.');
+      const reason = error.textContent;
+      await vm.runInContext('submitProfile()', context);
+      assert.equal(error.textContent, reason);
+      assert.equal(requests.length, 0);
+    }
+  }
+  for (const [sketch, key] of [[undefined, 'profile_missing_sketch'],
+    [{ regions: [], region_error: 'sketch has no closed profile regions' }, 'profile_no_closed_regions'],
+    [{ regions: [], region_error: null }, 'profile_select_region']]) {
+    context.current = { sketch };
+    vm.runInContext("openProfilePanel('sketch_extrude')", context);
+    await vm.runInContext('submitProfile()', context);
+    for (const locale of ['en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      assert.equal(error.textContent, state.ui.t(`workbench.${key}`));
+    }
+    assert.equal(requests.length, 0);
+  }
+  context.current = { sketch: { regions: [], region_error: 'native diagnostic' } };
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  await vm.runInContext('submitProfile()', context);
+  state.ui.setLocale('en');
+  assert.equal(error.textContent, 'native diagnostic');
+  context.current = { sketch: { regions: [{ id: 'region-1', area: 1, centroid_uv: [0, 0], default_selected: true }] } };
+  vm.runInContext("openProfilePanel('sketch_extrude')", context);
+  await vm.runInContext('submitProfile()', context);
+  assert.equal(error.textContent, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ op: 'sketch_extrude', args: { region_ids: ['region-1'], result_mode: 'separate', distance: 4 } }]);
+});
+
+test("structured server rejections translate in active panels, timeline edits and status", async () => {
+  const state = loadWorkbench();
+  function dom(tag) {
+    const node = element(tag.toUpperCase());
+    node.dataset = {};
+    node.children = [];
+    node.appendChild = (child) => node.children.push(child);
+    node.addEventListener = () => {};
+    Object.defineProperty(node, 'innerHTML', { set() { node.children = []; } });
+    state.elements.push(node);
+    return node;
+  }
+  const ids = new Map(['history', 'solid-pattern-panel', 'profile-panel', 'sketch-pattern-panel'].map((id) => [id, dom('div')]));
+  for (const id of ['solid-pattern-error', 'profile-error', 'skpat-error']) ids.set(id, dom('span'));
+  const status = dom('span');
+  const row = { id: 'pattern', op: 'pattern_feature', params: { count: 2 }, editable: ['count'] };
+  const payload = { ok: false, positions: [], history: [row], code: 'feature_pattern_rejected', sketch_diagnostics: { conflict_constraint_ids: ['unrelated'] },
+    error: 'feature pattern instance 3 (fillet): edge fingerprint is missing, ambiguous, or stale',
+    params: { instance: 3, feature_type: 'fillet', reason_code: 'edge_fingerprint_stale', operation: 'pattern_feature', node_id: 'pattern', edit_node_id: 'pattern' } };
+  const failures = new Map();
+  let reject = true;
+  const context = vm.createContext({ workbenchUI: state.ui, modelingFailures: failures, current: { history: [row] }, statusText: status,
+    filterState: { enabled_kinds: [] }, pressPullPending: null,
+    operationMessages: { pattern_feature: 'workbench.feature_pattern' }, parameterMessages: { count: 'workbench.count' }, historyParameterDefaults: {},
+    document: { getElementById(id) { return ids.get(id); }, createElement: dom },
+    cancelPressPull() {}, cancelFeaturePanels() {}, setWorkbenchBusy() {}, operationLabel: (op) => op,
+    post: async () => {
+      if (!reject) return { ok: true, history: [row] };
+      const error = new Error(payload.error); error.payload = payload; throw error;
+    },
+    show(data) { context.current = data; context.renderHistory(data.history); },
+  });
+  vm.runInContext([indexSource.match(/const constructionPlaneOperations = new Set\(\[[\s\S]*?\]\);/)[0], ...['function setText(element, key, params = {}) {', 'function setTranslatedAttribute(element, attribute, key, params = {}) {',
+    'function setStatus(key, params = {}) {', 'function fieldValue(node, key) {', 'function renderHistory(nodes) {',
+    'function clearModelingFailures() {', 'function renderModelingFailure(data) {', 'function surfaceFailure(data, fallback) {', 'async function apply(op, args) {',
+    'async function editNode(id, params, rebindFace = false) {'].map((signature) => declaration(indexSource, signature))].join('\n'), context);
+  await vm.runInContext("editNode('pattern', {count: 4})", context);
+  for (const locale of ['zh-TW', 'en', 'zh-TW']) {
+    state.ui.setLocale(locale);
+    const panel = ids.get('solid-pattern-error').textContent;
+    const timeline = ids.get('history').children[0].children.find((child) => child.className === 'error modeling-error').textContent;
+    assert.equal(timeline, panel);
+    assert.ok(status.textContent.includes(panel));
+    assert.match(panel, /3/);
+    assert.ok(panel.includes(locale === 'zh-TW' ? '圓角' : 'Fillet'));
+    assert.ok(panel.includes(locale === 'zh-TW' ? '邊線指紋遺失、不明確或已失效' : 'edge fingerprint is missing, ambiguous, or stale'));
+    assert.ok(!panel.includes('[object Object]'));
+  }
+  for (const [code, operation, reason, target] of [
+    ['construction_pattern_rejected', 'pattern_construction', 'invalid_count', 'solid-pattern-error'],
+    ['sketch_region_rejected', 'sketch_extrude', 'invalid_region_selection', 'profile-error'],
+    ['sketch_pattern_rejected', 'sketch_pattern', 'invalid_direction', 'skpat-error'],
+  ]) {
+    Object.assign(payload, { code, params: { operation, reason_code: reason } });
+    await vm.runInContext(`apply('${operation}', {})`, context);
+    const expected = state.ui.modelingFailureMessage(payload);
+    for (const locale of ['en', 'zh-TW']) {
+      state.ui.setLocale(locale);
+      assert.equal(ids.get(target).textContent, state.ui.t(expected.key, expected.params));
+      assert.ok(status.textContent.includes(ids.get(target).textContent));
+    }
+    assert.equal(failures.size, 0);
+  }
+  assert.equal(state.ui.modelingFailureMessage({ code: 'unknown' }), null);
+  assert.equal(state.ui.modelingFailureMessage({ code: {} }), null);
+  const fallback = state.ui.documentFailureStatus({ error: 'Legacy English diagnostic' });
+  assert.ok(state.ui.t(fallback.key, fallback.params).includes('Legacy English diagnostic'));
+  const generic = state.ui.modelingFailureMessage({ code: 'feature_pattern_rejected', params: null });
+  assert.ok(!state.ui.t(generic.key, generic.params).includes('undefined'));
+  reject = false;
+  await vm.runInContext("editNode('pattern', {count: 2})", context);
+  assert.equal(failures.size, 0);
+  for (const id of ['solid-pattern-error', 'profile-error', 'skpat-error']) assert.equal(ids.get(id).textContent, '');
+  assert.ok(!ids.get('history').children[0].children.some((child) => child.className === 'error modeling-error'));
+});
+
+test("feature panel filters eligible same-body seeds and switches layouts with translated options", () => {
+  const state = loadWorkbench();
+  const selectors = new Map();
+  const type = element("SELECT", {}, "all");
+  const layout = element("SELECT", {}, "linear");
+  const seeds = { options: [], replaceChildren() { this.options = []; }, appendChild(option) { this.options.push(option); state.elements.push(option); } };
+  selectors.set("feature-pattern-type", type);
+  selectors.set("feature-pattern-layout", layout);
+  selectors.set("feature-pattern-seed", seeds);
+  const linear = { hidden: false };
+  selectors.set("feature-pattern-linear", linear);
+  const constructionLayout = element("SELECT", {}, "linear");
+  selectors.set("construction-pattern-layout", constructionLayout);
+  selectors.set("construction-pattern-linear", { hidden: false });
+  selectors.set("construction-pattern-axis-row", { hidden: true });
+  const sections = ["pattern_feature", "pattern_construction", "pattern_rect", "pattern_circ", "pattern_path", "mirror"].map((op) => ({ dataset: { patternFields: op }, hidden: true }));
+  const history = [
+    ...["hole", "press_pull", "fillet", "chamfer"].map((op, i) => ({ id: `n${i}`, op, params: { body_id: "body" } })),
+    { id: "extrude", op: "extrude", params: { body_id: "body", operation: "cut" } },
+    { id: "sketch_extrude", op: "sketch_extrude", params: { body_id: "body", operation: "join" } },
+    { id: "foreign", op: "hole", params: { body_id: "other" } },
+    { id: "unsupported", op: "shell", params: { body_id: "body" } },
+    { id: "new", op: "extrude", params: { body_id: "body" } },
+  ];
+  const context = vm.createContext({ workbenchUI: state.ui, solidPatternOperation: "pattern_feature",
+    operationLabel: (op) => ({ $message: `workbench.${op === "sketch_extrude" ? "extrude_sketch" : op}` }),
+    current: { active_body_id: "body", history }, solidPatternForm: { querySelectorAll() { return sections; } },
+    document: { getElementById(id) { return selectors.get(id); }, createElement(tag) { return element(tag.toUpperCase()); } },
+  });
+  vm.runInContext([
+    "function setOptionText(element, key, params = {}) {", "function featureLayoutOperation() {",
+    "function updateFeatureLayout() {", "function populateFeatureSeeds() {",
+  ].map((signature) => declaration(indexSource, signature)).join("\n"), context);
+  vm.runInContext("populateFeatureSeeds()", context);
+  assert.equal(seeds.options.length, 6);
+  for (const locale of ["en", "zh-TW", "en"]) {
+    state.ui.setLocale(locale);
+    assert.ok(seeds.options.every((option) => !option.textContent.includes("[object Object]")));
+    assert.equal(seeds.options[0].textContent, `n0 · ${state.ui.t("workbench.hole")}`);
+  }
+  type.value = "fillet";
+  vm.runInContext("populateFeatureSeeds()", context);
+  assert.deepEqual(seeds.options.map((option) => option.value), ["n2"]);
+  for (const [value, expected] of [["linear", "pattern_feature"], ["rectangular", "pattern_rect"], ["circular", "pattern_circ"], ["path", "pattern_path"]]) {
+    layout.value = value;
+    vm.runInContext("updateFeatureLayout()", context);
+    assert.equal(vm.runInContext("featureLayoutOperation()", context), expected);
+    assert.equal(linear.hidden, value !== "linear");
+    assert.deepEqual(sections.filter((section) => !section.hidden).map((section) => section.dataset.patternFields),
+      value === "linear" ? ["pattern_feature"] : ["pattern_feature", expected]);
+    assert.ok(state.ui.t(`workbench.feature_layout_${value}`).length > 0);
+  }
+  context.solidPatternOperation = "pattern_construction";
+  for (const [value, expected] of [["linear", "pattern_construction"], ["circular", "pattern_circ"], ["path", "pattern_path"]]) {
+    constructionLayout.value = value;
+    vm.runInContext("updateFeatureLayout()", context);
+    assert.equal(vm.runInContext("featureLayoutOperation()", context), expected);
+    assert.equal(selectors.get("construction-pattern-linear").hidden, value !== "linear");
+    assert.equal(selectors.get("construction-pattern-axis-row").hidden, value !== "circular");
+    assert.deepEqual(sections.filter((section) => !section.hidden).map((section) => section.dataset.patternFields),
+      value === "linear" ? ["pattern_construction"] : ["pattern_construction", expected]);
+  }
+});
+
+test("path orientation uses its own create and timeline labels independently of feature compute labels", () => {
   const state = loadWorkbench();
   const createSource = indexSource.match(/<select id="path-orientation">([\s\S]*?)<\/select>/)[1];
   const createOptions = [...createSource.matchAll(/<option value="([^"]+)" data-i18n-option="([^"]+)">/g)]
@@ -278,9 +510,9 @@ test("path orientation uses its own create and timeline labels without changing 
   const timelines = ["identical", "path_direction"].map((value) => renderTimeline("orientation", value));
   const hole = renderTimeline("compute", "identical");
   for (const [locale, labels, depthLabel] of [
-    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
-    ["zh-TW", ["維持來源方向", "沿路徑方向"], "沿用來源深度"],
-    ["en", ["Keep source orientation", "Follow path direction"], "Identical seed depth"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Copy seed tool"],
+    ["zh-TW", ["維持來源方向", "沿路徑方向"], "複製來源工具"],
+    ["en", ["Keep source orientation", "Follow path direction"], "Copy seed tool"],
   ]) {
     state.ui.setLocale(locale);
     for (const options of [createOptions, ...timelines.map((input) => input.options)]) {
@@ -306,6 +538,26 @@ test("loft history accepts section JSON and rejects malformed text without coerc
   assert.equal(JSON.stringify(context.collectParams(row, { editable: ["sections"] }).sections), "[]");
   input.value = "not JSON";
   assert.throws(() => context.collectParams(row, { editable: ["sections"] }), /JSON/);
+});
+
+test("ordinary legacy profile edits do not implicitly opt into region selection", () => {
+  const context = vm.createContext({ fieldValue: (node, key) => node.params[key] });
+  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  const node = { op: "sketch_extrude", editable: ["distance", "region_ids", "result_mode"], params: { distance: 2 } };
+  const row = { querySelector(selector) {
+    assert.equal(selector, '[data-field="distance"]');
+    return { value: "3" };
+  } };
+  assert.equal(JSON.stringify(context.collectParams(row, node)), '{"distance":3}');
+  node.params.region_ids = ["region"];
+  node.params.result_mode = "fused";
+  const fields = {
+    '[data-field="distance"]': { value: "3" },
+    '[data-field="region_ids"]': { selectedOptions: [{ value: "region" }] },
+    '[data-field="result_mode"]': { value: "fused" },
+  };
+  assert.equal(JSON.stringify(context.collectParams({ querySelector: (selector) => fields[selector] }, node)),
+    '{"distance":3,"region_ids":["region"],"result_mode":"fused"}');
 });
 
 test("curved face controls honor combined placement conditions", () => {

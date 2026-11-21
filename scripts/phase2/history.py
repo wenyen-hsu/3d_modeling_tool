@@ -166,7 +166,8 @@ EDITABLE: dict[str, tuple[str, ...]] = {
         "path_mode", "axis_ref", "start", "end", "extent_mode",
         "distance", "fraction", "target_point",
     ),
-    "sketch_extrude": ("distance",),
+    "sketch_extrude": ("distance", "region_ids", "result_mode"),
+    "sketch_revolve": ("angle_deg", "region_ids", "result_mode"),
     "press_pull": ("distance",),
     "hole": (
         "diameter",
@@ -198,8 +199,12 @@ EDITABLE: dict[str, tuple[str, ...]] = {
         "length",
         "offset",
     ),
-    "pattern_feature": ("seed_hole_id", "count", "spacing", "direction", "compute"),
-    "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction"),
+    "pattern_feature": ("seed_feature_id", "seed_hole_id", "layout", "count", "spacing", "direction", "compute",
+                        "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "angle_deg", "axis_origin", "axis_dir",
+                        "path_source", "path_start", "path_end", "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
+    "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction", "layout", "axis_ref",
+                             "axis_origin", "axis_dir", "angle_deg", "path_source", "path_start", "path_end",
+                             "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
     "mirror": ("point", "normal", "result_mode", "keep_original"),
     "pattern_rect": (
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
@@ -395,9 +400,17 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "offset": 0.0,
     },
     "pattern_feature": {"seed_hole_id": "", "count": 3, "spacing": 20.0,
-                        "direction": [1.0, 0.0, 0.0], "compute": "adjust"},
+                        "direction": [1.0, 0.0, 0.0], "compute": "adjust", "layout": "linear",
+                        "count_u": 3, "count_v": 1, "spacing_u": 20.0, "spacing_v": 20.0,
+                        "dir_u": [1, 0, 0], "dir_v": [0, 1, 0], "angle_deg": 360.0,
+                        "axis_origin": [0, 0, 0], "axis_dir": [0, 0, 1], "path_source": "segment",
+                        "path_start": [0, 0, 0], "path_end": [24, 0, 0], "orientation": "identical",
+                        "reverse": False, "path_fraction": 1.0},
     "pattern_construction": {"seed_kind": "plane", "seed_ref": "world-xy", "count": 3,
-                             "spacing": 5.0, "direction": None},
+                             "spacing": 5.0, "direction": None, "layout": "linear", "axis_ref": "",
+                             "axis_origin": [0, 0, 0], "axis_dir": [0, 0, 1], "angle_deg": 360,
+                             "path_source": "segment", "path_start": [0, 0, 0], "path_end": [24, 0, 0],
+                             "orientation": "identical", "reverse": False, "path_fraction": 1},
     "pattern_rect": {
         "count_u": 3,
         "count_v": 2,
@@ -461,8 +474,8 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "point_mid": {"a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0], "name": "midpoint"},
     "point_intersect": {"axis_ref": "z", "plane_ref": "world-xy", "name": "intersect"},
     "sketch": {},
-    "sketch_extrude": {"distance": 4.0},
-    "sketch_revolve": {},
+    "sketch_extrude": {"distance": 4.0, "region_ids": None, "result_mode": "separate"},
+    "sketch_revolve": {"angle_deg": 360.0, "region_ids": None, "result_mode": "separate"},
 }
 
 
@@ -603,7 +616,10 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if 0 <= ident < len(frames):
-            return {"kind": "edge", "near": list(frames[ident]["mid"])}
+            query = {"kind": "edge", "near": list(frames[ident]["mid"])}
+            if frames[ident].get("path_ref"):
+                query["edge_ref"] = frames[ident]["path_ref"]
+            return query
     if kind == "face":
         frames = mesh.get("face_frames") or []
         if 0 <= ident < len(frames):
@@ -690,7 +706,13 @@ def resolve_query(
         frames = mesh.get("edge_frames") or []
         if not frames:
             raise HistoryReplayError("selection query: no edges to match")
-        best = min(frames, key=lambda fr: _dist(near, fr["mid"]))
+        if "edge_ref" in query:
+            matches = [fr for fr in frames if fr.get("path_ref") == query["edge_ref"]]
+            if len(matches) != 1:
+                raise HistoryReplayError("selection query: edge fingerprint is missing, ambiguous, or stale")
+            best = matches[0]
+        else:
+            best = min(frames, key=lambda fr: _dist(near, fr["mid"]))
         return {
             "edge_ids": [int(best["id"])],
             "resolved": {"kind": "edge", "id": int(best["id"])},
@@ -906,6 +928,58 @@ def _line_from_params(safe, works: WorkBook, params: dict, prefix: str) -> dict:
         raise HistoryReplayError(f"{prefix} endpoints are invalid: {exc}") from exc
 
 
+def feature_extrusion(op, params):
+    return op in ("extrude", "sketch_extrude") and params.get("operation") in ("cut", "join")
+
+
+def resolve_path_wire(safe, params, bodies, sketches):
+    source = params.get("path_source", "segment")
+    if source == "edge":
+        body = bodies.get(params.get("path_body_id"))
+        if body is None:
+            raise HistoryReplayError("path references a missing body")
+        return safe.edge_path_wire(body, params.get("path_edge_ref"))
+    if source == "sketch":
+        sketch = sketches.get(params.get("path_sketch_id"))
+        ref = params.get("path_curve_ref")
+        if sketch is None or not isinstance(ref, str) or not ref:
+            raise HistoryReplayError("path references a missing earlier sketch curve")
+        polyline = _sketch.sample_spline_uv(sketch, ref) if ref in sketch.get("splines", {}) else None
+        return safe.sketch_path_wire(sketch, ref, polyline)
+    if source != "segment":
+        raise HistoryReplayError("path_source must be segment, edge, or sketch")
+    return None
+
+
+def _legacy_sketch_feature(safe, op, params, sk, used, works, resolved):
+    exact = safe.occt_available()
+    profile = sk if exact else _sketch.closed_loop_uv(sk)
+    axis = works.resolve_axis(params["axis_ref"]) if params.get("axis_ref") else None
+    if op == "sketch_extrude":
+        direction = axis["direction"] if axis else None
+        profile_lines = set(sk["lines"]) - set(sk.get("construction_lines", []))
+        if (sk["circles"] and sk.get("patterns") and not profile_lines
+                and not any(sk.get(key) for key in ("splines", "arcs", "ellipses", "conics"))
+                and not any("outlines_uv" in row for row in sk.get("texts", {}).values())):
+            profiles = [(sk["points"][circle["center"]], circle["r"]) for circle in sk["circles"].values()]
+            resolved["profile_ids"] = list(sk["circles"])
+            result = safe.extrude_circle_profiles(profiles, distance=params.get("distance", 4.), plane=used, direction=direction)
+        else:
+            result = safe.extrude_contour(profile, float(params.get("distance", 4.)), used, direction=direction)
+    else:
+        if axis is None and (used is None or used.get("kind") == "xy"):
+            used = safe.work_plane("xz")
+            sk["plane"] = used
+        kwargs = {"axis_origin": axis["origin"] if axis else None, "axis_dir": axis["direction"] if axis else None}
+        result = (safe.revolve_sketch(sk, used, angle_deg=params.get("angle_deg", 360.), **kwargs)
+                  if exact else safe.revolve_contour(profile, used, **kwargs))
+    if exact:
+        for item in result if isinstance(result, list) else [result]:
+            if item.backend == "occt":
+                item.native_exact = True
+    return result, None
+
+
 def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
@@ -942,9 +1016,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             "point": (works.resolve_point, works.points),
         }[kind]
         seed = resolver(ref)
+        axis = works.resolve_axis(p["axis_ref"]) if p.get("layout") == "circular" and p.get("axis_ref") else None
         copies = safe.pattern_construction_copies(
             seed, count=p.get("count", 3), spacing=p.get("spacing", 5),
-            direction=p.get("direction"),
+            direction=p.get("direction"), layout=p.get("layout", "linear"),
+            axis_origin=axis["origin"] if axis else p.get("axis_origin", [0, 0, 0]),
+            axis_dir=axis["direction"] if axis else p.get("axis_dir", [0, 0, 1]),
+            angle_deg=p.get("angle_deg", 360), curve=resolved.get("path_wire"),
+            **{key: p[key] for key in ("path_start", "path_end", "orientation", "reverse", "path_fraction") if key in p},
         )
         for instance, item in enumerate(copies, 1):
             name = _generated_construction_id(node.id, instance)
@@ -973,12 +1052,19 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "sphere":
         return safe.sphere(radius=float(p.get("radius", 5.0)), center=_vec(p.get("center") or (0, 0, 0))), None
     if op == "extrude":
+        operation = p.get("operation", "new_body")
+        if operation not in ("new_body", "cut", "join"):
+            raise HistoryReplayError("extrude operation must be new_body, cut, or join")
         size = tuple(p.get("size_xy") or (2.0, 2.0))
         if p.get("axis_ref"):
             direction = _vec(works.resolve_axis(p["axis_ref"])["direction"])
         else:
             direction = _vec(p.get("direction") or (1.0, 0.0, 1.0))
-        return safe.extrude(size, direction, float(p.get("distance", 3.0))), None
+        tool = safe.extrude(size, direction, float(p.get("distance", 3.0)))
+        if "origin" in p:
+            tool = safe.translate(tool, safe._strict_vector(p["origin"], "extrude origin"))
+        resolved["feature_tool"] = tool
+        return (safe.apply_feature_tool(body, tool, operation) if operation != "new_body" else tool), None
     if op == "revolve":
         return (
             safe.revolve(
@@ -1097,6 +1183,9 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             normal = _vec(resolved["normal"])
             direction = tuple(-value for value in normal) if node.query and node.query.get("kind") == "planar_face" else normal
         extent = p.get("extent", "distance")
+        if extent in ("blind", "through"):
+            tool, _ = safe.hole_feature_tool(body, {**p, "origin": origin, "direction": direction})
+            return safe.apply_feature_tool(body, tool, "cut"), pre_fillet
         if extent == "to_object":
             if p.get("style", "simple") != "simple" or p.get("depth_mode", "blind") != "blind":
                 raise HistoryReplayError("To Object currently supports simple holes only")
@@ -1475,6 +1564,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             )
         }
         used = sk.get("plane") or plane
+        if p.get("plane_ref"):
+            node.params["plane"] = json.loads(json.dumps(used))
         works.plane = used
         return body, pre_fillet
     if op in ("sketch_extrude", "sketch_revolve"):
@@ -1500,32 +1591,36 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
         used = sk.get("plane") or plane
-        exact = safe.occt_available()
-        profile = sk if exact else _sketch.closed_loop_uv(sk)
-        if op == "sketch_extrude":
-            direction = None
-            if p.get("axis_ref"):
-                direction = works.resolve_axis(p["axis_ref"])["direction"]
-            profile_lines = set(sk["lines"]) - set(sk.get("construction_lines", []))
-            if (sk["circles"] and sk.get("patterns") and not profile_lines
-                    and not any(sk.get(key) for key in ("splines", "arcs", "ellipses", "conics"))
-                    and not any("outlines_uv" in row for row in sk.get("texts", {}).values())):
-                profiles = [(sk["points"][circle["center"]], circle["r"]) for circle in sk["circles"].values()]
-                return safe.extrude_circle_profiles(profiles, distance=p.get("distance", 4.0), plane=used, direction=direction), None
-            return (
-                safe.extrude_contour(
-                    profile, float(p.get("distance", 4.0)), used, direction=direction),
-                None,
-            )
+        if ("region_ids" not in p and "result_mode" not in p) or not safe.occt_available():
+            if p.get("region_ids") is not None and not safe.occt_available():
+                raise HistoryReplayError("region selection requires native OCCT")
+            return _legacy_sketch_feature(safe, op, p, sk, used, works, resolved)
         axis_origin = axis_dir = None
         if p.get("axis_ref"):
             axis = works.resolve_axis(p["axis_ref"])
             axis_origin, axis_dir = axis["origin"], axis["direction"]
-        elif used is None or used.get("kind") == "xy":
+        elif op == "sketch_revolve" and (used is None or used.get("kind") == "xy"):
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(
-            profile, used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        regions = safe.sketch_regions(sk)
+        tools, resolved["profile_ids"] = safe.sweep_sketch_regions(regions, region_ids=p.get("region_ids"), plane=used,
+            distance=p.get("distance", 4), direction=axis_dir, revolve=op == "sketch_revolve",
+            angle_deg=p.get("angle_deg", 360), axis_origin=axis_origin, axis_dir=axis_dir)
+        operation = p.get("operation", "new_body")
+        if operation not in ("new_body", "cut", "join"):
+            raise HistoryReplayError("sketch feature operation must be new_body, cut, or join")
+        if op == "sketch_revolve" and operation != "new_body":
+            raise HistoryReplayError("revolve uses new bodies; use result_mode=fused to group selected regions")
+        mode = p.get("result_mode", "separate")
+        if mode not in ("separate", "fused"):
+            raise HistoryReplayError("sketch result_mode must be separate or fused")
+        if operation == "new_body" and mode == "separate":
+            return tools, None
+        tool = tools[0]
+        for item in tools[1:]:
+            tool = safe.boolean_union(tool, item)
+        resolved["feature_tool"] = tool
+        return (safe.apply_feature_tool(body, tool, operation) if operation != "new_body" else tool), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
@@ -1834,7 +1929,7 @@ class HistoryDAG:
         pre_fillets: dict[str, Any] = {}
         thread_overlays: dict[str, list[dict]] = {}
         thread_callouts: dict[str, list[dict]] = {}
-        hole_seeds: dict[str, tuple] = {}
+        feature_seeds: dict[str, tuple] = {}
         path_sketches: dict[str, dict] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
@@ -1845,18 +1940,32 @@ class HistoryDAG:
                 continue
             resolved: dict = {}
             try:
+                replay_node = copy.copy(node)
+                replay_node.params = dict(node.params)
+                for field in EDITABLE.get(node.op, ()):
+                    expression = overrides.get((nid, field), node.params.get(field))
+                    if (nid, field) in overrides or (
+                        isinstance(expression, str) and model_parameter_unit(field) is not None
+                    ):
+                        replay_node.params[field] = self._model_value(field, expression, parameters)
+                if node.op == "sketch":
+                    replay_node.params = resolve_sketch_inputs(node.params, parameters)
+                    resolve_sketch_text(replay_node.params, parameters)
+                elif node.op in ("sketch_extrude", "sketch_revolve"):
+                    if isinstance(node.params.get("sketch"), dict):
+                        replay_node.params["sketch"] = resolve_sketch_inputs(node.params["sketch"], parameters)
+                        resolve_sketch_text(replay_node.params["sketch"], parameters)
                 if node.op == "pattern_feature":
-                    target_id = node.params.get("body_id", replay_active)
-                    seed_id = node.params.get("seed_hole_id")
-                    seed = hole_seeds.get(seed_id) if isinstance(seed_id, str) else None
+                    target_id = replay_node.params.get("body_id", replay_active)
+                    seed_id = replay_node.params.get("seed_feature_id") or replay_node.params.get("seed_hole_id")
+                    if replay_node.params.get("seed_feature_id") and replay_node.params.get("seed_hole_id") and replay_node.params["seed_feature_id"] != replay_node.params["seed_hole_id"]:
+                        raise HistoryReplayError("feature pattern seed references disagree")
+                    seed = feature_seeds.get(seed_id) if isinstance(seed_id, str) else None
                     if seed is None or seed[0] != target_id or target_id not in bodies:
-                        raise HistoryReplayError("feature pattern requires an earlier hole on the active body")
-                    bodies[target_id] = self.safe.pattern_hole_feature(
-                        bodies[target_id], seed[1], seed[2],
-                        count=node.params.get("count", 3), spacing=node.params.get("spacing", 20),
-                        direction=node.params.get("direction", [1, 0, 0]),
-                        compute=node.params.get("compute", "adjust"),
-                    )
+                        raise HistoryReplayError("feature pattern requires an earlier supported feature on the active body")
+                    captured = self.safe.capture_feature_seed(seed[1], seed[2], seed[3], seed[4], seed[5])
+                    curve = resolve_path_wire(self.safe, replay_node.params, bodies, path_sketches) if replay_node.params.get("layout") == "path" else None
+                    bodies[target_id] = self.safe.pattern_feature(bodies[target_id], captured, replay_node.params, curve)
                     pre_fillets[target_id] = None
                     replay_active = target_id
                     continue
@@ -1881,7 +1990,7 @@ class HistoryDAG:
                     and "body_id" not in node.params
                     and replay_active is None
                 )
-                if node.op in MODIFY_OPS and target_body is None and not legacy_sample_mirror:
+                if (node.op in MODIFY_OPS or feature_extrusion(node.op, node.params)) and target_body is None and not legacy_sample_mirror:
                     raise HistoryReplayError(
                         f"{node.op} references missing body id {target_id!r}"
                     )
@@ -1890,37 +1999,8 @@ class HistoryDAG:
                         self.safe.tessellate(target_body), node.query, safe=self.safe, body=target_body,
                         placement_offset=node.params.get("placement_offset", (0.0, 0.0)),
                     )
-                replay_node = copy.copy(node)
-                replay_node.params = dict(node.params)
-                for field in EDITABLE.get(node.op, ()):
-                    expression = overrides.get((nid, field), node.params.get(field))
-                    if (nid, field) in overrides or (
-                        isinstance(expression, str) and model_parameter_unit(field) is not None
-                    ):
-                        replay_node.params[field] = self._model_value(field, expression, parameters)
-                if node.op == "sketch":
-                    replay_node.params = resolve_sketch_inputs(node.params, parameters)
-                    resolve_sketch_text(replay_node.params, parameters)
-                elif node.op in ("sketch_extrude", "sketch_revolve"):
-                    if isinstance(node.params.get("sketch"), dict):
-                        replay_node.params["sketch"] = resolve_sketch_inputs(node.params["sketch"], parameters)
-                        resolve_sketch_text(replay_node.params["sketch"], parameters)
-                if node.op == "pattern_path":
-                    source = node.params.get("path_source", "segment")
-                    if source == "edge":
-                        path_body = bodies.get(node.params.get("path_body_id"))
-                        if path_body is None:
-                            raise HistoryReplayError("path references a missing body")
-                        resolved["path_wire"] = self.safe.edge_path_wire(path_body, node.params.get("path_edge_ref"))
-                    elif source == "sketch":
-                        sketch = path_sketches.get(node.params.get("path_sketch_id"))
-                        ref = node.params.get("path_curve_ref")
-                        if sketch is None or not isinstance(ref, str) or not ref:
-                            raise HistoryReplayError("path references a missing earlier sketch curve")
-                        polyline = _sketch.sample_spline_uv(sketch, ref) if ref in sketch.get("splines", {}) else None
-                        resolved["path_wire"] = self.safe.sketch_path_wire(sketch, ref, polyline)
-                    elif source != "segment":
-                        raise HistoryReplayError("path_source must be segment, edge, or sketch")
+                if node.op == "pattern_path" or (node.op == "pattern_construction" and node.params.get("layout") == "path"):
+                    resolved["path_wire"] = resolve_path_wire(self.safe, replay_node.params, bodies, sketches)
                 refs = node.params.get("picked_refs", {})
                 slots = {"plane_angle": {"axis": "edge"}, "plane_two_edges": {"edge_a": "edge", "edge_b": "edge"},
                          "plane_points": dict.fromkeys(("a", "b", "c"), "vertex"), "plane_along_path": {"path": "edge"}}
@@ -2104,13 +2184,17 @@ class HistoryDAG:
                 if node.op == "sketch":
                     path_sketches[nid] = copy.deepcopy(replay_node.params)
                     path_sketches[nid]["plane"] = copy.deepcopy(works.plane)
-                if node.op == "hole":
-                    seed_params = copy.deepcopy(node.params)
+                if node.op in ("hole", "press_pull", "fillet", "chamfer") or feature_extrusion(node.op, node.params):
+                    seed_params = copy.deepcopy(replay_node.params)
+                    if node.op == "hole" and resolved.get("surface", {}).get("x_axis"):
+                        seed_params["thread_radial"] = list(resolved["surface"]["x_axis"])
                     if resolved.get("point"):
-                        seed_params["origin"] = list(resolved["point"])
+                        seed_params["origin" if node.op == "hole" else "point"] = list(resolved["point"])
                     if resolved.get("normal"):
-                        seed_params["direction"] = [(-v if node.query and node.query.get("kind") == "planar_face" else v) for v in resolved["normal"]]
-                    hole_seeds[nid] = (target_id, target_body, seed_params)
+                        seed_params["direction" if node.op == "hole" else "normal"] = [
+                            -v if node.op == "hole" and node.query and node.query.get("kind") == "planar_face" else v
+                            for v in resolved["normal"]]
+                    feature_seeds[nid] = (target_id, target_body, result, node.op, seed_params, dict(resolved))
                 if legacy_sample_mirror:
                     bodies[nid] = result
                     body_ops[nid] = node.op
@@ -2146,20 +2230,20 @@ class HistoryDAG:
                         )
                     replay_active = source_id
                     continue
-                if node.op in CREATE_OPS:
+                if node.op in CREATE_OPS and not feature_extrusion(node.op, node.params):
                     if node.params.get("new_body") is not True:
                         bodies.clear()
                         body_ops.clear()
                         pre_fillets.clear()
                     results = result if isinstance(result, list) else [result]
-                    profile_ids = list((node.params.get("sketch") or node.params).get("circles", {})) if isinstance(result, list) else []
+                    profile_ids = resolved.get("profile_ids", [])
                     for instance, created in enumerate(results):
                         created_id = nid if instance == 0 else _generated_body_id(f"{nid}:{profile_ids[instance]}", 1)
                         bodies[created_id] = created
                         body_ops[created_id] = node.op
                         pre_fillets[created_id] = pre_fillet
                     replay_active = nid
-                elif node.op in MODIFY_OPS:
+                elif node.op in MODIFY_OPS or feature_extrusion(node.op, node.params):
                     body_id = node.params.get("body_id", replay_active)
                     if body_id not in bodies:
                         raise HistoryReplayError(
@@ -2170,12 +2254,15 @@ class HistoryDAG:
                     replay_active = body_id
                 elif target_id in bodies:
                     bodies[target_id] = result
-            except HistoryReplayError:
-                raise
             except Exception as exc:
-                raise HistoryReplayError(
-                    _exc_text(exc, f"replay failed at {node.op} ({nid})")
-                ) from exc
+                details = self.safe.modeling_error_details(exc, node.op)
+                if isinstance(exc, HistoryReplayError) and not details:
+                    raise
+                error = HistoryReplayError(_exc_text(exc, f"replay failed at {node.op} ({nid})"))
+                if details:
+                    error.code = details["code"]
+                    error.params = {**details["params"], "node_id": nid}
+                raise error from exc
         active_body_id = requested_active if requested_active in bodies else replay_active
         body_meshes = {
             body_id: self.safe.tessellate(body)
@@ -2227,6 +2314,9 @@ class HistoryDAG:
         ):
             params["reference_mode"] = "face"
             params["plane_ref"] = None
+        modifying_extrusion = feature_extrusion(op, params)
+        if modifying_extrusion and params.get("new_body"):
+            raise HistoryReplayError("cut/join extrusions cannot create an independent body")
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -2235,7 +2325,7 @@ class HistoryDAG:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
-        elif op in MODIFY_OPS:
+        elif op in MODIFY_OPS or modifying_extrusion:
             if self.active_body_id is None:
                 raise HistoryReplayError(f"{op} requires an active body")
             params["body_id"] = self.active_body_id
@@ -2245,10 +2335,11 @@ class HistoryDAG:
         snap = self._snapshot()
         new_body = params.get("new_body") is True
         multibody_mode = any(
-            node.op == "combine" or node.params.get("new_body") is True
+            node.op == "combine" or node.params.get("new_body") is True or feature_extrusion(node.op, node.params)
+            or (node.op == "pattern_construction" and node.params.get("layout") == "path" and node.params.get("path_source") == "sketch")
             for node in self.nodes.values()
         )
-        if op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
+        if op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body and not modifying_extrusion:
             self._retain(lambda n: n.op in WORK_OPS or n.op == PARAMETER_NODE)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
@@ -2258,7 +2349,7 @@ class HistoryDAG:
                     break
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
-            if not new_body:
+            if not new_body and not modifying_extrusion:
                 self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch or n.op == PARAMETER_NODE)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
@@ -2273,7 +2364,7 @@ class HistoryDAG:
         )
         self.nodes[node.id] = node
         self.order.append(node.id)
-        if op in CREATE_OPS:
+        if op in CREATE_OPS and not modifying_extrusion:
             self.active_body_id = node.id
         elif op == "combine":
             self.active_body_id = node.params["target_body_id"]

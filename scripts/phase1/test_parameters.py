@@ -190,7 +190,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.rectangle(20, 10, "width")
         extrusion = self.session.apply("sketch_extrude", {"distance": 10})["active_body_id"]
         depth = {"node_id": extrusion, "field": "distance", "unit": "mm"}
-        with patch.object(self.session.dag.safe, "extrude_contour", side_effect=RuntimeError("extrusion failed")):
+        with patch.object(self.session.dag.safe, "sweep_sketch_regions", side_effect=RuntimeError("extrusion failed")):
             self.assert_rejected_without_change(
                 lambda: self.session.parameters_action("compute_all", {
                     "rows": [parameter("width", "24")],
