@@ -818,18 +818,22 @@ class Session:
             extra["distance"] = distance
             query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
         elif query is None and op in (
-            "fillet",
-            "chamfer",
-            "planar_cut",
-            "plane_offset",
-            "axis_edge",
+            "fillet", "chamfer", "planar_cut", "plane_offset", "plane_tangent",
+            "plane_perpendicular", "axis_edge",
         ):
-            query = query_from_selection(self.dag.selection, self.dag.mesh)
+            needs_face_query = op not in ("plane_offset", "plane_perpendicular")
+            if op in ("plane_offset", "plane_perpendicular"):
+                mode = extra.get("reference_mode")
+                needs_face_query = mode == "face" or (mode is None and not extra.get("plane_ref"))
+            if needs_face_query:
+                query = query_from_selection(self.dag.selection, self.dag.mesh)
+                if op == "plane_offset" and query is not None and not extra.get("reference_mode"):
+                    extra["reference_mode"] = "face"
         if op in ("contour", "sketch"):
             extra.setdefault("plane", dict(self.dag.plane))
             if self.dag.plane.get("name"):
-                extra.setdefault("plane_ref", self.dag.plane["name"])
-        axis_name = (self.dag.axis or {}).get("name")
+                extra.setdefault("plane_ref", self.dag.plane.get("ref") or self.dag.plane["name"])
+        axis_name = (self.dag.axis or {}).get("ref") or (self.dag.axis or {}).get("name")
         if (
             op in ("sketch_extrude", "sketch_revolve", "extrude", "contour")
             and axis_name
@@ -842,11 +846,29 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def edit(self, node_id: str, params: dict) -> dict:
-        return self._run_modeling_command(lambda: self._edit(node_id, params))
+    def edit(self, node_id: str, params: dict, rebind_face: bool = False) -> dict:
+        if type(rebind_face) is not bool:
+            raise ValueError("rebind_face must be a boolean")
+        return self._run_modeling_command(lambda: self._edit(node_id, params, rebind_face))
 
-    def _edit(self, node_id: str, params: dict) -> dict:
-        self.dag.edit(node_id, params)
+    def _edit(self, node_id: str, params: dict, rebind_face: bool = False) -> dict:
+        query = None
+        if rebind_face:
+            node = self.dag.nodes.get(node_id)
+            if node is None:
+                raise HistoryReplayError(f"unknown history node {node_id!r}")
+            if node.op not in ("plane_offset", "plane_perpendicular", "plane_tangent"):
+                raise HistoryReplayError("only construction-plane face references can be rebound")
+            merged = {**node.params, **(params or {})}
+            if node.op != "plane_tangent" and merged.get("reference_mode") != "face":
+                raise HistoryReplayError("set the reference mode to face before rebinding")
+            captured_body_id = node.params.get("body_id")
+            if not captured_body_id or self.dag.active_body_id != captured_body_id:
+                raise HistoryReplayError("rebind the face on the construction plane's captured body")
+            query = query_from_selection(self.dag.selection, self.dag.mesh)
+            if not query or query.get("kind") != "face":
+                raise HistoryReplayError("select a face on the captured body before rebinding")
+        self.dag.edit(node_id, params, query=query)
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
@@ -3117,10 +3139,27 @@ def check_demos() -> int:
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         print("FAIL  viewport missing sketch spline/project tools")
         return 1
-    for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole", "pattern_rect", "pattern_circ"):
+    for needed in ("press_pull", "axis_x", "point_origin", "loft", "hole", "pattern_rect", "pattern_circ"):
         if f'data-op="{needed}"' not in html:
             print(f"FAIL  viewport missing work feature {needed}")
             return 1
+    if 'id="construction-plane-open-panel"' not in html:
+        print("FAIL  viewport missing construction-plane panel")
+        return 1
+    for needed in ("plane_xy", "plane_xz", "plane_yz"):
+        if f'data-op="{needed}"' not in html:
+            print(f"FAIL  viewport missing world-plane selection {needed}")
+            return 1
+    for needed in (
+        "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
+        "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
+    ):
+        if f'["{needed}", "workbench.' not in html:
+            print(f"FAIL  viewport missing construction-plane method {needed}")
+            return 1
+    if 'id="construction-plane-next-select"' not in html or 'id="construction-plane-select-next"' not in html:
+        print("FAIL  viewport missing persistent next-sketch plane selector")
+        return 1
     session = Session()
     session.reset()
     mesh = session.mesh
@@ -4221,7 +4260,11 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/session/edit":
                 self._json(
                     200,
-                    SESSION.edit(str(data.get("id") or ""), data.get("params") or {}),
+                    SESSION.edit(
+                        str(data.get("id") or ""),
+                        data.get("params") or {},
+                        data.get("rebind_face", False),
+                    ),
                 )
                 return
             if parsed.path == "/api/session/select":

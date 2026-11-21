@@ -1,0 +1,510 @@
+import copy
+import math
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.phase0 import safe
+from scripts.phase1.viewer import HistoryDAG, HistoryReplayError, Session
+from scripts.phase2.history import CONSTRUCTION_PLANE_OPS
+
+
+def assert_frame(test, frame):
+    normal, xdir = frame["normal"], frame["xdir"]
+    ydir = frame.get("ydir") or (
+        normal[1] * xdir[2] - normal[2] * xdir[1],
+        normal[2] * xdir[0] - normal[0] * xdir[2],
+        normal[0] * xdir[1] - normal[1] * xdir[0],
+    )
+    vectors = [frame["origin"], normal, xdir, ydir]
+    test.assertTrue(all(math.isfinite(value) for vector in vectors for value in vector))
+    for vector in (normal, xdir, ydir):
+        test.assertAlmostEqual(sum(value * value for value in vector), 1.0, places=7)
+    test.assertAlmostEqual(sum(normal[i] * xdir[i] for i in range(3)), 0.0, places=7)
+    test.assertAlmostEqual(sum(normal[i] * ydir[i] for i in range(3)), 0.0, places=7)
+    test.assertAlmostEqual(sum(xdir[i] * ydir[i] for i in range(3)), 0.0, places=7)
+
+
+class ConstructionPlaneAcceptance(unittest.TestCase):
+    def test_offset_angle_and_stable_identity(self):
+        dag = HistoryDAG(safe)
+        offset = dag.add("plane_offset", {
+            "reference_mode": "plane", "plane_ref": "world-xy", "distance": 5.0,
+        })
+        frame = dag.plane
+        self.assertAlmostEqual(frame["origin"][2], 5.0)
+        self.assertEqual(frame["normal"], (0.0, 0.0, 1.0))
+        assert_frame(self, frame)
+        ref, name = frame["ref"], frame["name"]
+        self.assertEqual(ref, f"plane:{offset.id}")
+        dag.edit(offset.id, {"distance": 0.0})
+        self.assertEqual(dag.plane["ref"], ref)
+        self.assertEqual(dag.plane["name"], name)
+        self.assertEqual(dag.plane["origin"], (0.0, 0.0, 0.0))
+        negative = HistoryDAG(safe)
+        negative.add("plane_offset", {
+            "reference_mode": "plane", "plane_ref": "world-xy", "distance": -3.0,
+        })
+        self.assertEqual(negative.plane["origin"], (0.0, 0.0, -3.0))
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_frame((math.nan, 0, 0), (0, 0, 1), (1, 0, 0))
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_frame((0, 0, 0), (0, 0, 1), (0, 0, 1))
+        self.assertEqual(safe._unit((1e308, 0, 0)), (1.0, 0.0, 0.0))
+        with self.assertRaises(safe.KernelAssertError):
+            safe._unit((1.7e308, 1.7e308, 1.7e308))
+
+        angle_dag = HistoryDAG(safe)
+        angled = angle_dag.add("plane_angle", {
+            "plane_ref": "world-xy", "axis_mode": "named", "axis_ref": "world-x", "angle_deg": 30.0,
+        })
+        self.assertAlmostEqual(angled.params["angle_deg"], 30.0)
+        self.assertAlmostEqual(angle_dag.plane["normal"][1], -0.5, places=7)
+        self.assertAlmostEqual(angle_dag.plane["normal"][2], math.sqrt(3) / 2, places=7)
+        assert_frame(self, angle_dag.plane)
+        endpoint_angle = HistoryDAG(safe)
+        endpoint_angle.add("plane_angle", {
+            "plane_ref": "world-xy", "axis_mode": "endpoints",
+            "axis_a": [0, 0, 0], "axis_b": [10, 0, 0], "angle_deg": 30.0,
+        })
+        self.assertAlmostEqual(endpoint_angle.plane["normal"][2], math.sqrt(3) / 2, places=7)
+
+        rotated_source = safe.plane_frame((3, -4, 7), (0, 1, 0), (0, 0, 1))
+        rotated = safe.plane_at_angle(
+            rotated_source,
+            {"origin": (3, -4, 7), "direction": (1, 0, 0)},
+            30.0,
+        )
+        self.assertEqual(rotated["origin"], (3.0, -4.0, 7.0))
+        assert_frame(self, rotated)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_at_angle(safe.work_plane("xy"), {"origin": (0, 0, 0), "direction": (0, 0, 1)}, 30)
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG(safe).add("plane_angle", {
+                "plane_ref": "world-xy", "axis_mode": "endpoints",
+                "axis_a": [0, 0, 0], "axis_b": [0, 0, 0], "angle_deg": 30,
+            })
+
+    def test_tangent_face_and_captured_body(self):
+        session = Session()
+        session.apply("cylinder", {"origin": [0, 0, 0], "radius": 5.0, "height": 10.0})
+        cylinder_body_id = session.dag.active_body_id
+        face_id = None
+        for index in range(len(session.mesh["face_frames"])):
+            try:
+                session.dag.safe.tangent_plane_on_cylinder(session.dag.body, index, [5, 0, 5])
+            except Exception:
+                continue
+            else:
+                face_id = index
+                break
+        self.assertIsNotNone(face_id)
+        session.select("face", face_id)
+        result = session.apply("plane_tangent", {"point": [5, 0, 5]})
+        self.assertTrue(result["ok"])
+        tangent_node = session.dag.nodes[session.log[-1]["id"]]
+        tangent_query = copy.deepcopy(tangent_node.query)
+        self.assertEqual(tangent_node.params["body_id"], cylinder_body_id)
+        self.assertAlmostEqual(session.dag.plane["origin"][0], 5.0, places=6)
+        self.assertAlmostEqual(session.dag.plane["normal"][0], 1.0, places=6)
+        assert_frame(self, session.dag.plane)
+
+        prior = copy.deepcopy(session.log)
+        with self.assertRaises(HistoryReplayError):
+            session.apply("plane_tangent", {"point": [6, 0, 5]})
+        self.assertEqual(session.log, prior)
+        with self.assertRaises(session.dag.safe.KernelAssertError):
+            session.dag.safe.tangent_plane_on_cylinder(session.dag.body, face_id, [5, 0, 15])
+        non_cylinder = session.dag.safe.box((20, 0, 0), 2, 2, 2)
+        with self.assertRaises(session.dag.safe.KernelAssertError):
+            session.dag.safe.tangent_plane_on_cylinder(non_cylinder, 0, [20, 0, 0])
+
+        session.apply("box", {"new_body": True})
+        self.assertNotEqual(session.dag.active_body_id, cylinder_body_id)
+        self.assertEqual(session.dag.nodes[tangent_node.id].params["body_id"], cylinder_body_id)
+        self.assertEqual(session.dag.nodes[tangent_node.id].query, tangent_query)
+
+    def test_world_plane_selection_and_legacy_named_references(self):
+        dag = HistoryDAG(safe)
+        for op in ("plane_xy", "plane_xz", "plane_yz", "plane_xy", "plane_xz", "plane_yz"):
+            dag.add(op)
+        world_planes = dag.works.as_dict()["planes"]
+        self.assertEqual(set(world_planes), {"world-xy", "world-xz", "world-yz"})
+        self.assertEqual(dag.works.resolve_plane("world-xy")["ref"], "world-xy")
+
+        plane_node = dag.add("plane_points", {
+            "name": "saved-three-point-plane",
+            "a": [3, 4, 5], "b": [13, 4, 5], "c": [3, 14, 5],
+        })
+        custom_ref = dag.plane["ref"]
+        dag.add("plane_offset", {
+            "reference_mode": "plane", "plane_ref": "saved-three-point-plane", "distance": 2.0,
+        })
+        definitions = dag.to_list()
+        for row in definitions:
+            if row["op"] == "plane_offset":
+                row["params"].pop("reference_mode", None)
+        reopened = HistoryDAG(safe)
+        reopened.load_definitions(definitions)
+        self.assertEqual(reopened.plane["origin"], (3.0, 4.0, 7.0))
+        self.assertEqual(reopened.works.resolve_plane("saved-three-point-plane")["ref"], custom_ref)
+        self.assertEqual(reopened.nodes[plane_node.id].params["name"], "saved-three-point-plane")
+
+        solid = safe.box((2, 3, 4), 10, 20, 30)
+        first_face = safe.tessellate(solid)["face_frames"][0]
+        legacy = safe.face_work_plane(solid, 0)
+        self.assertEqual(legacy["origin"], tuple(first_face["centroid"]))
+        self.assertNotIn("ydir", legacy)
+
+    def test_face_reference_rebind_is_same_body_and_atomic(self):
+        session = Session()
+        session.apply("box")
+        captured_body_id = session.dag.active_body_id
+        faces = session.mesh["face_frames"]
+        first = 0
+        second = next(
+            index for index, face in enumerate(faces)
+            if abs(sum(face["normal"][axis] * faces[first]["normal"][axis] for axis in range(3))) < 0.5
+        )
+        session.select("face", first, captured_body_id)
+        created = session.apply("plane_offset", {"reference_mode": "face", "distance": 1.0})
+        self.assertTrue(created["ok"])
+        node_id = session.log[-1]["id"]
+        original_query = copy.deepcopy(session.dag.nodes[node_id].query)
+        original_frame = copy.deepcopy(session.dag.plane)
+        session.select("face", second, captured_body_id)
+        edited = session.edit(node_id, {
+            "reference_mode": "face", "plane_ref": None, "distance": 1.0,
+        }, rebind_face=True)
+        self.assertTrue(edited["ok"])
+        self.assertNotEqual(session.dag.nodes[node_id].query, original_query)
+        self.assertEqual(session.dag.nodes[node_id].params["body_id"], captured_body_id)
+        self.assertNotEqual(session.dag.plane["origin"], original_frame["origin"])
+
+        other = session.apply("box", {"new_body": True})["active_body_id"]
+        session.select("face", 0, other)
+        history_before = copy.deepcopy(session.dag.to_list())
+        selection_before = copy.deepcopy(session.dag.selection)
+        geometry_before = copy.deepcopy(session.dag.mesh["bbox"])
+        document_before = session._document_bytes()[1]
+        query_before = copy.deepcopy(session.dag.nodes[node_id].query)
+        with self.assertRaises(HistoryReplayError):
+            session.edit(node_id, {
+                "reference_mode": "face", "plane_ref": None, "distance": 1.0,
+            }, rebind_face=True)
+        self.assertEqual(session.dag.to_list(), history_before)
+        self.assertEqual(session.dag.selection, selection_before)
+        self.assertEqual(session.dag.mesh["bbox"], geometry_before)
+        self.assertEqual(session._document_bytes()[1], document_before)
+        self.assertEqual(session.dag.nodes[node_id].params["body_id"], captured_body_id)
+        self.assertEqual(session.dag.nodes[node_id].query, query_before)
+
+    def test_rotated_plane_sketch_extrude_and_revolve_replay(self):
+        session = Session()
+        session.apply("plane_points", {
+            "a": [3, 0, 0], "b": [3, 10, 0], "c": [3, 0, 10],
+        })
+        plane_node_id = session.log[-1]["id"]
+        plane_ref = session.dag.plane["ref"]
+        session.apply("sketch")
+        sketch_id = session.log[-1]["id"]
+        first = session.apply("sketch_extrude", {"distance": 4.0})
+        self.assertTrue(first["ok"])
+        first_bbox = copy.deepcopy(first["bbox"])
+        self.assertEqual(session.dag.nodes[session.log[-1]["id"]].params["source_sketch_id"], sketch_id)
+        rotated = session.edit(plane_node_id, {
+            "a": [0, 4, 0], "b": [0, 4, 10], "c": [10, 4, 0],
+        })
+        self.assertEqual(session.dag.current_sketch()["plane"]["ref"], plane_ref)
+        self.assertEqual(session.dag.current_sketch()["plane"]["normal"], (0.0, 1.0, 0.0))
+        self.assertNotEqual(rotated["bbox"], first_bbox)
+        self.assertGreater(rotated["bbox"]["max"][1], rotated["bbox"]["min"][1])
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(saved)
+        self.assertEqual(reopened.dag.current_sketch()["plane"]["ref"], plane_ref)
+        self.assertEqual(reopened.dag.mesh["bbox"], rotated["bbox"])
+
+        revolve = Session()
+        revolve.apply("plane_points", {
+            "a": [0, 0, 0], "b": [0, 10, 0], "c": [0, 0, 10],
+        })
+        revolve_plane_node = revolve.log[-1]["id"]
+        revolve_plane_ref = revolve.dag.plane["ref"]
+        revolve.apply("sketch")
+        revolve_sketch_id = revolve.log[-1]["id"]
+        rev = revolve.apply("sketch_revolve", {"axis_ref": "world-z"})
+        self.assertTrue(rev["ok"])
+        revolve_result = revolve.edit(revolve_plane_node, {
+            "a": [0, 0, 0], "b": [10, 0, 0], "c": [0, 0, 10],
+        })
+        self.assertEqual(revolve.dag.current_sketch()["plane"]["ref"], revolve_plane_ref)
+        self.assertEqual(revolve.dag.nodes[revolve.dag.order[-1]].params["source_sketch_id"], revolve_sketch_id)
+        self.assertNotEqual(revolve_result["bbox"], rev["bbox"])
+        reopened_revolve = Session()
+        reopened_revolve.load_document(revolve.save_document())
+        self.assertEqual(reopened_revolve.dag.current_sketch()["plane"]["ref"], revolve_plane_ref)
+
+    def test_offset_selected_planar_face_is_body_bound(self):
+        session = Session()
+        session.apply("box")
+        body_id = session.dag.active_body_id
+        face_id = None
+        base = None
+        for index in range(len(session.mesh["face_frames"])):
+            try:
+                base = session.dag.safe.planar_face_work_plane(session.dag.body, index)
+            except Exception:
+                continue
+            face_id = index
+            break
+        self.assertIsNotNone(face_id)
+        session.select("face", face_id)
+        result = session.apply("plane_offset", {"reference_mode": "face", "distance": 3.0})
+        self.assertTrue(result["ok"])
+        offset_node = session.dag.nodes[session.log[-1]["id"]]
+        self.assertEqual(offset_node.params["body_id"], body_id)
+        expected = tuple(base["origin"][i] + base["normal"][i] * 3 for i in range(3))
+        for actual, wanted in zip(session.dag.plane["origin"], expected):
+            self.assertAlmostEqual(actual, wanted, places=6)
+        session.select("face", face_id)
+        perpendicular = session.apply("plane_perpendicular", {
+            "reference_mode": "face", "plane_ref": None, "direction_u": 1.0,
+            "direction_v": 0.0, "u": 0.0, "v": 0.0,
+        })
+        self.assertTrue(perpendicular["ok"])
+        perpendicular_node = session.dag.nodes[session.log[-1]["id"]]
+        self.assertEqual(perpendicular_node.params["body_id"], body_id)
+        plane_ref = session.dag.plane["ref"]
+        session.apply("box", {"new_body": True})
+        self.assertNotEqual(session.dag.active_body_id, body_id)
+        self.assertEqual(session.dag.nodes[offset_node.id].params["body_id"], body_id)
+        self.assertEqual(session.dag.nodes[perpendicular_node.id].params["body_id"], body_id)
+        self.assertEqual(session.dag.plane["ref"], plane_ref)
+
+        curved = Session()
+        curved.apply("cylinder", {"radius": 5.0, "height": 10.0})
+        side_id = None
+        for index in range(len(curved.mesh["face_frames"])):
+            try:
+                curved.dag.safe.tangent_plane_on_cylinder(curved.dag.body, index, [5, 0, 5])
+            except Exception:
+                continue
+            side_id = index
+            break
+        self.assertIsNotNone(side_id)
+        curved.select("face", side_id)
+        prior = copy.deepcopy(curved.log)
+        with self.assertRaises(HistoryReplayError):
+            curved.apply("plane_offset", {"reference_mode": "face", "distance": 1.0})
+        self.assertEqual(curved.log, prior)
+        with self.assertRaises(HistoryReplayError):
+            curved.apply("plane_perpendicular", {"reference_mode": "face", "plane_ref": None})
+        self.assertEqual(curved.log, prior)
+
+    def test_midplane_and_perpendicular(self):
+        dag = HistoryDAG(safe)
+        upper = dag.add("plane_offset", {
+            "reference_mode": "plane", "plane_ref": "world-xy", "distance": 10.0,
+        })
+        mid = dag.add("plane_midplane", {
+            "plane_a_ref": "world-xy", "plane_b_ref": f"plane:{upper.id}",
+        })
+        self.assertAlmostEqual(dag.plane["origin"][2], 5.0)
+        self.assertEqual(dag.plane["normal"], (0.0, 0.0, 1.0))
+        self.assertEqual(dag.plane["ref"], f"plane:{mid.id}")
+        opposite = safe.plane_frame((0, 0, 10), (0, 0, -1), (1, 0, 0))
+        midpoint = safe.midplane_between_planes(safe.work_plane("xy"), opposite)
+        self.assertAlmostEqual(midpoint["origin"][2], 5.0)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.midplane_between_planes(safe.work_plane("xy"), safe.work_plane("xz"))
+
+        perpendicular = safe.perpendicular_plane(safe.work_plane("xy"), (1, 0), (0, 0))
+        self.assertEqual(perpendicular["origin"], (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(abs(perpendicular["normal"][1]), 1.0)
+        self.assertAlmostEqual(perpendicular["normal"][2], 0.0, places=7)
+        translated = safe.plane_frame((3, 4, 5), (0, 1, 0), (0, 0, 1))
+        placed = safe.perpendicular_plane(translated, (0, 1), (2, 6))
+        self.assertEqual(placed["origin"], (9.0, 4.0, 7.0))
+        assert_frame(self, placed)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.perpendicular_plane(safe.work_plane("xy"), (0, 0), (0, 0))
+
+    def test_two_edges_and_three_points(self):
+        a = {"origin": (0, 0, 0), "direction": (1, 0, 0)}
+        b = {"origin": (0, 0, 0), "direction": (0, 1, 0)}
+        frame = safe.plane_through_two_lines(a, b)
+        self.assertAlmostEqual(abs(frame["normal"][2]), 1.0)
+        assert_frame(self, frame)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_through_two_lines(a, {"origin": (0, 0, 1), "direction": (0, 1, 0)})
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_through_two_lines(a, {"origin": (0, 1, 0), "direction": (1, 0, 0)})
+
+        dag = HistoryDAG(safe)
+        axis_a = dag.add("axis_points", {"a": [0, 0, 0], "b": [10, 0, 0]})
+        axis_b = dag.add("axis_points", {"a": [0, 0, 0], "b": [0, 10, 0]})
+        two_edges = dag.add("plane_two_edges", {
+            "edge_a_mode": "axis", "edge_a_ref": f"axis:{axis_a.id}",
+            "edge_b_mode": "axis", "edge_b_ref": f"axis:{axis_b.id}",
+        })
+        self.assertEqual(dag.plane["ref"], f"plane:{two_edges.id}")
+
+        points_dag = HistoryDAG(safe)
+        point_nodes = [
+            points_dag.add("point_xyz", {"origin": point, "name": name})
+            for point, name in (([3, 4, 5], "a"), ([13, 4, 5], "b"), ([3, 14, 5], "c"))
+        ]
+        three = points_dag.add("plane_points", {
+            "a_ref": "a", "b_ref": "b", "c_ref": "c",
+        })
+        self.assertEqual(points_dag.plane["origin"], (3.0, 4.0, 5.0))
+        self.assertEqual(points_dag.plane["ref"], f"plane:{three.id}")
+        self.assertEqual(len(point_nodes), 3)
+        coordinate_dag = HistoryDAG(safe)
+        coordinate_dag.add("plane_points", {
+            "a": [3, 4, 5], "b": [13, 4, 5], "c": [3, 14, 5],
+        })
+        self.assertEqual(coordinate_dag.plane["origin"], (3.0, 4.0, 5.0))
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_from_points((0, 0, 0), (1, 1, 1), (2, 2, 2))
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG(safe).add("plane_points", {
+                "a": [0, 0, 0], "b": [1, 1, 1], "c": [2, 2, 2],
+            })
+
+    def test_along_path_stations(self):
+        absolute = safe.plane_along_path((10, 20, 30), end=(20, 20, 30), distance=15)
+        self.assertEqual(absolute["origin"], (25.0, 20.0, 30.0))
+        tracker_station = safe.plane_along_path((0, 0, 0), end=(10, 0, 0), distance=5)
+        self.assertEqual(tracker_station["origin"], (5.0, 0.0, 0.0))
+        proportional = safe.plane_along_path(
+            (10, 20, 30), end=(20, 20, 30), extent_mode="fraction", fraction=0.5,
+        )
+        self.assertEqual(proportional["origin"], (15.0, 20.0, 30.0))
+        target = safe.plane_along_path(
+            (10, 20, 30), end=(20, 20, 30), extent_mode="to_object", target_point=(17, 25, 30),
+        )
+        self.assertEqual(target["origin"], (17.0, 20.0, 30.0))
+        assert_frame(self, target)
+
+        dag = HistoryDAG(safe)
+        axis = dag.add("axis_points", {"a": [3, 4, 5], "b": [13, 4, 5]})
+        path = dag.add("plane_along_path", {
+            "path_mode": "axis", "axis_ref": f"axis:{axis.id}",
+            "extent_mode": "distance", "distance": 5.0,
+        })
+        self.assertEqual(dag.plane["origin"], (8.0, 4.0, 5.0))
+        self.assertEqual(dag.plane["ref"], f"plane:{path.id}")
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_along_path((0, 0, 0), end=(0, 0, 0), distance=1)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_along_path((0, 0, 0), direction=(1, 0, 0), extent_mode="fraction", fraction=0.5)
+        with self.assertRaises(safe.KernelAssertError):
+            safe.plane_along_path((0, 0, 0), end=(1, 0, 0), extent_mode="curve")
+        with self.assertRaises(HistoryReplayError):
+            HistoryDAG(safe).add("plane_along_path", {"path_mode": "curve"})
+
+    def test_reference_failures_are_atomic(self):
+        dag = HistoryDAG(safe)
+        original = dag.add("plane_points", {"a": [3, 4, 5], "b": [13, 4, 5], "c": [3, 14, 5]})
+        prior = copy.deepcopy(dag.to_list())
+        active_plane = copy.deepcopy(dag.plane)
+        for reference in (
+            "plane:missing", f"plane:n{dag._next_id}", f"plane:n{dag._next_id + 1}",
+        ):
+            with self.assertRaises(HistoryReplayError):
+                dag.add("plane_midplane", {
+                    "plane_a_ref": f"plane:{original.id}", "plane_b_ref": reference,
+                })
+            self.assertEqual(dag.to_list(), prior)
+            self.assertEqual(dag.plane, active_plane)
+
+        self_ref = HistoryDAG(safe)
+        with self.assertRaises(HistoryReplayError):
+            self_ref.add("plane_select", {"plane_ref": "plane:n1"})
+        self.assertEqual(self_ref.order, [])
+
+    def test_edit_rollback_and_sketch_feature_round_trip(self):
+        session = Session()
+        first = session.apply("plane_points", {
+            "a": [0, 0, 3], "b": [10, 0, 3], "c": [0, 10, 3],
+        })
+        plane_node_id = session.log[-1]["id"]
+        plane_ref = session.dag.plane["ref"]
+        session.apply("plane_select", {"plane_ref": plane_ref})
+        session.apply("sketch")
+        sketch_node_id = session.log[-1]["id"]
+        sketch_plane = session.dag.current_sketch()["plane"]
+        self.assertEqual(sketch_plane["ref"], plane_ref)
+        feature = session.apply("sketch_extrude", {"distance": 4.0})
+        feature_node = session.dag.nodes[session.log[-1]["id"]]
+        self.assertEqual(feature_node.params["source_sketch_id"], sketch_node_id)
+        original_bounds = copy.deepcopy(feature["bbox"])
+        original_body_id = feature_node.params.get("body_id")
+
+        changed = session.edit(plane_node_id, {
+            "a": [20, 0, 10], "b": [30, 0, 10], "c": [20, 10, 10],
+        })
+        bounds = changed["bbox"]
+        self.assertAlmostEqual(bounds["min"][0] - original_bounds["min"][0], 20.0, places=5)
+        self.assertAlmostEqual(bounds["min"][2] - original_bounds["min"][2], 7.0, places=5)
+        current = session.dag.current_sketch()
+        self.assertEqual(current["plane"]["ref"], plane_ref)
+        self.assertEqual(current["plane"]["origin"], (20.0, 0.0, 10.0))
+        feature_node = session.dag.nodes[feature_node.id]
+        self.assertEqual(feature_node.params["source_sketch_id"], sketch_node_id)
+        if original_body_id is not None:
+            self.assertEqual(feature_node.params.get("body_id"), original_body_id)
+        self.assertEqual(feature_node.params["sketch"]["plane_ref"], plane_ref)
+
+        history_before = copy.deepcopy(session.dag.to_list())
+        payload_before = session.payload()
+        selection_before = {"kind": "face", "id": 0}
+        session.dag.selection = copy.deepcopy(selection_before)
+        serialized_before = session._document_bytes()[1]
+        with self.assertRaises(HistoryReplayError):
+            session.edit(plane_node_id, {
+                "a": [0, 0, 0], "b": [1, 1, 1], "c": [2, 2, 2],
+            })
+        self.assertEqual(session.dag.to_list(), history_before)
+        self.assertEqual(session.dag.selection, selection_before)
+        self.assertEqual(session.dag.active_body_id, payload_before["active_body_id"])
+        self.assertEqual(session.dag.mesh["bbox"], payload_before["bbox"])
+        self.assertEqual(session._document_bytes()[1], serialized_before)
+
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(saved)
+        self.assertEqual(reopened.dag.current_sketch()["plane"]["ref"], plane_ref)
+        reopened_feature = reopened.dag.nodes[feature_node.id]
+        self.assertEqual(reopened_feature.params["source_sketch_id"], sketch_node_id)
+        if original_body_id is not None:
+            self.assertEqual(reopened_feature.params.get("body_id"), original_body_id)
+        self.assertEqual(reopened.dag.mesh["bbox"], session.dag.mesh["bbox"])
+        self.assertTrue(any(row["op"] == "plane_select" for row in saved["history"]))
+        self.assertEqual(first["ok"], True)
+
+    def test_new_body_flag_round_trips(self):
+        session = Session()
+        session.apply("box", {"new_body": True})
+        node_id = session.log[-1]["id"]
+        self.assertIs(session.dag.nodes[node_id].params["new_body"], True)
+        reopened = Session()
+        reopened.load_document(session.save_document())
+        self.assertIs(reopened.dag.nodes[node_id].params["new_body"], True)
+
+    def test_scope_is_eight_distinct_commands(self):
+        self.assertEqual(set(CONSTRUCTION_PLANE_OPS), {
+            "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
+            "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
+        })
+        self.assertNotEqual("plane_perpendicular", "plane_along_path")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

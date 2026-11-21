@@ -547,6 +547,7 @@ def user_op_remove_recognized_fillets() -> str:
 
 def user_op_viewport_gate() -> str:
     import ast
+    import re
 
     root = Path(__file__).resolve().parents[2]
     viewer_path = root / "scripts" / "phase1" / "viewer.py"
@@ -584,18 +585,26 @@ def user_op_viewport_gate() -> str:
         "unfillet_recognized",
         "unfillet_replay",
         "plane_xy",
-        "plane_offset",
         "sketch",
         "sketch_extrude",
         "sketch_revolve",
         "press_pull",
         "axis_x",
         "point_origin",
-        "plane_points",
         "plane_mid",
+        "plane_xz",
+        "plane_yz",
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
+    if 'id="construction-plane-panel"' not in html or 'id="construction-plane-select-next"' not in html:
+        raise RegressionFail("viewport missing construction-plane panel or next-sketch selector")
+    for needed in (
+        "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
+        "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
+    ):
+        if not re.search(rf'\["{re.escape(needed)}",\s*"workbench\.[^"]+"\]', html):
+            raise RegressionFail(f"construction-plane panel missing method {needed}")
     for needed in (
         "revolute",
         "slider",
