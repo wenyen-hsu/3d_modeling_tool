@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+SNAPSHOT_OPS = ("direct_model", "base_feature")
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -80,6 +82,9 @@ WORK_OPS = PLANE_OPS + (
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
+DIRECT_OPS = (set(CREATE_OPS) | set(MODIFY_OPS) | {"combine"}) - {
+    "sketch_extrude", "sketch_revolve", "unfillet_replay",
+}
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
@@ -823,6 +828,7 @@ class HistoryDAG:
         self.point = self.works.point
         self.mesh: dict | None = None
         self.selection: dict | None = None
+        self.topology_revision: str | None = None
         self.last_error: str | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
@@ -857,6 +863,74 @@ class HistoryDAG:
 
     def to_list(self) -> list[dict]:
         return [self.nodes[nid].as_dict() for nid in self.order]
+
+    @property
+    def checkpoint(self) -> HistoryNode | None:
+        root = self.nodes[self.order[0]] if self.order else None
+        return root if root is not None and root.op in SNAPSHOT_OPS else None
+
+    @property
+    def modeling_mode(self) -> str:
+        root = self.checkpoint
+        return "direct" if root is not None and root.op == "direct_model" else "parametric"
+
+    def timeline(self) -> list[dict]:
+        if self.modeling_mode == "direct":
+            return []
+        return [
+            {**node.as_dict(), "params": {}} if node.op == "base_feature" else node.as_dict()
+            for node in (self.nodes[nid] for nid in self.order)
+        ]
+
+    def body_operation(self, body_id: str) -> str:
+        return self.nodes[body_id].op if body_id in self.nodes else "solid_body"
+
+    def freeze_geometry(self, op: str, *, retain_checkpoint_id: bool = False) -> None:
+        node_id = self.order[0] if retain_checkpoint_id else self._new_id()
+        params = {
+            "bodies": [
+                {"id": body_id, "brep": self.safe.freeze_solid(body)}
+                for body_id, body in self.bodies.items()
+            ],
+            "active_body_id": self.active_body_id,
+            "next_id": self._next_id,
+        }
+        self.load_definitions([
+            {"id": node_id, "op": op, "params": params, "query": None, "parents": []}
+        ])
+
+    @staticmethod
+    def _validate_checkpoint(index, node_id, op, params, query, count):
+        if index != 0 or query is not None or (op == "direct_model" and count != 1):
+            raise HistoryReplayError("invalid modeling checkpoint placement")
+        if set(params) != {"bodies", "active_body_id", "next_id"}:
+            raise HistoryReplayError("invalid modeling checkpoint fields")
+        bodies = params["bodies"]
+        if type(bodies) is not list or not bodies or len(bodies) > 1000:
+            raise HistoryReplayError("invalid checkpoint body list")
+        ids = set()
+        size = 0
+        for body in bodies:
+            if type(body) is not dict or set(body) != {"id", "brep"}:
+                raise HistoryReplayError("invalid checkpoint body")
+            body_id = body["id"]
+            if (type(body_id) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", body_id)
+                    or body_id == node_id or body_id in ids or type(body["brep"]) is not str):
+                raise HistoryReplayError("invalid checkpoint body identity or solid")
+            ids.add(body_id)
+            size += len(body["brep"])
+        if size > 4 * 1024 * 1024:
+            raise HistoryReplayError("modeling checkpoint exceeds 4 MiB")
+        active_id, next_id = params["active_body_id"], params["next_id"]
+        if type(active_id) is not str or active_id not in ids:
+            raise HistoryReplayError("checkpoint references a missing active body")
+        highest = max(
+            (int(nid[1:]) for nid in ids | {node_id} if re.fullmatch(r"n[0-9]+", nid)),
+            default=0,
+        )
+        if type(next_id) is not int or not highest < next_id < 10**63:
+            raise HistoryReplayError("invalid checkpoint node counter")
+        return ids
 
     @staticmethod
     def _validate_source_sketch_reference(
@@ -893,20 +967,25 @@ class HistoryDAG:
         nodes: dict[str, HistoryNode] = {}
         order: list[str] = []
         latest_sketch_id = None
+        checkpoint_body_ids = set()
         for index, row in enumerate(definitions):
             if not isinstance(row, dict):
                 raise HistoryReplayError(f"history node {index} must be an object")
             nid, op = row.get("id"), row.get("op")
             if not isinstance(nid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", nid):
                 raise HistoryReplayError(f"history node {index} has an invalid id")
-            if nid in nodes:
+            if nid in nodes or nid in checkpoint_body_ids:
                 raise HistoryReplayError(f"duplicate history node id {nid!r}")
-            if op not in ALL_OPS:
+            if op not in ALL_OPS + SNAPSHOT_OPS:
                 raise HistoryReplayError(f"history node {nid!r} has unknown op {op!r}")
             params, query, parents = row.get("params"), row.get("query"), row.get("parents")
             if not isinstance(params, dict):
                 raise HistoryReplayError(f"history node {nid!r} params must be an object")
             self._validate_source_sketch_reference(nid, op, params, latest_sketch_id)
+            if op in SNAPSHOT_OPS:
+                checkpoint_body_ids = self._validate_checkpoint(
+                    index, nid, op, params, query, len(definitions)
+                )
             if query is not None and not isinstance(query, dict):
                 raise HistoryReplayError(f"history node {nid!r} query must be an object or null")
             expected = [] if index == 0 else [order[-1]]
@@ -928,6 +1007,8 @@ class HistoryDAG:
         self.order = order
         numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
         self._next_id = max(numeric_ids, default=0) + 1
+        if self.checkpoint is not None:
+            self._next_id = max(self._next_id, self.checkpoint.params["next_id"])
         self.selection = None
         self.active_body_id = active_body_id
         self.last_error = None
@@ -948,6 +1029,7 @@ class HistoryDAG:
             "point": copy.deepcopy(self.point),
             "mesh": copy.deepcopy(self.mesh),
             "selection": copy.deepcopy(self.selection),
+            "topology_revision": self.topology_revision,
             "pre_fillet": self._pre_fillet,
             "pre_fillets": dict(self._pre_fillets),
             "works": copy.deepcopy({
@@ -975,6 +1057,7 @@ class HistoryDAG:
         self.point = snap.get("point") or self.safe.work_point((0.0, 0.0, 0.0), name="origin")
         self.mesh = snap["mesh"]
         self.selection = snap["selection"]
+        self.topology_revision = snap["topology_revision"]
         self._pre_fillet = snap["pre_fillet"]
         self._pre_fillets = snap["pre_fillets"]
         work_snap = snap["works"]
@@ -1000,6 +1083,13 @@ class HistoryDAG:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op in SNAPSHOT_OPS:
+                    bodies = {
+                        row["id"]: self.safe.thaw_solid(row["brep"])
+                        for row in node.params["bodies"]
+                    }
+                    replay_active = node.params["active_body_id"]
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
@@ -1078,12 +1168,20 @@ class HistoryDAG:
         self.body_meshes = body_meshes
         self.mesh = mesh
         self.scene_bbox = scene_bbox
+        if self.checkpoint is not None:
+            self.selection = None
+            self.topology_revision = uuid.uuid4().hex
+        else:
+            self.topology_revision = None
         self.last_error = None
         return self.mesh
 
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
+        direct = self.modeling_mode == "direct"
+        if direct and op not in DIRECT_OPS:
+            raise HistoryReplayError(f"{op} requires Parametric Modeling Mode")
         params = dict(params or {})
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
@@ -1114,7 +1212,7 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            self._retain(lambda n: n.op in WORK_OPS + SNAPSHOT_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
@@ -1124,7 +1222,7 @@ class HistoryDAG:
             if "source_sketch_id" in params and params["source_sketch_id"] != last_sketch:
                 raise HistoryReplayError("source_sketch_id must reference the latest earlier sketch")
             if not new_body:
-                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
+                self._retain(lambda n: n.op in WORK_OPS + SNAPSHOT_OPS or n.id == last_sketch)
             if last_sketch and "sketch" not in params:
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -1146,6 +1244,8 @@ class HistoryDAG:
             self.active_body_id = node.params["body_id"]
         try:
             self.rebuild()
+            if direct:
+                self.freeze_geometry("direct_model", retain_checkpoint_id=True)
         except Exception as exc:
             self._restore(snap)
             self.last_error = _exc_text(exc, f"apply {op} failed")
@@ -1185,6 +1285,8 @@ class HistoryDAG:
     def edit(self, node_id: str, params: dict) -> dict:
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
+        if self.nodes[node_id].op in SNAPSHOT_OPS:
+            raise HistoryReplayError("frozen geometry has no editable feature parameters")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)

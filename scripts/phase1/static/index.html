@@ -164,6 +164,7 @@
     .workbench-panel { padding: 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; min-width: 0; }
     .workbench-panel > * { min-width: 0; max-width: 100%; }
     .workbench-panel[hidden] { display: none; }
+    [data-parametric-only][hidden], [data-direct-only][hidden] { display: none !important; }
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel [data-sketch-field][hidden] { display: none; }
@@ -338,7 +339,7 @@
       <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
     </header>
     <nav id="toolbar">
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
@@ -384,10 +385,10 @@
           <button data-op="pattern_rect" data-i18n-title="workbench.rectangular_pattern" title="Rectangular pattern"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.pattern_rect">Pat rect</span></button>
           <button data-op="pattern_circ" data-i18n-title="workbench.circular_pattern" title="Circular pattern"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.pattern_circ">Pat circ</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
-          <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
+          <button data-parametric-only data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.planes_group">Planes</span></div>
         <div class="tg-tools">
           <button data-op="plane_xy" data-i18n-title="workbench.world_xy" title="World XY"><svg><use href="#i-plane"/></svg><span>XY</span></button>
@@ -399,7 +400,7 @@
           <button data-op="plane_mid" data-i18n-title="workbench.midplane" title="Midplane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.mid">Mid</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.axes_group">Axes</span></div>
         <div class="tg-tools">
           <button data-op="axis_x" data-i18n-title="workbench.world_x" title="World X"><svg><use href="#i-axis"/></svg><span>X</span></button>
@@ -410,7 +411,7 @@
           <button data-op="axis_edge" data-i18n-title="workbench.axis_from_edge" title="Axis from edge"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.edge">Edge</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.points_group">Points</span></div>
         <div class="tg-tools">
           <button data-op="point_origin" data-i18n-title="workbench.origin" title="Origin"><svg><use href="#i-point"/></svg><span data-i18n="workbench.origin">Origin</span></button>
@@ -434,7 +435,15 @@
       </div>
     </nav>
     <section id="logpane">
-      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
+      <section class="workbench-panel" aria-labelledby="modeling-mode-heading">
+        <h2 id="modeling-mode-heading"><span data-i18n="workbench.modeling_mode">Modeling mode</span></h2>
+        <div class="hint" aria-live="polite"><span id="modeling-mode-current"></span></div>
+        <button type="button" data-modeling-mode="direct" data-parametric-only disabled><span data-i18n="workbench.change_to_direct">Change to Direct Modeling Mode</span></button>
+        <button type="button" data-modeling-mode="parametric" data-direct-only hidden disabled><span data-i18n="workbench.change_to_parametric">Change to Parametric Modeling Mode</span></button>
+        <button type="button" data-modeling-mode="create_base_feature" data-direct-only hidden disabled><span data-i18n="workbench.create_base_feature">Create Base Feature</span></button>
+        <p class="hint" data-direct-only hidden><span data-i18n="workbench.direct_mode_note">Edit solid bodies without recording features. Create Base Feature starts a timeline with the active body selected.</span></p>
+      </section>
+      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading" data-parametric-only>
         <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
         <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
         <div id="sketch-constraint-summary" class="hint" aria-live="polite"></div>
@@ -584,18 +593,18 @@
       <div id="help-panel-host"></div>
       <div id="assistant-panel-host"></div>
       <header class="tree-head">
-        <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
+        <h1><span data-i18n="workbench.timeline" data-parametric-only>時間軸</span><span data-i18n="workbench.modeling_edits" data-direct-only hidden>Modeling edits</span></h1>
         <button id="undo" type="button" data-i18n-title="workbench.undo" title="Undo" disabled><span data-i18n="workbench.undo">Undo</span></button>
         <button id="redo" type="button" data-i18n-title="workbench.redo" title="Redo" disabled><span data-i18n="workbench.redo">Redo</span></button>
-        <button id="replay"><span data-i18n="workbench.replay">Replay</span></button>
+        <button id="replay" data-parametric-only><span data-i18n="workbench.replay">Replay</span></button>
         <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
       <div class="tree-meta">
         <div id="sel" class="hint"><span id="sel-text" data-i18n="workbench.nothing_picked">Nothing picked</span></div>
         <div id="plane" class="hint"><span id="plane-text"></span></div>
       </div>
-      <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
-      <ol id="history"></ol>
+      <p class="hint tree-note" data-parametric-only><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
+      <ol id="history" data-parametric-only></ol>
     </section>
     <div id="view"></div>
     <footer id="statusbar">
@@ -827,9 +836,11 @@
       updateJointControlDisabledState(selectedJoint);
       updateHistoryButtons();
       renderPressPullPanel();
+      updateModelingModeControls();
     }
 
     const operationMessages = {
+      base_feature: "workbench.base_feature", solid_body: "workbench.solid_body",
       sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
@@ -1418,6 +1429,7 @@
       });
       renderHistory(mesh.history || mesh.log || []);
       updateHistoryButtons(mesh);
+      updateModelingModeControls();
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
@@ -2100,6 +2112,7 @@
         const selected = await post("/api/session/select", {
           ...pick,
           body_id: current && current.active_body_id,
+          topology_revision: current && current.topology_revision,
         });
         updateSelectionOnly(selected);
       } catch (err) {
@@ -2196,6 +2209,37 @@
           backupAvailable = false;
           documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
         }
+      }
+    }
+
+    function updateModelingModeControls() {
+      const direct = current?.modeling_mode === "direct";
+      setText(
+        document.getElementById("modeling-mode-current"),
+        direct ? "workbench.direct_mode" : "workbench.parametric_mode"
+      );
+      document.querySelectorAll("[data-parametric-only]").forEach((el) => { el.hidden = direct; });
+      document.querySelectorAll("[data-direct-only]").forEach((el) => { el.hidden = !direct; });
+      document.querySelectorAll("[data-modeling-mode]").forEach((button) => {
+        button.disabled = workbenchBusy || !current?.active_body_id || !!current.assembly;
+      });
+    }
+
+    async function changeModelingMode(action) {
+      if (workbenchBusy || !current || current.assembly) return;
+      if (action === "direct" && !window.confirm(workbenchUI.t("workbench.confirm_direct_mode"))) return;
+      const bodyId = current.active_body_id;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/modeling-mode", {
+          action,
+          ...(action === "create_base_feature" ? { body_id: bodyId } : {}),
+        }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
       }
     }
 
@@ -2597,6 +2641,9 @@
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
       if (b.dataset.op !== "press_pull") b.addEventListener("click", () => apply(b.dataset.op));
+    });
+    document.querySelectorAll("[data-modeling-mode]").forEach((button) => {
+      button.addEventListener("click", () => changeModelingMode(button.dataset.modelingMode));
     });
     document.getElementById("open-combine-panel").addEventListener("click", () => {
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });

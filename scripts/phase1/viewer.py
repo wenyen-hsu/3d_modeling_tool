@@ -675,7 +675,7 @@ class Session:
 
     @property
     def log(self) -> list[dict]:
-        return self.dag.to_list()
+        return self.dag.timeline()
 
     @property
     def mesh(self):
@@ -701,7 +701,7 @@ class Session:
             "state": state.get("state", "new"),
             "checksum": state.get("checksum"),
             "name": self.document_name,
-            "feature_count": len(self.dag.order),
+            "feature_count": 0 if self.dag.modeling_mode == "direct" else len(self.dag.order),
         }
 
     def _set_document_integrity_state(
@@ -713,7 +713,7 @@ class Session:
             "checksum": checksum,
         }
 
-    def _run_modeling_command(self, operation):
+    def _run_modeling_command(self, operation, *, discard_undo=False):
         if self._modeling_command_depth:
             return operation()
         snapshot = {
@@ -724,6 +724,7 @@ class Session:
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
+            "validated_document_digest": self._validated_document_digest,
         }
         self._modeling_command_depth = 1
         try:
@@ -740,7 +741,10 @@ class Session:
                 return failed
             definitions = _history_definitions(self.dag)
             if definitions != snapshot["definitions"]:
-                self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
+                if discard_undo:
+                    self.undo_stack.clear()
+                else:
+                    self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
                 self._mark_document_modified()
@@ -768,6 +772,7 @@ class Session:
         self._surface_measurement = snapshot["surface_measurement"]
         self._measurement_cache = snapshot["measurement_cache"]
         self._document_integrity_state = snapshot["document_integrity_state"]
+        self._validated_document_digest = snapshot["validated_document_digest"]
         if error is not None:
             self.dag.last_error = error
 
@@ -804,8 +809,41 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         return self._run_modeling_command(lambda: self._apply(op, extra))
 
+    @_session_locked
+    def change_modeling_mode(self, action: str, body_id: str | None = None) -> dict:
+        if self.assembly is not None:
+            raise HistoryReplayError("modeling modes are unavailable while an assembly is displayed")
+        if action not in ("direct", "parametric", "create_base_feature"):
+            raise HistoryReplayError("unknown modeling mode action")
+        if action != "create_base_feature":
+            if body_id is not None:
+                raise HistoryReplayError("body_id is only accepted when creating a Base Feature")
+            if action == self.dag.modeling_mode:
+                return self.payload()
+        elif (
+            self.dag.modeling_mode != "direct"
+            or type(body_id) is not str
+            or body_id != self.dag.active_body_id
+            or body_id not in self.dag.bodies
+        ):
+            raise HistoryReplayError("creating a Base Feature requires a selected direct-model body")
+        return self._run_modeling_command(
+            lambda: self._change_modeling_mode(action), discard_undo=action == "direct"
+        )
+
+    def _change_modeling_mode(self, action: str) -> dict:
+        self.dag.rebuild()
+        if not self.dag.bodies:
+            raise HistoryReplayError("modeling mode changes require at least one solid body")
+        self.dag.freeze_geometry("direct_model" if action == "direct" else "base_feature")
+        return self.payload()
+
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
+        if "body_id" in extra and (
+            type(extra["body_id"]) is not str or extra["body_id"] != self.dag.active_body_id
+        ):
+            raise HistoryReplayError("operation must reference the active body")
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         query = extra.get("query")
@@ -825,6 +863,15 @@ class Session:
                 raise HistoryReplayError("press_pull distance must have magnitude at least 1e-6 mm")
             extra["distance"] = distance
             query = _press_pull_face_query(self.dag.mesh, self.dag.selection, query)
+            if self.dag.checkpoint is not None:
+                resolved = _hist.resolve_query(self.dag.mesh, query)
+                near, normal = query["near"], query["normal"]
+                if (
+                    math.dist(near, resolved["point"]) > 1e-6
+                    or sum(a * b for a, b in zip(normal, resolved["normal"]))
+                    / math.hypot(*normal) < 1 - 1e-6
+                ):
+                    raise HistoryReplayError("press_pull requires a current face query")
         elif query is None and op in (
             "fillet",
             "chamfer",
@@ -860,13 +907,23 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
+    def select(
+        self, kind: str | None, ident: int | None, body_id: object = None,
+        topology_revision: object = None,
+    ) -> dict:
         if kind in ("face", "edge") and ident is not None:
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
                 raise ValueError("face and edge selections must reference the active body")
             if body_id is None and len(self.dag.bodies) > 1:
                 raise ValueError("body_id is required for face or edge selection with multiple bodies")
             selected_id = int(ident)
+            if topology_revision != self.dag.topology_revision or (
+                self.dag.topology_revision is not None and (
+                    body_id is None or type(ident) is not int
+                    or not 0 <= selected_id < len(self.dag.mesh.get(f"{kind}_frames") or [])
+                )
+            ):
+                raise ValueError("pick a current face or edge on the active body")
             self.dag.selection = {"kind": kind, "id": selected_id}
         else:
             self.dag.selection = None
@@ -1573,10 +1630,11 @@ class Session:
                 "checksum": None,
                 "code": "backup_missing" if exc.code == "backup_missing" else "backup_corrupt",
             }
+        history = document["history"]
         return {
             "available": True,
             "name": document.get("name"),
-            "feature_count": len(document.get("history") or []),
+            "feature_count": 0 if history and history[0]["op"] == "direct_model" else len(history),
             "checksum": digest,
         }
 
@@ -1877,12 +1935,13 @@ class Session:
             },
             "model": {
                 "has_solid": self.dag.body is not None,
+                "modeling_mode": self.dag.modeling_mode,
                 "backend": mesh.get("backend", "none"),
                 "faces": mesh.get("faces", 0),
                 "manifold": mesh.get("manifold", False),
                 "bbox": copy.deepcopy(mesh.get("bbox")),
             },
-            "history": self.dag.to_list(),
+            "history": self.log,
             "selection": copy.deepcopy(self.dag.selection),
             "work_features": {
                 "plane": copy.deepcopy(self.dag.plane),
@@ -1900,16 +1959,21 @@ class Session:
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id].op,
+                "op": self.dag.body_operation(body_id),
                 "mesh": copy.deepcopy(body_mesh),
             }
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
         mesh["active_body_id"] = self.dag.active_body_id
         mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
-        mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
-        mesh["log"] = self.dag.to_list()
-        mesh["history"] = self.dag.to_list()
+        history = self.log
+        mesh["op"] = history[-1]["op"] if history else (
+            "solid_body" if self.dag.modeling_mode == "direct" else "empty"
+        )
+        mesh["log"] = history
+        mesh["history"] = history
+        mesh["modeling_mode"] = self.dag.modeling_mode
+        mesh["topology_revision"] = self.dag.topology_revision
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -1991,6 +2055,8 @@ class Session:
         return self._run_modeling_command(lambda: self._sketch_action(action, data))
 
     def _sketch_action(self, action: str, data: dict) -> dict:
+        if self.dag.modeling_mode == "direct":
+            raise HistoryReplayError("sketch editing requires Parametric Modeling Mode")
         skmod = _hist._sketch
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
@@ -4257,7 +4323,15 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/session/select":
-                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id")))
+                self._json(200, SESSION.select(
+                    data.get("kind"), data.get("id"), data.get("body_id"),
+                    data.get("topology_revision"),
+                ))
+                return
+            if parsed.path == "/api/session/modeling-mode":
+                if type(data) is not dict or set(data) - {"action", "body_id"}:
+                    raise ValueError("invalid modeling mode request")
+                self._json(200, SESSION.change_modeling_mode(data.get("action"), data.get("body_id")))
                 return
             if parsed.path == "/api/session/active-body":
                 self._json(200, SESSION.select_body(data.get("body_id")))
