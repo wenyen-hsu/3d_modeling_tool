@@ -210,6 +210,8 @@
     .body-list, .body-tools { display: grid; gap: 4px; }
     .body-list button { text-align: left; border: 1px solid var(--hair); background: #20252a; color: var(--muted); padding: 5px; }
     .body-list button.active { border-color: var(--accent); color: var(--text); background: #243140; }
+    .mesh-body-list button { white-space: normal; overflow-wrap: anywhere; }
+    #mesh-import-status { min-height: 1.3em; }
     .body-tools label { display: flex; grid-template-columns: none; align-items: center; gap: 5px; }
     .body-tools input, .keep-tools input { width: auto; }
     .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
@@ -495,6 +497,14 @@
         <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
         <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
         <div id="body-list" class="body-list" aria-live="polite"></div>
+        <h2><span data-i18n="workbench.mesh_bodies_title">Mesh bodies</span></h2>
+        <div class="hint"><span data-i18n="workbench.mesh_body_list_hint">Imported meshes remain separate from solid bodies and assembly operands.</span></div>
+        <div id="mesh-body-list" class="body-list mesh-body-list" aria-live="polite"></div>
+        <button id="insert-mesh" type="button" data-command-ids="CMD-SU-SURFACE-FORM-MESH-MESH-INSERT CMD-AS-CMDP-AS-ASSEMBLIES-INSPECTION-EXCHANGE-INSERT-TOOLS-SUPPLIER-CONTENT-INSERT-MESH"><span data-i18n="workbench.insert_mesh">Insert Mesh</span></button>
+        <input id="mesh-file-input" type="file" accept=".stl,.obj,.3mf,model/stl,model/obj,model/3mf" hidden />
+        <label><span data-i18n="workbench.mesh_units">Units</span><select id="mesh-units"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option><option value="file" data-i18n-option="workbench.mesh_file_units">Use 3MF file units</option></select></label>
+        <label><span data-i18n="workbench.mesh_scale">Scale</span><input id="mesh-scale" type="number" min="0.000001" max="1000000" step="any" value="1" /></label>
+        <div id="mesh-import-status" class="readout" aria-live="polite"></div>
         <h2><span data-i18n="workbench.create_independent_body">Create independent body</span></h2>
         <label><span data-i18n="workbench.body_shape">Shape</span><select id="new-body-kind"><option value="box" data-i18n-option="workbench.box">Box</option><option value="cylinder" data-i18n-option="workbench.cylinder">Cylinder</option></select></label>
         <div class="hint"><span data-i18n="workbench.body_origin_hint">Origin offset (mm): X, Y, Z</span></div>
@@ -854,7 +864,9 @@
       cylindrical: "workbench.cylindrical_short", spherical: "workbench.ball_demo_short",
       pin_slot: "workbench.pin_slot_short", planar: "workbench.planar_demo",
     };
-    const selectionKindMessages = { face: "workbench.face", edge: "workbench.edge_kind" };
+    const selectionKindMessages = {
+      face: "workbench.face", edge: "workbench.edge_kind", mesh_body: "workbench.mesh_body_kind",
+    };
     const jointTypeMessages = {
       fixed: "workbench.rigid", revolute: "workbench.revolute", prismatic: "workbench.slider",
       cylindrical: "workbench.cylindrical", pin_slot: "workbench.pin_slot", planar: "workbench.planar",
@@ -1264,6 +1276,72 @@
       return mesh;
     }
 
+    function addImportedMesh(group, body, selected) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(body.vertices.flat(), 3));
+      geo.setIndex(body.triangles.flat());
+      geo.computeVertexNormals();
+      const rendered = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({
+          color: selected ? 0xffc857 : 0x79b8c2,
+          emissive: selected ? 0x553600 : 0x000000,
+          metalness: 0.04,
+          roughness: 0.62,
+          side: THREE.DoubleSide,
+        })
+      );
+      rendered.userData.meshBodyId = body.id;
+      group.add(rendered);
+      return rendered;
+    }
+
+    function meshWarnings(body) {
+      return (body.topology_warnings || []).map((warning) => {
+        if (warning.code === "open_surface") {
+          return localized("workbench.mesh_open_warning", { count: warning.boundary_edges });
+        }
+        if (warning.code === "nonmanifold_edges") {
+          return localized("workbench.mesh_nonmanifold_warning", { count: warning.count });
+        }
+        if (warning.code === "degenerate_triangles") {
+          return localized("workbench.mesh_degenerate_warning", { count: warning.count });
+        }
+        return warning.code;
+      }).join("; ") || localized("workbench.mesh_no_warnings");
+    }
+
+    function renderMeshBodies(mesh) {
+      const list = document.getElementById("mesh-body-list");
+      list.replaceChildren();
+      const bodies = Object.values(mesh.mesh_bodies || {});
+      bodies.forEach((body) => {
+        const selected = mesh.selection && mesh.selection.kind === "mesh_body"
+          && mesh.selection.id === body.id;
+        const entry = document.createElement("button");
+        entry.type = "button";
+        entry.classList.toggle("active", selected);
+        setText(entry, "workbench.mesh_entry", {
+          name: body.source_name,
+          format: body.source_format.toUpperCase(),
+          vertices: body.vertex_count,
+          triangles: body.triangle_count,
+          units: localized("workbench.mesh_units_detail", {
+            selected: body.selected_units === "file" ? body.source_units : body.selected_units,
+            source: body.source_units,
+          }),
+          warnings: meshWarnings(body),
+        });
+        entry.addEventListener("click", () => selectMeshBody(body.id));
+        list.appendChild(entry);
+      });
+      if (!bodies.length) {
+        const empty = document.createElement("div");
+        setText(empty, "workbench.mesh_empty");
+        list.appendChild(empty);
+      }
+    }
+
     function renderBodies(mesh) {
       const bodies = mesh.bodies || [];
       const list = document.getElementById("body-list");
@@ -1350,6 +1428,7 @@
       }
       current = mesh;
       renderBodies(mesh);
+      renderMeshBodies(mesh);
       renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
       partGroup = new THREE.Group();
@@ -1392,13 +1471,20 @@
           }
         });
       }
+      Object.values(mesh.mesh_bodies || {}).forEach((body) => {
+        addImportedMesh(
+          partGroup,
+          body,
+          mesh.selection && mesh.selection.kind === "mesh_body" && mesh.selection.id === body.id,
+        );
+      });
       scene.add(partGroup);
       paintSelection(mesh.selection);
       showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
       showSketch(mesh.sketch);
       renderSketchConstraints(mesh.sketch);
-      let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
+      let box = mesh.scene_bbox || (mesh.assembly && mesh.assembly.bbox) || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
         box = {
@@ -2009,7 +2095,12 @@
     }
 
     function renderSelectionReadout(mesh) {
-      if (assemblyDisplayed) {
+      if (mesh && mesh.selection && mesh.selection.kind === "mesh_body") {
+        setText(selectionText, "workbench.picked", {
+          kind: enumLabel(mesh.selection.kind, selectionKindMessages),
+          id: mesh.selection.id,
+        });
+      } else if (assemblyDisplayed) {
         setText(selectionText, "workbench.face_edge_disabled");
       } else if (mesh && mesh.selection) {
         setText(selectionText, "workbench.picked", {
@@ -2229,6 +2320,62 @@
         setWorkbenchBusy(false);
       }
     }
+
+    async function selectMeshBody(bodyId) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/select", { kind: "mesh_body", id: bodyId }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    }
+
+    async function insertMeshFile(file) {
+      if (!file || workbenchBusy) return;
+      const units = document.getElementById("mesh-units").value;
+      const scale = document.getElementById("mesh-scale").value;
+      const status = document.getElementById("mesh-import-status");
+      status.textContent = localized("workbench.mesh_uploading");
+      status.classList.remove("error");
+      setWorkbenchBusy(true);
+      try {
+        const query = new URLSearchParams({ filename: file.name, units, scale });
+        const response = await fetch(`/api/mesh/import?${query}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file,
+        });
+        const payload = await response.json();
+        if (!response.ok || payload.ok === false) {
+          const err = new Error(payload.error || response.statusText);
+          err.payload = payload;
+          throw err;
+        }
+        show(payload);
+        const body = payload.mesh_bodies[payload.imported_mesh_id];
+        status.textContent = localized("workbench.mesh_imported", {
+          name: body.source_name,
+          triangles: body.triangle_count,
+        });
+      } catch (err) {
+        status.textContent = localized("workbench.mesh_import_failed", { reason: err.message });
+        status.classList.add("error");
+      } finally {
+        setWorkbenchBusy(false);
+        document.getElementById("mesh-file-input").value = "";
+      }
+    }
+
+    document.getElementById("insert-mesh").addEventListener("click", () => {
+      document.getElementById("mesh-file-input").click();
+    });
+    document.getElementById("mesh-file-input").addEventListener("change", (event) => {
+      void insertMeshFile(event.target.files && event.target.files[0]);
+    });
 
     function createIndependentBody() {
       if (workbenchBusy) return;
