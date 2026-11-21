@@ -174,8 +174,96 @@ for _op in PATH_SCHEMAS:
                                    for value in _spec["enum"]}
 
 
+CURVE_INPUT = {
+    "points": field("json", [[0, 0, 0], [10, 0, 0]], "Source sketch curve points", "來源草圖曲線點"),
+    "source_curve_id": field("string", "", "Retained curve reference", "保留曲線參照", reference="body"),
+}
+SHEET_SCHEMAS = {
+    "surface_extrude": ("Surface Extrude", "曲面擠出", {**CURVE_INPUT, "vector": field("vector3", [0, 0, 10], "Extrusion vector", "擠出向量")}),
+    "surface_revolve": ("Surface Revolve", "曲面旋轉", {
+        "points": field("json", [[5, 0, 0], [5, 0, 10]], "Source generator", "來源母線"),
+        "angle_deg": field("number", 360, "Angle", "角度", **POSITIVE, maximum=360),
+        "axis_origin": ORIGIN, "axis_direction": field("vector3", [0, 0, 1], "Axis", "軸向")}),
+    "surface_sweep": ("Surface Sweep", "曲面掃掠", {
+        "path_radius": field("number", 10, "Path radius", "路徑半徑", **POSITIVE),
+        "angle_deg": field("number", 90, "Path angle", "路徑角度", **POSITIVE, maximum=360),
+        "height": field("number", 10, "Generator length", "母線長度", **POSITIVE)}),
+    "surface_loft": ("Surface Loft", "曲面放樣", {"sections": copy.deepcopy(SCHEMAS["native_loft"]["params"]["sections"])}),
+    "surface_patch": ("Surface Patch", "曲面修補", {"edges": field("json", [
+        [[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]],
+        [[10, 10, 0], [0, 10, 0]], [[0, 10, 0], [0, 0, 0]]], "Closed ordered boundary edges", "依序閉合邊界邊")}),
+    "ruled_surface": ("Ruled Surface", "直紋曲面", {**CURVE_INPUT, "vector": field("vector3", [0, 5, 0], "Ruling vector", "直紋向量")}),
+}
+for _op, (_en, _zh, _params) in SHEET_SCHEMAS.items():
+    SCHEMAS[_op] = {"label": {"en": _en, "zh-TW": _zh}, "result_kind": "sheet", "params": {
+        **copy.deepcopy(_params), "new_body": field("boolean", True, "Keep existing bodies", "保留既有本體")}}
+SCHEMAS["project_to_surface"] = {"label": {"en": "Project To Surface", "zh-TW": "投影至曲面"}, "result_kind": "curve", "params": {
+    "sketch_id": field("string", "", "Source sketch ID (optional)", "來源草圖 ID（選填）"),
+    "sketch_line_id": field("string", "", "Source sketch line ID", "來源草圖直線 ID"),
+    "points": field("json", [[0, -10, 0], [0, -10, 10]], "Source sketch curve points", "來源草圖曲線點"),
+    "target_body_id": field("string", "", "Target body", "目標本體", reference="body"), "face_id": FACE,
+    "direction": field("vector3", [0, 1, 0], "Projection direction", "投影方向"),
+    "new_body": field("boolean", True, "Keep sources", "保留來源"),
+}}
+for _op, _en, _zh, _params in [
+    ("remove_faces", "Remove Faces", "移除面", {"face_ids": field("json", [5], "Face IDs", "面 ID"), "require_solid": field("boolean", False, "Require healed solid", "要求癒合實體")}),
+    ("replace_face", "Replace Face", "取代面", {"face_id": FACE, "replacement_origin": field("vector3", [12, 0, 0], "Replacement plane point", "替代平面點"), "replacement_normal": field("vector3", [1, 0, 0], "Replacement plane normal", "替代平面法向")}),
+    ("draft_parting_line", "Parting-line Draft", "分模線拔模", {"plane_origin": field("vector3", [0, 0, 5], "Parting plane", "分模平面"), "plane_normal": field("vector3", [0, 0, 1], "Pull direction", "拔模方向"), "angle_deg": field("number", 5, "Angle", "角度", **POSITIVE, maximum=45)}),
+    ("silhouette_split", "Silhouette Split", "輪廓分割", {"center": field("vector3", [5, 5, 5], "Cylinder axis point", "圓柱軸點"), "axis": field("vector3", [0, 1, 0], "Projection axis", "投影軸"), "radius": field("number", 4, "Silhouette radius", "輪廓半徑", **POSITIVE)}),
+]:
+    SCHEMAS[_op] = {"label": {"en": _en, "zh-TW": _zh}, "params": _params}
+SCHEMAS["remove_faces"]["result_kind"] = "sheet"
+
+
 def schemas():
     return copy.deepcopy(SCHEMAS)
+
+
+def open_properties(shape):
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE
+    from OCP.TopoDS import TopoDS
+
+    area, length = GProp_GProps(), GProp_GProps()
+    BRepGProp.SurfaceProperties_s(shape, area, 1e-10)
+    BRepGProp.LinearProperties_s(shape, length)
+    boundaries = ShapeAnalysis_FreeBounds(shape, False, False)
+    closed, opened = boundaries.GetClosedWires(), boundaries.GetOpenWires()
+    free_length = 0.0
+    free_edges = 0
+    for boundary in (closed, opened):
+        props = GProp_GProps()
+        BRepGProp.LinearProperties_s(boundary, props)
+        free_length += props.Mass()
+        free_edges += len(subshapes(boundary, TopAbs_EDGE))
+    seams = []
+    for raw in subshapes(shape, TopAbs_FACE):
+        face = TopoDS.Face_s(raw)
+        for edge in subshapes(face, TopAbs_EDGE):
+            if BRep_Tool.IsClosed_s(TopoDS.Edge_s(edge), face) and not any(edge.IsSame(old) for old in seams):
+                seams.append(edge)
+    return {"area_mm2": area.Mass(), "length_mm": length.Mass(), "free_boundary_length_mm": free_length,
+            "free_boundary_count": len(subshapes(closed, TopAbs_WIRE)) + len(subshapes(opened, TopAbs_WIRE)),
+            "free_edge_count": free_edges, "periodic_seams": len(seams)}
+
+
+def validate_open_result(shape, kind):
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+
+    if shape.IsNull() or not BRepCheck_Analyzer(shape).IsValid() or subshapes(shape, TopAbs_SOLID):
+        raise ValueError("invalid open native result")
+    props = open_properties(shape)
+    if kind == "sheet":
+        if shape.ShapeType() not in (TopAbs_FACE, TopAbs_SHELL):
+            raise ValueError("sheet requires one connected native face or open shell")
+        if props["area_mm2"] <= 1e-9 or props["free_edge_count"] == 0:
+            raise ValueError("sheet requires positive area and an open boundary")
+    elif subshapes(shape, TopAbs_FACE) or props["length_mm"] <= 1e-9:
+        raise ValueError("projected curve requires positive length and no faces")
 
 
 def number(value, name, *, minimum=None, positive=False):
@@ -250,6 +338,8 @@ def native_body(bodies, ident):
     body = bodies.get(ident)
     if body is None or body.backend != "occt":
         raise ValueError("reference requires an existing native OCCT body")
+    if body.kind != "solid":
+        raise ValueError(f"solid reference required; received {body.kind}")
     return body.raw
 
 
@@ -768,6 +858,25 @@ def modify(op, p, shape, edges=()):
     from OCP.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf, gp_Vec
 
     validate_params(op, p)
+    if op == "remove_faces":
+        return open_remove_faces(p, shape)
+    if op == "draft_parting_line":
+        return parting_draft(p, shape)
+    if op == "silhouette_split":
+        return silhouette_parts(p, shape)
+    if op == "replace_face":
+        face = face_by_id(shape, p["face_id"])
+        surface = BRepAdaptor_Surface(face)
+        if surface.GetType() != GeomAbs_Plane:
+            raise ValueError("replace face currently requires parallel planar replacement")
+        plane = surface.Plane()
+        normal = gp_Dir(*vector(p["replacement_normal"], "replacement normal"))
+        if abs(normal.Dot(plane.Axis().Direction())) < 1-1e-8:
+            raise ValueError("replacement plane cannot heal the adjacent faces in parallel-plane mode")
+        point = gp_Pnt(*vector(p["replacement_origin"], "replacement origin"))
+        distance = gp_Vec(plane.Location(), point).Dot(gp_Vec(plane.Axis().Direction()))
+        distance *= -1 if face.Orientation() == TopAbs_REVERSED else 1
+        return modify("offset_face", {"face_id": p["face_id"], "distance": distance}, shape)
     if op in ("rib", "web", "emboss"):
         return attached_feature(op, p, shape)
     if op in ("fillet", "chamfer"):
@@ -912,6 +1021,185 @@ def path_metrics(op, params):
     return {**derived, "start": [a.X(), a.Y(), a.Z()], "end": [b.X(), b.Y(), b.Z()], "length": props.Mass()}
 
 
+def curve_source(p, bodies):
+    ident = p.get("source_curve_id")
+    if ident:
+        source = bodies.get(ident)
+        if source is None or source.kind != "curve" or source.backend != "occt":
+            raise ValueError("source requires a retained native curve reference")
+        return source.raw
+    return line_wire(p["points"])
+
+
+def surface_feature(op, p, bodies):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform
+    from OCP.BRepFill import BRepFill
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell, BRepOffsetAPI_ThruSections
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    if op in ("surface_extrude", "ruled_surface"):
+        source = curve_source(p, bodies)
+        vec = gp_Vec(*vector(p["vector"], "extrusion vector"))
+        if vec.Magnitude() < 1e-9:
+            raise ValueError("zero extrusion/ruling vector")
+        if op == "surface_extrude":
+            return BRepPrimAPI_MakePrism(source, vec).Shape()
+        transform = gp_Trsf()
+        transform.SetTranslation(vec)
+        faces = []
+        for raw in subshapes(source, TopAbs_EDGE):
+            edge = TopoDS.Edge_s(raw)
+            other = TopoDS.Edge_s(BRepBuilderAPI_Transform(edge, transform, True).Shape())
+            faces.append(BRepFill.Face_s(edge, other))
+        if len(faces) == 1:
+            return faces[0]
+        sewing = BRepBuilderAPI_Sewing(1e-7)
+        for face in faces:
+            sewing.Add(face)
+        sewing.Perform()
+        return sewing.SewedShape()
+    if op == "surface_revolve":
+        axis = gp_Ax1(gp_Pnt(*vector(p["axis_origin"], "axis origin")), gp_Dir(*vector(p["axis_direction"], "axis direction")))
+        return BRepPrimAPI_MakeRevol(line_wire(p["points"]), axis, math.radians(p["angle_deg"])).Shape()
+    if op == "surface_sweep":
+        radius = p["path_radius"]
+        path = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(), gp_Dir(0, 0, 1)), radius), 0, math.radians(p["angle_deg"])).Edge()).Wire()
+        builder = BRepOffsetAPI_MakePipeShell(path)
+        builder.SetMode(True)
+        builder.Add(line_wire([[radius, 0, 0], [radius, 0, p["height"]]]))
+        builder.Build()
+        if not builder.IsDone():
+            raise ValueError("open-profile surface sweep failed")
+        return builder.Shape()
+    if op == "surface_loft":
+        sections = p["sections"]
+        if not isinstance(sections, list) or len(sections) < 2:
+            raise ValueError("surface loft requires at least two sections")
+        heights = [number(s.get("z"), "section height") for s in sections]
+        if any(a >= b for a,b in zip(heights, heights[1:])):
+            raise ValueError("surface loft sections must have increasing heights")
+        builder = BRepOffsetAPI_ThruSections(False, True, 1e-8)
+        for section, height in zip(sections, heights):
+            builder.AddWire(circle_wire(number(section.get("radius"), "section radius", positive=True), (0, 0, height)))
+        builder.Build()
+        if not builder.IsDone():
+            raise ValueError("surface loft failed")
+        return builder.Shape()
+    edges = p["edges"]
+    if not isinstance(edges, list) or len(edges) < 3:
+        raise ValueError("patch requires a closed edge loop")
+    segments = []
+    for edge in edges:
+        if not isinstance(edge, list) or len(edge) != 2:
+            raise ValueError("patch edge needs two endpoints")
+        segments.append([vector(point, "boundary point") for point in edge])
+    if any(math.dist(edge[1], following[0]) > 1e-8 for edge, following in zip(segments, segments[1:] + segments[:1])):
+        raise ValueError("patch boundary is not closed; gaps are not bridged")
+    builder = BRepBuilderAPI_MakeWire()
+    for a,b in segments:
+        builder.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(*a), gp_Pnt(*b)).Edge())
+    face = BRepBuilderAPI_MakeFace(builder.Wire(), True)
+    if not face.IsDone():
+        raise ValueError("patch currently requires a planar closed boundary")
+    return face.Face()
+
+
+def project_curves(p, bodies):
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepProj import BRepProj_Projection
+    from OCP.GProp import GProp_GProps
+    from OCP.gp import gp_Dir
+
+    target = bodies.get(p["target_body_id"])
+    if target is None or target.backend != "occt" or target.kind == "curve":
+        raise ValueError("projection target requires an existing native face")
+    source = line_wire(p["points"])
+    direction = gp_Dir(*vector(p["direction"], "projection direction"))
+    builder = BRepProj_Projection(source, face_by_id(target.raw, p["face_id"]), direction)
+    if not builder.IsDone():
+        raise ValueError("projection has no intersection with the target face")
+    props = GProp_GProps()
+    BRepGProp.LinearProperties_s(source, props)
+    origin = props.CentreOfMass()
+    candidates = []
+    while builder.More():
+        wire = builder.Current()
+        BRepGProp.LinearProperties_s(wire, props)
+        center = props.CentreOfMass()
+        distance = sum((a-b)*c for a,b,c in zip((center.X(),center.Y(),center.Z()), (origin.X(),origin.Y(),origin.Z()), (direction.X(),direction.Y(),direction.Z())))
+        if distance >= -1e-8:
+            candidates.append((distance, wire))
+        builder.Next()
+    if not candidates:
+        raise ValueError("projection has no forward intersection with the target face")
+    return min(candidates, key=lambda item: item[0])[1]
+
+
+def open_remove_faces(p, shape):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.TopAbs import TopAbs_FACE
+
+    faces = subshapes(shape, TopAbs_FACE)
+    ids = p["face_ids"]
+    if not isinstance(ids, list) or not ids or len(set(ids)) != len(ids) or any(type(i) is not int or not 0 <= i < len(faces) for i in ids):
+        raise ValueError("select existing, distinct faces to remove")
+    if p["require_solid"]:
+        raise ValueError("cannot maintain a closed solid after removing faces without healing faces")
+    sewing = BRepBuilderAPI_Sewing(1e-7)
+    for i, face in enumerate(faces):
+        if i not in ids:
+            sewing.Add(face)
+    sewing.Perform()
+    return sewing.SewedShape()
+
+
+def parting_draft(p, shape):
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+
+    halves = modify("split_body", p, shape)
+    if len(halves) != 2:
+        raise ValueError("parting line must intersect the drafted side faces")
+    origin, normal = vector(p["plane_origin"], "parting origin"), vector(p["plane_normal"], "parting normal")
+    drafted = []
+    for half in halves:
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(half, props)
+        center = props.CentreOfMass()
+        sign = 1 if sum((a-b)*n for a,b,n in zip((center.X(),center.Y(),center.Z()), origin, normal)) > 0 else -1
+        drafted.append(modify("draft", {**p, "plane_normal": [sign*x for x in normal]}, half))
+    result = boolean(drafted[0], drafted[1], "union")
+    unify = ShapeUpgrade_UnifySameDomain(result)
+    unify.Build()
+    return unify.Shape()
+
+
+def silhouette_parts(p, shape):
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.Bnd import Bnd_Box
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+    coords = bounds.Get()
+    extent = math.dist(coords[:3], coords[3:]) + p["radius"]
+    axis = vector(p["axis"], "cylinder axis")
+    magnitude = math.sqrt(sum(x*x for x in axis))
+    if magnitude < 1e-9:
+        raise ValueError("silhouette axis must be nonzero")
+    axis = [x/magnitude for x in axis]
+    center = vector(p["center"], "axis center")
+    source = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(*(c-extent*n for c,n in zip(center, axis))), gp_Dir(*axis)), p["radius"], 2*extent).Shape()
+    inside = boolean(shape, source, "intersection")
+    outside = boolean(shape, source, "difference")
+    return [inside, outside]
+
+
 def build(op, params, bodies=None):
     from OCP.BRepPrimAPI import (
         BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeRevol,
@@ -922,6 +1210,10 @@ def build(op, params, bodies=None):
     validate_params(op, params)
     p = {name: copy.deepcopy(spec["default"]) for name, spec in SCHEMAS[op]["params"].items()}
     p.update(params)
+    if op in SHEET_SCHEMAS:
+        return surface_feature(op, p, bodies or {})
+    if op == "project_to_surface":
+        return project_curves(p, bodies or {})
     if op == "native_sweep":
         return swept_feature(p, bodies or {})
     if op == "native_loft":

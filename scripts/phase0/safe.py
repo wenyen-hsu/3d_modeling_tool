@@ -51,7 +51,12 @@ def brep_feature_schemas() -> dict:
 
 def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid":
     _require_occt()
-    out = Solid("occt", _brep_features().build(op, params, bodies))
+    kind = _brep_features().SCHEMAS.get(op, {}).get("result_kind", "solid")
+    cls = {"solid": Solid, "sheet": Sheet, "curve": Curve}[kind]
+    out = cls("occt", _brep_features().build(op, params, bodies))
+    if kind != "solid":
+        _brep_features().validate_open_result(out.raw, kind)
+        return out
     _brep_features().validate_shape(out.raw)
     assert_solid(out, label=op)
     return out
@@ -63,8 +68,8 @@ def native_path_metrics(op: str, params: dict) -> dict:
 
 
 def native_compound(bodies, ids):
-    if not ids or any(ident not in bodies or bodies[ident].backend != "occt" for ident in ids):
-        raise KernelAssertError("component references missing native bodies")
+    if not ids or any(ident not in bodies or bodies[ident].backend != "occt" or bodies[ident].kind != "solid" for ident in ids):
+        raise KernelAssertError("component requires existing native solids; sheets and curves are not assembly solids")
     shape = _brep_features().compound([bodies[ident].copy().raw for ident in ids])
     _brep_features().validate_shape(shape)
     out = Solid("occt", shape)
@@ -74,6 +79,7 @@ def native_compound(bodies, ids):
 
 def native_modify(op: str, params: dict, body: "Solid", resolved=None):
     _require_occt()
+    assert_solid(body, label=op)
     if body.backend != "occt":
         raise KernelAssertError("native modification requires retained OCCT geometry")
     source = body.copy()
@@ -93,11 +99,15 @@ def native_modify(op: str, params: dict, body: "Solid", resolved=None):
     results = raw if isinstance(raw, list) else [raw]
     solids = []
     for shape in results:
+        if op == "remove_faces":
+            _brep_features().validate_open_result(shape, "sheet")
+            solids.append(Sheet("occt", shape))
+            continue
         _brep_features().validate_shape(shape)
         solid = Solid("occt", shape)
         assert_solid(solid, label=op)
         solids.append(solid)
-    if op == "split_body":
+    if op in ("split_body", "silhouette_split"):
         solids.sort(key=lambda solid: sum(solid.bounding_box(), ()))
         return solids
     return solids[0]
@@ -131,6 +141,8 @@ def require_kernel():
 class Solid:
     """Backend-neutral solid with manifold/volume asserts."""
 
+    kind = "solid"
+
     def __init__(self, backend: str, raw: Any):
         self.backend = backend
         self.raw = raw
@@ -140,14 +152,16 @@ class Solid:
             return Solid("usd-brep", self.raw.copy())
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
 
-        return Solid("occt", BRepBuilderAPI_Copy(self.raw).Shape())
+        return type(self)("occt", BRepBuilderAPI_Copy(self.raw).Shape())
 
     def is_manifold_solid(self) -> bool:
         if self.backend == "usd-brep":
             return bool(self.raw.is_manifold_solid())
         from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.TopAbs import TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
 
-        return bool(BRepCheck_Analyzer(self.raw).IsValid())
+        return bool(TopExp_Explorer(self.raw, TopAbs_SOLID).More() and BRepCheck_Analyzer(self.raw).IsValid())
 
     def volume(self, relative_accuracy: float = VOLUME_ACCURACY) -> float:
         if self.backend == "usd-brep":
@@ -213,6 +227,20 @@ class Solid:
         return self
 
 
+class Sheet(Solid):
+    kind = "sheet"
+
+    def volume(self, relative_accuracy=VOLUME_ACCURACY):
+        return 0.0
+
+    def is_manifold_solid(self):
+        return False
+
+
+class Curve(Sheet):
+    kind = "curve"
+
+
 def _validated_rigid_matrix(matrix) -> list[list[float]]:
     if hasattr(matrix, "homogeneous"):
         matrix = matrix.homogeneous
@@ -250,6 +278,8 @@ def _validated_rigid_matrix(matrix) -> list[list[float]]:
 
 def validate_native_solid(body: Solid) -> float:
     """Validate and measure a retained native OCCT solid without conversion."""
+    if getattr(body, "kind", None) != "solid":
+        raise MeasurementUnavailable(f"operation requires a native solid; received {getattr(body, 'kind', 'untyped')}")
     if getattr(body, "backend", None) != "occt":
         raise MeasurementUnavailable("sampled interference requires native OCCT B-Reps")
     if not occt_available():
@@ -537,6 +567,8 @@ def _occt_faces(shape):
 
 
 def assert_solid(body: Solid, *, label: str, min_volume: float = 1e-9) -> float:
+    if body.kind != "solid":
+        raise KernelAssertError(f"{label} requires a solid; received {body.kind}")
     manifold = body.is_manifold_solid()
     volume = body.volume(VOLUME_ACCURACY)
     if not manifold or volume <= min_volume:
@@ -554,6 +586,9 @@ def measure_solid(body: Solid) -> dict:
     mass-property substitute. Measurements are available only for geometry
     produced and retained as native OCCT B-Reps.
     """
+    if body.kind != "solid":
+        return {"available": False, "kind": body.kind, "reason": "solid mass properties require a solid",
+                **_brep_features().open_properties(body.raw)}
     if body.backend != "occt":
         return {
             "available": False,
@@ -932,6 +967,8 @@ def _occt_primitive_or_convert(body: Solid) -> Solid:
 
 
 def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
+    assert_solid(left, label=kind)
+    assert_solid(right, label=kind)
     if left.backend == "occt" and right.backend == "occt":
         out = Solid("occt", _brep_features().boolean(left.copy().raw, right.copy().raw, kind))
         _brep_features().validate_shape(out.raw)
@@ -2098,6 +2135,8 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "faces": body.face_count(),
         "manifold": body.is_manifold_solid(),
         "backend": body.backend,
+        "kind": body.kind,
+        "geometry_measurement": {"available": True, "kind": body.kind, **_brep_features().open_properties(body.raw)} if body.kind != "solid" else None,
         "bbox": {"min": [float(lo[0]), float(lo[1]), float(lo[2])],
                  "max": [float(hi[0]), float(hi[1]), float(hi[2])]},
     }

@@ -1432,6 +1432,8 @@ class Session:
         bodies = {pid: body for pid, body in self.component_bodies.items() if pid not in managed}
         for pid in sorted(owners):
             owned = [ident for ident in self.dag.bodies if self._body_component(ident) == pid]
+            if any(self.dag.bodies[ident].kind != "solid" for ident in owned):
+                raise ValueError(f"component {pid} requires solid bodies; sheet/curve conversion is not an assembly solid")
             body_id = "owned_" + hashlib.sha256(pid.encode()).hexdigest()[:32]
             history = _history_definitions(self.dag)
             history.append({"id": body_id, "op": "native_compound", "params": {"body_ids": owned},
@@ -1487,6 +1489,8 @@ class Session:
         source.select_body(body_id)
         if source.body is None:
             raise ValueError("the current part has no solid to capture")
+        if source.body.kind != "solid":
+            raise ValueError("capture component requires a solid; sheets and curves are not assembly solids")
         proposed_components = copy.deepcopy(self.components)
         component = {
             "id": pid,
@@ -1797,6 +1801,8 @@ class Session:
     def _physical_payload(self) -> dict:
         if self.dag.body is None:
             surface = {"available": False, "reason": "no modeled solid"}
+        elif self.dag.body.kind != "solid":
+            surface = self._measure_body(self.dag.body)
         else:
             if self._surface_measurement is None:
                 self._surface_measurement = self._measure_body(self.dag.body)
@@ -1965,6 +1971,7 @@ class Session:
             {
                 "id": body_id,
                 "op": self.dag.nodes[body_id.split(":result:")[0]].op,
+                "kind": body_mesh.get("kind", "solid"),
                 "mesh": copy.deepcopy(body_mesh),
             }
             for body_id, body_mesh in self.dag.body_meshes.items()

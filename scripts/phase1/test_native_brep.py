@@ -77,7 +77,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         }
 
     def rejected(self, operation):
-        self.session.select("face", 0, self.session.dag.active_body_id)
+        self.session.select("edge" if self.session.dag.body.kind == "curve" else "face", 0, self.session.dag.active_body_id)
         self.session.save_document_to_backup()
         before = self.signature()
         digest = hashlib.sha256(self.backup.read_bytes()).hexdigest()
@@ -108,6 +108,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         for ident in self.session.component_bodies:
             self.close(reopened.component_bodies[ident].volume(), self.session.component_bodies[ident].volume())
         for ident, values in expected["geometry"].items():
+            self.assertEqual(reopened.dag.bodies[ident].kind, self.session.dag.bodies[ident].kind)
             other = actual["geometry"][ident]
             self.assertEqual(other[0], "occt")
             self.close(other[1], values[1])
@@ -753,6 +754,207 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.volume(250 * math.pi)
         self.roundtrip()
 
+    def open_create(self, op, **params):
+        response = self.session.apply(op, params)
+        self.assertTrue(response["ok"], response.get("error"))
+        body = self.session.dag.body
+        self.assertEqual(body.backend, "occt")
+        self.assertIn(body.kind, ("sheet", "curve"))
+        self.assertFalse(body.is_manifold_solid())
+        self.close(body.volume(), 0)
+        self.assertEqual(body.copy().kind, body.kind)
+        self.assertEqual(self.session.payload()["kind"], body.kind)
+        self.assertFalse(self.session.payload()["physical"]["part"]["available"])
+        with self.assertRaisesRegex(self.session.dag.safe.KernelAssertError, "requires a solid"):
+            self.session.dag.safe.assert_solid(body, label="solid-only feature")
+        return self.session.dag.active_body_id
+
+    def sheet_metrics(self, area, boundary, loops, faces=1):
+        body = self.session.dag.body
+        self.assertEqual(body.kind, "sheet")
+        self.assertEqual(body.face_count(), faces)
+        metrics = self.session.payload()["geometry_measurement"]
+        self.assertTrue(metrics["available"])
+        self.close(metrics["area_mm2"], area)
+        self.close(metrics["free_boundary_length_mm"], boundary)
+        self.assertEqual(metrics["free_boundary_count"], loops)
+        self.close(self.session.payload()["physical"]["part"]["area_mm2"], area)
+        self.assertNotIn("volume_mm3", self.session.payload()["physical"]["part"])
+        self.assertTrue(self.session.payload()["indices"])
+        self.session.select("face", 0, self.session.dag.active_body_id)
+        self.assertEqual(self.session.dag.selection["kind"], "face")
+
+    def test_surface_extrude(self):
+        self.open_create("surface_extrude")
+        self.sheet_metrics(100, 40, 1)
+        self.rejected(lambda: self.session.apply("surface_extrude", {"vector": [0, 0, 0]}))
+        self.rejected(lambda: self.session.apply("surface_extrude", {"points": []}))
+        self.rejected(lambda: self.session.apply("shell", {"open_top": True, "face_id": 0}))
+        self.roundtrip()
+
+    def test_surface_revolve(self):
+        self.open_create("surface_revolve")
+        self.sheet_metrics(100*math.pi, 20*math.pi, 2)
+        self.assertEqual(self.session.payload()["geometry_measurement"]["periodic_seams"], 1)
+        self.rejected(lambda: self.session.apply("surface_revolve", {"angle_deg": 0}))
+        self.roundtrip()
+
+    def test_surface_sweep(self):
+        self.open_create("surface_sweep")
+        self.sheet_metrics(50*math.pi, 20+10*math.pi, 1)
+        self.rejected(lambda: self.session.apply("surface_sweep", {"angle_deg": 0}))
+        self.roundtrip()
+
+    def test_surface_loft(self):
+        self.open_create("surface_loft")
+        self.sheet_metrics(75*math.sqrt(5)*math.pi, 30*math.pi, 2)
+        self.rejected(lambda: self.session.apply("surface_loft", {"sections": [{"id": "a", "z": 0, "radius": 5}, {"id": "b", "z": 0, "radius": 5}]}))
+        self.roundtrip()
+
+    def test_surface_patch(self):
+        self.open_create("surface_patch")
+        self.sheet_metrics(100, 40, 1)
+        edges = copy.deepcopy(viewer._hist.NATIVE_SCHEMAS["surface_patch"]["params"]["edges"]["default"])
+        edges[-1][1][0] += 1
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": edges}))
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": []}))
+        self.roundtrip()
+
+    def test_ruled_surface(self):
+        self.open_create("ruled_surface")
+        self.sheet_metrics(50, 30, 1)
+        lengths = []
+        exp = TopExp_Explorer(self.session.dag.body.raw, TopAbs_EDGE)
+        while exp.More():
+            props = GProp_GProps()
+            BRepGProp.LinearProperties_s(exp.Current(), props)
+            lengths.append(props.Mass())
+            exp.Next()
+        for actual, expected in zip(sorted(lengths), [5, 5, 10, 10]):
+            self.close(actual, expected)
+        self.rejected(lambda: self.session.apply("ruled_surface", {"vector": [5, 0, 0]}))
+        self.roundtrip()
+
+    def test_remove_faces(self):
+        ident = self.create("box")
+        top = self.face_at(ident, 10)
+        self.rejected(lambda: self.session.apply("remove_faces", {"face_ids": [top, 0], "require_solid": True}))
+        self.open_create("remove_faces", face_ids=[top])
+        self.sheet_metrics(500, 40, 1, faces=5)
+        self.roundtrip()
+        self.assertTrue(self.session.undo()["ok"])
+        self.assertEqual(self.session.dag.body.kind, "solid")
+        self.volume(1000)
+        self.assertTrue(self.session.redo()["ok"])
+        self.assertEqual(self.session.dag.body.kind, "sheet")
+
+    def test_replace_face(self):
+        ident = self.create("box")
+        face = next(f["id"] for f in self.session.dag.body_meshes[ident]["face_frames"] if f["normal"][0] > .999)
+        self.rejected(lambda: self.session.apply("replace_face", {"face_id": face, "replacement_origin": [0, 20, 0], "replacement_normal": [0, 1, 0]}))
+        self.create("replace_face", face_id=face)
+        self.volume(1200)
+        self.bbox([0, 0, 0], [12, 10, 10])
+        self.assertEqual(self.session.dag.body.face_count(), 6)
+        self.roundtrip()
+
+    def test_draft_parting_line(self):
+        self.create("box")
+        self.rejected(lambda: self.session.apply("draft_parting_line", {"plane_origin": [0, 0, 20]}))
+        self.create("draft_parting_line")
+        self.assertEqual(len(self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_SOLID)), 1)
+        width = 10+10*math.tan(math.radians(5))
+        for z, expected in [(0, width), (5, 10), (10, width)]:
+            section = BRepAlgoAPI_Section(self.session.dag.body.raw, gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), False)
+            section.Build()
+            self.assertTrue(section.IsDone())
+            box = Bnd_Box()
+            BRepBndLib.AddOptimal_s(section.Shape(), box, False, False)
+            xmin, ymin, _, xmax, ymax, _ = box.Get()
+            self.close(xmax-xmin, expected)
+            self.close(ymax-ymin, expected)
+        self.roundtrip()
+
+    def test_silhouette_split(self):
+        self.create("box")
+        self.rejected(lambda: self.session.apply("silhouette_split", {"center": [30, 5, 30]}))
+        response = self.session.apply("silhouette_split", {})
+        self.assertTrue(response["ok"])
+        ids = list(self.session.dag.bodies)
+        self.assertEqual(len(ids), 2)
+        self.assertTrue(all(":result:" in ident for ident in ids))
+        volumes = sorted(self.session.dag.bodies[ident].volume() for ident in ids)
+        for actual, expected in zip(volumes, sorted([160*math.pi, 1000-160*math.pi])):
+            self.close(actual, expected)
+        self.close(sum(volumes), 1000)
+        cylinders = []
+        for body in self.session.dag.bodies.values():
+            self.assertTrue(body.is_manifold_solid())
+            exp = TopExp_Explorer(body.raw, TopAbs_FACE)
+            while exp.More():
+                surface = BRepAdaptor_Surface(TopoDS.Face_s(exp.Current()))
+                if surface.GetType() == GeomAbs_Cylinder:
+                    cylinders.append(surface.Cylinder())
+                exp.Next()
+        self.assertTrue(cylinders)
+        for cylinder in cylinders:
+            self.close(cylinder.Radius(), 4)
+            self.close(abs(cylinder.Axis().Direction().Y()), 1)
+            self.close(cylinder.Location().X(), 5)
+            self.close(cylinder.Location().Z(), 5)
+        self.roundtrip()
+        self.assertEqual(list(self.session.dag.bodies), ids)
+
+    def test_project_to_surface(self):
+        cylinder = self.create("cylinder")
+        sketch = viewer._hist._sketch.empty_sketch({"name": "source-xz", "kind": "xz", "origin": [0, -10, 0], "normal": [0, -1, 0], "xdir": [1, 0, 0]})
+        viewer._hist._sketch.add_line(sketch, [0, 0], [0, 10], lid="source_line")
+        self.assertTrue(self.session.apply("sketch", sketch)["ok"])
+        sketch_id = self.session.dag.order[-1]
+        original = copy.deepcopy(self.session.dag.nodes[sketch_id].params)
+        projected = self.open_create("project_to_surface", target_body_id=cylinder, face_id=0, sketch_id=sketch_id,
+            sketch_line_id="source_line", points=[[20, -10, 0], [20, -10, 10]])
+        self.assertEqual(self.session.dag.body.kind, "curve")
+        self.assertEqual(self.session.dag.nodes[sketch_id].params, original)
+        self.bbox([0, -5, 0], [0, -5, 10])
+        self.close(self.session.payload()["geometry_measurement"]["length_mm"], 10)
+        self.session.select("edge", 0, projected)
+        self.rejected(lambda: self.session.apply("project_to_surface", {"target_body_id": cylinder, "face_id": 0, "direction": [0, 0, 1]}))
+        self.rejected(lambda: self.session.apply("project_to_surface", {"target_body_id": cylinder, "sketch_id": sketch_id, "sketch_line_id": "deleted"}))
+        self.roundtrip()
+        self.open_create("surface_extrude", source_curve_id=projected, vector=[2, 0, 0])
+        self.sheet_metrics(20, 24, 1)
+        self.roundtrip()
+
+    def test_typed_sheet_rejected_by_solid_references(self):
+        solid = self.create("box")
+        sheet = self.open_create("surface_patch")
+        self.assertEqual({body["kind"] for body in self.session.payload()["bodies"]}, {"solid", "sheet"})
+        self.session.select_body(solid)
+        self.volume(1000)
+        self.session.select_body(sheet)
+        self.rejected(lambda: self.session.apply("combine", {"operation": "union", "target_body_id": solid, "tool_body_ids": [sheet], "keep_tools": True}))
+        self.rejected(lambda: self.session.apply("native_sweep", {"source_mode": "solid", "path_mode": "line", "source_body_id": sheet, "new_body": True}))
+        self.rejected(lambda: self.session.capture_component({"id": "sheet_component"}))
+        with self.assertRaisesRegex(self.session.dag.safe.MeasurementUnavailable, "requires a native solid"):
+            self.session.dag.safe.validate_native_solid(self.session.dag.body)
+        with self.assertRaisesRegex(self.session.dag.safe.MeasurementUnavailable, "requires a native solid"):
+            self.session.dag.safe.validate_native_solid(None)
+        self.assertFalse(self.session.dag.safe.Solid("occt", self.session.dag.body.raw).is_manifold_solid())
+        self.roundtrip()
+
+    def test_typed_sheet_component_conversion_rejected_atomically(self):
+        ident = self.create("native_extrude", output_mode="new_component")
+        top = self.face_at(ident, 10)
+        def unsupported():
+            with self.assertRaisesRegex(ValueError, "requires solid bodies"):
+                self.session.apply("remove_faces", {"face_ids": [top]})
+            return {"ok": False}
+        self.rejected(unsupported)
+        self.volume(1000)
+        self.assertEqual(len(self.session.components), 1)
+        self.roundtrip()
+
     def test_extrude_start_profile_offset_object(self):
         for mode, offset in [("profile", 0), ("offset", 2)]:
             with self.subTest(mode=mode):
@@ -829,7 +1031,8 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(set(payload["native_brep"]), {"box", "cylinder", "sphere", "torus", "revolve", "native_extrude", "combine",
                 "press_pull", "fillet", "chamfer", "shell", "draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "delete_feature",
-                "native_sweep", "native_loft", "rib", "web", "emboss", "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill"})
+                "native_sweep", "native_loft", "rib", "web", "emboss", "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill",
+                "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_patch", "ruled_surface", "project_to_surface", "remove_faces", "replace_face", "draft_parting_line", "silhouette_split"})
             for schema in payload["native_brep"].values():
                 self.assertEqual(set(schema["label"]), {"en", "zh-TW"})
                 for spec in schema["params"].values():
@@ -844,6 +1047,16 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
                 self.assertEqual(code, 200, result)
             self.rejected(lambda: request("/api/session/apply", {"op": "native_extrude", "args": {"profile": []}})[1])
             self.rejected(lambda: request("/api/session/edit", {"id": ident, "params": {"distance": 0}})[1])
+            self.assertEqual(payload["native_brep"]["surface_extrude"]["result_kind"], "sheet")
+            self.assertEqual(payload["native_brep"]["project_to_surface"]["result_kind"], "curve")
+            code, result = request("/api/session/apply", {"op": "surface_extrude", "args": {"new_body": False}})
+            self.assertEqual(code, 200, result)
+            self.assertEqual(result["kind"], "sheet")
+            ident = result["active_body_id"]
+            code, result = request("/api/session/edit", {"id": ident, "params": {"vector": [0, 0, 20]}})
+            self.assertEqual(code, 200, result)
+            self.sheet_metrics(200, 60, 1)
+            self.rejected(lambda: request("/api/session/edit", {"id": ident, "params": {"vector": [0, 0, 0]}})[1])
             self.roundtrip()
 
 
