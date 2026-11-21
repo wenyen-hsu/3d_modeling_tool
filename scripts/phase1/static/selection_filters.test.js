@@ -171,7 +171,7 @@ function viewportRouter(chosen, accepted = true) {
     filterState: { select_through: true }, current: { active_body_id: "A" },
     pickFiltered: async (entity, ray) => { requests.push({ entity, ray }); return accepted; },
     selectFromPointer: async (entity) => legacy.push(entity), sketchPick,
-    document: { getElementById: () => ({ value: "" }) },
+    document: { getElementById: () => ({ value: "", addEventListener() {} }) },
   };
   const route = runInNewContext(`${source}; pickFilteredFromViewport`, context);
   return { route, requests, legacy, sketchPick };

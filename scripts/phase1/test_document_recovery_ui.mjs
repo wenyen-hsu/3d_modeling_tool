@@ -141,7 +141,7 @@ function openSceneHarness(loaded, failure = null) {
     kinematicsPanel: { update: noOp },
     renderParameters: noOp, renderConfigurations: noOp, renderSketchPatterns: noOp, renderArcTools: noOp,
     constructionPlaneVisualBounds: (box) => box, constructionPlaneSize: 100, sketchTextViews: [],
-    renderBodies: noOp, renderMeshBodies: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
+    renderBodies: noOp, renderMeshBodies: noOp, renderMeshTools: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
     showPlane: noOp, showWorks: noOp, showSketch: noOp, renderSketchConstraints: noOp,
     fit: noOp, renderSelectionReadout: noOp, renderHistory: noOp, updateHistoryButtons: noOp,
     renderThreadCallout: (mesh) => callouts.push(mesh.thread_callouts || []),
