@@ -566,11 +566,11 @@
     "fields": [
       {
         "name": "flat_id",
-        "en": "Flat pattern",
-        "zh": "展開圖",
+        "en": "Target",
+        "zh": "目標",
         "type": "select",
         "value": "",
-        "source": "flats"
+        "source": "delete-targets"
       }
     ]
   }
@@ -596,6 +596,7 @@
     length: ["Developed length across bends (mm)", "跨折彎展開長度 (mm)"], width: ["Width along bend lines (mm)", "沿折線寬度 (mm)"],
     area: ["Flat area (mm²)", "展開面積 (mm²)"], bend_lines: ["Bend lines / direction", "折線／方向"],
     stale: ["Stale", "已過期"], yes: ["Yes", "是"], no: ["No", "否"], source: ["Source body", "來源本體"],
+    target_flat: ["Flat pattern", "展開圖"], target_sheet: ["Formed sheet body", "已成形鈑金本體"], target_body: ["Solid body", "實體本體"],
     overlay: ["Amber: frozen flat patterns (not selectable)", "琥珀色：凍結展開圖（不可選取）"],
     hint: ["mm · degrees · point lists and tables use JSON. Blank overrides use the rule. Select a command; load a history node to edit it.", "mm・度・點列與折彎表使用 JSON。空白覆寫值使用規則。選擇指令；載入歷史節點即可編輯。"]
   };
@@ -726,9 +727,18 @@
     return rows.concat(measurements);
   }
 
+  function deleteTargets(mesh = {}, t = key => key) {
+    const state = mesh.sheet_metal || {};
+    const sheets = new Set((state.sheets || []).map(item => item.id));
+    return [
+      ...(state.flat_patterns || []).map(item => ({ id: item.id, label: item.id + " · " + t("target_flat") })),
+      ...(mesh.bodies || []).map(item => ({ id: item.id, label: item.id + " · " + t(sheets.has(item.id) ? "target_sheet" : "target_body") }))
+    ];
+  }
+
   function overlayPlacement(modelBox, flatBox, index = 0) {
     const offset = [modelBox.max[0] + 15 + index * (flatBox.max[0] - flatBox.min[0] + 15) - flatBox.min[0], modelBox.min[1] - flatBox.min[1], modelBox.min[2] - flatBox.min[2]];
     return { offset, bbox: { min: flatBox.min.map((v, i) => v + offset[i]), max: flatBox.max.map((v, i) => v + offset[i]) } };
   }
-  return Object.freeze({ commands, reason, messages, buildArgs, valuesFromNode, formatNumber, formatValue, readoutRows, overlayPlacement });
+  return Object.freeze({ commands, reason, messages, buildArgs, valuesFromNode, formatNumber, formatValue, readoutRows, deleteTargets, overlayPlacement });
 });

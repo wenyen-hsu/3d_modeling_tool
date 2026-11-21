@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from OCP.BRep import BRep_Tool
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
@@ -18,6 +19,7 @@ from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakePrism
 from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+from OCP.Bnd import Bnd_Box
 from OCP.GC import GC_MakeArcOfCircle
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Line, GeomAbs_Plane
 from OCP.GProp import GProp_GProps
@@ -329,9 +331,11 @@ def flat_dimensions(solid, bend_line=None):
         along = np.asarray(bend_line[1], dtype=float) - bend_line[0]
         along /= np.linalg.norm(along)
         matrix[:2, :2] = [[along[1], -along[0]], along]
-    oriented = Solid("occt", transform(solid.raw, matrix))
-    lo, hi = oriented.bounding_box()
-    return hi[0] - lo[0], hi[1] - lo[1]
+    bounds = Bnd_Box()
+    BRepBndLib.AddOptimal_s(transform(solid.raw, matrix), bounds, False, False)
+    bounds.SetGap(0)
+    xmin, ymin, _, xmax, ymax, _ = bounds.Get()
+    return xmax - xmin, ymax - ymin
 
 
 def flat_outline(solid, thickness):

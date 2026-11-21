@@ -210,6 +210,14 @@ class SheetMetalTests(unittest.TestCase):
         self.near(snapshot["length"], 100)
         self.near(snapshot["width"], 50)
 
+    def test_flat_dimensions_have_no_tolerance_gap(self):
+        for leg, display in ((30, "54.131194"), (35, "59.131194")):
+            model = sm.sm_contour_flange(sm.default_rule(), [[0, 0], [20, 0], [20, leg]], 100)
+            snapshot = sm.flat_snapshot(model)
+            self.assertLess(abs(snapshot["length"] - (20 + leg + BA)), 1e-6)
+            self.assertLess(abs(snapshot["width"] - 100), 1e-6)
+            self.assertEqual(f'{snapshot["length"]:.6f}', display)
+
     def test_edge_flange_invalid(self):
         for length in (1.4, 1.5):
             model = self.base(length)

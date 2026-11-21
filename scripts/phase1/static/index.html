@@ -704,7 +704,7 @@
           <button id="sm-update_flat_pattern-apply" data-testid="sm-update_flat_pattern-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <form id="sm-delete_flat_pattern-form" data-sm-op="sm_delete_flat_pattern" hidden>
-          <label for="sm-delete_flat_pattern-flat_id"><span data-i18n="sheetmetal.sm_delete_flat_pattern.flat_id">Flat pattern</span><select id="sm-delete_flat_pattern-flat_id" data-testid="sm-delete_flat_pattern-flat_id" data-sm-field="flat_id" data-sm-source="flats"></select></label>
+          <label for="sm-delete_flat_pattern-flat_id"><span data-i18n="sheetmetal.sm_delete_flat_pattern.flat_id">Target</span><select id="sm-delete_flat_pattern-flat_id" data-testid="sm-delete_flat_pattern-flat_id" data-sm-field="flat_id" data-sm-source="delete-targets"></select></label>
           <button id="sm-delete_flat_pattern-apply" data-testid="sm-delete_flat_pattern-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <label for="sm-edit-node"><span data-i18n="sheetmetal.edit_node">History node to edit</span><select id="sm-edit-node" data-testid="sm-edit-node"></select></label>
@@ -2763,12 +2763,12 @@
       });
     }
 
-    function smOptions(select, values, fallback = "") {
+    function smOptions(select, values, fallback = "", labels = {}) {
       const previous = select.value;
       select.replaceChildren(...values.map(value => {
         const option = document.createElement("option");
         option.value = value;
-        option.textContent = value;
+        option.textContent = labels[value] || value;
         return option;
       }));
       select.value = values.includes(previous) ? previous : (values.includes(fallback) ? fallback : values[0] || "");
@@ -2787,6 +2787,12 @@
       document.querySelectorAll("#sheet-metal-panel [data-sm-source]").forEach(select => {
         const source = select.dataset.smSource;
         if (source === "bends") return;
+        if (source === "delete-targets") {
+          const targets = SheetMetal.deleteTargets(mesh, smText);
+          smOptions(select, targets.map(item => item.id), state.flat_patterns[0]?.id || mesh.active_body_id,
+            Object.fromEntries(targets.map(item => [item.id, item.label])));
+          return;
+        }
         const values = source === "rules" ? Object.keys(state.rules) :
           source === "sheets" ? state.sheets.map(item => item.id) :
           source === "flats" ? state.flat_patterns.map(item => item.id) : (mesh.bodies || []).map(item => item.id);

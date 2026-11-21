@@ -100,6 +100,27 @@ test("readouts have stable per-cell keys, six-decimal numbers, stale status and 
   assert.match(rows.find(r => r.id === "flat-n5-bend_lines").value, /up/);
 });
 
+test("delete targets include labelled flat patterns, formed sheets and other bodies without client-side type rejection", () => {
+  assert.deepEqual(sm.deleteTargets(), []);
+  assert.deepEqual(sm.deleteTargets({ bodies: [] }), []);
+  const mesh = { bodies: [{ id: "n3" }, { id: "n7" }], sheet_metal: {
+    sheets: [{ id: "n3" }], flat_patterns: [{ id: "n5" }]
+  } };
+  assert.deepEqual(sm.deleteTargets(mesh), [
+    { id: "n5", label: "n5 · target_flat" },
+    { id: "n3", label: "n3 · target_sheet" },
+    { id: "n7", label: "n7 · target_body" }
+  ]);
+  for (const target of sm.deleteTargets(mesh)) {
+    assert.deepEqual(sm.buildArgs("sm_delete_flat_pattern", { flat_id: target.id }), { flat_id: target.id });
+  }
+  assert.throws(() => sm.buildArgs("sm_delete_flat_pattern", { flat_id: "" }), /required/);
+  assert.match(sm.deleteTargets(mesh, key => sm.messages["zh-TW"][key])[1].label, /已成形鈑金本體/);
+  assert.match(html, /id="sm-delete_flat_pattern-flat_id"[^>]*data-sm-source="delete-targets"/);
+  assert.match(html, /SheetMetal.deleteTargets\(mesh, smText\)/);
+  assert.match(html, /option.textContent = labels\[value\] \|\| value/);
+});
+
 test("flat overlay is translated beside model, included in fit and excluded from picking", () => {
   const placement = sm.overlayPlacement({ min: [-5,0,0], max: [100,50,20] }, { min: [0,-24,0], max: [100,50,1.5] });
   assert.deepEqual(placement.offset, [115,24,0]);

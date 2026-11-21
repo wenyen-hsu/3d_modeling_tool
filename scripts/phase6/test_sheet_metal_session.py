@@ -287,7 +287,26 @@ class SheetMetalSessionTests(unittest.TestCase):
     def test_flat_pattern_delete_invalid(self):
         body = self.contour()
         self.flat(body)
+        before = copy.deepcopy(self.session.payload()["history"])
         self.rejected("sm_delete_flat_pattern", {"flat_id": body}, "not a flat")
+        self.assertEqual(self.session.payload()["history"], before)
+
+    def test_flat_pattern_delete_other_body_invalid(self):
+        body = self.contour()
+        self.flat(body)
+        self.apply("box", length=10, width=10, height=10, new_body=True)
+        other = self.session.dag.active_body_id
+        before = copy.deepcopy(self.session.payload()["history"])
+        self.rejected("sm_delete_flat_pattern", {"flat_id": other}, "not a flat")
+        self.assertEqual(self.session.payload()["history"], before)
+
+    def test_flat_dimensions_display_without_tolerance_gap(self):
+        for leg, display in ((30, "54.131194"), (35, "59.131194")):
+            body = self.contour(leg)
+            pattern = self.pattern(self.flat(body))
+            self.assertLess(abs(pattern["length"] - (20 + leg + BA)), 1e-6)
+            self.assertLess(abs(pattern["width"] - 100), 1e-6)
+            self.assertEqual(f'{pattern["length"]:.6f}', display)
 
     def test_convert_valid(self):
         self.apply("box", length=100, width=50, height=1.5, origin=[7, 11, 13], new_body=True)
