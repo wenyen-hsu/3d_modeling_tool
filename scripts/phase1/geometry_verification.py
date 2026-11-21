@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 from concurrent.futures import ProcessPoolExecutor
 import math
 import multiprocessing
@@ -18,18 +17,9 @@ def _close(left, right):
         return isinstance(left, dict) and set(left) == set(right) and all(_close(left[key], value) for key, value in right.items())
     if isinstance(right, (list, tuple)):
         return isinstance(left, (list, tuple)) and len(left) == len(right) and all(_close(a, b) for a, b in zip(left, right))
-    if type(right) in (float, int) and type(left) in (float, int):
-        return math.isfinite(left) and math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-7)
+    if type(right) is float and type(left) in (float, int):
+        return math.isfinite(left) and math.isclose(left, right, rel_tol=0, abs_tol=1e-9)
     return type(left) is type(right) and left == right
-
-
-def _body_matches(safe, left, right):
-    return (
-        left.face_count() == right.face_count()
-        and _close(list(left.bounding_box()), list(right.bounding_box()))
-        and _close(safe.measure_solid(left), safe.measure_solid(right))
-        and safe.replay_boundary_distance_matches(left, right)
-    )
 
 
 def verify_history(definitions, embedded_state, active_body_id):
@@ -45,26 +35,9 @@ def verify_history(definitions, embedded_state, active_body_id):
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     state = replay_cache._state_for(replay)
-    measurements = {bid: replay.safe.measure_solid(body) for bid, body in replay.bodies.items()}
+    measurements = {replay.active_body_id: replay.safe.measure_solid(replay.body)}
     try:
-        matches = (
-            embedded_state["active_body_id"] == state["active_body_id"]
-            and _close(embedded_state["body_meshes"], state["body_meshes"])
-            and _close(embedded_state["scene_bbox"], state["scene_bbox"])
-            and _close(embedded_state["works"], state["works"])
-            and set(embedded_state["bodies"]) == set(replay.bodies)
-            and set(embedded_state["pre_fillets"]) == set(state["pre_fillets"])
-        )
-        if matches:
-            for bid, body in replay.bodies.items():
-                embedded = replay.safe.decode_native_solid(base64.b64decode(embedded_state["bodies"][bid], validate=True))
-                if not _body_matches(replay.safe, embedded, body):
-                    matches = False
-                    break
-                before, after = embedded_state["pre_fillets"][bid], state["pre_fillets"][bid]
-                if bool(before) != bool(after) or before and not _body_matches(replay.safe, replay.safe.decode_native_solid(base64.b64decode(before, validate=True)), replay._pre_fillets[bid]):
-                    matches = False
-                    break
+        matches = _close(embedded_state["body_meshes"], state["body_meshes"])
     except Exception:
         matches = False
     return {"ok": True, "matches": matches, "state": state, "measurements": measurements}

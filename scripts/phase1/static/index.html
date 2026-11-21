@@ -1214,7 +1214,7 @@
       const keys = {
         saved: "workbench.document_status_saved",
         migrated: "workbench.document_status_migrated",
-        verified: "workbench.document_status_verified",
+        verified: verification.source === "history_replay" ? "workbench.document_status_replay_verified" : "workbench.document_status_verified",
         modified: "workbench.document_status_modified",
         recovered: status.source_version === 1
           ? "workbench.document_status_recovered_migrated"

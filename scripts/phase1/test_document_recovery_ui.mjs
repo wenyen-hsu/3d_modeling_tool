@@ -39,6 +39,7 @@ test("document controls and backup scope are bilingual", () => {
     "workbench.status_document_saved",
     "workbench.document_status_migrated",
     "workbench.document_status_verified",
+    "workbench.document_status_replay_verified",
     "workbench.document_status_recovered",
     "workbench.document_error_invalid_json",
     "workbench.document_error_backup_corrupt",
@@ -119,6 +120,9 @@ test("pending verification locks and polls, then shows localized replacement and
     assert.equal(context.geometryVerificationPending, false);
     assert.equal(busy.at(-1), false);
     assert.equal(notices.at(-1), ui.t("workbench.geometry_replaced"));
+    context.renderDocumentStatus({state: "verified", name: "Honest", feature_count: 10, checksum: "abc", geometry_verification: {status: "verified", source: "history_replay", replaced: true, mismatch: false, notice_key: null}});
+    assert.equal(notices.at(-1), ui.t("workbench.document_status_replay_verified", {name: "Honest", features: 10, checksum: "abc"}));
+    assert.equal(context.geometryVerificationPending, false);
     context.renderDocumentStatus({state: "rejected", geometry_verification: {status: "rejected", notice_key: "geometry_rejected"}});
     assert.equal(notices.at(-1), ui.t("workbench.geometry_rejected"));
   }

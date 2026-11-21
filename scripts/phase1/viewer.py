@@ -722,8 +722,7 @@ class Session:
                 if not _hist._replay_cache._restore_state(replay, result["state"]):
                     raise ValueError("verified replay result could not be restored")
                 matched = bool(result["matches"])
-                if not matched:
-                    self.dag = replay
+                self.dag = replay
                 self.dag._restored_from_embed = False
                 self._surface_measurement = None
                 self._measurement_cache = {id(self.dag.bodies[bid]): value for bid, value in result["measurements"].items()}
@@ -733,7 +732,8 @@ class Session:
                 self._geometry_verification = {
                     "status": "verified", "revision": revision,
                     "notice_key": None if matched else "geometry_replaced",
-                    "replaced": not matched, "elapsed_seconds": time.monotonic() - started,
+                    "replaced": True, "mismatch": not matched, "source": "history_replay",
+                    "elapsed_seconds": time.monotonic() - started,
                 }
             except Exception as exc:
                 for name, value in previous.items():

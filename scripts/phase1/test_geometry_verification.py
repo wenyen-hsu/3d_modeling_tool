@@ -50,6 +50,7 @@ class GeometryVerificationTests(unittest.TestCase):
         self.assertEqual(target.dag.body.face_count(), expected.dag.body.face_count())
         self.assertEqual(actual["physical"], expected.payload()["physical"])
         self.assertEqual(actual["bodies"], expected.payload()["bodies"])
+        self.assertEqual(target.dag.works.as_dict(), expected.dag.works.as_dict())
 
     def test_forged_native_body_and_recomputed_hashes_replace_geometry_and_mass(self):
         expected, document = self.cylinder()
@@ -62,6 +63,10 @@ class GeometryVerificationTests(unittest.TestCase):
         self.assertFalse(initial["physical"]["part"]["available"])
         self.assert_final(target, expected)
         self.assertTrue(target.geometry_verification_status()["replaced"])
+        replay = viewer.HistoryDAG()
+        replay.load_definitions(viewer._history_definitions(expected.dag), use_cache=False)
+        self.assertEqual(target.dag.body_meshes, replay.body_meshes)
+        self.assertAlmostEqual(target.dag.body.volume(), replay.body.volume(), places=9)
         self.assertEqual(target.geometry_verification_status()["notice_key"], "geometry_replaced")
 
     def test_different_history_embed_with_valid_hashes_replays_safely(self):
@@ -163,7 +168,18 @@ class GeometryVerificationTests(unittest.TestCase):
             target.load_document(logical)
         self.assert_final(target, expected)
 
-    def test_honest_ten_feature_http_open_under_four_seconds_and_verified_without_swap(self):
+    def test_mesh_comparison_notice_tolerance_and_exact_topology(self):
+        close = viewer._geometry_verification._close
+        self.assertTrue(close({}, {}))
+        self.assertTrue(close({"positions": [1.0], "indices": [0], "faces": 1, "volume": 10.0}, {"positions": [1.0 + 1e-10], "indices": [0], "faces": 1, "volume": 10.0}))
+        self.assertFalse(close({"positions": [1.0]}, {"positions": [1.0 + 1e-8]}))
+        self.assertFalse(close({"indices": [1]}, {"indices": [0]}))
+        self.assertFalse(close({"faces": 2}, {"faces": 1}))
+        self.assertFalse(close({"volume": 10.0}, {"volume": 11.0}))
+        self.assertFalse(close({"positions": [float("nan")]}, {"positions": [1.0]}))
+        self.assertFalse(close(None, {}))
+
+    def test_honest_ten_feature_three_http_opens_install_replay_without_notice(self):
         source = viewer.Session()
         legacy = json.loads((ROOT / "scripts/phase1/fixtures/thread-open-ten-feature.cadworkbench.json").read_bytes())
         with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
@@ -175,21 +191,29 @@ class GeometryVerificationTests(unittest.TestCase):
         target = viewer.Session()
         try:
             with patch.object(viewer, "SESSION", target), patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
-                start = time.perf_counter()
-                with urlopen(Request(f"http://127.0.0.1:{server.server_port}/api/document/import", data=saved, headers={"Content-Type": "application/json"}), timeout=20) as response:
-                    initial = json.loads(response.read())
-                opened = time.perf_counter() - start
-                original = target.dag
-                self.assertEqual(initial["geometry_verification"]["status"], "unverified")
-                self.assertLess(opened, 4)
-                self.assertEqual(target.wait_for_geometry_verification()["status"], "verified")
-                verified = time.perf_counter() - start
-                self.assertIs(target.dag, original)
-                self.assertFalse(target.geometry_verification_status()["replaced"])
-                self.assert_final(target, source)
-                with urlopen(f"http://127.0.0.1:{server.server_port}/api/document/verification") as response:
-                    self.assertEqual(json.loads(response.read())["status"], "verified")
-                print(f"HONEST EMBED HTTP OPEN {opened:.6f}s (<4s); VERIFIED {verified:.6f}s; NO SWAP", flush=True)
+                for run in range(1, 4):
+                    start = time.perf_counter()
+                    with urlopen(Request(f"http://127.0.0.1:{server.server_port}/api/document/import", data=saved, headers={"Content-Type": "application/json"}), timeout=20) as response:
+                        initial = json.loads(response.read())
+                    opened = time.perf_counter() - start
+                    original = target.dag
+                    original_bodies = dict(original.bodies)
+                    self.assertEqual(initial["geometry_verification"]["status"], "unverified")
+                    self.assertLess(opened, 4)
+                    status = target.wait_for_geometry_verification()
+                    verified = time.perf_counter() - start
+                    self.assertEqual(status["status"], "verified")
+                    self.assertIsNot(target.dag, original)
+                    for bid, body in original_bodies.items():
+                        self.assertIsNot(target.dag.bodies[bid], body)
+                    self.assertTrue(status["replaced"])
+                    self.assertFalse(status["mismatch"])
+                    self.assertIsNone(status["notice_key"])
+                    self.assertEqual(status["source"], "history_replay")
+                    self.assert_final(target, source)
+                    with urlopen(f"http://127.0.0.1:{server.server_port}/api/document/verification") as response:
+                        self.assertEqual(json.loads(response.read())["status"], "verified")
+                    print(f"HONEST EMBED RUN {run}: HTTP OPEN {opened:.6f}s (<4s); VERIFIED {verified:.6f}s; BACKGROUND {status['elapsed_seconds']:.6f}s; REPLAY NATIVES INSTALLED; NO NOTICE", flush=True)
         finally:
             server.shutdown()
             server.server_close()
