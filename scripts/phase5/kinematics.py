@@ -142,6 +142,8 @@ class Assembly:
         identifier(cid)
         if cid in self.components or type(grounded) is not bool:
             raise JointError("duplicate component or invalid grounding flag")
+        if any(p.get("path") == "ROOT/" + cid for p in self.components.values()):
+            raise JointError("duplicate component path")
         legacy._safe.validate_native_solid(body)
         pose = matrix(np.eye(4) if pose is None else pose)
         self.components[cid] = {"pose": pose.tolist(), "grounded": grounded}
@@ -156,6 +158,43 @@ class Assembly:
         if self._incoming(cid):
             raise JointError("detach the parent relationship before changing grounding")
         part["grounded"] = grounded
+
+    def _component_path(self, cid, visited=()):
+        if cid == "ROOT":
+            return "ROOT"
+        if cid in visited:
+            raise JointError("cyclic component hierarchy")
+        part = self._component(cid)
+        return self._component_path(part.get("parent", "ROOT"), (*visited, cid)) + "/" + part.get("name", cid)
+
+    @transaction
+    def create_internal_component(self, cid, body, parent="ROOT", local_transform=None,
+                                  name=None, source_body_id=None):
+        identifier(cid)
+        name = cid if name is None else name
+        if cid == "ROOT" or cid in self.components:
+            raise JointError("duplicate or reserved component id")
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or "/" in name or len(name) > 100:
+            raise JointError("component name must contain 1–100 characters without slashes")
+        if not isinstance(source_body_id, str) or not source_body_id.strip() or len(source_body_id) > 64:
+            raise JointError("internal component requires a source body id")
+        if body is None:
+            raise JointError("internal component requires a nonempty native source body")
+        if parent != "ROOT":
+            self._component(parent)
+        if any(p.get("parent", "ROOT") == parent and p.get("name", key) == name for key, p in self.components.items()):
+            raise JointError("duplicate component path")
+        volume = legacy._safe.validate_native_solid(body)
+        local = matrix(np.eye(4) if local_transform is None else local_transform)
+        root = (np.eye(4) if parent == "ROOT" else matrix(self.components[parent]["pose"])) @ local
+        self.components[cid] = {
+            "pose": root.tolist(), "grounded": False, "kind": "internal", "external_link": None,
+            "name": name, "parent": parent, "local_transform": local.tolist(),
+            "root_transform": root.tolist(), "path": self._component_path(parent) + "/" + name,
+            "source_body_id": source_body_id, "volume_mm3": volume,
+        }
+        self.bodies[cid] = body
+        return cid
 
     @transaction
     def add_origin(self, oid, cid, point=(0, 0, 0), z=(0, 0, 1), x=None):
@@ -177,7 +216,8 @@ class Assembly:
     @transaction
     def delete_component(self, cid):
         self._component(cid)
-        if (any(cid in (j["parent"], j["child"]) for j in self.joints.values())
+        if (any(p.get("parent") == cid for p in self.components.values())
+                or any(cid in (j["parent"], j["child"]) for j in self.joints.values())
                 or any(cid in pair for pair in self.contacts)
                 or any(cid in (r["parent"], r["child"]) for r in self.constraints.values())):
             raise JointError("component is used by an assembly relationship")
@@ -294,6 +334,13 @@ class Assembly:
                 pose, _ = self._solve_relations(relative, relation["relations"])
                 self.components[child]["pose"] = (matrix(self.components[parent]["pose"]) @ pose).tolist()
                 self._build_model()
+        for cid, part in self.components.items():
+            if part.get("kind") == "internal":
+                parent = part["parent"]
+                parent_pose = np.eye(4) if parent == "ROOT" else matrix(self.components[parent]["pose"])
+                part["local_transform"] = (np.linalg.inv(parent_pose) @ matrix(part["pose"])).tolist()
+                part["root_transform"] = copy.deepcopy(part["pose"])
+                part["path"] = self._component_path(cid)
         self._author_usd()
 
     def _build_model(self):
@@ -311,6 +358,9 @@ class Assembly:
                 j = self.joints[incoming] if incoming else None
                 if j and j["parent"] not in placements:
                     continue
+                container = part.get("parent", "ROOT")
+                if container != "ROOT" and container not in placements:
+                    continue
                 if part["grounded"]:
                     placements[cid], offsets[cid] = 0, matrix(part["pose"])
                     pending.remove(cid)
@@ -320,6 +370,12 @@ class Assembly:
                     placement = se3(part["pose"])
                     jm, q = pin.JointModelFreeFlyer(), [0, 0, 0, 0, 0, 0, 1]
                     parent_id, offset = 0, np.eye(4)
+                    if container != "ROOT":
+                        local = matrix(part["local_transform"])
+                        if not np.allclose(part["pose"], part["root_transform"], atol=1e-13, rtol=0):
+                            local = np.linalg.inv(matrix(self.components[container]["pose"])) @ matrix(part["pose"])
+                        placement = se3(offsets[container] @ local)
+                        parent_id = placements[container]
                 else:
                     a = self._origin(j["parent_origin"], j["parent"])
                     b = self._origin(j["child_origin"], cid)
@@ -848,12 +904,35 @@ class Assembly:
             raise JointError("component sources do not match the assembly")
         candidate = cls(name)
         for cid, part in definition["components"].items():
-            shape(part, "pose grounded", "component")
+            keys = "pose grounded"
+            if part.get("kind") == "internal":
+                keys += " kind external_link name parent local_transform root_transform path source_body_id volume_mm3"
+            shape(part, keys, "component")
             if type(part["grounded"]) is not bool:
                 raise JointError("invalid grounding flag")
             legacy._safe.validate_native_solid(bodies[cid])
-            candidate.components[cid] = {"pose": matrix(part["pose"]).tolist(), "grounded": part["grounded"]}
+            candidate.components[cid] = copy.deepcopy(part)
+            candidate.components[cid]["pose"] = matrix(part["pose"]).tolist()
         candidate.bodies = dict(bodies)
+        paths = set()
+        for cid, part in candidate.components.items():
+            path = candidate._component_path(cid)
+            if path in paths:
+                raise JointError("duplicate component path")
+            paths.add(path)
+            if part.get("kind") != "internal":
+                continue
+            name, source = part["name"], part["source_body_id"]
+            if (cid == "ROOT" or not isinstance(name, str) or not name.strip() or name != name.strip()
+                    or "/" in name or len(name) > 100 or part["external_link"] is not None
+                    or not isinstance(source, str) or not source.strip() or len(source) > 64):
+                raise JointError("invalid internal component")
+            parent_pose = np.eye(4) if part["parent"] == "ROOT" else matrix(candidate._component(part["parent"])["pose"])
+            volume = legacy._safe.validate_native_solid(bodies[cid])
+            if (path != part["path"] or not math.isclose(number(part["volume_mm3"]), volume, abs_tol=1e-9, rel_tol=1e-12)
+                    or not np.allclose(matrix(part["root_transform"]), part["pose"], atol=1e-9, rtol=0)
+                    or not np.allclose(parent_pose @ matrix(part["local_transform"]), part["pose"], atol=1e-9, rtol=0)):
+                raise JointError("inconsistent internal component transform, path or volume")
         for oid, origin in definition["origins"].items():
             shape(origin, "component frame", "origin")
             candidate._component(origin["component"])
@@ -1008,6 +1087,10 @@ class Assembly:
             transform = Gf.Matrix4d(*matrix(part["pose"]).T.flatten().tolist())
             xf.AddTransformOp().Set(transform)
             xf.GetPrim().SetCustomDataByKey("grounded", part["grounded"])
+            if part.get("kind") == "internal":
+                xf.GetPrim().SetCustomDataByKey("internalComponent", json.dumps({
+                    key: part[key] for key in ("kind", "external_link", "parent", "path", "local_transform", "source_body_id", "volume_mm3")
+                }, sort_keys=True, allow_nan=False))
         UsdGeom.Xform.Define(stage, "/World/joints")
         types = {"fixed": UsdPhysics.FixedJoint, "revolute": UsdPhysics.RevoluteJoint,
                  "prismatic": UsdPhysics.PrismaticJoint, "spherical": UsdPhysics.SphericalJoint}

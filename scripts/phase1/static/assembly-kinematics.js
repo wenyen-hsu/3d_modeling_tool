@@ -13,6 +13,7 @@
     en: {
       title: "Assembly kinematics", hint: "mm / degrees · native geometric contact stopping, not dynamics. Origin frames are component-local. Contact sets automatically stop move and drive at contact.",
       fixture: "F7 fixture", fixture_confirm: "Replace the kinematics assembly with BASE and LINK cubes? Modeled bodies and legacy assembly are kept.",
+      components_fixture: "F7 components fixture", create_internal_component: "Internal Component", name: "Component name", local_point: "Local position X, Y, Z (mm)", local_transform: "Local transform", root_transform: "Root-space transform", volume: "Source volume (mm³)", external_link: "External document link", none: "None",
       operation: "Operation", apply: "Apply", ready: "Ready", running: "Working / playing frames…", done: "Completed", empty: "No kinematic components. Capture a modeled body or load the F7 fixture.",
       add_component: "Capture modeled body", ground: "Ground component", unground: "Unground component", delete_component: "Delete unused component",
       add_origin: "Create Joint Origin", delete_origin: "Delete unused Joint Origin", add_joint: "Joint between existing components", as_built: "As-Built joint (keep poses)",
@@ -31,6 +32,7 @@
     "zh-TW": {
       title: "組立運動學", hint: "毫米／度 · 原生幾何接觸停止，非動力學。原點座標架相對於元件。接觸集合會自動阻止移動與驅動穿透。",
       fixture: "載入 F7 治具", fixture_confirm: "以 BASE 與 LINK 立方體取代運動學組立？既有建模本體與舊版組立將保留。",
+      components_fixture: "F7 元件治具", create_internal_component: "Internal 元件", name: "元件名稱", local_point: "區域位置 X、Y、Z（毫米）", local_transform: "區域轉換矩陣", root_transform: "根座標轉換矩陣", volume: "來源體積（立方毫米）", external_link: "外部文件連結", none: "無",
       operation: "操作", apply: "套用", ready: "就緒", running: "處理中／播放動畫影格…", done: "已完成", empty: "尚無運動學元件。請擷取建模本體或載入 F7 治具。",
       add_component: "擷取建模本體", ground: "固定元件至世界", unground: "解除元件固定", delete_component: "刪除未使用元件",
       add_origin: "建立關節原點", delete_origin: "刪除未使用關節原點", add_joint: "在既有元件間建立關節", as_built: "依現況建立關節（保留位姿）",
@@ -55,6 +57,7 @@
   const origin = () => [f("point", "vector", "0, 0, 0"), f("z", "vector", "0, 0, 1"), f("x", "optional_vector")];
   const coordinates = { rigid: [], fixed: [], revolute: ["angle"], slider: ["distance"], prismatic: ["distance"], cylindrical: ["angle", "slide"], pin_slot: ["angle", "slide"], planar: ["slide_x", "slide_y", "angle"], spherical: ["rx", "ry", "rz"], ball: ["rx", "ry", "rz"] };
   const schemas = {
+    create_internal_component: [f("cid", "text", "C1", "new_cid"), f("name", "text", "C1"), f("body_id", "bodies", "BODY-A"), f("parent", "text", "ROOT"), f("point", "vector", "0, 0, 0", "local_point"), f("z", "vector", "0, 0, 1"), f("x", "optional_vector")],
     add_component: [f("cid", "text", "C3", "new_cid"), f("body_id", "bodies"), f("position", "vector", "30, 0, 0"), f("grounded", "checkbox", false)],
     ground: [cid()], unground: [cid()], delete_component: [cid()],
     add_origin: [f("oid", "text", "origin1", "new_oid"), cid(), ...origin()], delete_origin: [f("oid", "origins")],
@@ -110,6 +113,7 @@
       delete args.position;
     }
     if (action === "as_built") { args.world_origin = frame(args.point, args.z, args.x); delete args.point; delete args.z; delete args.x; }
+    if (action === "create_internal_component") { args.local_transform = frame(args.point, args.z, args.x); delete args.point; delete args.z; delete args.x; }
     if (action === "constrain_components") args.relations = values.relations.map((row) => ({ kind: row.kind, parent_frame: frame(vector(row.parent_point), vector(row.parent_z)), child_frame: frame(vector(row.child_point), vector(row.child_z)), ...(row.kind === "plane" ? { distance: number(row.distance) } : {}) }));
     if (action === "rigid_group" && args.members.length < 2) throw new Error("members_required");
     if (action === "set_coordinates") { args.coordinates = { [args.coordinate]: args.value }; delete args.coordinate; delete args.value; }
@@ -151,6 +155,7 @@
     }
     element("h2", "title"); element("p", "hint").className = "hint";
     const fixture = element("button", "fixture"); fixture.type = "button"; fixture.id = "kin-fixture";
+    const componentsFixture = element("button", "components_fixture"); componentsFixture.type = "button"; componentsFixture.id = "kin-components-fixture";
     const controls = element("fieldset");
     const actionLabel = element("label", null, controls); element("span", "operation", actionLabel);
     const action = element("select", null, actionLabel); action.id = "kin-operation";
@@ -230,10 +235,18 @@
       matrices.replaceChildren();
       if (!Object.keys(state?.components || {}).length) element("p", "empty", matrices);
       for (const [cid, component] of Object.entries(state?.components || {})) {
-        const heading = element("h4", null, matrices); heading.textContent = `${cid} · ${t(component.grounded ? "fixed" : "free")}`;
+        const heading = element("h4", null, matrices); heading.textContent = `${component.path || cid} · ${t(component.grounded ? "fixed" : "free")}`;
+        if (component.kind === "internal") {
+          const info = element("p", null, matrices); info.textContent = `${t("create_internal_component")} · ${component.source_body_id} · ${t("volume")}: ${component.volume_mm3} · ${t("external_link")}: ${t("none")}`;
+          element("h4", "root_transform", matrices);
+        }
         const value = element("pre", null, matrices); value.textContent = component.pose.map((row) => row.map((v) => Number(v).toFixed(6)).join("  ")).join("\n");
+        if (component.kind === "internal") {
+          element("h4", "local_transform", matrices);
+          const local = element("pre", null, matrices); local.textContent = component.local_transform.map((row) => row.map((v) => Number(v).toFixed(6)).join("  ")).join("\n");
+        }
       }
-      hierarchy.textContent = JSON.stringify(state ? { joints: state.joints, groups: state.groups, links: state.links, contacts: state.contacts, origins: state.origins, constraints: state.constraints } : {}, null, 2);
+      hierarchy.textContent = JSON.stringify(state ? { components: state.components, joints: state.joints, groups: state.groups, links: state.links, contacts: state.contacts, origins: state.origins, constraints: state.constraints } : {}, null, 2);
       dof.textContent = `${t("total")}: ${state?.dof?.total ?? "—"}\n` + (measurement ? JSON.stringify(measurement, null, 2) : "—");
     }
     function update(next, measured) {
@@ -253,6 +266,7 @@
         }
         show(result); update(result, body.action === "kin_measure_dof" ? result.result : null);
         status.textContent = t("done");
+        return result;
       } catch (failure) {
         error.textContent = failure.payload?.error || (messages.en[failure.message] ? t(failure.message) : failure.message);
         status.textContent = t("ready");
@@ -277,13 +291,17 @@
       } catch (failure) { error.textContent = messages.en[failure.message] ? t(failure.message) : failure.message; }
     });
     fixture.addEventListener("click", async () => { if (!isBusy() && confirm(t("fixture_confirm"))) await execute({ action: "kin_fixture" }); });
+    componentsFixture.addEventListener("click", async () => {
+      const result = await execute({ action: "kin_components_fixture" });
+      if (result) { action.value = "create_internal_component"; renderForm(); }
+    });
     function translate() {
       root.querySelectorAll("[data-kin-label]").forEach((node) => { node.textContent = t(node.dataset.kinLabel); });
       root.querySelectorAll("[data-kin-aria]").forEach((node) => node.setAttribute("aria-label", t(node.dataset.kinAria)));
       refreshOptions(); renderState();
     }
     action.value = "add_component"; renderForm(); renderState();
-    return { update, translate, setBusy: (busy) => { controls.disabled = busy; fixture.disabled = busy; }, execute };
+    return { update, translate, setBusy: (busy) => { controls.disabled = busy; fixture.disabled = busy; componentsFixture.disabled = busy; }, execute };
   }
 
   return { messages, schemas, coordinates, vector, frame, buildRequest, transformedMesh, sceneGeometry, mount };

@@ -1084,13 +1084,31 @@ class Session:
             "drive", "animate", "edit_joint", "lock_joint", "suppress_joint", "add_motion_link",
             "add_contact_set", "measure_dof", "contact_distances", "set_coordinates",
         }
-        if action not in methods | {"add_component", "unground", "fixture"}:
+        if action not in methods | {"add_component", "unground", "fixture", "components_fixture", "create_internal_component"}:
             raise ValueError(f"unknown kinematics action {action!r}")
         proposed = copy.copy(self)
         proposed.kinematics = self.kinematics._candidate() if self.kinematics else _kinematics.Assembly()
         proposed.kinematic_components = copy.deepcopy(self.kinematic_components)
         proposed._measurement_cache = dict(self._measurement_cache)
-        if action == "fixture":
+        if action == "components_fixture":
+            if arguments:
+                raise ValueError("components fixture does not accept additional fields")
+            definitions = _history_definitions(self.dag)
+            if any(node["id"] == "BODY-A" for node in definitions):
+                raise ValueError("BODY-A already exists; existing bodies were not replaced")
+            source = _fresh_dag(definitions, self.dag.active_body_id)
+            source.add("box", {"length": 10, "width": 10, "height": 10, "new_body": True})
+            fixture_definitions = _history_definitions(source)
+            fixture_definitions[-1]["id"] = "BODY-A"
+            proposed.dag = _fresh_dag(fixture_definitions, "BODY-A")
+            proposed._persist_active_body_selection = True
+            proposed._surface_measurement = None
+            proposed._measurement_cache = {}
+            proposed.undo_stack = copy.deepcopy(self.undo_stack) + [definitions]
+            proposed.redo_stack = []
+            proposed._trim_undo_redo_stacks()
+            result = {"fixture": "FX-F7-COMPONENTS", "body_id": "BODY-A", "volume_mm3": _kinematics.legacy._safe.validate_native_solid(proposed.dag.body)}
+        elif action == "fixture":
             if arguments:
                 raise ValueError("fixture does not accept additional fields")
             source = HistoryDAG()
@@ -1106,8 +1124,10 @@ class Session:
             proposed.kinematics.add_origin("base_origin", "BASE")
             proposed.kinematics.add_origin("link_origin", "LINK")
             result = {"fixture": "FX-F7-JOINTS"}
-        elif action == "add_component":
-            if set(arguments) - {"cid", "name", "body_id", "pose", "grounded", "material"}:
+        elif action in {"add_component", "create_internal_component"}:
+            allowed = {"cid", "name", "body_id", "material"}
+            allowed |= {"parent", "local_transform"} if action == "create_internal_component" else {"pose", "grounded"}
+            if set(arguments) - allowed:
                 raise ValueError("unsupported component capture fields")
             cid = _kinematics.identifier(arguments.get("cid"))
             name = arguments.get("name", cid)
@@ -1118,9 +1138,15 @@ class Session:
             if type(body_id) is not str or body_id not in self.dag.bodies:
                 raise ValueError("capture requires an existing modeled body")
             source = _fresh_dag(_history_definitions(self.dag), body_id)
-            result = proposed.kinematics.add_component(
-                cid, source.body, arguments.get("pose"), arguments.get("grounded", False)
-            )
+            if action == "create_internal_component":
+                result = proposed.kinematics.create_internal_component(
+                    cid, source.body, parent=arguments.get("parent", "ROOT"),
+                    local_transform=arguments.get("local_transform"), name=name, source_body_id=body_id,
+                )
+            else:
+                result = proposed.kinematics.add_component(
+                    cid, source.body, arguments.get("pose"), arguments.get("grounded", False)
+                )
             proposed.kinematic_components[cid] = {
                 "id": cid, "name": name.strip(), "material": material,
                 "history": _history_definitions(source), "body_id": body_id,
@@ -1160,6 +1186,9 @@ class Session:
         self.kinematic_components = proposed.kinematic_components
         self._document_integrity_state = proposed._document_integrity_state
         self._validated_document_digest = proposed._validated_document_digest
+        if action == "components_fixture":
+            for key in ("dag", "_persist_active_body_selection", "_surface_measurement", "_measurement_cache", "undo_stack", "redo_stack"):
+                setattr(self, key, getattr(proposed, key))
         return payload
 
     @_session_locked

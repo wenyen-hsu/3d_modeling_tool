@@ -67,6 +67,64 @@ test("every kinematics operation is reachable through labeled typed forms and PO
   assert.equal(h.requests.length, Object.keys(api.schemas).length + 1);
 });
 
+test("Internal Component fixture selects BODY-A and posts a local frame under ROOT", async () => {
+  const response = payload(); response.bodies.push({ id: "BODY-A" });
+  const h = harness(response);
+  await h.get("kin-components-fixture").emit("click");
+  assert.deepEqual(h.requests[0].body, { action: "kin_components_fixture" });
+  assert.equal(h.get("kin-operation").value, "create_internal_component");
+  assert.equal(h.field("body_id").value, "BODY-A");
+  assert.equal(h.field("parent").value, "ROOT");
+  h.field("point").value = "10, 20, 30";
+  h.field("x").value = "0, 1, 0";
+  await h.submit();
+  assert.deepEqual(h.requests.at(-1).body, {
+    action: "kin_create_internal_component", cid: "C1", name: "C1", body_id: "BODY-A", parent: "ROOT",
+    local_transform: [[0, -1, 0, 10], [1, 0, 0, 20], [0, 0, 1, 30], [0, 0, 0, 1]],
+  });
+  assert.equal(h.get("kin-components-fixture").disabled, false);
+});
+
+test("Internal Component shows unique path, local/root transforms, native volume and no external link in both locales", () => {
+  const h = harness(), response = payload();
+  response.kinematics.components.C1 = { pose: pose(10), local_transform: pose(5), root_transform: pose(10), path: "ROOT/PARENT/C1", kind: "internal", external_link: null, source_body_id: "BODY-A", volume_mm3: 1000 };
+  h.panel.update(response);
+  for (const locale of ["en", "zh-TW"]) {
+    h.ui.setLocale(locale); h.panel.translate();
+    const text = h.get("kin-matrices").textContent;
+    assert.match(text, /ROOT\/PARENT\/C1/); assert.match(text, /1000/);
+    assert.ok(text.includes(api.messages[locale].local_transform));
+    assert.ok(text.includes(api.messages[locale].root_transform));
+    assert.ok(text.includes(api.messages[locale].external_link));
+    assert.ok(text.includes(api.messages[locale].none));
+    assert.match(text, /10\.000000/); assert.match(text, /5\.000000/);
+  }
+  assert.equal(api.messages["zh-TW"].create_internal_component, "Internal 元件");
+});
+
+test("Internal Component P99 server rejection preserves draft and accepted hierarchy", async () => {
+  const h = harness({ ok: false, error: "unknown component 'P99'" });
+  await h.choose("create_internal_component"); h.field("parent").value = "P99";
+  const hierarchy = h.get("kin-state").textContent;
+  await h.submit();
+  assert.equal(h.requests[0].body.parent, "P99");
+  assert.equal(h.get("kin-error").textContent, "unknown component 'P99'");
+  assert.equal(h.field("parent").value, "P99");
+  assert.equal(h.get("kin-state").textContent, hierarchy);
+  assert.equal(h.shown.length, 0);
+  await h.get("kin-components-fixture").emit("click");
+  assert.equal(h.field("parent").value, "P99");
+});
+
+test("Internal Component empty source and nonfinite local frame cannot mutate the scene", async () => {
+  const h = harness(); h.panel.update({ bodies: [], kinematics: null });
+  await h.choose("create_internal_component");
+  assert.equal(h.field("body_id").value, "");
+  h.field("point").value = "Infinity, 0, 0"; await h.submit();
+  assert.equal(h.requests.length, 0); assert.equal(h.shown.length, 0);
+  assert.match(h.get("kin-error").textContent, /finite/);
+});
+
 test("all seven joint kinds use existing component and origin selectors", async () => {
   const h = harness(); await h.choose("add_joint");
   for (const kind of ["rigid", "revolute", "slider", "cylindrical", "pin_slot", "planar", "ball"]) {

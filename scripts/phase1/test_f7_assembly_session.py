@@ -122,6 +122,63 @@ class F7AssemblySessionTests(unittest.TestCase):
         np.testing.assert_allclose(self.session.kinematics.components["LINK"]["pose"], pose(20, 5, 5), atol=1e-10)
         self.assert_dof(0, [])
 
+    def test_internal_component_valid_fixture_hierarchy_and_v3_roundtrip(self):
+        definitions = copy.deepcopy(self.session.dag.to_list())
+        bodies = set(self.session.dag.bodies)
+        original_assembly = self.session.kinematics.snapshot()
+        fixture = self.kin("components_fixture")
+        self.assertEqual(fixture["result"]["fixture"], "FX-F7-COMPONENTS")
+        self.assertEqual(set(self.session.dag.bodies), bodies | {"BODY-A"})
+        self.assertEqual(self.session.dag.to_list()[:-1], definitions)
+        self.assertEqual(self.session.kinematics.snapshot(), original_assembly)
+        self.assertAlmostEqual(kernel.legacy._safe.validate_native_solid(self.session.dag.bodies["BODY-A"]), 1000, places=9)
+        c1 = self.kin("create_internal_component", cid="C1", body_id="BODY-A", parent="ROOT", local_transform=pose(10))["kinematics"]["components"]["C1"]
+        self.assertEqual(c1["path"], "ROOT/C1")
+        self.assertEqual(c1["kind"], "internal")
+        self.assertEqual(c1["source_body_id"], "BODY-A")
+        self.assertIsNone(c1["external_link"])
+        self.assertAlmostEqual(c1["volume_mm3"], 1000, places=9)
+        np.testing.assert_allclose(c1["local_transform"], pose(10), atol=1e-12)
+        np.testing.assert_allclose(c1["root_transform"], pose(10), atol=1e-12)
+        self.kin("create_internal_component", cid="C2", body_id="BODY-A", parent="C1", local_transform=pose(0, 20))
+        before = self.session.kinematics.snapshot()
+        saved = self.request("/api/document/save", {})
+        self.assertEqual(saved["version"], 3)
+        backup = self.backup.read_bytes()
+        opened = self.request("/api/document/open", {"document": saved})
+        self.assertEqual(opened["kinematics"]["components"], before["components"])
+        self.assertIn("BODY-A", self.session.dag.bodies)
+        self.assertEqual(self.backup.read_bytes(), backup)
+        np.testing.assert_allclose(opened["kinematics"]["components"]["C2"]["root_transform"], pose(10, 20), atol=1e-9)
+
+    def test_internal_component_invalid_http_inputs_preserve_signature_and_saved_bytes(self):
+        self.kin("components_fixture")
+        self.kin("create_internal_component", cid="C1", body_id="BODY-A")
+        for arguments in ({"parent": "P99"}, {"name": "C1"}, {"body_id": ""},
+                          {"body_id": "C99"}, {"local_transform": pose(float("inf"))}):
+            with self.subTest(arguments=arguments):
+                self.reject("create_internal_component", **{"cid": "C2", "body_id": "BODY-A", **arguments})
+        self.reject("components_fixture")
+        self.reject("components_fixture", unexpected=True)
+        saved = self.request("/api/document/save", {})
+        for key, value in (("parent", "P99"), ("path", "ROOT/WRONG"), ("external_link", "external.json")):
+            malformed = copy.deepcopy(saved)
+            malformed["kinematics"]["assembly"]["components"]["C1"][key] = value
+            malformed["integrity"]["digest"] = viewer._document_content_digest(malformed)
+            with self.subTest(key=key):
+                self.reject_request("/api/document/open", {"document": malformed})
+
+    def test_internal_component_fixture_payload_failure_is_atomic(self):
+        original = viewer.Session.payload
+
+        def fail_candidate(session):
+            if session is not self.session and "BODY-A" in session.dag.bodies:
+                raise ValueError("injected internal fixture payload failure")
+            return original(session)
+
+        with patch.object(viewer.Session, "payload", fail_candidate):
+            self.reject("components_fixture")
+
     def test_revolute_valid_and_invalid_zero_axis(self):
         self.joint()
         self.kin("set_coordinates", jid="joint", coordinates={"angle": 10})

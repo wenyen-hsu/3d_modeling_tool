@@ -56,6 +56,62 @@ class F7JointTests(unittest.TestCase):
         np.testing.assert_allclose(self.asm.components["LINK"]["pose"], pose(20, 5, 5), atol=1e-10)
         self.assert_dof(0, [])
 
+    def test_internal_component_valid_root_nested_transforms_native_volume_and_roundtrip(self):
+        rotated = kernel.frame((5, 6, 7), (0, 0, 1), (0, 1, 0))
+        self.asm.create_internal_component("C1", self.box, local_transform=rotated, source_body_id="BODY-A")
+        self.asm.create_internal_component("C2", self.box, parent="C1", local_transform=pose(10), source_body_id="BODY-A")
+        c1, c2 = self.asm.components["C1"], self.asm.components["C2"]
+        self.assertEqual(c1["path"], "ROOT/C1")
+        self.assertEqual(c2["path"], "ROOT/C1/C2")
+        self.assertEqual(c1["kind"], "internal")
+        self.assertIsNone(c1["external_link"])
+        self.assertAlmostEqual(c1["volume_mm3"], 1000, places=9)
+        np.testing.assert_allclose(c1["local_transform"], rotated, atol=1e-12)
+        np.testing.assert_allclose(c2["root_transform"], np.array(rotated) @ pose(10), atol=1e-12)
+        self.asm.create_internal_component("C3", self.box, name="C2", source_body_id="BODY-A")
+        self.assertEqual(self.asm.components["C3"]["path"], "ROOT/C2")
+        rebuilt = kernel.Assembly.from_definition(self.asm.definition(), self.asm.bodies)
+        self.assertEqual(rebuilt.components, self.asm.components)
+        usd = self.asm.stage.GetPrimAtPath("/World/C2")
+        self.assertEqual(json.loads(usd.GetCustomDataByKey("internalComponent"))["path"], "ROOT/C1/C2")
+        moved = np.array(rotated)
+        moved[0, 3] += 20
+        self.asm.move_component("C1", moved)
+        np.testing.assert_allclose(self.asm.components["C2"]["pose"], moved @ pose(10), atol=1e-10)
+        np.testing.assert_allclose(self.asm.components["C2"]["local_transform"], pose(10), atol=1e-10)
+        self.asm.move_component("C2", pose(40))
+        np.testing.assert_allclose(self.asm.components["C2"]["pose"], pose(40), atol=1e-10)
+
+    def test_internal_component_invalid_parent_duplicate_empty_source_and_nonfinite_are_atomic(self):
+        self.asm.create_internal_component("C1", self.box, source_body_id="BODY-A")
+        invalid = [
+            lambda: self.asm.create_internal_component("C2", self.box, parent="P99", source_body_id="BODY-A"),
+            lambda: self.asm.create_internal_component("C2", self.box, name="C1", source_body_id="BODY-A"),
+            lambda: self.asm.create_internal_component("C1", self.box, source_body_id="BODY-A"),
+            lambda: self.asm.create_internal_component("ROOT", self.box, source_body_id="BODY-A"),
+            lambda: self.asm.create_internal_component("C2", None, source_body_id="C99"),
+            lambda: self.asm.create_internal_component("C2", self.box, source_body_id=""),
+            lambda: self.asm.create_internal_component("C2", self.box),
+            lambda: self.asm.create_internal_component("C2", self.box, local_transform=pose(float("nan")), source_body_id="BODY-A"),
+            lambda: self.asm.add_component("C1", self.box),
+        ]
+        for operation in invalid:
+            with self.subTest(operation=operation):
+                self.assert_atomic(operation)
+        self.asm.create_internal_component("C2", self.box, parent="C1", source_body_id="BODY-A")
+        self.assert_atomic(lambda: self.asm.delete_component("C1"))
+
+    def test_internal_component_invalid_persisted_hierarchy_is_rejected(self):
+        self.asm.create_internal_component("C1", self.box, source_body_id="BODY-A")
+        self.asm.create_internal_component("C2", self.box, parent="C1", source_body_id="BODY-A")
+        for key, value in (("parent", "P99"), ("parent", "C2"), ("path", "ROOT/WRONG"),
+                           ("local_transform", pose(9)), ("root_transform", pose(9)),
+                           ("volume_mm3", 123), ("external_link", "external.cadworkbench.json")):
+            definition = self.asm.definition()
+            definition["components"]["C1"][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises((kernel.JointError, ValueError)):
+                kernel.Assembly.from_definition(definition, self.asm.bodies)
+
     def test_rigid_invalid_grounded_conflict(self):
         self.asm.ground("LINK")
         self.assert_atomic(lambda: self.add_joint("rigid"))

@@ -11,6 +11,16 @@ the sidebar exposes typed forms for every operation below. Animate plays all
 returned world poses in the viewport and then restores the server's pose.
 Rejections show the server's error without applying its failure payload.
 
+The **F7 components fixture** / **F7 元件治具** button appends BODY-A and
+selects **Internal Component** / **Internal 元件**. Enter a component ID/name,
+source body, parent ID (`ROOT` for the current design), and local point/Z/X
+frame, then Apply. Component readouts report the unique containment path,
+native source volume, local and root-space matrices, and absence of an external
+document link. Containment is distinct from joint parentage: ungrounded internal
+occurrences retain free relative motion while inheriting their container's
+coordinate frame. Existing flat component USD Xforms remain in world space;
+`internalComponent` custom data records the containment path and local frame.
+
 Send JSON to `POST /api/assembly` with `action` and the fields below. Identifiers
 are strings; transforms are row-major 4×4 right-handed rigid matrices, with
 translation in column 4, in millimeters. Origin frames are component-local.
@@ -18,6 +28,8 @@ translation in column 4, in millimeters. Origin frames are component-local.
 | Action | Fields |
 | --- | --- |
 | `kin_fixture` | no fields; replaces only the kinematics assembly with native 10 mm BASE/LINK cubes (LINK world X = 15 mm), plus `base_origin` and `link_origin`; preserves modeled bodies and legacy assembly |
+| `kin_components_fixture` | no fields; appends native 10 mm cube `BODY-A` (1000 mm³) to modeled bodies for FX-F7-COMPONENTS; preserves existing bodies and assemblies; rejects an existing BODY-A rather than overwriting it |
+| `kin_create_internal_component` | `cid`, `body_id`, optional `parent` (virtual `ROOT` or an existing component ID), `name` (defaults to cid), `local_transform` (identity); retained native internal occurrence, no external document link |
 | `kin_add_component` | `cid`, optional `name`, `body_id` (defaults to active modeled body), `pose` (identity), `grounded` (false), `material` |
 | `kin_delete_component` | `cid` (must be unused by relationships) |
 | `kin_ground` / `kin_unground` | `cid`; ground optionally accepts `grounded` |
