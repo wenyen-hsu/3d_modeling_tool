@@ -1582,6 +1582,7 @@
         details,
       });
       renderWorkbenchState(mesh);
+      renderScene();
     }
 
     function renderWorkbenchState(mesh) {
@@ -3209,6 +3210,7 @@
     window.addEventListener("workbench:languagechange", () => {
       refreshThreadSelectors("hole-thread");
       refreshThreadSelectors("thread");
+      renderThreadCallout(current);
     });
     pressPullDistanceInput.addEventListener("input", () => {
       pressPullError = null;
@@ -3596,9 +3598,13 @@
       if (pick) await selectFromPointer(pick);
     });
 
-    function tick() {
+    function renderScene() {
       controls.update();
       renderer.render(scene, camera);
+    }
+
+    function tick() {
+      renderScene();
       requestAnimationFrame(tick);
     }
     tick();

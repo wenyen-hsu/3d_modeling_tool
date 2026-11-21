@@ -313,3 +313,50 @@ for (const feature of ["hole", "thread"]) {
   }
 }
 console.log("PASS existing Hole/Thread guidance re-translates EN→zh-TW and zh-TW→EN without repick, preserving keys, selection and Apply state");
+
+const calloutFunction = indexSource.match(/    function renderThreadCallout\(mesh = current\) \{[\s\S]*?\n    \}/)[0];
+const localeListener = indexSource.match(/    window\.addEventListener\("workbench:languagechange", \(\) => \{\n      refreshThreadSelectors\("hole-thread"\);[\s\S]*?\n    \}\);/)[0];
+const localizedFunction = indexSource.match(/    function localized\(key, params = \{\}\) \{[\s\S]*?\n    \}/)[0];
+for (const start of ["en", "zh-TW"]) {
+  for (const callout of [
+    { standard: "Unified UNC v1", designation: "1/4-20 UNC", pitch: 1.27, surface_diameter: 6.35,
+      major_diameter: 6.35, fit_class: "2A", hand: "left", mode: "cosmetic" },
+    { standard: "ISO metric fine v1", designation: "M8x1", pitch: 1, surface_diameter: 7,
+      major_diameter: 8, fit_class: "6H", hand: "right", mode: "modeled", source: "hole" },
+  ]) {
+    const listeners = new Map();
+    const annotation = editorElement();
+    const readout = editorElement();
+    const document = { getElementById: (id) => id === "thread-annotation" ? annotation : null, querySelectorAll: () => [] };
+    const window = { document,
+      CustomEvent: class { constructor(type) { this.type = type; } },
+      addEventListener: (type, listener) => listeners.set(type, listener),
+      dispatchEvent: (event) => listeners.get(event.type)?.(event),
+    };
+    runInNewContext(translationSource, { window });
+    const ui = window.WorkbenchUI;
+    ui.setLocale(start);
+    const mesh = { thread_callouts: [callout] };
+    const context = { window, document, workbenchUI: ui, holeThreadTools: tools,
+      current: mesh, threadCalloutReadout: readout, refreshThreadSelectors: () => {} };
+    runInNewContext(`${setTextFunction}\n${localizedFunction}\n${calloutFunction}\n${localeListener}\nrenderThreadCallout(current);`, context);
+    const before = annotation.textContent;
+    const expected = () => ui.t("workbench.thread_callout_summary", {
+      ...callout,
+      series: tools.seriesOptions(ui.t).find((series) => series.value === callout.standard).label,
+      hand: ui.t(callout.hand === "left" ? "workbench.thread_left" : "workbench.thread_right"),
+      mode: ui.t(callout.mode === "modeled" ? "workbench.thread_modeled" : "workbench.thread_cosmetic"),
+    });
+    ui.setLocale(start === "en" ? "zh-TW" : "en");
+    assert.equal(annotation.textContent, expected());
+    assert.equal(readout.textContent, expected());
+    assert.notEqual(annotation.textContent, before);
+    assert.equal(context.current, mesh);
+    context.current = { thread_callouts: [] };
+    ui.setLocale(start);
+    assert.equal(annotation.hidden, true);
+    assert.equal(annotation.textContent, "");
+    assert.equal(readout.textContent, "");
+  }
+}
+console.log("PASS Thread and tapped-Hole callouts re-render from current data on locale changes in both directions and clear stale overlays");
