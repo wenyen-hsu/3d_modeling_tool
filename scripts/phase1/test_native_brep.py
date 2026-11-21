@@ -77,7 +77,10 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         }
 
     def rejected(self, operation):
-        self.session.select("edge" if self.session.dag.body.kind == "curve" else "face", 0, self.session.dag.active_body_id)
+        if self.session.assembly is not None:
+            self.session.pick_selection({"kind": "component", "id": self.session.assembly.root})
+        else:
+            self.session.select("edge" if self.session.dag.body.kind == "curve" else "face", 0, self.session.dag.active_body_id)
         self.session.save_document_to_backup()
         before = self.signature()
         digest = hashlib.sha256(self.backup.read_bytes()).hexdigest()
@@ -192,7 +195,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         for actual, expected in zip(sum(control.dag.body.bounding_box(), ()), (0, 0, 0, 20, 10, 10)):
             self.close(actual, expected)
         self.rejected(lambda: self.session.sketch_action("set_parameter", {"name": "width", "expression": "0"}))
-        with patch.object(self.session.dag.safe, "extrude_contour", side_effect=RuntimeError("injected kernel failure")):
+        with patch.object(self.session.dag.safe, "sweep_sketch_regions", side_effect=RuntimeError("injected kernel failure")):
             self.rejected(lambda: self.session.sketch_action("set_parameter", {"name": "width", "expression": "21"}))
         self.roundtrip()
 

@@ -50,6 +50,26 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
             self.assertEqual(self.session.document_backup_path.read_bytes(), backup)
             self.assertEqual(json.dumps(self.session.selection_filter_payload(), sort_keys=True), selection)
 
+    def test_boolean_fast_path_preserves_exact_and_mesh_provenance(self):
+        safe = self.session.dag.safe
+        source = (Path(__file__).parent / "fixtures/legal-import/obj-open.obj").read_bytes()
+        mesh = safe.import_exchange_solid("obj", source)
+        exact = safe.native_feature("box", {"length": 10, "width": 10, "height": 10})
+        analytic_tool = safe.box((5, 0, 0), 10, 10, 10)
+        mesh_tool = safe.translate(mesh, (5, 0, 0))
+        self.assertFalse(mesh.native_exact)
+        self.assertFalse(analytic_tool.native_exact)
+        self.assertFalse(mesh_tool.native_exact)
+        for operation in ("union", "difference", "intersection"):
+            for left, right, expected in ((exact, safe.translate(exact, (5, 0, 0)), True),
+                                          (exact, analytic_tool, True), (mesh, analytic_tool, False),
+                                          (mesh, mesh_tool, False)):
+                with self.subTest(operation=operation, exact=expected, tool=right is mesh_tool):
+                    result = safe._occt_boolean(left, right, operation)
+                    self.assertIs(result.native_exact, expected)
+                    self.assertIs(result.copy().native_exact, expected)
+                    self.assertTrue(result.is_manifold_solid())
+
 
 if __name__ == "__main__":
     unittest.main()

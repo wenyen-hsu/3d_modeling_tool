@@ -1715,7 +1715,7 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
     assert_solid(right, label=kind)
     if left.backend == "occt" and right.backend == "occt":
         out = Solid("occt", _brep_features().boolean(left.copy().raw, right.copy().raw, kind),
-                    native_exact=left.native_exact and right.native_exact)
+                    native_exact=left.native_exact or right.native_exact)
         _brep_features().validate_shape(out.raw)
         assert_solid(out, label=f"boolean_{kind}")
         return out
