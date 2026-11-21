@@ -754,15 +754,39 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
         revolve_sketch_id = revolve.log[-1]["id"]
         rev = revolve.apply("sketch_revolve", {"axis_ref": "world-z"})
         self.assertTrue(rev["ok"])
+        volume = revolve.dag.body.volume()
+        self.assertEqual(rev["bbox"], {"min": [-8.0, -8.0, 0.0], "max": [8.0, 8.0, 4.0]})
         revolve_result = revolve.edit(revolve_plane_node, {
             "a": [0, 0, 0], "b": [10, 0, 0], "c": [0, 0, 10],
         })
         self.assertEqual(revolve.dag.current_sketch()["plane"]["ref"], revolve_plane_ref)
         self.assertEqual(revolve.dag.nodes[revolve.dag.order[-1]].params["source_sketch_id"], revolve_sketch_id)
-        self.assertNotEqual(revolve_result["bbox"], rev["bbox"])
+        self.assertEqual(revolve_result["bbox"], rev["bbox"])
+        self.assertAlmostEqual(revolve.dag.body.volume(), volume, delta=1e-6)
         reopened_revolve = Session()
         reopened_revolve.load_document(revolve.save_document())
         self.assertEqual(reopened_revolve.dag.current_sketch()["plane"]["ref"], revolve_plane_ref)
+
+    def test_plane_translation_rebuilds_revolved_sketch(self):
+        revolve = Session()
+        revolve.apply("plane_points", {
+            "a": [0, 0, 0], "b": [0, 10, 0], "c": [0, 0, 10],
+        })
+        revolve_plane_node = revolve.log[-1]["id"]
+        revolve.apply("sketch")
+        rev = revolve.apply("sketch_revolve", {"axis_ref": "world-z"})
+        self.assertTrue(rev["ok"])
+        volume = revolve.dag.body.volume()
+        revolve_result = revolve.edit(revolve_plane_node, {
+            "a": [0, 0, 2], "b": [10, 0, 2], "c": [0, 0, 12],
+        })
+        self.assertTrue(revolve_result["ok"])
+        self.assertNotEqual(revolve_result["bbox"], rev["bbox"])
+        self.assertEqual(revolve_result["bbox"], {"min": [-8.0, -8.0, 2.0], "max": [8.0, 8.0, 6.0]})
+        self.assertAlmostEqual(revolve.dag.body.volume(), volume, delta=1e-6)
+        reopened = Session()
+        reopened.load_document(revolve.save_document())
+        self.assertEqual(reopened.dag.mesh["bbox"], revolve_result["bbox"])
 
     def test_offset_selected_planar_face_is_body_bound(self):
         session = Session()

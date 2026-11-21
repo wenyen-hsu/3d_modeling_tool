@@ -58,11 +58,12 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
         analytic_tool = safe.box((5, 0, 0), 10, 10, 10)
         mesh_tool = safe.translate(mesh, (5, 0, 0))
         self.assertFalse(mesh.native_exact)
-        self.assertFalse(analytic_tool.native_exact)
+        self.assertTrue(analytic_tool.native_exact)
         self.assertFalse(mesh_tool.native_exact)
         for operation in ("union", "difference", "intersection"):
             for left, right, expected in ((exact, safe.translate(exact, (5, 0, 0)), True),
                                           (exact, analytic_tool, True), (mesh, analytic_tool, False),
+                                          (exact, mesh_tool, False), (mesh_tool, exact, False),
                                           (mesh, mesh_tool, False)):
                 with self.subTest(operation=operation, exact=expected, tool=right is mesh_tool):
                     result = safe._occt_boolean(left, right, operation)

@@ -1450,7 +1450,7 @@ def official_symmetric_part() -> Solid:
         cyl = BRepPrimAPI_MakeCylinder(
             gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), 8, 6
         ).Shape()
-        out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape())
+        out = Solid("occt", BRepAlgoAPI_Fuse(box, cyl).Shape(), native_exact=True)
         assert_solid(out, label="official_symmetric_part")
         return out
     if _prefer_usd():
@@ -1478,6 +1478,7 @@ def box(origin=(0.0, 0.0, 0.0), length=10.0, width=10.0, height=10.0) -> Solid:
     out = Solid(
         "occt",
         BRepPrimAPI_MakeBox(gp_Pnt(*origin), length, width, height).Shape(),
+        native_exact=True,
     )
     assert_solid(out, label="box")
     return out
@@ -1564,7 +1565,7 @@ def extrude(
         raise KernelAssertError("extrude: zero direction")
     vec.Normalize()
     vec.Scale(distance)
-    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape())
+    out = Solid("occt", BRepPrimAPI_MakePrism(face, vec).Shape(), native_exact=True)
     assert_solid(out, label="extrude")
     return out
 
@@ -1671,6 +1672,7 @@ def cylinder(
         BRepPrimAPI_MakeCylinder(
             gp_Ax2(gp_Pnt(*origin), gp_Dir(0, 0, 1)), radius, height
         ).Shape(),
+        native_exact=True,
     )
     assert_solid(out, label="cylinder")
     return out
@@ -1691,7 +1693,7 @@ def sphere(radius=5.0, center=(0.0, 0.0, 0.0)) -> Solid:
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
     from OCP.gp import gp_Pnt
 
-    out = Solid("occt", BRepPrimAPI_MakeSphere(gp_Pnt(*center), radius).Shape())
+    out = Solid("occt", BRepPrimAPI_MakeSphere(gp_Pnt(*center), radius).Shape(), native_exact=True)
     assert_solid(out, label="sphere")
     return out
 
@@ -1700,7 +1702,7 @@ def torus(center=(0.0, 0.0, 0.0), major_radius=5.0, minor_radius=1.0) -> Solid:
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
-    out = Solid("occt", BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(*center), gp_Dir(0, 0, 1)), major_radius, minor_radius).Shape())
+    out = Solid("occt", BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(*center), gp_Dir(0, 0, 1)), major_radius, minor_radius).Shape(), native_exact=True)
     assert_solid(out, label="torus")
     return out
 
@@ -1715,7 +1717,7 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
     assert_solid(right, label=kind)
     if left.backend == "occt" and right.backend == "occt":
         out = Solid("occt", _brep_features().boolean(left.copy().raw, right.copy().raw, kind),
-                    native_exact=left.native_exact or right.native_exact)
+                    native_exact=left.native_exact and right.native_exact)
         _brep_features().validate_shape(out.raw)
         assert_solid(out, label=f"boolean_{kind}")
         return out
@@ -1731,7 +1733,7 @@ def _occt_boolean(left: Solid, right: Solid, kind: str) -> Solid:
         raw = BRepAlgoAPI_Common(a, b).Shape()
     else:
         raise ValueError(kind)
-    preserve_native = left.native_exact or right.native_exact
+    preserve_native = left.native_exact and right.native_exact
     out = Solid("occt", raw, native_exact=preserve_native)
     assert_solid(out, label=f"boolean_{kind}")
     return out
@@ -1817,7 +1819,7 @@ def revolve(
     raw = BRepPrimAPI_MakeRevol(
         face, gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), radians(angle_deg)
     ).Shape()
-    out = Solid("occt", raw)
+    out = Solid("occt", raw, native_exact=True)
     assert_solid(out, label="revolve")
     return out
 
@@ -3413,7 +3415,7 @@ def extrude_circle_profiles(profiles, *, distance=4.0, plane=None, direction=Non
         point = plane_point_uv(plane, *center)
         edge = BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(*point), gp_Dir(*normal)), radius)).Edge()
         face = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(edge).Wire()).Face()
-        result = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(distance * v for v in direction))).Shape())
+        result = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(distance * v for v in direction))).Shape(), native_exact=True)
         assert_solid(result, label="circular sketch profile")
         results.append(result)
     return results
@@ -3449,7 +3451,7 @@ def _profile_solid(faces, operation, label):
         builder.MakeCompound(raw)
         for shape in shapes:
             builder.Add(raw, shape)
-    out = Solid("occt", raw).to_usd_brep()
+    out = Solid("occt", raw, native_exact=True).to_usd_brep()
     assert_solid(out, label=label)
     return out
 
@@ -3504,7 +3506,7 @@ def extrude_contour(
     pts3 = [plane_point_uv(plane, float(p[0]), float(p[1])) for p in points_uv]
     direction = tuple(direction) if direction is not None else tuple(_unit(plane["normal"]))
     _require_occt()
-    out = Solid("occt", _brep_features().prism(pts3, distance, direction))
+    out = Solid("occt", _brep_features().prism(pts3, distance, direction), native_exact=True)
     _brep_features().validate_shape(out.raw)
     assert_solid(out, label="extrude_contour")
     return out
@@ -3543,7 +3545,7 @@ def revolve_contour(
     raw = BRepPrimAPI_MakeRevol(
         face, gp_Ax1(gp_Pnt(*origin), gp_Dir(*direction)), radians(float(angle_deg))
     ).Shape()
-    out = Solid("occt", raw)
+    out = Solid("occt", raw, native_exact=True)
     assert_solid(out, label="revolve_contour")
     return out
 
@@ -3591,7 +3593,7 @@ def sweep(
     if not mk.IsDone():
         raise KernelAssertError("sweep: pipe shell failed")
     mk.MakeSolid()
-    out = Solid("occt", mk.Shape())
+    out = Solid("occt", mk.Shape(), native_exact=True)
     assert_solid(out, label="sweep")
     return out
 
@@ -3638,7 +3640,7 @@ def loft(
     thru.Build()
     if not thru.IsDone():
         raise KernelAssertError("loft: ThruSections failed")
-    out = Solid("occt", thru.Shape())
+    out = Solid("occt", thru.Shape(), native_exact=True)
     assert_solid(out, label="loft")
     return out
 
@@ -3676,7 +3678,7 @@ def _oriented_cylinder(
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
     ax = gp_Ax2(gp_Pnt(*_vec3(origin)), gp_Dir(*_unit(direction)))
-    return Solid("occt", BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape())
+    return Solid("occt", BRepPrimAPI_MakeCylinder(ax, float(radius), float(height)).Shape(), native_exact=True)
 
 
 def _finite_positive(value, label: str) -> float:
@@ -3785,7 +3787,7 @@ def _thread_tool(
     pipe.MakeSolid()
     if not pipe.IsDone() or pipe.Shape().IsNull():
         raise KernelAssertError("thread helical sweep did not produce a solid")
-    tool = Solid("occt", pipe.Shape())
+    tool = Solid("occt", pipe.Shape(), native_exact=True)
     _assert_thread_tool(tool)
     window_radius = max(base_radius, tip_radius) + pitch
     extensions = [0.0, 0.0]
@@ -3895,7 +3897,7 @@ def hole(
             diameter / 2.0,
             sink_depth + start_clearance,
         ).Shape()
-        out = combine(out, Solid("occt", cone))
+        out = combine(out, Solid("occt", cone, native_exact=True))
 
     if style == "tapped":
         spec = thread_specification(thread_designation, thread_standard)
@@ -4233,7 +4235,7 @@ def _fuse_occt(left: Solid, right: Solid, label: str) -> Solid:
     fuse = BRepAlgoAPI_Fuse(_as_occt(left).raw, _as_occt(right).raw)
     if not fuse.IsDone():
         raise KernelAssertError(f"{label}: native OCCT fuse failed")
-    out = Solid("occt", fuse.Shape(), native_exact=left.native_exact or right.native_exact)
+    out = Solid("occt", fuse.Shape(), native_exact=left.native_exact and right.native_exact)
     assert_solid(out, label=label)
     return out
 
@@ -4373,7 +4375,7 @@ def capture_feature_seed(before, after, op, params, resolved):
         seed["normal"] = normal
         distance = _finite_number(params.get("distance", 2), "press-pull distance")
         seed["operation"] = "join" if distance > 0 else "cut"
-        seed["tool"] = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * distance for v in normal))).Shape())
+        seed["tool"] = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * distance for v in normal))).Shape(), native_exact=before.native_exact)
     elif op in ("fillet", "chamfer"):
         _, edges = _unique_edge_polylines(before.raw, 0.2)
         ids = resolved.get("edge_ids") or []
@@ -4389,7 +4391,7 @@ def capture_feature_seed(before, after, op, params, resolved):
                 raise KernelAssertError("seed feature tool extraction failed")
             props = _mass_properties(difference.Shape())
             if props.Mass() > 1e-8:
-                seed["deltas"].append((operation, Solid("occt", difference.Shape())))
+                seed["deltas"].append((operation, Solid("occt", difference.Shape(), native_exact=before.native_exact and after.native_exact)))
         if not seed["deltas"]:
             raise KernelAssertError("seed feature has no material change")
     else:
@@ -4476,7 +4478,7 @@ def pattern_feature(body, seed, params, curve=None):
                 point = _feature_point(seed["point"], transform)
                 normal = _feature_point(seed["normal"], transform, True)
                 face = _feature_face(result, point, normal)
-                tool = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * original["distance"] for v in normal))).Shape())
+                tool = Solid("occt", BRepPrimAPI_MakePrism(face, gp_Vec(*(v * original["distance"] for v in normal))).Shape(), native_exact=result.native_exact)
                 result = apply_feature_tool(result, tool, seed["operation"])
             else:
                 result = apply_feature_tool(result, _transform_solid(seed["tool"], transform), seed.get("operation", original.get("operation")))
