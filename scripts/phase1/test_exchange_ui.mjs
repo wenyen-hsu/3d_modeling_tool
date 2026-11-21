@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const source = fs.readFileSync(new URL("./static/exchange-ui.js", import.meta.url), "utf8");
+const index = fs.readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
+const i18n = fs.readFileSync(new URL("./static/ui-i18n.js", import.meta.url), "utf8");
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const canvas = {
+  id: "canvas-1", name: "Reference", image_sha256: "abc", image_base64: "aW1hZ2U=", mime: "image/png",
+  width_px: 1000, height_px: 500, scale_mm_per_px: 0.1,
+  origin: [0, 0, 0], plane: { xdir: [1, 0, 0], normal: [0, 0, 1] },
+};
+const payload = {
+  history: [{ id: "sketch-1", op: "insert_svg", params: { name: "Part.svg" } }],
+  works: { planes: { "world-xy": {}, "world-xz": {} } },
+  bodies: [{ id: "body-1", mesh: { face_frames: [{ id: 0 }] } }], canvases: [],
+};
+
+function load() {
+  class Element {
+    constructor() { this.value = ""; this.files = []; this.children = []; this.listeners = {}; this.textContent = ""; this.classes = new Set(); }
+    classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
+    replaceChildren(...children) { this.children = children; this.value = children[0]?.value || ""; }
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    async click() { return this.listeners.click(); }
+  }
+  class Group {
+    children = [];
+    add(child) { this.children.push(child); }
+    remove(child) { this.children = this.children.filter((value) => value !== child); }
+  }
+  class Geometry {
+    attributes = {};
+    setAttribute(name, value) { this.attributes[name] = value; }
+    setIndex(value) { this.index = value; }
+    computeVertexNormals() {}
+    dispose() { this.disposed = true; }
+  }
+  const textures = [];
+  const THREE = {
+    Group, BufferGeometry: Geometry,
+    Float32BufferAttribute: class { constructor(array, size) { this.array = clone(array); this.itemSize = size; } },
+    TextureLoader: class { load(url) { const texture = { url, dispose() { this.disposed = true; } }; textures.push(texture); return texture; } },
+    MeshBasicMaterial: class { constructor(data) { Object.assign(this, data); } dispose() { this.disposed = true; } },
+    Mesh: class { constructor(geometry, material) { Object.assign(this, { geometry, material, userData: {} }); } },
+    DoubleSide: 2, SRGBColorSpace: "srgb",
+  };
+  const elements = new Map();
+  const document = {
+    getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
+    createElement() { return new Element(); },
+    querySelectorAll() { return [...elements.values()]; },
+  };
+  const listeners = new Map();
+  const window = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    FileReader: class { readAsDataURL(file) { this.result = "data:application/octet-stream;base64," + file.base64; this.onload(); } },
+  };
+  const context = vm.createContext({ window, console });
+  vm.runInContext(source, context);
+  const requests = [], shown = [], scene = new Group();
+  let busy = false, error = null, locale = "en";
+  const api = window.WorkbenchExchange.mount({
+    document, window, THREE, scene,
+    post: async (path, data) => { requests.push({ path, data: clone(data) }); if (error) throw error; return path === "/api/export" ? { path: "/saved.stl", size: 684, sha256: "hash" } : clone(payload); },
+    show: (data) => { shown.push(data); api.update(data); },
+    translate: (key, params = {}) => locale + ":" + key + ":" + JSON.stringify(params),
+    isBusy: () => busy, setBusy: (value) => { busy = value; },
+  });
+  const get = document.getElementById.bind(document);
+  api.update(clone(payload));
+  return { api, get, requests, shown, scene, textures, window, listeners,
+    setBusy: (value) => { busy = value; }, setError: (value) => { error = value; },
+    setLocale: (value) => { locale = value; listeners.get("workbench:languagechange")(); } };
+}
+
+test("exchange controls are wired with stable ids and bilingual message keys", () => {
+  const referenced = [...source.matchAll(/(?:get|file|number|point|options|status|run)\("([a-z]+-[a-z0-9-]+)"/g)].map((match) => match[1]);
+  for (const id of referenced) assert.ok(index.includes('id="' + id + '"'), id);
+  assert.match(index, /src="\/static\/exchange-ui.js"/);
+  assert.match(index, /exchangeUI.update\(mesh\)/);
+  assert.match(index, /showSketch\(mesh.sketch\)/);
+  assert.match(index, /canvasQuad\(canvas\)/);
+  const keys = new Set([...source.matchAll(/"(exchange_[a-z_]+)"/g)].map((match) => match[1]));
+  for (const key of keys) assert.equal([...i18n.matchAll(new RegExp("\\b" + key + ":", "g"))].length, 2, key);
+});
+
+test("exports send the chosen format/path/sketch and show metadata or visible errors", async () => {
+  const { get, requests, setError } = load();
+  get("export-format").value = "sketch-dxf";
+  get("export-path").value = "/saved.dxf";
+  await get("export-submit").click();
+  assert.deepEqual(requests[0], { path: "/api/export", data: { format: "sketch-dxf", path: "/saved.dxf", sketch: "sketch-1" } });
+  assert.match(get("export-result").textContent, /saved.stl.*684.*hash/);
+  setError(Object.assign(new Error("Permission denied"), { payload: { code: "export_failed" } }));
+  await get("export-submit").click();
+  assert.ok(get("export-result").classes.has("error"));
+  assert.match(get("export-result").textContent, /export_failed.*Permission denied/);
+});
+
+test("SVG/DXF file insertion, optional scale, canvas target, and calibration send payloads", async () => {
+  const { api, get, requests, shown } = load();
+  for (const extension of ["svg", "dxf"]) {
+    get("insert-file").files = [{ name: "part." + extension, size: 10, base64: "c291cmNl" }];
+    get("insert-scale").value = extension === "svg" ? "" : "2.54";
+    get("insert-plane").value = "world-xz";
+    await get("insert-submit").click();
+    assert.equal(requests.at(-1).path, "/api/insert/" + extension);
+    assert.equal(requests.at(-1).data.content, "c291cmNl");
+    assert.equal(requests.at(-1).data.plane, "world-xz");
+    assert.equal(requests.at(-1).data.scale_mm_per_unit, extension === "svg" ? undefined : 2.54);
+  }
+  get("canvas-file").files = [{ name: "ref.png", size: 50, base64: "aW1hZ2U=" }];
+  get("canvas-scale").value = "0.1";
+  get("canvas-target").value = JSON.stringify({ kind: "face", body_id: "body-1", face_id: 0 });
+  await get("canvas-submit").click();
+  assert.deepEqual(requests.at(-1), { path: "/api/insert/canvas", data: {
+    image: "aW1hZ2U=", name: "ref.png", scale: 0.1, target: { kind: "face", body_id: "body-1", face_id: 0 },
+  } });
+  api.update({ ...clone(payload), canvases: [clone(canvas)] });
+  get("calibrate-p1").value = "100,100";
+  get("calibrate-p2").value = "500,100";
+  get("calibrate-distance").value = "20";
+  await get("calibrate-submit").click();
+  assert.deepEqual(requests.at(-1), { path: "/api/canvas/calibrate", data: {
+    canvas: "canvas-1", p1: [100, 100], p2: [500, 100], distance_mm: 20,
+  } });
+  assert.equal(shown.length, 4);
+});
+
+test("empty, oversize, invalid input and busy actions do not dispatch; errors remain visible", async () => {
+  const { get, requests, setBusy } = load();
+  await get("insert-submit").click();
+  assert.ok(get("insert-result").classes.has("error"));
+  get("insert-file").files = [{ name: "huge.svg", size: 4 * 1024 * 1024 + 1 }];
+  await get("insert-submit").click();
+  assert.match(get("insert-result").textContent, /exchange_file_limit/);
+  get("canvas-file").files = [{ name: "ref.png", size: 20, base64: "YQ==" }];
+  get("canvas-scale").value = "NaN";
+  await get("canvas-submit").click();
+  assert.match(get("canvas-result").textContent, /exchange_bad_number/);
+  get("calibrate-p1").value = "1,";
+  await get("calibrate-submit").click();
+  assert.match(get("calibrate-result").textContent, /exchange_bad_point/);
+  setBusy(true);
+  await get("export-submit").click();
+  assert.equal(requests.length, 0);
+});
+
+test("canvas textured quads use pixel scale and attachment axes; calibration and undo dispose old textures", () => {
+  const { api, scene, textures, get, setLocale } = load();
+  api.update({ ...clone(payload), canvases: [clone(canvas)] });
+  let quad = scene.children[0].children[0];
+  assert.deepEqual(quad.geometry.attributes.position.array, [0, 0, 0, 100, 0, 0, 100, -50, 0, 0, -50, 0]);
+  assert.deepEqual(quad.geometry.attributes.uv.array, [0, 1, 1, 1, 1, 0, 0, 0]);
+  assert.equal(quad.material.map.url, "data:image/png;base64,aW1hZ2U=");
+  assert.match(get("canvas-list").textContent, /1000.*500.*100.*50.*0.1/);
+  get("insert-scale").value = "2.2";
+  setLocale("zh-TW");
+  assert.match(get("canvas-list").textContent, /^zh-TW:/);
+  assert.equal(get("insert-scale").value, "2.2");
+  assert.equal(textures.length, 1);
+  api.update({ ...clone(payload), canvases: [{ ...clone(canvas), scale_mm_per_px: 0.05,
+    origin: [1, 2, 3], plane: { xdir: [0, 0, 1], normal: [1, 0, 0] } }] });
+  quad = scene.children[0].children[0];
+  assert.deepEqual(quad.geometry.attributes.position.array, [1, 2, 3, 1, 2, 53, 1, 27, 53, 1, 27, 3]);
+  assert.ok(textures[0].disposed);
+  api.update(clone(payload));
+  assert.ok(textures[1].disposed);
+  assert.equal(scene.children[0].children.length, 0);
+  assert.ok(get("calibrate-submit").disabled);
+});

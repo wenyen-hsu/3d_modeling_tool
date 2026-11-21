@@ -775,16 +775,18 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         return self._run_modeling_command(lambda: self._apply(op, extra))
 
-    def insert_svg(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy") -> dict:
+    def insert_svg(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy", name=None) -> dict:
         return self.apply("insert_svg", {
             "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
             "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+            **({"name": name} if name is not None else {}),
         })
 
-    def insert_dxf(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy") -> dict:
+    def insert_dxf(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy", name=None) -> dict:
         return self.apply("insert_dxf", {
             "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
             "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+            **({"name": name} if name is not None else {}),
         })
 
     def insert_canvas(self, raw: bytes, *, name="Canvas", scale_mm_per_px=1.0,
@@ -2104,6 +2106,12 @@ class Session:
 
 
 SESSION = Session()
+_exchange = _load_module("phase7_exchange", HERE.parent / "phase7" / "exchange.py")
+
+EXCHANGE_ROUTES = {
+    "/api/export", "/api/insert/svg", "/api/insert/dxf",
+    "/api/insert/canvas", "/api/canvas/calibrate",
+}
 
 
 def check_static_routes() -> int:
@@ -4214,6 +4222,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path in EXCHANGE_ROUTES:
+            self._exchange_request(parsed.path)
+            return
         try:
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
@@ -4309,6 +4320,60 @@ class Handler(BaseHTTPRequestHandler):
             self._json(exc.status if isinstance(exc, DocumentError) else 400, payload)
             return
         self._send(404, b"not found", "text/plain")
+
+    def _exchange_request(self, route: str) -> None:
+        try:
+            if not _is_loopback_address(self.server.server_address[0]) or not _is_loopback_address(self.client_address[0]):
+                raise ValueError("exchange requires a loopback-bound viewer and local requester")
+            limit = 12 * 1024 * 1024 if route == "/api/insert/canvas" else 6 * 1024 * 1024
+            if route in {"/api/export", "/api/canvas/calibrate"}:
+                limit = 64 * 1024
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > limit:
+                raise ValueError(f"request must contain JSON and be at most {limit} bytes")
+            data = self._read_json(limit, reject_duplicate_keys=True)
+            if not isinstance(data, dict):
+                raise ValueError("request must be a JSON object")
+            if route == "/api/export":
+                path = data.get("path")
+                if not isinstance(path, str) or not path.strip() or len(path) > 4096:
+                    raise ValueError("destination file path is required")
+                path = Path(path).expanduser().absolute()
+                format = data.get("format")
+                if format == "dxf":
+                    result = _exchange.export_design_dxf(SESSION, path)
+                elif format == "sketch-dxf":
+                    sketch = data.get("sketch")
+                    if not isinstance(sketch, str) or not sketch:
+                        raise ValueError("sketch id is required for sketch-dxf")
+                    result = _exchange.export_sketch_dxf(SESSION, path, sketch)
+                    result["format"] = "sketch-dxf"
+                elif format in {"stl", "obj", "3mf", "iges", "usdz"}:
+                    result = _exchange.export_body(SESSION, path, format)
+                else:
+                    raise ValueError("unsupported export format")
+            elif route in {"/api/insert/svg", "/api/insert/dxf", "/api/insert/canvas"}:
+                name = data.get("name")
+                if not isinstance(name, str) or not name.strip() or len(name) > 120:
+                    raise ValueError("insert name must contain 1–120 characters")
+                if route == "/api/insert/canvas":
+                    raw = _hist._insert.decode_source(data.get("image"), _hist._insert.IMAGE_LIMIT)
+                    target = data.get("target", {"kind": "plane", "name": "world-xy"})
+                    if isinstance(target, str):
+                        target = {"kind": "plane", "name": target}
+                    result = SESSION.insert_canvas(raw, name=name, scale_mm_per_px=data.get("scale", 1), attachment=target)
+                else:
+                    raw = _hist._insert.decode_source(data.get("content"), _hist._insert.VECTOR_LIMIT)
+                    operation = SESSION.insert_svg if route.endswith("/svg") else SESSION.insert_dxf
+                    result = operation(raw, name=name, scale_mm_per_unit=data.get("scale_mm_per_unit"), plane=data.get("plane", "world-xy"))
+            else:
+                result = SESSION.calibrate_canvas(data.get("canvas"), data.get("p1"), data.get("p2"), data.get("distance_mm"))
+            if result.get("ok") is False:
+                raise ValueError(result.get("error") or "exchange operation failed")
+            self._json(200, result)
+        except Exception as exc:
+            code = "export_failed" if route == "/api/export" else "calibration_failed" if route == "/api/canvas/calibrate" else "insert_failed"
+            self._json(400, {"ok": False, "code": code, "error": str(exc) or code})
 
 
 def main(argv: list[str] | None = None) -> int:
