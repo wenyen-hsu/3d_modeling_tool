@@ -100,7 +100,7 @@ def main():
                     payload = reply.json()
                     assert payload != before
                     assert payload["kind"] == kind
-                    assert math.isclose(payload["volume"], volume, rel_tol=1e-6, abs_tol=1e-6), (op,payload["volume"],volume)
+                    assert volume(payload["volume"]) if callable(volume) else math.isclose(payload["volume"], volume, rel_tol=1e-6, abs_tol=1e-6), (op,payload["volume"],volume)
                     page.locator("#native-brep-panel button[type=submit]").wait_for(state="visible")
                     page.wait_for_function("() => !document.querySelector('#native-brep-panel button[type=submit]').disabled")
                     page.locator("#native-brep-op").scroll_into_view_if_needed()
@@ -219,6 +219,28 @@ def main():
                     [[0,0,0],[10,0,0]], [[10,0,0],[10,10,5]], [[10,10,5],[0,10,0]], [[0,10,0],[0,0,0]]]}, 0, "sheet")
                 assert 100 < patch["geometry_measurement"]["area_mm2"] < 125
                 assert patch["geometry_measurement"]["free_boundary_count"] == 1
+                support=apply("18-revolution-support","native_loft",{"sections":[{"id":"a","z":-5,"radius":3},{"id":"b","z":0,"radius":5}]},245*math.pi/3)
+                apply("19-noncylindrical-g2","native_loft",{"mode":"g2","support_body_id":support["active_body_id"],"support_face_id":0,"sections":[{"id":"a","z":0,"radius":5},{"id":"b","z":10,"radius":8}]},10*math.pi*(25+20+16/3-2.5-1.6+1/7))
+                radius=analyze("20-native-uv-radius","accessibility_minimum_radius",{"mode":"minimum_radius","face_id":0})
+                assert math.isclose(radius["minimum_radius_mm"],5*math.sqrt(1.16),rel_tol=1e-6)
+                assert not radius["certified"]
+                assert canvas_hashes["20-native-uv-radius"]!=canvas_hashes["19-noncylindrical-g2"]
+                apply("21-parting-base","box",{},1000)
+                apply("22-nonplanar-parting","draft_parting_line",{"parting_points":[[0,0,3],[10,0,4],[10,10,7],[0,10,5],[0,0,3]],"angle_deg":5},lambda value:1000<value<1500)
+                drafted=analyze("23-nonplanar-draft-angles","draft_analysis",{})
+                sides=[abs(face["angle_deg"]) for face in drafted["scalar_maps"] if abs(face["angle_deg"])<89]
+                assert len(sides)==8 and all(math.isclose(angle,5,rel_tol=1e-6) for angle in sides)
+                source=apply("24-silhouette-source","sphere",{"radius":5},500*math.pi/3)
+                host=apply("25-silhouette-target","box",{"origin":[-10,-10,-10],"length":20,"width":20,"height":20,"new_body":True},8000)
+                split=apply("26-native-silhouette","silhouette_split",{"source_body_id":source["active_body_id"],"body_id":host["active_body_id"],"view_direction":[0,0,1]},lambda value:any(math.isclose(value,want,rel_tol=1e-6) for want in (500*math.pi,8000-500*math.pi)))
+                volumes=sorted(body["mesh"]["volume"] for body in split["bodies"] if body["id"]!=source["active_body_id"])
+                assert len(volumes)==2
+                assert all(math.isclose(actual,want,rel_tol=1e-6) for actual,want in zip(volumes,sorted([500*math.pi,8000-500*math.pi])))
+                apply("27-ray-source","sphere",{"radius":5},500*math.pi/3)
+                visibility=analyze("28-point-ray-visibility","accessibility_minimum_radius",{"mode":"visibility","face_id":0,"direction":[0,0,-1],"tool_diameter":0,"uv_samples":4})
+                assert visibility["sample_count"]==16 and visibility["blocked_count"]==8
+                assert visibility["visible_fraction"]==.5 and not visibility["certified"]
+                assert canvas_hashes["28-point-ray-visibility"]!=canvas_hashes["27-ray-source"]
                 assert not errors, errors
                 browser.close()
             log(f"PASS browser smoke: {len(steps)} states; 0 console/page errors; HEAD {sha}")
