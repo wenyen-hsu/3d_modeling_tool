@@ -247,6 +247,57 @@ class StepImportExportTests(unittest.TestCase):
         for actual, expected in zip((*lo, *hi), (0., 0., 0., 1., 1., 1.)):
             self.assertAlmostEqual(actual, expected, delta=1e-5)
 
+    def test_tangent_side_edit_replays_extrusion_and_step_geometry(self) -> None:
+        sketch = viewer._hist._sketch
+        profile = sketch.rectangle(0.0, 0.0, 10.0, 8.0, constrained=False)
+        for line, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                           ("l2", "horizontal"), ("l3", "vertical")):
+            sketch.add_constraint(profile, kind, a=line)
+        sketch.add_constraint(profile, "fix", a="p0")
+        sketch.add_constraint(profile, "distance", a="l0", value=10.0)
+        sketch.add_circle(profile, (5.0, 7.0), 3.0, "large")
+        sketch.add_circle(profile, (5.0, 5.0), 1.0, "small")
+        for circle in ("large", "small"):
+            sketch.add_constraint(profile, "fix", a=circle)
+        sketch.add_constraint(profile, "tangent", a="large", b="small", mode="internal", id="c33")
+        sketch.add_constraint(profile, "tangent", a="l2", b="small", line_side="right", id="side")
+        self.session.apply("sketch", profile)
+        source_id = self.session.dag.sketch_node_id()
+        self.session.apply("sketch_extrude", {"distance": 2.0, "new_body": True})
+        body_id = self.session.dag.active_body_id
+
+        for side, height in (("right", 4.0), ("left", 6.0)):
+            with self.subTest(side=side):
+                if side == "left":
+                    result = self.session.sketch_action(
+                        "update_constraint", {"id": "side", "line_side": side}
+                    )
+                    self.assertTrue(result["ok"], result.get("error"))
+                    saved = self.session.save_document()
+                    self.session.load_document(saved)
+                self.assertEqual(self.session.dag.active_body_id, body_id)
+                feature = self.session.dag.nodes[body_id]
+                self.assertEqual(feature.params["source_sketch_id"], source_id)
+                source = self.session.dag.nodes[source_id].params
+                tangent = next(row for row in source["constraints"] if row["id"] == "side")
+                self.assertEqual(tangent["line_side"], -1.0 if side == "right" else 1.0)
+                self.assertAlmostEqual(source["points"]["p2"][1], height, delta=1e-5)
+                exported = self.session.export_step()
+                self.assertIn(b"SI_UNIT(.MILLI.,.METRE.)", exported)
+                shapes = _read_step_solids(exported)
+                self.assertEqual(len(shapes), 1)
+                metrics = _metrics(shapes[0])
+                self.assertTrue(metrics["valid"])
+                self.assertAlmostEqual(metrics["volume"], 20.0 * height, delta=1e-5)
+                for actual, expected in zip(metrics["bbox"], (0., 0., 0., 10., height, 2.)):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+                for actual, expected in zip(metrics["centroid"], (5., height / 2.0, 1.)):
+                    self.assertAlmostEqual(actual, expected, delta=1e-5)
+                self.assertLess(
+                    _symmetric_difference_volume(shapes[0], _box(10.0, height, 2.0)),
+                    1e-5,
+                )
+
     def test_independent_box_cylinder_and_cut_import_as_valid_native_solids(self) -> None:
         from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
 
