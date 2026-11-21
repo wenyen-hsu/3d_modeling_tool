@@ -1488,6 +1488,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif p.get("plane_ref"):
             plane = works.resolve_plane(_named_reference(p["plane_ref"], "feature plane"))
         sk = _sketch_doc(snapshot, plane)
+        if isinstance(p.get("sketch"), dict) and p["sketch"].get("_document_parameters"):
+            sk["_document_parameters"] = copy.deepcopy(p["sketch"]["_document_parameters"])
         if source and any("mode" in row for row in source.get("projected", {}).values()):
             node.params["sketch"] = copy.deepcopy(sk)
         sk.setdefault("splines", {})

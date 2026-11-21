@@ -13,6 +13,24 @@ import test_construction_planes_app as runner
 
 
 class RunnerTests(unittest.TestCase):
+    def test_spline_creation_uses_tool_controls_and_propagates_failure(self):
+        button, control = Mock(), Mock()
+        page = object()
+        for tool in (None, "spline"):
+            button.reset_mock()
+            control.reset_mock()
+            button.get_attribute.return_value = tool
+            with patch.object(runner, "_loc", side_effect=lambda _, selector: button if selector == "#sk-spline" else control):
+                runner._create_spline_ui(page)
+                button.click.assert_called_once_with()
+                if tool:
+                    control.fill.assert_called_once_with("[[0,2],[3,0],[6,2],[3,4]]")
+                else:
+                    control.click.assert_not_called()
+        button.click.side_effect = TimeoutError("spline button unavailable")
+        with patch.object(runner, "_loc", return_value=button), self.assertRaisesRegex(TimeoutError, "unavailable"):
+            runner._create_spline_ui(page)
+
     def test_recovery_waits_for_actionability_and_propagates_failure(self):
         button = Mock()
         button.is_disabled.return_value = True

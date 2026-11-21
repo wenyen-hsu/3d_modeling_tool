@@ -1058,7 +1058,6 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
         "circles": copy.deepcopy(sk["circles"]),
         "splines": splines,
         "projected": copy.deepcopy(sk.get("projected") or {}),
-        "texts": copy.deepcopy(sk.get("texts") or {}),
         "constraints": copy.deepcopy(sk["constraints"]),
         "status": solved.get("status"),
         "dof": solved.get("dof"),

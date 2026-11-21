@@ -36,6 +36,21 @@ class SelectionFilterTests(unittest.TestCase):
         self.vertex_v1 = f"BODY_A:{vertex['id']}"
         self.profile_p1 = self.session.payload()["sketch"]["profiles"][0]["id"]
 
+    def test_exact_text_outlines_keep_readonly_text_selection(self):
+        result = self.session.sketch_action("text_frame", {
+            "text": "A1", "frame": [[28, 6], [40, 12]], "height": 2,
+        })
+        ident = next(tid for tid in result["sketch"]["texts"] if tid != "TEXT_T1")
+        text = result["sketch"]["texts"][ident]
+        self.assertTrue(text["samples3"])
+        self.assertEqual(text["payload"], "A1")
+        self.session.save_document_to_backup()
+        self.before, self.saved_hash = self.signature(), self.backup_hash()
+        self.enable("text")
+        picked = self.pick("text", ident)
+        self.assertEqual(picked["xyz"], [28, 6, 0])
+        self.reject("text", "missing", "entity_not_found")
+
     def signature(self):
         assembly = self.session.assembly
         return {

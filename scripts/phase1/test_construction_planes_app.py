@@ -842,6 +842,18 @@ def _run_picked_case(page, api: ApiClient, method: str, output_dir: Path) -> dic
             "plane_ref": plane_ref, "frame_before": before["plane"], "frame_after": after["plane"]}
 
 
+def _create_spline_ui(page) -> None:
+    button = _loc(page, "#sk-spline")
+    tool_panel = bool(button.get_attribute("data-sketch-tool"))
+    if tool_panel:
+        _loc(page, 'details.sketch-menu:has(#sk-spline) > summary').click()
+        _loc(page, 'details:has(> .sketch-submenu > #sk-spline) > summary').click()
+    button.click()
+    if tool_panel:
+        _loc(page, "#sketch-tool-points").fill("[[0,2],[3,0],[6,2],[3,4]]")
+        _loc(page, "#sketch-tool-apply").click()
+
+
 def _run_path_case(page, api: ApiClient, case: str, output_dir: Path) -> dict[str, Any]:
     _reset_case(page, api)
     op = "revolve" if case == "curved-edge" else "box"
@@ -857,7 +869,7 @@ def _run_path_case(page, api: ApiClient, case: str, output_dir: Path) -> dict[st
         _select_next_plane_ui(page, state["plane"]["ref"])
         _loc(page, 'button[data-op="sketch"]').click()
         _wait_until(lambda: api.get("/api/session")["history"][-1]["op"] == "sketch")
-        _loc(page, "#sk-spline").click()
+        _create_spline_ui(page)
         _wait_until(lambda: bool((api.get("/api/session").get("sketch") or {}).get("splines")))
         sketch = next(row for row in reversed(api.get("/api/session")["history"]) if row["op"] == "sketch")
         _create_plane_ui(page, "plane_along_path", {"path_mode": "sketch", "path_sketch_id": sketch["id"],

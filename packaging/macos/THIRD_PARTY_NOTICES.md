@@ -24,6 +24,7 @@ The source copies are maintained in `packaging/macos/licenses/`.
 | CPython | 3.12.16 | `Python/LICENSE` (Python Software Foundation License 2.0) |
 | OpenSSL | 3.5.9 | `OpenSSL/LICENSE.txt` (Apache License 2.0; linked by the bundled Python runtime) |
 | NumPy | 2.5.5 | `NumPy/LICENSE.txt` and all nested files under `NumPy/numpy/` |
+| SciPy | 1.16.3 | `SciPy/LICENSE.txt` (BSD 3-Clause and bundled-library notices) |
 | PyInstaller bootloader | 6.22.3 | `PyInstaller/COPYING.txt` (GPL with the PyInstaller bootloader exception) |
 | Three.js and OrbitControls | 0.170.0 | `Three.js/LICENSE` (MIT License) |
 

@@ -16,7 +16,7 @@ datas = [
 binaries = []
 hiddenimports = []
 
-for package in ("OCP", "pxr", "pinocchio"):
+for package in ("OCP", "pxr", "pinocchio", "scipy"):
     package_datas, package_binaries, package_hiddenimports = collect_all(package)
     datas += package_datas
     binaries += package_binaries

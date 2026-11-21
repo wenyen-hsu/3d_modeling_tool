@@ -151,6 +151,9 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
     mesh = value;
     return value.sketch;
   }
+  const boundsStart = html.indexOf("function constructionPlaneVisualBounds(");
+  const visualBounds = vm.runInNewContext(html.slice(boundsStart, html.indexOf("function fit(", boundsStart))
+    + "\nconstructionPlaneVisualBounds");
   function screenPoint(uv, rect) {
     const xyz = Object.values(mesh.sketch?.points3 || {});
     let box = mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
@@ -158,6 +161,9 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
       min: [0, 1, 2].map((i) => Math.min(...xyz.map((p) => p[i]))),
       max: [0, 1, 2].map((i) => Math.max(...xyz.map((p) => p[i]))),
     };
+    const reference = mesh.scene_bbox || mesh.bbox;
+    const planeSize = Math.max(40, 1.2 * Math.max(8, ...reference.max.map((value, i) => value - reference.min[i])));
+    box = visualBounds(box, mesh.works?.planes, planeSize);
     const min = new THREE.Vector3().fromArray(box.min), max = new THREE.Vector3().fromArray(box.max);
     const center = min.clone().add(max).multiplyScalar(0.5);
     const size = Math.max(max.distanceTo(min), 1);

@@ -972,6 +972,71 @@ class StepHttpTests(unittest.TestCase):
             self.assertFalse(mesh["thread_overlays"])
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved_file)
 
+    def test_configured_exact_annulus_plane_and_step_contract(self) -> None:
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+        from OCP.GeomAbs import GeomAbs_Cylinder
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        self.session.apply("box", {"origin": [100., 0., 0.], "length": 2., "width": 2., "height": 2.})
+        root_id = self.session.dag.active_body_id
+        rows = [{"name": "depth", "type": "number", "unit": "mm", "expression": "2"}]
+        self.session.parameters_action("replace", {"rows": rows})
+        self.session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 5.})
+        plane = copy.deepcopy(self.session.dag.plane)
+        profile = viewer._hist._sketch.empty_sketch(plane)
+        profile["plane_ref"] = plane["ref"]
+        viewer._hist._sketch.add_circle(profile, [0., 0.], 3., "outer")
+        viewer._hist._sketch.add_circle(profile, [0., 0.], 1., "inner")
+        self.session.apply("sketch", profile)
+        self.session.apply("sketch_extrude", {"distance": "depth", "new_body": True})
+        annulus_id = self.session.dag.active_body_id
+        order = self.session.dag.order.copy()
+        for ident in ("SMALL", "LARGE"):
+            self.session.parameters_action("add_configuration", {"id": ident, "rows": rows})
+        self.session.parameters_action("configure_column", {
+            "kind": "feature", "target": {"node_id": annulus_id, "field": "distance"}, "unit": "mm",
+            "values": {"SMALL": "depth", "LARGE": "depth*2"},
+        })
+        self.session.select_body(root_id)
+
+        def assert_geometry(height):
+            self.assertEqual(self.session.dag.order, order)
+            self.assertEqual(self.session.dag.active_body_id, root_id)
+            body = self.session.dag.bodies[annulus_id]
+            self.assertEqual(body.backend, "occt")
+            self.assertEqual(sum(BRepAdaptor_Surface(face).GetType() == GeomAbs_Cylinder
+                                 for face in self.session.dag.safe._occt_faces(body.raw)), 2)
+            self._assert_cumulative_volumes({root_id: 8., annulus_id: 8. * math.pi * height})
+            axis = gp_Ax2(gp_Pnt(0., 0., 5.), gp_Dir(0., 0., 1.))
+            oracle = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(axis, 3., height).Shape(),
+                                    BRepPrimAPI_MakeCylinder(axis, 1., height).Shape()).Shape()
+            exported = self._export_step("all")
+            self._assert_step_matches(exported, [
+                {"shape": _box(2., 2., 2., origin=(100., 0., 0.)), "volume": 8.,
+                 "bbox": (100., 0., 0., 102., 2., 2.), "centroid": (101., 1., 1.)},
+                {"shape": oracle, "volume": 8. * math.pi * height,
+                 "bbox": (-3., -3., 5., 3., 3., 5. + height), "centroid": (0., 0., 5. + height / 2.)},
+            ])
+            return exported
+
+        self.session.parameters_action("activate_configuration", {"id": "SMALL"})
+        assert_geometry(2.)
+        self.session.parameters_action("activate_configuration", {"id": "LARGE"})
+        assert_geometry(4.)
+        self.session.undo()
+        assert_geometry(2.)
+        self.session.redo()
+        assert_geometry(4.)
+        saved = self._save_document_file("configured-exact-annulus.json")
+        self._post_http("/api/document/import", saved)
+        exported = assert_geometry(4.)
+        self._post_http("/api/step/import", exported, content_type="application/step")
+        self.assertTrue(all(node.op == "import_step" for node in self.session.dag.nodes.values()))
+        self.assertEqual(len(self.session.dag.bodies), 2)
+        self.assertEqual(self.session.dag.configurations(), {"active_id": None, "ids": []})
+
     def test_native_hole_plate_patterns_mirror_and_step_contract(self) -> None:
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
         from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform

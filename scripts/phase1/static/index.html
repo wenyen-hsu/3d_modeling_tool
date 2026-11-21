@@ -6016,7 +6016,7 @@
         await captureConstructionReference(ev, rect);
         return;
       }
-      if (sketchTool && plane) {      if (sketchTool && sketchTools.specs[sketchTool][0].length && plane) {
+      if (sketchTool && sketchTools.specs[sketchTool][0].length && plane) {
         const uv = planeUV(ev, plane);
         if (uv) {
           sketchPending.push(uv);

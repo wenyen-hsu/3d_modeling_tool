@@ -1078,9 +1078,17 @@ class Session:
                 if op == "plane_offset" and query is not None and not extra.get("reference_mode"):
                     extra["reference_mode"] = "face"
         if op in ("contour", "sketch"):
-            extra.setdefault("plane", dict(self.dag.plane))
-            if self.dag.plane.get("name"):
-                extra.setdefault("plane_ref", self.dag.plane.get("ref") or self.dag.plane["name"])
+            frame = extra.get("plane")
+            if frame is None:
+                frame = extra["plane"] = dict(self.dag.plane)
+            if not isinstance(frame, dict):
+                raise HistoryReplayError("sketch plane must be an object")
+            reference = frame.get("ref") or frame.get("name")
+            registered = self.dag.works.planes.get(reference)
+            if registered and all(isinstance(frame.get(key), (list, tuple))
+                                  and tuple(frame[key]) == tuple(registered[key])
+                                  for key in ("origin", "normal", "xdir")):
+                extra.setdefault("plane_ref", reference)
         axis_name = (self.dag.axis or {}).get("ref") or (self.dag.axis or {}).get("name")
         if (
             op in ("sketch_extrude", "sketch_revolve", "extrude", "contour")
@@ -2412,7 +2420,8 @@ class Session:
         sk = self.dag.current_sketch()
         if not sk or not (sk.get("points") or sk.get("texts")):
             return None
-        plane = sk.get("plane") or self.dag.plane
+        plane = {key: list(value) if isinstance(value, tuple) else copy.deepcopy(value)
+                 for key, value in (sk.get("plane") or self.dag.plane).items()}
         pts3 = {}
         for pid, uv in sk["points"].items():
             pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
@@ -2494,7 +2503,8 @@ class Session:
         try:
             return self._run_modeling_command(lambda: self._sketch_action(action, data))
         except Exception as exc:
-            if action not in SKETCH_TOOL_ACTIONS:
+            if (action not in SKETCH_TOOL_ACTIONS or action in ("pattern_rect", "pattern_circ", "update_pattern")
+                    or (action == "mirror" and "params" in data)):
                 raise
             return self.fail_payload(exc)
 
