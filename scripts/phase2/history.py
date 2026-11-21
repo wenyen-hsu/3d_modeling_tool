@@ -19,6 +19,7 @@ from typing import Any
 
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
 SKETCH_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch.py"
+SKETCH3D_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch3d.py"
 
 
 def _load_sketch():
@@ -35,6 +36,21 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+
+def _load_sketch3d():
+    import sys
+
+    spec = importlib.util.spec_from_file_location("phase3_sketch3d", SKETCH3D_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {SKETCH3D_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase3_sketch3d"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_sketch3d = _load_sketch3d()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -48,7 +64,7 @@ CREATE_OPS = (
     "sketch_extrude",
     "sketch_revolve",
 )
-SKETCH_OPS = ("sketch",)
+SKETCH_OPS = ("sketch", "sketch3d")
 MODIFY_OPS = (
     "fillet",
     "chamfer",
@@ -81,7 +97,7 @@ WORK_OPS = PLANE_OPS + (
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
 
-BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
+BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch", "sketch3d")
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -166,6 +182,7 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "point_mid": {"a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0], "name": "midpoint"},
     "point_intersect": {"axis_ref": "z", "plane_ref": "world-xy", "name": "intersect"},
     "sketch": {},
+    "sketch3d": {"entities": []},
     "sketch_extrude": {"distance": 4.0},
     "sketch_revolve": {},
 }
@@ -347,6 +364,7 @@ class WorkBook:
         self.plane = safe.work_plane("xy")
         self.axis = safe.work_axis("z")
         self.point = safe.work_point((0.0, 0.0, 0.0), name="origin")
+        self.sketch3d: dict[str, dict] = {}
         self._seed()
 
     def _seed(self) -> None:
@@ -714,6 +732,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
                 name=p.get("name") or "intersect",
             )
         )
+        return body, pre_fillet
+    if op == "sketch3d":
+        try:
+            works.sketch3d[node.id] = _sketch3d.evaluate_sketch(
+                p, body, edge_lister=lambda raw: safe._unique_edge_polylines(raw, 0.2)[1]
+            )
+        except _sketch3d.Sketch3DError as exc:
+            raise HistoryReplayError(f"3D sketch {node.id}: {exc}") from exc
         return body, pre_fillet
     if op == "sketch":
         if p.get("plane_ref"):
