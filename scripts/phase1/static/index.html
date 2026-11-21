@@ -840,6 +840,7 @@
     }
 
     const operationMessages = {
+      mesh_insert: "workbench.insert_mesh",
       sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
@@ -1147,7 +1148,10 @@
     window.addEventListener("workbench:languagechange", renderPressPullPanel);
     window.addEventListener("workbench:languagechange", refreshJointReadoutsOnLocaleChange);
     window.addEventListener("workbench:languagechange", () => {
-      if (current) renderBodies(current);
+      if (current) {
+        renderBodies(current);
+        renderMeshBodies(current);
+      }
     });
     window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);
     document.getElementById("document-name").addEventListener("input", updateDocumentTitle);
@@ -1299,16 +1303,16 @@
     function meshWarnings(body) {
       return (body.topology_warnings || []).map((warning) => {
         if (warning.code === "open_surface") {
-          return localized("workbench.mesh_open_warning", { count: warning.boundary_edges });
+          return workbenchUI.t("workbench.mesh_open_warning", { count: warning.boundary_edges });
         }
         if (warning.code === "nonmanifold_edges") {
-          return localized("workbench.mesh_nonmanifold_warning", { count: warning.count });
+          return workbenchUI.t("workbench.mesh_nonmanifold_warning", { count: warning.count });
         }
         if (warning.code === "degenerate_triangles") {
-          return localized("workbench.mesh_degenerate_warning", { count: warning.count });
+          return workbenchUI.t("workbench.mesh_degenerate_warning", { count: warning.count });
         }
         return warning.code;
-      }).join("; ") || localized("workbench.mesh_no_warnings");
+      }).join("; ") || workbenchUI.t("workbench.mesh_no_warnings");
     }
 
     function renderMeshBodies(mesh) {
@@ -2339,7 +2343,7 @@
       const units = document.getElementById("mesh-units").value;
       const scale = document.getElementById("mesh-scale").value;
       const status = document.getElementById("mesh-import-status");
-      status.textContent = localized("workbench.mesh_uploading");
+      setText(status, "workbench.mesh_uploading");
       status.classList.remove("error");
       setWorkbenchBusy(true);
       try {
@@ -2357,12 +2361,12 @@
         }
         show(payload);
         const body = payload.mesh_bodies[payload.imported_mesh_id];
-        status.textContent = localized("workbench.mesh_imported", {
+        setText(status, "workbench.mesh_imported", {
           name: body.source_name,
           triangles: body.triangle_count,
         });
       } catch (err) {
-        status.textContent = localized("workbench.mesh_import_failed", { reason: err.message });
+        setText(status, "workbench.mesh_import_failed", { reason: err.message });
         status.classList.add("error");
       } finally {
         setWorkbenchBusy(false);
