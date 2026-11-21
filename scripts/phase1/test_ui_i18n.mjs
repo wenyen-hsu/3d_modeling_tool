@@ -46,6 +46,7 @@ function loadWorkbench({
   const events = [];
   const requests = [];
   const htmlAttributes = new Map([["data-workbench-locale", serverLocale]]);
+  const listeners = new Map();
   const document = {
     documentElement: {
       lang: "",
@@ -64,7 +65,15 @@ function loadWorkbench({
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init.detail; }
     },
-    dispatchEvent(event) { events.push(event); },
+    addEventListener(type, callback) {
+      const callbacks = listeners.get(type) || [];
+      callbacks.push(callback);
+      listeners.set(type, callbacks);
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const callback of listeners.get(event.type) || []) callback(event);
+    },
     fetch(url, options) {
       requests.push({ url, options });
       return fetchRejects
@@ -81,7 +90,7 @@ function loadWorkbench({
     };
   }
   vm.runInNewContext(moduleSource, { window });
-  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests };
+  return { ui: window.WorkbenchUI, window, document, translated, attributed, untouched, selector, model, camera, events, elements, requests, listeners };
 }
 
 test("built-in English and Traditional Chinese dictionaries have matching keys", () => {
@@ -98,6 +107,85 @@ test("workbench message references resolve in both locales", () => {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
   }
+});
+
+test("sketch panel text markers use the translator's span contract", () => {
+  const panelStart = indexSource.indexOf('<section class="workbench-panel"');
+  const panelEnd = indexSource.indexOf("</section>", panelStart);
+  assert.ok(panelStart >= 0 && panelEnd > panelStart);
+  const panel = indexSource.slice(panelStart, panelEnd);
+  const markers = [...panel.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bdata-i18n="([^"]+)"/gi)];
+  assert.ok(markers.length > 0);
+  for (const [, tagName, key] of markers) {
+    assert.equal(tagName.toUpperCase(), "SPAN", `${key} must use a span for text translation`);
+  }
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_selection_hint"));
+  assert.ok(markers.some(([, , key]) => key === "workbench.sketch_entity_ids"));
+});
+
+test("sketch sidebar status interpolates the translated state and DOF", () => {
+  const { ui } = loadWorkbench();
+  const summary = ui.t("workbench.sketch_status_summary", {
+    status: ui.t("workbench.sketch_underconstrained"),
+    dof: 2,
+    residual: "—",
+  });
+  assert.equal(summary, "Under-constrained · DOF 2 · residual —");
+  assert.notEqual(summary, "[object Object]");
+  assert.match(indexSource, /const summaryLines = \[workbenchUI\.t\("workbench\.sketch_status_summary"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_conflict_ids"/);
+  assert.match(indexSource, /summaryLines\.push\(workbenchUI\.t\("workbench\.sketch_redundancy_ids"/);
+});
+
+test("sketch node changes reset constraint and parameter drafts", () => {
+  const showStart = indexSource.indexOf("function show(mesh) {");
+  const showEnd = indexSource.indexOf("\n    function ", showStart + 1);
+  const showSource = indexSource.slice(showStart, showEnd);
+  assert.match(showSource, /clearSketchConstraintEditor\(\{ clearEntities: true, clearParameters: true \}\)/);
+  assert.match(showSource, /sketchPick = \[\];/);
+
+  const clearStart = indexSource.indexOf("function clearSketchConstraintEditor");
+  const clearEnd = indexSource.indexOf("\n    function fieldValue", clearStart);
+  const clearSource = indexSource.slice(clearStart, clearEnd);
+  for (const field of [
+    '"sketch-constraint-kind"', '"sketch-dimension-value"', '"sketch-axis-line"',
+    '"sketch-tangent-mode"', '"sketch-line-side"', '"sketch-endpoint"',
+    '"sketch-other-endpoint"', '"sketch-parameter-name"', '"sketch-parameter-expression"',
+  ]) assert.match(clearSource, new RegExp(`getElementById\\(${field}\\)`));
+  assert.match(clearSource, /if \(clearParameters\)/);
+  assert.match(indexSource, /sketch-new-constraint[\s\S]*clearSketchConstraintEditor\(\{ clearEntities: true \}\)/);
+});
+
+test("locale changes rerender dynamic sketch UI from current accepted state", () => {
+  const state = loadWorkbench();
+  const sketch = { constraints: [{ id: "c1", kind: "horizontal" }], points: { p1: [1, 2] } };
+  const current = { sketch, history: [{ op: "sketch" }] };
+  const selection = ["p1"];
+  const drafts = { dimension: "width*3/4", parameter: "width=16" };
+  const renders = [];
+  const helperStart = indexSource.indexOf("function rerenderSketchConstraintsForLocale() {");
+  const helperEnd = indexSource.indexOf("\n    function ", helperStart + 1);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const binding = 'window.addEventListener("workbench:languagechange", rerenderSketchConstraintsForLocale);';
+  assert.ok(indexSource.includes(binding));
+  const context = vm.createContext({
+    window: state.window,
+    current,
+    sketchPick: selection,
+    editorDrafts: drafts,
+    renderSketchConstraints: (value) => renders.push(value),
+  });
+  vm.runInContext(indexSource.slice(helperStart, helperEnd) + `\n${binding}`, context);
+
+  state.ui.setLocale("zh-TW");
+  state.ui.setLocale("en");
+
+  assert.deepEqual(renders, [sketch, sketch]);
+  assert.equal(context.current, current);
+  assert.equal(context.current.sketch, sketch);
+  assert.deepEqual(Array.from(context.sketchPick), selection);
+  assert.equal(context.editorDrafts, drafts);
+  assert.equal(state.listeners.get("workbench:languagechange").length, 1);
 });
 
 test("substitution, English fallback, and key fallback are safe", () => {
