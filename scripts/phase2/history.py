@@ -39,6 +39,16 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+
+def _load_replay_cache():
+    spec = importlib.util.spec_from_file_location("phase2_replay_cache", Path(__file__).with_name("replay_cache.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_replay_cache = _load_replay_cache()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -1024,7 +1034,7 @@ class HistoryDAG:
             if node.op == "sketch":
                 latest_sketch_id = node_id
 
-    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
+    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None, *, use_cache: bool = False, validate_only: bool = False, replay_artifact=None) -> dict:
         if not isinstance(definitions, list):
             raise HistoryReplayError("history must be a list")
         if len(definitions) > 1000:
@@ -1070,7 +1080,18 @@ class HistoryDAG:
         self.selection = None
         self.active_body_id = active_body_id
         self.last_error = None
-        return self.rebuild()
+        self._restored_from_embed = False
+        if validate_only:
+            return empty_mesh()
+        key = _replay_cache.key_for(self) if use_cache else None
+        if _replay_cache.restore(self, key):
+            return self.mesh
+        if _replay_cache.restore_embed(self, replay_artifact):
+            self._restored_from_embed = True
+            return self.mesh
+        mesh = self.rebuild()
+        _replay_cache.store(self, key)
+        return mesh
 
     def _snapshot(self) -> dict:
         return {
@@ -1081,6 +1102,7 @@ class HistoryDAG:
             "bodies": dict(self.bodies),
             "body_meshes": copy.deepcopy(self.body_meshes),
             "active_body_id": self.active_body_id,
+            "replay_active_body_id": getattr(self, "_replay_active_body_id", self.active_body_id),
             "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
             "axis": copy.deepcopy(self.axis),
@@ -1108,6 +1130,7 @@ class HistoryDAG:
         self.bodies = snap["bodies"]
         self.body_meshes = snap["body_meshes"]
         self.active_body_id = snap["active_body_id"]
+        self._replay_active_body_id = snap.get("replay_active_body_id", self.active_body_id)
         self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
         self.axis = snap.get("axis") or self.safe.work_axis("z")
@@ -1316,6 +1339,7 @@ class HistoryDAG:
             }
         self.bodies = bodies
         self._pre_fillets = pre_fillets
+        self._replay_active_body_id = replay_active
         self.active_body_id = active_body_id
         self.body = bodies.get(active_body_id)
         self.works = works

@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import tempfile
@@ -47,6 +48,49 @@ class KernelAssertError(RuntimeError):
 
 class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
+
+
+def encode_native_solid(body: Solid) -> bytes:
+    from OCP.BinTools import BinTools
+
+    if body.backend != "occt":
+        raise KernelAssertError("native cache requires an OCCT body")
+    stream = io.BytesIO()
+    BinTools.Write_s(body.raw, stream)
+    return stream.getvalue()
+
+
+def decode_native_solid(data: bytes) -> Solid:
+    from OCP.BinTools import BinTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    if not isinstance(data, bytes) or not data or len(data) > 16 * 1024 * 1024:
+        raise KernelAssertError("native replay data exceeds size limit")
+    shape = TopoDS_Shape()
+    BinTools.Read_s(shape, io.BytesIO(data))
+    body = Solid("occt", shape)
+    if shape.IsNull() or not body.is_manifold_solid():
+        raise KernelAssertError("invalid cached native body")
+    return body
+
+
+def validate_replay_mesh(body: Solid, mesh: dict) -> None:
+    actual = tessellate(body)
+
+    def matches(left, right):
+        if isinstance(right, dict):
+            return isinstance(left, dict) and set(left) == set(right) and all(matches(left[key], value) for key, value in right.items())
+        if isinstance(right, list):
+            return isinstance(left, list) and len(left) == len(right) and all(matches(a, b) for a, b in zip(left, right))
+        if type(right) is float:
+            return type(left) in (float, int) and math.isfinite(left) and math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-7)
+        return type(left) is type(right) and left == right
+
+    if not isinstance(mesh, dict):
+        raise KernelAssertError("embedded mesh must be an object")
+    for key, value in actual.items():
+        if key not in mesh or not matches(mesh[key], value):
+            raise KernelAssertError(f"embedded mesh does not match native body: {key}")
 
 
 def thread_specification(designation: str, standard: str = THREAD_STANDARD) -> dict:

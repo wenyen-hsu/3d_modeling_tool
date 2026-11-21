@@ -19,6 +19,7 @@
     backup_missing: "workbench.document_error_backup_missing",
     backup_corrupt: "workbench.document_error_backup_corrupt",
     backup_write_failed: "workbench.document_error_backup_write",
+    geometry_verifying: "workbench.document_error_geometry_verifying",
   });
   let currentLocale;
 
@@ -258,6 +259,12 @@
       document_status_saved: "Local backup saved (v2): {name} · {features} features · SHA-256 {checksum}",
       document_status_migrated: "Migrated v1 → v2: {name} · {features} features · SHA-256 {checksum}",
       document_status_verified: "Verified v2: {name} · {features} features · SHA-256 {checksum}",
+      document_status_replay_verified: "Geometry verified from history: {name} · {features} features · SHA-256 {checksum}",
+      geometry_verifying: "Unverified preview — verifying geometry… Editing, undo, Save and exports are blocked; mass and volume are unavailable until verification finishes.",
+      geometry_replaced: "Embedded geometry did not match history. It was discarded and replaced with verified replay geometry and mass properties.",
+      geometry_replayed: "Embedded geometry was not used. Verified history geometry and mass properties were restored.",
+      geometry_rejected: "Geometry verification failed. This file was rejected and the previous verified document was restored.",
+      document_error_geometry_verifying: "Verifying geometry… This operation is blocked until verification finishes. Nothing was changed.",
       document_status_recovered: "Recovered saved backup: {name} · {features} features · SHA-256 {checksum}",
       document_status_recovered_migrated: "Recovered and migrated v1 → v2: {name} · {features} features · SHA-256 {checksum}",
       document_status_modified: "Modified; Save to refresh the checksum and local backup.",
@@ -492,6 +499,12 @@
       document_status_saved: "本機備份已儲存（v2）：{name} · {features} 個特徵 · SHA-256 {checksum}",
       document_status_migrated: "已從 v1 遷移至 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
       document_status_verified: "已驗證 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      document_status_replay_verified: "已由歷程驗證幾何：{name} · {features} 個特徵 · SHA-256 {checksum}",
+      geometry_verifying: "未驗證的預覽 — 正在驗證幾何… 驗證完成前將封鎖編輯、復原、儲存及匯出，並暫不顯示質量與體積。",
+      geometry_replaced: "內嵌幾何與歷程不符，已捨棄並以重新運算驗證的幾何與質量屬性取代。",
+      geometry_replayed: "未使用內嵌幾何，已還原由歷程驗證的幾何與質量屬性。",
+      geometry_rejected: "幾何驗證失敗，已拒絕此檔案並還原先前已驗證的文件。",
+      document_error_geometry_verifying: "正在驗證幾何… 驗證完成前無法執行此操作，未變更任何內容。",
       document_status_recovered: "已復原儲存的備份：{name} · {features} 個特徵 · SHA-256 {checksum}",
       document_status_recovered_migrated: "已復原並將 v1 遷移至 v2：{name} · {features} 個特徵 · SHA-256 {checksum}",
       document_status_modified: "文件已修改；請儲存以更新校驗碼與本機備份。",
