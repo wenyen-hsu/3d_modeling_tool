@@ -395,7 +395,7 @@
       <div class="spacer"></div>
       <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
       <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save + download</span></button>
-      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
+      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json,.igs,.iges,.ige,.obj,.stl,.dxf,.3dm,.sat,.fbx" /></label>
       <label class="file-button"><span data-i18n="workbench.open_step">Open STEP</span><input id="open-step" type="file" accept=".step,.stp,application/step,model/step" /></label>
       <label class="locale-label step-scope-select"><span data-i18n="workbench.export_step_scope">Export scope</span><select id="export-step-scope" data-i18n-aria-label="workbench.export_step_scope" aria-label="Export scope"><option value="active" data-i18n-option="workbench.export_step_active">Active body</option><option value="all" data-i18n-option="workbench.export_step_all">All model bodies</option></select></label>
       <button id="export-step" type="button"><span data-i18n="workbench.export_step">Export STEP</span></button>
@@ -1608,6 +1608,7 @@
     const operationMessages = {
       sketch: "workbench.sketch", sketch3d: "workbench.sk3d_title", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
+      import_solid: "workbench.imported_solid",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
       loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
       cylinder: "workbench.cylinder", combine: "workbench.combine", import_step: "workbench.import_step",
@@ -4467,10 +4468,10 @@
       return data;
     }
 
-    async function postRawDocument(path, body) {
+    async function postRawDocument(path, body, contentType = "application/json") {
       const res = await fetch(path, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": contentType },
         body,
       });
       const data = await res.json();
@@ -5447,7 +5448,10 @@
       }
       setWorkbenchBusy(true);
       try {
-        const loaded = await postRawDocument("/api/document/import", await file.arrayBuffer());
+        const isExchange = /\.(?:igs|iges|ige|obj|stl|dxf|3dm|sat|fbx)$/i.test(file.name);
+        const loaded = isExchange
+          ? await postRawDocument("/api/exchange/open?" + new URLSearchParams({ filename: file.name }), file, "application/octet-stream")
+          : await postRawDocument("/api/document/import", await file.arrayBuffer());
         closeCreationPanels();
         showLoadedDocument(loaded);
         renderDocumentStatus(loaded.document_status);
