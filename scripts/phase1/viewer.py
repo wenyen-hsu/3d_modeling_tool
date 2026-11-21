@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
+import csv
 import hashlib
 import importlib.util
 import ipaddress
@@ -162,6 +163,8 @@ INITIAL_LOCALE_MARKER = "__WORKBENCH_INITIAL_LOCALE__"
 OPTIONAL_WORKBENCH_MODULES = ("guide.js", "assistant.js")
 SUPPORTED_LOCALES = frozenset(("en", "zh-TW"))
 MAX_PREFERENCE_BYTES = 256
+PARAMETER_CSV_FIELDS = ("name", "type", "unit", "expression")
+MAX_PARAMETER_CSV_BYTES = 512 * 1024
 STATIC_MIME_TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -713,7 +716,7 @@ class Session:
             "checksum": checksum,
         }
 
-    def _run_modeling_command(self, operation):
+    def _run_modeling_command(self, operation, *, record_history: bool = True):
         if self._modeling_command_depth:
             return operation()
         snapshot = {
@@ -723,6 +726,7 @@ class Session:
             "redo": copy.deepcopy(self.redo_stack),
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
+            "assembly": self.assembly,
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
         }
         self._modeling_command_depth = 1
@@ -739,7 +743,7 @@ class Session:
                     failed["sketch_diagnostics"] = sketch_diagnostics
                 return failed
             definitions = _history_definitions(self.dag)
-            if definitions != snapshot["definitions"]:
+            if record_history and definitions != snapshot["definitions"]:
                 self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
@@ -767,6 +771,7 @@ class Session:
         self.redo_stack = snapshot["redo"]
         self._surface_measurement = snapshot["surface_measurement"]
         self._measurement_cache = snapshot["measurement_cache"]
+        self.assembly = snapshot["assembly"]
         self._document_integrity_state = snapshot["document_integrity_state"]
         if error is not None:
             self.dag.last_error = error
@@ -889,10 +894,79 @@ class Session:
 
     @_session_locked
     def replay(self) -> dict:
-        self.dag.rebuild()
+        return self._run_modeling_command(self._compute_all, record_history=False)
+
+    def _compute_all(self, rows=None, model_edits=None) -> dict:
+        candidate_assembly = (
+            self._build_assembly(self.assembly.definition(), self.components, self.component_bodies)
+            if self.assembly else None
+        )
+        if rows is None and model_edits is None:
+            self.dag.rebuild()
+        else:
+            self.dag.update_parameters(rows, model_edits)
+        self.assembly = candidate_assembly
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
+
+    @_session_locked
+    def parameters_action(self, action: str, data: dict) -> dict:
+        if action in ("replace", "compute_all"):
+            rows = data.get("rows")
+            model_edits = data.get("model_edits") if action == "compute_all" else None
+            if (action == "replace" or "rows" in data) and not isinstance(rows, list):
+                raise _hist.ParameterError("rows", "parameter rows must be a list")
+            if action == "compute_all" and "model_edits" in data and not isinstance(model_edits, list):
+                raise _hist.ParameterError("model_edits", "model parameter edits must be a list")
+            if rows is None and not model_edits:
+                return self.replay()
+            return self._run_modeling_command(lambda: self._compute_all(rows, model_edits))
+        if action == "model":
+            def edit():
+                edit_fields = ("node_id", "field", "unit", "expression")
+                self.dag.update_parameters(model_edits=[{key: data.get(key) for key in edit_fields}])
+                return self.payload()
+            return self._run_modeling_command(edit)
+        if action == "import":
+            return self._run_modeling_command(lambda: self._import_parameters(data.get("csv")))
+        raise ValueError(f"unknown parameter action {action!r}")
+
+    @_session_locked
+    def export_parameters(self) -> bytes:
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(output, PARAMETER_CSV_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(self.dag.document_parameters().values())
+        return output.getvalue().encode("utf-8")
+
+    def _import_parameters(self, value) -> dict:
+        if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_PARAMETER_CSV_BYTES:
+            raise _hist.ParameterError("csv", "parameter CSV must be UTF-8 and not exceed 512 KiB")
+        try:
+            reader = csv.DictReader(io.StringIO(value.removeprefix("\ufeff"), newline=""), strict=True)
+            if reader.fieldnames != list(PARAMETER_CSV_FIELDS):
+                raise _hist.ParameterError("csv", "parameter CSV header must be name,type,unit,expression")
+            rows = list(reader)
+        except csv.Error as exc:
+            raise _hist.ParameterError("csv", str(exc)) from exc
+        if len(rows) > 128:
+            raise _hist.ParameterError("rows", "parameter CSV must contain at most 128 rows")
+        current = {name: {field: row[field] for field in PARAMETER_CSV_FIELDS}
+                   for name, row in self.dag.document_parameters().items()}
+        seen = set()
+        for row in rows:
+            if None in row or None in row.values():
+                raise _hist.ParameterError("csv", "invalid parameter CSV row")
+            name = row["name"]
+            if name in seen:
+                raise _hist.ParameterError("duplicate", f"duplicate parameter {name!r}", name=name)
+            seen.add(name)
+            prior = current.get(name)
+            if prior and (prior["type"], prior["unit"]) != (row["type"], row["unit"]):
+                raise _hist.ParameterError("csv_conflict", f"incompatible type or unit for parameter {name!r}", name=name)
+            current[name] = row
+        return self._compute_all(list(current.values()))
 
     @_session_locked
     def reset(self) -> dict:
@@ -1910,6 +1984,11 @@ class Session:
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
         mesh["history"] = self.dag.to_list()
+        parameters = self.dag.document_parameters()
+        mesh["parameters"] = {
+            "user": list(parameters.values()),
+            "model": self.dag.model_parameters(parameters),
+        }
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -1960,6 +2039,7 @@ class Session:
             ]
             splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
         solved = sk.get("_solved") or {}
+        labels = _hist.resolve_sketch_text(sk, self.dag.document_parameters())
         return {
             "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
@@ -1971,6 +2051,11 @@ class Session:
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
+            "text_labels": sk.get("text_labels") or [],
+            "text_labels3": [
+                {"text": label["text"], "position": list(self.dag.safe.plane_point_uv(plane, *label["position"]))}
+                for label in labels
+            ],
             "status": solved.get("status"),
             "dof": solved.get("dof"),
             "rank": solved.get("rank"),
@@ -2004,7 +2089,7 @@ class Session:
                 args["plane_ref"] = self.dag.plane["name"]
             self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
-        sk = copy.deepcopy(self.dag.nodes[nid].params)
+        sk = _hist.resolve_sketch_inputs(self.dag.nodes[nid].params, self.dag.document_parameters())
         solved_keys = (
             "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
             "constraint_residuals", "constraint_row_residuals", "conflict_constraint_ids",
@@ -2022,6 +2107,7 @@ class Session:
             if not solved.get("ok"):
                 return failed(solved, solved.get("diagnosis"))
             updated = copy.deepcopy(sk)
+            updated.pop("_document_parameters", None)
             updated["_solved"] = {
                 key: copy.deepcopy(solved.get(key)) for key in solved_keys
             }
@@ -2078,6 +2164,9 @@ class Session:
         elif action == "delete_parameter":
             skmod.remove_parameter(sk, str(data.get("name") or ""))
             return commit(skmod.solve(sk))
+        elif action == "set_text_labels":
+            sk["text_labels"] = data.get("labels")
+            _hist.resolve_sketch_text(sk, self.dag.document_parameters())
         elif action == "project":
             if self.dag.body is None:
                 raise ValueError("project edges needs a solid body")
@@ -2098,10 +2187,17 @@ class Session:
         return commit(solved)
 
     @_session_locked
-    def fail_payload(self, exc: BaseException) -> dict:
+    def fail_payload(self, exc: BaseException, *, parameter_request: bool = False) -> dict:
         payload = self.payload()
         payload["ok"] = False
         payload["error"] = str(exc)
+        if parameter_request:
+            cause = exc
+            while cause is not None and not isinstance(cause, _hist.ParameterError):
+                cause = cause.__cause__
+            payload["parameter_error"] = (
+                cause.diagnostic if cause is not None else {"code": "replay", "params": {"detail": str(exc)}}
+            )
         return payload
 
 
@@ -4173,6 +4269,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/session":
             self._json(200, SESSION.payload())
             return
+        if parsed.path == "/api/parameters":
+            self._send(200, SESSION.export_parameters(), "text/csv; charset=utf-8")
+            return
         if self.path == "/api/mcp/snapshot":
             server_address = self.server.server_address[0]
             if not _is_loopback_address(server_address) or not _is_loopback_address(
@@ -4216,6 +4315,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        parameter_request = parsed.path == "/api/parameters"
         try:
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
@@ -4265,6 +4365,9 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/session/replay":
                 self._json(200, SESSION.replay())
                 return
+            if parsed.path == "/api/parameters":
+                self._json(200, SESSION.parameters_action(data.get("action", ""), data))
+                return
             if parsed.path == "/api/session/undo":
                 self._json(200, SESSION.undo())
                 return
@@ -4284,6 +4387,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, SESSION.load_document(data.get("document")))
                 return
             if parsed.path == "/api/sketch":
+                parameter_request = data.get("action") == "set_text_labels"
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)
                 if result.get("ok") is False:
                     self._json(400, result)
@@ -4298,7 +4402,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
-            payload = SESSION.fail_payload(exc)
+            payload = SESSION.fail_payload(exc, parameter_request=parameter_request)
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif parsed.path in {

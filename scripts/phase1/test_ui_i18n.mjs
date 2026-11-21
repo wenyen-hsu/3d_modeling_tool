@@ -345,6 +345,141 @@ test("document failure status retranslates truncation and integrity errors", () 
   assert.equal(statusElement.innerHTML, "");
 });
 
+function parameterControls(workbench) {
+  const byId = new Map();
+  class Control {
+    constructor(tag) {
+      Object.assign(this, element(tag.toUpperCase()));
+      this.dataset = {};
+      this.children = [];
+      this.listeners = {};
+      workbench.elements.push(this);
+    }
+    get childElementCount() { return this.children.length; }
+    get rows() { return this.children; }
+    insertRow() { return this.appendChild(new Control("tr")); }
+    insertCell() { return this.appendChild(new Control("td")); }
+    add(option) { this.appendChild(option); }
+    appendChild(child) { this.children.push(child); return child; }
+    append(child) { this.appendChild(child); }
+    replaceChildren() { this.children = []; }
+    addEventListener(event, listener) { this.listeners[event] = listener; }
+    querySelectorAll(selector) {
+      return this.children.flatMap((child) => [
+        ...(child.dataset && child.dataset.field && (selector === "[data-field]" ||
+          selector === `[data-field="${child.dataset.field}"]`) ? [child] : []),
+        ...(child.querySelectorAll ? child.querySelectorAll(selector) : []),
+      ]);
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  }
+  const control = (id) => {
+    if (!byId.has(id)) byId.set(id, new Control("div"));
+    return byId.get(id);
+  };
+  const submitted = [];
+  const sourceSlice = (start, end) => {
+    const offset = indexSource.indexOf(start);
+    const finish = indexSource.indexOf(end, offset);
+    assert.ok(offset >= 0 && finish > offset);
+    return indexSource.slice(offset, finish);
+  };
+  const context = vm.createContext({
+    document: { getElementById: control, createElement: (tag) => new Control(tag) },
+    HTMLElement: Control,
+    Option: class extends Control { constructor() { super("option"); } },
+    workbenchUI: workbench.ui, parameterMessages: {},
+    workbenchBusy: false, cancelPressPull() {}, setWorkbenchBusy() {},
+    setStatus() {}, renderDocumentStatus() {}, surfaceFailure(error, message) { assert.fail(message); },
+    postRawDocument: async () => mesh,
+    submitParameters: async (body) => submitted.push(JSON.parse(JSON.stringify(body))),
+  });
+  vm.runInContext([
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function setOptionText(element, key, params = {}) {"),
+    declaration(indexSource, "function setTranslatedAttribute(element, attribute, key, params = {}) {"),
+    sourceSlice("    const userParameterRows =", "    async function parameterPost("),
+    sourceSlice('    document.getElementById("open-document").addEventListener', "    documentRecoveryButton.addEventListener"),
+    sourceSlice('    document.getElementById("replay").addEventListener', '    document.getElementById("reset").addEventListener'),
+    "function show(mesh) { current = mesh; renderParameters(mesh); }",
+  ].join("\n"), context);
+  const mesh = {
+    parameters: {
+      user: [{ name: "width", type: "number", unit: "mm", expression: "20", value: 20 }],
+      model: [{ node_id: "n3", field: "distance", unit: "mm", expression: "10", value: 10 }],
+    },
+    sketch: { node_id: "n2", text_labels: [{ template: "Saved label", position: [0, 0] }] },
+    document_status: { name: "Saved", feature_count: 3 },
+  };
+  context.show(mesh);
+  return { control, submitted };
+}
+
+test("parameter panel controls and dynamic row buttons switch locale without losing drafts", () => {
+  const workbench = loadWorkbench();
+  const { control } = parameterControls(workbench);
+  const panel = indexSource.split('<details id="parameters-panel">')[1].split("</details>")[0];
+  const markers = new Set([...panel.matchAll(/<([a-z0-9]+)\b[^>]*\bdata-i18n="([^"]+)"/g)]
+    .map(([, tag, key]) => element(tag.toUpperCase(), { "data-i18n": key })));
+  assert.ok(markers.size >= 16);
+  workbench.elements.push(...markers);
+  const remove = control("user-parameter-rows").rows[0].children.at(-1).children[0];
+  const apply = control("model-parameter-rows").rows[0].children.at(-1).children[0];
+  const draft = control("model-parameter-rows").querySelector('[data-field="expression"]');
+  draft.value = "12";
+  workbench.ui.setLocale("zh-TW");
+  for (const marker of markers) {
+    assert.equal(marker.textContent, workbench.ui.t(marker.getAttribute("data-i18n")));
+    assert.match(marker.textContent, /[\u3400-\u9fff]/u);
+  }
+  assert.deepEqual([remove.textContent, apply.textContent, draft.value], ["移除", "套用", "12"]);
+  workbench.ui.setLocale("en");
+  assert.deepEqual([remove.textContent, apply.textContent, draft.value], ["Remove", "Apply", "12"]);
+});
+
+test("parameter validation detail switches locale with the status prefix", () => {
+  const { ui, elements } = loadWorkbench();
+  const status = ui.documentFailureStatus({
+    error: "duplicate parameter 'width'",
+    parameter_error: { code: "duplicate", params: { name: "width" } },
+  });
+  const readout = element("SPAN", {
+    "data-i18n": status.key, "data-i18n-params": JSON.stringify(status.params),
+  });
+  elements.push(readout);
+  ui.setLocale("zh-TW");
+  assert.equal(readout.textContent, "錯誤：參數名稱重複：width。");
+  ui.setLocale("en");
+  assert.equal(readout.textContent, "Error: Duplicate parameter: width.");
+});
+
+test("opening the exact same document clears user, model, and label drafts before Compute All", async () => {
+  const { control, submitted } = parameterControls(loadWorkbench());
+  const field = (id, name) => control(id).querySelector(`[data-field="${name}"]`);
+  field("user-parameter-rows", "expression").value = "24";
+  field("model-parameter-rows", "expression").value = "12";
+  field("sketch-text-rows", "template").value = "Unsaved label";
+  const file = { size: 10, arrayBuffer: async () => new ArrayBuffer(10) };
+  await control("open-document").listeners.change({ target: { files: [file] } });
+  assert.equal(field("user-parameter-rows", "expression").value, "20");
+  assert.equal(field("model-parameter-rows", "expression").value, "10");
+  assert.equal(field("sketch-text-rows", "template").value, "Saved label");
+  await control("replay").listeners.click();
+  assert.deepEqual(submitted, [{ action: "compute_all" }]);
+});
+
+test("Compute All submits staged user and model expressions together", async () => {
+  const { control, submitted } = parameterControls(loadWorkbench());
+  control("user-parameter-rows").querySelector('[data-field="expression"]').value = "24";
+  control("model-parameter-rows").querySelector('[data-field="expression"]').value = "12";
+  await control("replay").listeners.click();
+  assert.deepEqual(submitted, [{
+    action: "compute_all",
+    rows: [{ name: "width", type: "number", unit: "mm", expression: "24" }],
+    model_edits: [{ node_id: "n3", field: "distance", unit: "mm", expression: "12" }],
+  }]);
+});
+
 test("registration rejects unsafe namespaces, invalid locale tables, and prototype keys", () => {
   const { ui } = loadWorkbench();
   const tables = { en: { valid: "ok" }, "zh-TW": { valid: "好" } };
