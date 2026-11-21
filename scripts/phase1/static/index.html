@@ -1343,7 +1343,8 @@
       clearStaticInterferenceResult();
       const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
       if (sketchNodeId !== sketchEditorNodeId) {
-        clearSketchConstraintEditor({ clearEntities: true });
+        clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
+        sketchPick = [];
         sketchEditorNodeId = sketchNodeId;
       }
       current = mesh;
@@ -1794,7 +1795,10 @@
         remove.type = "button";
         remove.addEventListener("click", async () => {
           await sketchPost({ action: "delete_constraint", id: constraint.id });
-          if (document.getElementById("sketch-constraint-id").value === constraint.id) clearSketchConstraintEditor();
+          if (document.getElementById("sketch-constraint-id").value === constraint.id) {
+            clearSketchConstraintEditor({ clearEntities: true });
+            sketchPick = [];
+          }
         });
         row.append(edit, remove);
         list.appendChild(row);
@@ -1846,11 +1850,31 @@
       });
     }
 
-    function clearSketchConstraintEditor({ clearEntities = false } = {}) {
+    function clearSketchConstraintEditor({ clearEntities = false, clearParameters = false } = {}) {
       const constraintId = document.getElementById("sketch-constraint-id");
       const entityIds = document.getElementById("sketch-entity-ids");
+      const kind = document.getElementById("sketch-constraint-kind");
+      const dimension = document.getElementById("sketch-dimension-value");
+      const axisLine = document.getElementById("sketch-axis-line");
+      const tangentMode = document.getElementById("sketch-tangent-mode");
+      const lineSide = document.getElementById("sketch-line-side");
+      const endpoint = document.getElementById("sketch-endpoint");
+      const otherEndpoint = document.getElementById("sketch-other-endpoint");
       if (constraintId) constraintId.value = "";
       if (clearEntities && entityIds) entityIds.value = "";
+      if (kind) kind.value = "coincident";
+      if (dimension) dimension.value = "";
+      if (axisLine) axisLine.value = "";
+      if (tangentMode) tangentMode.value = "external";
+      if (lineSide) lineSide.value = "auto";
+      if (endpoint) endpoint.value = "start";
+      if (otherEndpoint) otherEndpoint.value = "start";
+      if (clearParameters) {
+        const parameterName = document.getElementById("sketch-parameter-name");
+        const parameterExpression = document.getElementById("sketch-parameter-expression");
+        if (parameterName) parameterName.value = "";
+        if (parameterExpression) parameterExpression.value = "";
+      }
       if (constraintId) updateSketchConstraintFields();
     }
 
@@ -2177,7 +2201,10 @@
       try {
         const result = await post("/api/session/apply", { op, args: args || {} });
         show(result);
-        if (result.ok && op === "sketch") clearSketchConstraintEditor({ clearEntities: true });
+        if (result.ok && op === "sketch") {
+          clearSketchConstraintEditor({ clearEntities: true, clearParameters: true });
+          sketchPick = [];
+        }
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
@@ -2697,7 +2724,8 @@
         const result = await post("/api/sketch", body);
         show(result);
         if (result.ok && ["constrain", "update_constraint", "delete_constraint", "fix_origin", "unfix"].includes(body.action)) {
-          clearSketchConstraintEditor();
+          clearSketchConstraintEditor({ clearEntities: true });
+          sketchPick = [];
         }
       }
       catch (err) { surfaceFailure(err.payload, err.message); }
@@ -2757,7 +2785,10 @@
     document.getElementById("sketch-entity-ids").addEventListener("input", updateSketchConstraintFields);
     document.getElementById("sketch-constraint-kind").addEventListener("change", updateSketchConstraintFields);
     document.getElementById("sketch-constraint-id").addEventListener("input", updateSketchConstraintFields);
-    document.getElementById("sketch-new-constraint").addEventListener("click", () => clearSketchConstraintEditor());
+    document.getElementById("sketch-new-constraint").addEventListener("click", () => {
+      clearSketchConstraintEditor({ clearEntities: true });
+      sketchPick = [];
+    });
 
     document.getElementById("sketch-apply-constraint").addEventListener("click", async () => {
       const ids = sketchIds();
