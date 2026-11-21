@@ -120,7 +120,7 @@ PATH_SCHEMAS = {
         "rails": field("json", [], "Rails", "導軌"),
         "centerline": field("json", [[0, 0, 0], [0, 0, 5], [0, 0, 10]], "Centerline", "中心線"),
         "section_ids": field("json", [], "Section references (empty: all)", "截面參照（空白：全部）"),
-        "support_body_id": field("string", "", "G1/G2 adjacent cylindrical body", "G1/G2 相鄰圓柱本體", reference="body"),
+        "support_body_id": field("string", "", "G1/G2 adjacent revolution surface", "G1/G2 相鄰旋轉曲面", reference="body"),
         "support_face_id": FACE,
         "loop_radius": field("number", 10, "Closed centerline radius", "閉合中心線半徑", **POSITIVE),
         "new_body": field("boolean", False, "Keep existing bodies", "保留既有本體"),
@@ -167,8 +167,8 @@ PATH_CHOICES = {
     "arc": ("Arc", "圓弧"), "line": ("Line", "直線"), "polyline": ("3D polyline", "三維折線"), "profile": ("Profile", "輪廓"),
     "solid": ("Solid body", "實體本體"), "none": ("None", "無"), "rail": ("Guide rail", "導軌"),
     "surface": ("Guide surface", "導引面"), "g0": ("G0 · positional", "G0・位置連續"),
-    "g1": ("G1 · tangent to cylinder", "G1・與圓柱相切"),
-    "g2": ("G2 · curvature matched to cylinder", "G2・與圓柱曲率連續"),
+    "g1": ("G1 · support tangent", "G1・與支撐面相切"),
+    "g2": ("G2 · support curvature", "G2・與支撐面曲率連續"),
     "rails": ("Two rails", "雙導軌"), "centerline": ("Centerline", "中心線"),
     "closed": ("Periodic closed loft", "週期閉合放樣"),
 }
@@ -1075,19 +1075,33 @@ def constrained_circular_loft(p, bodies, heights, radii):
     from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
     from OCP.TopAbs import TopAbs_SHELL
     from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
 
     if len(heights) != 2 or not p["support_body_id"]:
         raise ValueError("G1/G2 loft requires two circular sections and an adjacent cylindrical support face")
     support = BRepAdaptor_Surface(face_by_id(native_body(bodies, p["support_body_id"]), p["support_face_id"]))
-    if support.GetType() != GeomAbs_Cylinder:
-        raise ValueError("G1/G2 loft currently requires a cylindrical support face, not an arbitrary support surface")
-    cylinder = support.Cylinder()
-    axis, origin = cylinder.Axis().Direction(), cylinder.Location()
-    top = support.Value(support.FirstUParameter(), support.LastVParameter())
-    if (axis.Z() < 1-1e-9 or math.hypot(origin.X(), origin.Y()) > 1e-7
-            or abs(cylinder.Radius()-radii[0]) > 1e-7 or abs(top.Z()-heights[0]) > 1e-7):
-        raise ValueError("support must end at the first coaxial section with matching radius and +Z tangent")
+    from OCP.GeomAbs import GeomAbs_Plane
+    if support.GetType() == GeomAbs_Plane:
+        raise ValueError("planar face cannot satisfy the circular boundary contract")
+    derivatives = []
+    for index in range(33):
+        u = support.FirstUParameter()+(support.LastUParameter()-support.FirstUParameter())*index/32
+        point = gp_Pnt()
+        du,dv,duu,dvv,duv = (gp_Vec() for _ in range(5))
+        support.D2(u,support.LastVParameter(),point,du,dv,duu,dvv,duv)
+        radius = math.hypot(point.X(),point.Y())
+        if abs(radius-radii[0]) > 1e-7 or abs(point.Z()-heights[0]) > 1e-7 or abs(dv.Z()) < 1e-9 or radius < 1e-9:
+            raise ValueError("support must end at the first coaxial circular section with nonzero axial tangent")
+        radial = gp_Vec(point.X()/radius,point.Y()/radius,0)
+        tangent = gp_Vec(-radial.Y(),radial.X(),0)
+        if abs(dv.Dot(tangent)) > 1e-7 or abs(du.Z()) > 1e-7:
+            raise ValueError("support requires a revolution-surface meridian parameterization")
+        slope = dv.Dot(radial)/dv.Z()
+        second = (dvv.Dot(radial)*dv.Z()-dv.Dot(radial)*dvv.Z())/dv.Z()**3
+        derivatives.append((slope,second))
+    slope,second = derivatives[0]
+    if any(abs(a-slope)>1e-7 or abs(b-second)>1e-7 for a,b in derivatives):
+        raise ValueError("support boundary derivatives must be rotationally invariant")
     profiler = GeomFill_Profiler()
     for radius, z in zip(radii, heights):
         circle = Geom_Circle(gp_Circ(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), radius))
@@ -1101,7 +1115,14 @@ def constrained_circular_loft(p, bodies, heights, radii):
     for i in range(1, profiler.NbPoles()+1):
         for j in range(degree+1):
             pole = last.Pole(i) if j == degree else first.Pole(i)
-            poles.SetValue(i, j+1, gp_Pnt(pole.X(), pole.Y(), heights[0] + (heights[1]-heights[0])*j/degree))
+            height = heights[1]-heights[0]
+            radius = radii[1] if j == degree else radii[0]+j*height*slope/degree
+            if degree == 3 and j == 2:
+                radius += height*height*second/6
+            if radius <= 0:
+                raise ValueError("constrained loft produces a nonpositive control radius")
+            factor = radius/(radii[1] if j == degree else radii[0])
+            poles.SetValue(i, j+1, gp_Pnt(pole.X()*factor, pole.Y()*factor, heights[0] + height*j/degree))
             weights.SetValue(i, j+1, first.Weight(i))
     uknots = TColStd_Array1OfReal(1, first.NbKnots())
     umults = TColStd_Array1OfInteger(1, first.NbKnots())

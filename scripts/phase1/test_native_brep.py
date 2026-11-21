@@ -726,7 +726,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             self.roundtrip()
         source = self.create("box")
         def unsupported_support():
-            with self.assertRaisesRegex(HistoryReplayError, "cylindrical support face, not an arbitrary support surface"):
+            with self.assertRaisesRegex(HistoryReplayError, "circular boundary contract"):
                 self.session.apply("native_loft", {"mode": "g2", "support_body_id": source, "support_face_id": 0})
             return {"ok": False}
         self.rejected(unsupported_support)
@@ -783,6 +783,36 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.assertTrue(self.session.payload()["indices"])
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
+
+    def test_advanced_loft_non_cylindrical_continuity(self):
+        from OCP.BRepLProp import BRepLProp_SLProps
+
+        for kind,mode in ((kind,mode) for kind in ("cone","sphere") for mode in ("g1","g2")):
+            if kind == "cone":
+                source = self.create("native_loft", sections=[{"id":"a","z":-10,"radius":3},{"id":"b","z":0,"radius":5}])
+            else:
+                source = self.create("sphere",radius=5)
+                tool = self.create("box",origin=[-6,-6,-6],length=12,width=12,height=6,new_body=True)
+                self.create("combine",operation="intersection",target_body_id=source,tool_body_ids=[tool],keep_tools=False)
+            support = BRepAdaptor_Surface(TopoDS.Face_s(self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE)[0]))
+            params = {"mode":mode,"support_body_id":source,"support_face_id":0,"sections":[{"id":"a","z":0,"radius":5},{"id":"b","z":10,"radius":8}]}
+            self.rejected(lambda: self.session.apply("native_loft", {**params,"support_face_id":99}))
+            self.create("native_loft",**params)
+            side = next(TopoDS.Face_s(f) for f in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE) if BRepAdaptor_Surface(TopoDS.Face_s(f)).GetType()!=GeomAbs_Plane)
+            surface = BRepAdaptor_Surface(side)
+            for fraction in (.03,.17,.41,.68,.91):
+                u = surface.FirstUParameter()+fraction*(surface.LastUParameter()-surface.FirstUParameter())
+                point = surface.Value(u,surface.FirstVParameter())
+                su = math.atan2(point.Y(),point.X())
+                if su < support.FirstUParameter():su += 2*math.pi
+                a=BRepLProp_SLProps(surface,u,surface.FirstVParameter(),2,1e-9)
+                b=BRepLProp_SLProps(support,su,support.LastVParameter(),2,1e-9)
+                self.assertLess(point.Distance(support.Value(su,support.LastVParameter())),1e-6)
+                self.assertLess(a.Normal().Angle(b.Normal()),1e-4)
+                deviation=max(abs(x-y) for x,y in zip(sorted((a.MinCurvature(),a.MaxCurvature())),sorted((b.MinCurvature(),b.MaxCurvature()))))
+                if mode=="g2":self.assertLess(deviation,1e-5)
+                else:self.assertGreater(deviation,1e-4)
+            self.roundtrip()
 
     def test_widen_loft_polygon_and_oblique_circles(self):
         self.create("box")
