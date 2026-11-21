@@ -1175,7 +1175,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             self.assertEqual(set(payload["native_brep"]), {"box", "cylinder", "sphere", "torus", "revolve", "native_extrude", "combine",
                 "press_pull", "fillet", "chamfer", "shell", "draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "delete_feature",
                 "native_sweep", "native_loft", "rib", "web", "emboss", "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill",
-                "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_patch", "ruled_surface", "project_to_surface", "remove_faces", "replace_face", "draft_parting_line", "silhouette_split"})
+                "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_patch", "ruled_surface", "project_to_surface", "remove_faces", "replace_face", "draft_parting_line", "silhouette_split"} | set(viewer._hist.NATIVE_SURFACE_OPS))
             for schema in payload["native_brep"].values():
                 self.assertEqual(set(schema["label"]), {"en", "zh-TW"})
                 for spec in schema["params"].values():

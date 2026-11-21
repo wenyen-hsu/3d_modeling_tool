@@ -243,7 +243,9 @@ NATIVE_MODIFY_OPS += ("remove_faces", "replace_face", "draft_parting_line", "sil
 CREATE_OPS += NATIVE_CREATE_OPS
 MODIFY_OPS += NATIVE_MODIFY_OPS
 BODY_TARGET_OPS += NATIVE_MODIFY_OPS
-ALL_OPS += NATIVE_CREATE_OPS + NATIVE_MODIFY_OPS + ("delete_feature",)
+NATIVE_SURFACE_OPS = tuple(op for op, schema in NATIVE_SCHEMAS.items() if schema.get("surface_modify"))
+NATIVE_SURFACE_CREATE_OPS = ("surface_quadratic_patch", "surface_patch_interior")
+ALL_OPS += NATIVE_CREATE_OPS + NATIVE_MODIFY_OPS + NATIVE_SURFACE_OPS + ("delete_feature",)
 for _op, _schema in NATIVE_SCHEMAS.items():
     EDITABLE[_op] = tuple(_schema["params"])
     DEFAULT_PARAMS.setdefault(_op, {
@@ -1043,6 +1045,22 @@ class HistoryDAG:
                             pre_fillets.pop(tool_id, None)
                     replay_active = target_id
                     continue
+                if node.op in NATIVE_SURFACE_OPS:
+                    ids = node.params.get("source_body_ids") or []
+                    missing = [ident for ident in ids if ident not in bodies]
+                    if missing:
+                        raise HistoryReplayError(f"{node.op} references missing body id {missing[0]!r}")
+                    results = self.safe.native_surface_op(node.op, node.params, {ident: bodies[ident] for ident in ids})
+                    if not node.params.get("keep_sources", DEFAULT_PARAMS[node.op].get("keep_sources", False)):
+                        for ident in ids:
+                            del bodies[ident]
+                            pre_fillets.pop(ident, None)
+                    idents = [nid] if len(results) == 1 else [f"{nid}:result:{k}" for k in range(len(results))]
+                    for ident, result in zip(idents, results):
+                        bodies[ident] = result
+                        pre_fillets[ident] = None
+                    replay_active = idents[0]
+                    continue
 
                 target_id = node.params.get("body_id", replay_active)
                 if node.op == "move_copy":
@@ -1155,6 +1173,11 @@ class HistoryDAG:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
+        elif op in NATIVE_SURFACE_OPS and op not in NATIVE_SURFACE_CREATE_OPS:
+            if not params.get("source_body_ids"):
+                if self.active_body_id is None:
+                    raise HistoryReplayError(f"{op} requires a selected surface body")
+                params["source_body_ids"] = [self.active_body_id]
         elif op in MODIFY_OPS:
             if self.active_body_id is None:
                 raise HistoryReplayError(f"{op} requires an active body")
@@ -1213,6 +1236,8 @@ class HistoryDAG:
         self.order.append(node.id)
         if op in CREATE_OPS:
             self.active_body_id = node.id
+        elif op in NATIVE_SURFACE_OPS:
+            self.active_body_id = None
         elif op == "move_copy" and node.params.get("copy", True):
             self.active_body_id = node.id
         elif op == "combine":
@@ -1277,6 +1302,7 @@ class HistoryDAG:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]
             refs.extend(node.params.get("tool_body_ids", []))
+            refs.extend(node.params.get("source_body_ids", []) or [])
             if node_id in refs or any(isinstance(ref, str) and ref.startswith(f"{node_id}:result:") for ref in refs):
                 raise HistoryReplayError(f"feature {node_id} has dependent {ident}")
             if node_id in node.parents:
