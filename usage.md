@@ -88,6 +88,60 @@ The index includes empty `#help-panel-host` and `#assistant-panel-host` extensio
 
 After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
 
+## Form core (script API)
+
+A "T-spline body" (form) here is an editable polygon control cage evaluated as a
+Catmull-Clark subdivision limit surface with sharp-crease rules. T-splines with
+no T-junctions correspond to uniform bicubic B-spline / Catmull-Clark surfaces;
+this is not Autodesk T-spline T-junction or local-refinement parity. Insert Point
+splits an edge and produces n-gon adjacent faces, not T-junction refinement.
+
+`scripts.phase4.tspline` is pure Python, with no OCCT dependency. Cage definitions
+contain `vertices`, `faces`, sorted `creases`, sorted `frozen`, and `finished`.
+Creation functions return a cage; `form_modify(cage, command, **params)` returns
+an independent cage or raises `TSplineError`, leaving its input unchanged.
+Selections use zero-based vertex/face indices and edges `[a, b]`. `form_finish`
+locks modification until `form_edit` reopens the cage. Frozen vertices cannot be
+moved. Interpolate can write its residual into an optional `report` dictionary.
+
+`display_mesh` uses level 2 by default, or level 1 for large cages to stay below
+approximately 60,000 triangles. `stats` uses a denser level-4 limit-projected
+mesh for area/volume estimates; open cages have `limit_volume: null`.
+`form_to_brep(cage, converter=safe.tspline_patches_to_solid)` samples level-3,
+9-by-9 limit grids and constructs a native OCCT solid with one spline face per
+cage face for all-quad cages. If any face is not a quad, conversion first applies
+one Catmull-Clark level to the entire cage; the B-rep face count then equals the
+sum of the original polygon side counts. This refinement does not change the
+persistent cage. Open forms cannot be converted to solids.
+
+Match, Pull, and B-rep-face conversion take injected samplers/projectors; the
+native implementations are `safe.edge_polyline`, `safe.closest_points_on_body`,
+and `safe.face_uv_grid`. UV face sampling covers the UV bounding rectangle, not
+the trimmed face interior.
+
+Forms are replay-derived history definitions and participate in undo/redo,
+save/open, and saved-document recovery. `POST /api/form` accepts
+`{"action":"apply","op":"form_box","params":{}}` (and the other form ops),
+or `{"action":"select","form_id":"n2","filter":"tspline_body"}`.
+Selection rejects solid-body ids. Payloads expose `forms` and `active_form_id`;
+form selection is transient, not a history edit. Form-to-B-rep adds a new native
+solid without replacing existing solid bodies and removes the converted form.
+Adding a sketch while forms exist preserves their history. Creating an ordinary
+non-`new_body` solid replaces the whole model, dropping form nodes while retaining
+work features.
+
+The bilingual Form toolbar provides Create, Modify, Convert, Finish, and Reopen
+actions. Choose a command and edit its prefilled parameters in the Form panel,
+then Apply. Vectors and polylines use JSON; edges use `a-b, c-d`; vertex/face IDs
+use comma-separated integers. Blank sketch profiles use the latest sketch;
+without a sketch, explicit example profiles are prefilled. Boundary operations
+need open forms and matching boundary IDs; Thicken needs an open form, while
+conversion to a solid needs a closed form. Defaults derive element IDs from the
+active cage, but topology-dependent operations may require different selections.
+The purple limit surface is overlaid with a cream cage, orange crease edges,
+and red frozen vertices. Click cage points to toggle vertex IDs (blue).
+Enable **T-Spline Bodies** to ignore solid picks and select only forms.
+
 ## Plans
 
 `docs/project-plan.md`  

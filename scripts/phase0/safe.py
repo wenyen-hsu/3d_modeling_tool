@@ -1926,6 +1926,151 @@ def face_work_plane(body: Solid, face_id: int, distance: float = 0.0) -> dict:
     return offset_work_plane(base, distance) if distance else base
 
 
+def tspline_patches_to_solid(grids, *, closed: bool, tolerance=1e-6) -> Solid:
+    """Interpolate one uniformly parameterized spline patch per cage face."""
+    if not closed:
+        raise KernelAssertError("tspline conversion: open form cannot become a solid")
+    if not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or tolerance <= 0:
+        raise KernelAssertError("tspline conversion: tolerance must be positive")
+    if not grids:
+        raise KernelAssertError("tspline conversion: grids required")
+    from OCP.Approx import Approx_IsoParametric
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
+    from OCP.ShapeFix import ShapeFix_Solid
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.TopAbs import TopAbs_SHELL
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt
+
+    sewing = BRepBuilderAPI_Sewing(float(tolerance))
+    try:
+        for grid in grids:
+            n = len(grid)
+            if n < 4 or any(len(row) != n for row in grid):
+                raise KernelAssertError("tspline conversion: square grids of size >=4 required")
+            points = TColgp_Array2OfPnt(1, n, 1, n)
+            for i, row in enumerate(grid, 1):
+                for j, p in enumerate(row, 1):
+                    if len(p) != 3 or not all(math.isfinite(x) for x in p):
+                        raise KernelAssertError("tspline conversion: finite 3D points required")
+                    points.SetValue(i, j, gp_Pnt(*p))
+            fit = GeomAPI_PointsToBSplineSurface()
+            fit.Interpolate(points, Approx_IsoParametric, False)
+            if not fit.IsDone():
+                raise KernelAssertError("tspline conversion: surface interpolation failed")
+            face = BRepBuilderAPI_MakeFace(fit.Surface(), float(tolerance))
+            if not face.IsDone():
+                raise KernelAssertError("tspline conversion: face construction failed")
+            sewing.Add(face.Face())
+        sewing.Perform()
+        explorer = TopExp_Explorer(sewing.SewedShape(), TopAbs_SHELL)
+        if not explorer.More():
+            raise KernelAssertError("tspline conversion: patches did not sew to a shell")
+        shell = TopoDS.Shell_s(explorer.Current())
+        explorer.Next()
+        if explorer.More() or sewing.NbFreeEdges():
+            raise KernelAssertError("tspline conversion: patches do not form one closed shell")
+        solid = ShapeFix_Solid().SolidFromShell(shell)
+        result = Solid("occt", solid)
+        if not BRepCheck_Analyzer(solid).IsValid() or result.volume() <= 1e-12:
+            raise KernelAssertError("tspline conversion: invalid or nonpositive solid")
+        return result
+    except KernelAssertError:
+        raise
+    except Exception as exc:
+        raise KernelAssertError(f"tspline conversion: {exc}") from exc
+
+
+def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list:
+    """Sample UV bounds of the picked face (not a trim-aware surface fit)."""
+    if any(type(n) is not int or not 2 <= n <= 128 for n in (nu, nv)):
+        raise KernelAssertError("face_uv_grid: sample counts must be integers 2..128")
+    if body.backend != "occt":
+        raise KernelAssertError("face_uv_grid: native OCCT body required")
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    faces = []
+    exp = TopExp_Explorer(body.raw, TopAbs_FACE)
+    while exp.More():
+        faces.append(TopoDS.Face_s(exp.Current()))
+        exp.Next()
+    if type(face_id) is not int or not 0 <= face_id < len(faces):
+        raise KernelAssertError("face_uv_grid: face index out of range")
+    face = faces[face_id]
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    surface = BRep_Tool.Surface_s(face)
+    if not all(math.isfinite(x) for x in (u0, u1, v0, v1)):
+        raise KernelAssertError("face_uv_grid: unbounded face")
+    return [[list(surface.Value(u0+(u1-u0)*i/(nu-1), v0+(v1-v0)*j/(nv-1)).Coord()) for j in range(nv)] for i in range(nu)]
+
+
+def closest_points_on_body(body: Solid, points) -> list:
+    """Project to the boundary, including when the source is inside the solid."""
+    if body.backend != "occt":
+        raise KernelAssertError("closest_points_on_body: native OCCT body required")
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.gp import gp_Pnt
+
+    faces = []
+    exp = TopExp_Explorer(body.raw, TopAbs_FACE)
+    while exp.More():
+        faces.append(exp.Current())
+        exp.Next()
+    result = []
+    for p in points:
+        if len(p) != 3 or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in p):
+            raise KernelAssertError("closest_points_on_body: finite 3D points required")
+        vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*p)).Vertex()
+        candidates = []
+        for face in faces:
+            distance = BRepExtrema_DistShapeShape(vertex, face)
+            distance.Perform()
+            if distance.IsDone() and distance.NbSolution():
+                candidates.append((distance.Value(), list(distance.PointOnShape2(1).Coord())))
+        if not candidates:
+            raise KernelAssertError("closest_points_on_body: projection failed")
+        result.append(min(candidates, key=lambda x: x[0])[1])
+    return result
+
+
+def edge_polyline(body: Solid, edge_id: int, count: int) -> list:
+    """Sample by arc length using exactly the same edge ordering as tessellate."""
+    if body.backend != "occt":
+        raise KernelAssertError("edge_polyline: native OCCT body required")
+    if type(count) is not int or not 2 <= count <= 4000:
+        raise KernelAssertError("edge_polyline: count must be an integer 2..4000")
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    _, edges = _unique_edge_polylines(body.raw, .2)
+    if type(edge_id) is not int or not 0 <= edge_id < len(edges):
+        raise KernelAssertError("edge_polyline: edge index out of range")
+    curve = BRepAdaptor_Curve(edges[edge_id])
+    a, b = curve.FirstParameter(), curve.LastParameter()
+    length = GCPnts_AbscissaPoint.Length_s(curve, a, b)
+    result = []
+    for i in range(count):
+        if i in (0, count-1):
+            t = a if i == 0 else b
+        else:
+            sample = GCPnts_AbscissaPoint(curve, length*i/(count-1), a)
+            if not sample.IsDone():
+                raise KernelAssertError("edge_polyline: arc length sampling failed")
+            t = sample.Parameter()
+        result.append(list(curve.Value(t).Coord()))
+    return result
+
+
 def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
     """Shaded-face triangles plus B-Rep edge polylines for the viewport.
 

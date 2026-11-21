@@ -1895,6 +1895,32 @@ class Session:
         }
 
     @_session_locked
+    def form_action(self, data: dict) -> dict:
+        return self._run_modeling_command(lambda: self._form_action(data))
+
+    def _form_action(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("form: request must be an object")
+        action = data.get("action")
+        if action == "select":
+            if data.get("filter") != "tspline_body":
+                raise ValueError("form select: filter must be tspline_body")
+            form_id = data.get("form_id")
+            if not isinstance(form_id, str) or form_id not in self.dag.forms:
+                raise ValueError(f"form select: unknown form id {form_id!r}")
+            self.dag.active_form_id = form_id
+            return self.payload()
+        if action != "apply":
+            raise ValueError("form: action must be apply or select")
+        op, params = data.get("op"), data.get("params", {})
+        if not isinstance(op, str) or op not in _hist.FORM_OPS:
+            raise ValueError(f"form: unknown operation {op!r}")
+        if not isinstance(params, dict):
+            raise ValueError("form: params must be an object")
+        self.dag.add(op, params)
+        return self.payload()
+
+    @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
         mesh["bodies"] = [
@@ -1906,6 +1932,18 @@ class Session:
             for body_id, body_mesh in self.dag.body_meshes.items()
         ]
         mesh["active_body_id"] = self.dag.active_body_id
+        mesh["forms"] = [
+            {
+                "id": fid,
+                "name": self.dag.nodes[fid].params.get("name") or self.dag.nodes[fid].op,
+                "cage": copy.deepcopy(cage),
+                "mesh": copy.deepcopy(self.dag.form_meshes[fid]),
+                "stats": _hist._form.stats(cage),
+                "finished": cage["finished"],
+            }
+            for fid, cage in self.dag.forms.items()
+        ]
+        mesh["active_form_id"] = self.dag.active_form_id
         mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
@@ -3626,7 +3664,47 @@ def check_demos() -> int:
         return 1
     if check_interference():
         return 1
+    if check_forms():
+        return 1
     print("viewport session ops tessellated via safe.py only")
+    return 0
+
+
+def check_forms() -> int:
+    session = Session()
+    initial_body_ids = set(session.dag.bodies)
+    session.form_action({"action": "apply", "op": "form_box", "params": {}})
+    fid = session.dag.active_form_id
+    session.form_action({"action": "apply", "op": "form_modify", "params": {
+        "form_id": fid, "command": "edit_form", "vertex_ids": [0], "translate": [-.1, 0, 0],
+    }})
+    before = session.save_document()
+    try:
+        session.form_action({"action": "apply", "op": "form_modify", "params": {
+            "form_id": fid, "command": "edit_form", "vertex_ids": [999],
+        }})
+    except HistoryReplayError as exc:
+        if "vertex selection: index out of range" not in str(exc):
+            raise
+    else:
+        raise AssertionError("invalid form edit succeeded")
+    if session.save_document() != before:
+        raise AssertionError("failed form command changed the document or undo state")
+    session.form_action({"action": "apply", "op": "form_to_brep", "params": {"form_id": fid}})
+    if (session.dag.forms or len(session.dag.bodies) != len(initial_body_ids) + 1
+            or not initial_body_ids.issubset(session.dag.bodies)
+            or session.dag.body.backend != "occt"):
+        raise AssertionError("form conversion did not create a native solid")
+    session.undo()
+    if fid not in session.dag.forms:
+        raise AssertionError("undo did not restore form")
+    session.redo()
+    document = session.save_document()
+    reopened = Session()
+    reopened.load_document(document)
+    if reopened.save_document()["integrity"]["digest"] != document["integrity"]["digest"]:
+        raise AssertionError("form document roundtrip changed digest")
+    print("PASS  form box/edit/convert, undo/redo, document roundtrip, and failed-command atomicity")
     return 0
 
 
@@ -4247,6 +4325,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"locale": locale})
                 return
             data = self._read_json(reject_duplicate_keys=parsed.path == "/api/document/open")
+            if parsed.path == "/api/form":
+                self._json(200, SESSION.form_action(data))
+                return
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))
                 return

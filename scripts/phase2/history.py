@@ -35,6 +35,18 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+_form_spec = importlib.util.spec_from_file_location(
+    "phase4_tspline", Path(__file__).resolve().parent.parent / "phase4" / "tspline.py"
+)
+_form = importlib.util.module_from_spec(_form_spec)
+_form_spec.loader.exec_module(_form)
+
+FORM_SKETCH_OPS = tuple("form_sketch_" + name for name in ("extrude", "revolve", "loft", "sweep"))
+FORM_OPS = tuple("form_" + name for name in (
+    "box", "cylinder", "sphere", "torus", "plane", "quadball", "pipe", "face",
+    "modify", "to_brep", "from_brep_face", "from_quad_mesh", "finish", "edit",
+)) + FORM_SKETCH_OPS
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -78,7 +90,7 @@ WORK_OPS = PLANE_OPS + (
     "point_mid",
     "point_intersect",
 )
-ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
+ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS + FORM_OPS
 ALL_OPS += ("combine",)
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
@@ -423,6 +435,8 @@ def _xyz(works: WorkBook, value, fallback=(0.0, 0.0, 0.0)):
 
 
 def default_params(op: str, extra: dict | None = None) -> dict:
+    if op in FORM_OPS:
+        return copy.deepcopy(extra or {})
     params = copy.deepcopy(DEFAULT_PARAMS.get(op, {}))
     extra = dict(extra or {})
     extra.pop("query", None)
@@ -815,6 +829,9 @@ class HistoryDAG:
         self.body = None
         self.bodies: dict[str, Any] = {}
         self.body_meshes: dict[str, dict] = {}
+        self.forms: dict[str, dict] = {}
+        self.form_meshes: dict[str, dict] = {}
+        self.active_form_id: str | None = None
         self.active_body_id: str | None = None
         self.scene_bbox: dict | None = None
         self.works = WorkBook(self.safe)
@@ -941,6 +958,9 @@ class HistoryDAG:
             "body": self.body,
             "bodies": dict(self.bodies),
             "body_meshes": copy.deepcopy(self.body_meshes),
+            "forms": copy.deepcopy(self.forms),
+            "form_meshes": copy.deepcopy(self.form_meshes),
+            "active_form_id": self.active_form_id,
             "active_body_id": self.active_body_id,
             "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
@@ -968,6 +988,9 @@ class HistoryDAG:
         self.body = snap["body"]
         self.bodies = snap["bodies"]
         self.body_meshes = snap["body_meshes"]
+        self.forms = snap["forms"]
+        self.form_meshes = snap["form_meshes"]
+        self.active_form_id = snap["active_form_id"]
         self.active_body_id = snap["active_body_id"]
         self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
@@ -989,10 +1012,63 @@ class HistoryDAG:
         self.point = self.works.point
         self.last_error = snap["last_error"]
 
+    def _run_form(self, node, forms, bodies):
+        p = copy.deepcopy(node.params)
+        op = node.op
+        p.pop("name", None)
+
+        def body(body_id):
+            if not isinstance(body_id, str) or body_id not in bodies:
+                raise HistoryReplayError(f"{op} references missing body id {body_id!r}")
+            return bodies[body_id]
+
+        def form(form_id):
+            if not isinstance(form_id, str) or form_id not in forms:
+                raise HistoryReplayError(f"{op} references missing form id {form_id!r}")
+            return forms[form_id]
+
+        if op in ("form_modify", "form_to_brep", "form_finish", "form_edit"):
+            form_id = p.pop("form_id", None)
+            cage = form(form_id)
+            if op == "form_to_brep":
+                bodies[node.id] = _form.form_to_brep(cage, converter=self.safe.tspline_patches_to_solid, **p)
+                del forms[form_id]
+                return node.id, None
+            if op == "form_modify":
+                other_id = p.pop("form_id_b", None)
+                other = form(other_id) if other_id is not None else None
+                command = p.get("command")
+                if other_id == form_id:
+                    raise HistoryReplayError("form_modify: second form must be different")
+                if other is not None and command not in ("bridge", "merge_edge"):
+                    raise HistoryReplayError("form_modify: second form is only valid for bridge or merge_edge")
+                if command in ("match", "pull"):
+                    body(p.get("body_id"))
+                forms[form_id] = _form.form_modify(
+                    cage, other=other,
+                    edge_sampler=lambda bid, eid, count: self.safe.edge_polyline(body(bid), eid, count),
+                    projector=lambda bid, points: self.safe.closest_points_on_body(body(bid), points),
+                    **p,
+                )
+                if other_id is not None:
+                    del forms[other_id]
+            else:
+                forms[form_id] = getattr(_form, op)(cage, **p)
+            return None, form_id
+        if op == "form_from_brep_face":
+            target = body(p.pop("body_id", None))
+            cage = _form.form_from_brep_face(target, sampler=self.safe.face_uv_grid, **p)
+        else:
+            cage = getattr(_form, op)(**p)
+        forms[node.id] = cage
+        return None, node.id
+
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
+        forms = {}
+        replay_form = None
         pre_fillets: dict[str, Any] = {}
         replay_active: str | None = None
         works = WorkBook(self.safe)
@@ -1000,6 +1076,12 @@ class HistoryDAG:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
+                if node.op in FORM_OPS:
+                    created_body, replay_form = self._run_form(node, forms, bodies)
+                    if created_body is not None:
+                        replay_active = created_body
+                        pre_fillets[created_body] = None
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
@@ -1032,6 +1114,8 @@ class HistoryDAG:
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
                         bodies.clear()
+                        forms.clear()
+                        replay_form = None
                         pre_fillets.clear()
                     bodies[nid] = result
                     pre_fillets[nid] = pre_fillet
@@ -1067,6 +1151,9 @@ class HistoryDAG:
                 "max": [max(box["max"][axis] for box in boxes) for axis in range(3)],
             }
         self.bodies = bodies
+        self.forms = forms
+        self.form_meshes = {fid: _form.display_mesh(cage) for fid, cage in forms.items()}
+        self.active_form_id = self.active_form_id if self.active_form_id in forms else (replay_form if replay_form in forms else next(reversed(forms), None))
         self._pre_fillets = pre_fillets
         self.active_body_id = active_body_id
         self.body = bodies.get(active_body_id)
@@ -1085,6 +1172,26 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         params = dict(params or {})
+        if op in FORM_SKETCH_OPS and "profile" not in params:
+            sketch = self.current_sketch()
+            if sketch is None:
+                raise HistoryReplayError(f"{op}: requires a closed sketch profile")
+            sketch = copy.deepcopy(sketch)
+            try:
+                if sketch.get("lines"):
+                    degree = {}
+                    for a, b in sketch["lines"].values():
+                        degree[a], degree[b] = degree.get(a, 0)+1, degree.get(b, 0)+1
+                    if any(n != 2 for n in degree.values()):
+                        raise ValueError("sketch is not closed")
+                points = _sketch.closed_loop_uv(sketch)
+                used_plane = sketch.get("plane") or self.plane
+                profile = [list(self.safe.plane_point_uv(used_plane, *uv)) for uv in points]
+                if profile[-1] != profile[0]:
+                    profile.append(profile[0][:])
+                params["profile"] = profile
+            except Exception as exc:
+                raise HistoryReplayError(f"{op}: requires a closed sketch profile: {exc}") from exc
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -1103,7 +1210,7 @@ class HistoryDAG:
         snap = self._snapshot()
         new_body = params.get("new_body") is True
         multibody_mode = any(
-            node.op == "combine" or node.params.get("new_body") is True
+            node.op == "combine" or node.op in FORM_OPS or node.params.get("new_body") is True
             for node in self.nodes.values()
         )
         if op == "sketch":
@@ -1138,6 +1245,10 @@ class HistoryDAG:
         )
         self.nodes[node.id] = node
         self.order.append(node.id)
+        if op in FORM_OPS:
+            self.active_form_id = params.get("form_id", node.id)
+            if op == "form_to_brep":
+                self.active_body_id = node.id
         if op in CREATE_OPS:
             self.active_body_id = node.id
         elif op == "combine":
