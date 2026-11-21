@@ -1101,6 +1101,7 @@ class HistoryDAG:
             "bodies": dict(self.bodies),
             "body_meshes": copy.deepcopy(self.body_meshes),
             "active_body_id": self.active_body_id,
+            "replay_active_body_id": getattr(self, "_replay_active_body_id", self.active_body_id),
             "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
             "axis": copy.deepcopy(self.axis),
@@ -1128,6 +1129,7 @@ class HistoryDAG:
         self.bodies = snap["bodies"]
         self.body_meshes = snap["body_meshes"]
         self.active_body_id = snap["active_body_id"]
+        self._replay_active_body_id = snap.get("replay_active_body_id", self.active_body_id)
         self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
         self.axis = snap.get("axis") or self.safe.work_axis("z")
@@ -1336,6 +1338,7 @@ class HistoryDAG:
             }
         self.bodies = bodies
         self._pre_fillets = pre_fillets
+        self._replay_active_body_id = replay_active
         self.active_body_id = active_body_id
         self.body = bodies.get(active_body_id)
         self.works = works

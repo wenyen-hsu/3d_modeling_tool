@@ -87,13 +87,15 @@ def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
         expected = {"min": [min(box["min"][i] for box in bounds) for i in range(3)], "max": [max(box["max"][i] for box in bounds) for i in range(3)]}
         if state["scene_bbox"] != expected:
             return False
-    active = state["active_body_id"]
-    if active not in bodies:
+    canonical_active = state.get("replay_active_body_id", state["active_body_id"])
+    if canonical_active not in bodies:
         return False
+    active = dag.active_body_id if dag.active_body_id in bodies else canonical_active
     snapshot = {
         "nodes": dag.nodes, "order": dag.order, "next_id": dag._next_id,
         "body": bodies[active], "bodies": bodies, "body_meshes": meshes,
         "active_body_id": active, "scene_bbox": state["scene_bbox"],
+        "replay_active_body_id": canonical_active,
         "plane": state["works"]["plane"], "axis": state["works"]["axis"], "point": state["works"]["point"],
         "mesh": meshes[active], "selection": None,
         "pre_fillet": pre_fillets.get(active), "pre_fillets": pre_fillets,
@@ -108,6 +110,7 @@ def _state_for(dag) -> dict:
         "bodies": {bid: base64.b64encode(dag.safe.encode_native_solid(body)).decode("ascii") for bid, body in dag.bodies.items()},
         "pre_fillets": {bid: base64.b64encode(dag.safe.encode_native_solid(body)).decode("ascii") if body else None for bid, body in dag._pre_fillets.items()},
         "body_meshes": dag.body_meshes, "active_body_id": dag.active_body_id,
+        "replay_active_body_id": getattr(dag, "_replay_active_body_id", dag.active_body_id),
         "scene_bbox": dag.scene_bbox,
         "works": {name: getattr(dag.works, name) for name in ("planes", "axes", "points", "plane", "axis", "point")},
     }
@@ -178,24 +181,7 @@ def restore(dag, key: str | None) -> bool:
             encoded = stream.read(MAX_DECODED_BYTES + 1)
         if len(encoded) > MAX_DECODED_BYTES:
             return False
-        state = json.loads(encoded)
-        bodies = {bid: dag.safe.decode_native_solid(base64.b64decode(value, validate=True)) for bid, value in state["bodies"].items()}
-        pre_fillets = {bid: dag.safe.decode_native_solid(base64.b64decode(value, validate=True)) if value else None for bid, value in state["pre_fillets"].items()}
-        meshes = state["body_meshes"]
-        if set(bodies) != set(meshes) or any(body.face_count() != len(meshes[bid]["face_surfaces"]) for bid, body in bodies.items()):
-            return False
-        active = state["active_body_id"]
-        snapshot = {
-            "nodes": dag.nodes, "order": dag.order, "next_id": dag._next_id,
-            "body": bodies.get(active), "bodies": bodies, "body_meshes": meshes,
-            "active_body_id": active, "scene_bbox": state["scene_bbox"],
-            "plane": state["works"]["plane"], "axis": state["works"]["axis"], "point": state["works"]["point"],
-            "mesh": meshes.get(active, {}), "selection": None,
-            "pre_fillet": pre_fillets.get(active), "pre_fillets": pre_fillets,
-            "works": state["works"], "last_error": None,
-        }
-        dag._restore(snapshot)
-        return True
+        return _restore_state(dag, json.loads(encoded))
     except Exception:
         return False
 
@@ -205,14 +191,7 @@ def store(dag, key: str | None) -> None:
         return
     temporary = None
     try:
-        state = {
-            "bodies": {bid: base64.b64encode(dag.safe.encode_native_solid(body)).decode("ascii") for bid, body in dag.bodies.items()},
-            "pre_fillets": {bid: base64.b64encode(dag.safe.encode_native_solid(body)).decode("ascii") if body else None for bid, body in dag._pre_fillets.items()},
-            "body_meshes": dag.body_meshes, "active_body_id": dag.active_body_id,
-            "scene_bbox": dag.scene_bbox,
-            "works": {name: getattr(dag.works, name) for name in ("planes", "axes", "points", "plane", "axis", "point")},
-        }
-        encoded = json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
+        encoded = json.dumps(_state_for(dag), allow_nan=False, separators=(",", ":")).encode()
         if len(encoded) > MAX_DECODED_BYTES:
             return
         compressed = gzip.compress(encoded, compresslevel=1, mtime=0)

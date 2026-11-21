@@ -113,6 +113,27 @@ class PortableRestoreTests(unittest.TestCase):
         restored.load_document(viewer._encode_document_v2(empty)[0])
         self.assertNotIn("replay_artifact", restored.save_document(include_replay=True))
 
+    def test_transient_active_body_does_not_pollute_replay_cache(self):
+        source = viewer.Session()
+        source.apply("cylinder", {"radius": 3, "height": 4})
+        first = source.dag.active_body_id
+        source.apply("cylinder", {"radius": 3, "height": 4, "origin": [20, 0, 0], "new_body": True})
+        canonical = source.dag.active_body_id
+        logical = source.save_document()
+        self.assertNotIn("active_body_id", logical)
+        source.dag.select_body(first)
+        embedded = source.save_document(include_replay=True)
+        restored = viewer.Session()
+        restored.load_document(embedded)
+        self.assertEqual(restored.dag.active_body_id, canonical)
+        explicit = copy.deepcopy(embedded)
+        explicit["active_body_id"] = first
+        restored.load_document(viewer._encode_document_v2(explicit)[0])
+        self.assertEqual(restored.dag.active_body_id, first)
+        with patch.object(viewer._hist, "run_node", side_effect=AssertionError("cache miss")):
+            restored.load_document(logical)
+        self.assertEqual(restored.dag.active_body_id, canonical)
+
     def assert_geometry(self, actual, expected):
         self.assertEqual(viewer._history_definitions(actual), viewer._history_definitions(expected))
         self.assertEqual(set(actual.bodies), set(expected.bodies))
