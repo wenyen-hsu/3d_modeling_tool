@@ -159,7 +159,7 @@ test("locale selection persists, updates DOM translations, lang, selector, and e
   assert.equal(state.ui.getLocale(), "zh-TW");
   assert.equal(state.document.documentElement.lang, "zh-TW");
   state.ui.setLocale("en");
-  assert.equal(state.translated.textContent, "Save .cadworkbench.json");
+  assert.equal(state.translated.textContent, "Save + download");
   assert.equal(state.attributed.getAttribute("title"), "New sketch");
   assert.equal(state.selector.value, "en");
   assert.equal(state.events.at(-1).type, "workbench:languagechange");
@@ -200,7 +200,7 @@ test("storage write failures do not block an in-page locale change", () => {
   state.window.localStorage.setItem = () => { throw new Error("quota exceeded"); };
   assert.doesNotThrow(() => state.ui.setLocale("zh-TW"));
   assert.equal(state.ui.getLocale(), "zh-TW");
-  assert.equal(state.translated.textContent, "儲存 .cadworkbench.json");
+  assert.equal(state.translated.textContent, "儲存並下載");
 });
 
 test("server persistence failure does not block an in-page locale change", async () => {

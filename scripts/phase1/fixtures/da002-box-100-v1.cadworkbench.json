@@ -1,0 +1,1515 @@
+{
+  "format": "3d-modeling-tool-workbench",
+  "version": 1,
+  "name": "DA-002 100-feature box",
+  "units": "mm",
+  "material": {
+    "name": "Steel",
+    "density_kg_m3": 7850
+  },
+  "history": [
+    {
+      "id": "n1",
+      "op": "box",
+      "params": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "length": 4,
+        "width": 3,
+        "height": 2
+      },
+      "query": null,
+      "parents": []
+    },
+    {
+      "id": "n2",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n1"
+      ]
+    },
+    {
+      "id": "n3",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n2"
+      ]
+    },
+    {
+      "id": "n4",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n3"
+      ]
+    },
+    {
+      "id": "n5",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n4"
+      ]
+    },
+    {
+      "id": "n6",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n5"
+      ]
+    },
+    {
+      "id": "n7",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n6"
+      ]
+    },
+    {
+      "id": "n8",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n7"
+      ]
+    },
+    {
+      "id": "n9",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n8"
+      ]
+    },
+    {
+      "id": "n10",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n9"
+      ]
+    },
+    {
+      "id": "n11",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n10"
+      ]
+    },
+    {
+      "id": "n12",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n11"
+      ]
+    },
+    {
+      "id": "n13",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n12"
+      ]
+    },
+    {
+      "id": "n14",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n13"
+      ]
+    },
+    {
+      "id": "n15",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n14"
+      ]
+    },
+    {
+      "id": "n16",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n15"
+      ]
+    },
+    {
+      "id": "n17",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n16"
+      ]
+    },
+    {
+      "id": "n18",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n17"
+      ]
+    },
+    {
+      "id": "n19",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n18"
+      ]
+    },
+    {
+      "id": "n20",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n19"
+      ]
+    },
+    {
+      "id": "n21",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n20"
+      ]
+    },
+    {
+      "id": "n22",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n21"
+      ]
+    },
+    {
+      "id": "n23",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n22"
+      ]
+    },
+    {
+      "id": "n24",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n23"
+      ]
+    },
+    {
+      "id": "n25",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n24"
+      ]
+    },
+    {
+      "id": "n26",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n25"
+      ]
+    },
+    {
+      "id": "n27",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n26"
+      ]
+    },
+    {
+      "id": "n28",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n27"
+      ]
+    },
+    {
+      "id": "n29",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n28"
+      ]
+    },
+    {
+      "id": "n30",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n29"
+      ]
+    },
+    {
+      "id": "n31",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n30"
+      ]
+    },
+    {
+      "id": "n32",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n31"
+      ]
+    },
+    {
+      "id": "n33",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n32"
+      ]
+    },
+    {
+      "id": "n34",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n33"
+      ]
+    },
+    {
+      "id": "n35",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n34"
+      ]
+    },
+    {
+      "id": "n36",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n35"
+      ]
+    },
+    {
+      "id": "n37",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n36"
+      ]
+    },
+    {
+      "id": "n38",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n37"
+      ]
+    },
+    {
+      "id": "n39",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n38"
+      ]
+    },
+    {
+      "id": "n40",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n39"
+      ]
+    },
+    {
+      "id": "n41",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n40"
+      ]
+    },
+    {
+      "id": "n42",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n41"
+      ]
+    },
+    {
+      "id": "n43",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n42"
+      ]
+    },
+    {
+      "id": "n44",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n43"
+      ]
+    },
+    {
+      "id": "n45",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n44"
+      ]
+    },
+    {
+      "id": "n46",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n45"
+      ]
+    },
+    {
+      "id": "n47",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n46"
+      ]
+    },
+    {
+      "id": "n48",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n47"
+      ]
+    },
+    {
+      "id": "n49",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n48"
+      ]
+    },
+    {
+      "id": "n50",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n49"
+      ]
+    },
+    {
+      "id": "n51",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n50"
+      ]
+    },
+    {
+      "id": "n52",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n51"
+      ]
+    },
+    {
+      "id": "n53",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n52"
+      ]
+    },
+    {
+      "id": "n54",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n53"
+      ]
+    },
+    {
+      "id": "n55",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n54"
+      ]
+    },
+    {
+      "id": "n56",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n55"
+      ]
+    },
+    {
+      "id": "n57",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n56"
+      ]
+    },
+    {
+      "id": "n58",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n57"
+      ]
+    },
+    {
+      "id": "n59",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n58"
+      ]
+    },
+    {
+      "id": "n60",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n59"
+      ]
+    },
+    {
+      "id": "n61",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n60"
+      ]
+    },
+    {
+      "id": "n62",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n61"
+      ]
+    },
+    {
+      "id": "n63",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n62"
+      ]
+    },
+    {
+      "id": "n64",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n63"
+      ]
+    },
+    {
+      "id": "n65",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n64"
+      ]
+    },
+    {
+      "id": "n66",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n65"
+      ]
+    },
+    {
+      "id": "n67",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n66"
+      ]
+    },
+    {
+      "id": "n68",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n67"
+      ]
+    },
+    {
+      "id": "n69",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n68"
+      ]
+    },
+    {
+      "id": "n70",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n69"
+      ]
+    },
+    {
+      "id": "n71",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n70"
+      ]
+    },
+    {
+      "id": "n72",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n71"
+      ]
+    },
+    {
+      "id": "n73",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n72"
+      ]
+    },
+    {
+      "id": "n74",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n73"
+      ]
+    },
+    {
+      "id": "n75",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n74"
+      ]
+    },
+    {
+      "id": "n76",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n75"
+      ]
+    },
+    {
+      "id": "n77",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n76"
+      ]
+    },
+    {
+      "id": "n78",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n77"
+      ]
+    },
+    {
+      "id": "n79",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n78"
+      ]
+    },
+    {
+      "id": "n80",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n79"
+      ]
+    },
+    {
+      "id": "n81",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n80"
+      ]
+    },
+    {
+      "id": "n82",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n81"
+      ]
+    },
+    {
+      "id": "n83",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n82"
+      ]
+    },
+    {
+      "id": "n84",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n83"
+      ]
+    },
+    {
+      "id": "n85",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n84"
+      ]
+    },
+    {
+      "id": "n86",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n85"
+      ]
+    },
+    {
+      "id": "n87",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n86"
+      ]
+    },
+    {
+      "id": "n88",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n87"
+      ]
+    },
+    {
+      "id": "n89",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n88"
+      ]
+    },
+    {
+      "id": "n90",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n89"
+      ]
+    },
+    {
+      "id": "n91",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n90"
+      ]
+    },
+    {
+      "id": "n92",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n91"
+      ]
+    },
+    {
+      "id": "n93",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n92"
+      ]
+    },
+    {
+      "id": "n94",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n93"
+      ]
+    },
+    {
+      "id": "n95",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n94"
+      ]
+    },
+    {
+      "id": "n96",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n95"
+      ]
+    },
+    {
+      "id": "n97",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n96"
+      ]
+    },
+    {
+      "id": "n98",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n97"
+      ]
+    },
+    {
+      "id": "n99",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n98"
+      ]
+    },
+    {
+      "id": "n100",
+      "op": "translate",
+      "params": {
+        "offset": [
+          0.01,
+          0,
+          0
+        ]
+      },
+      "query": null,
+      "parents": [
+        "n99"
+      ]
+    }
+  ],
+  "components": [],
+  "assembly": null
+}

@@ -56,6 +56,7 @@
     #docbar select { border: 1px solid var(--hair); background: var(--btn); color: var(--text); border-radius: 3px; padding: 3px 5px; font: 10px inherit; }
     #docbar .locale-label { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
     #docbar .file-button input { display: none; }
+    #docbar .file-button[aria-disabled="true"] { opacity: 0.55; pointer-events: none; }
     #docbar .doc-tab {
       background: var(--chrome);
       border: 1px solid var(--hair);
@@ -67,6 +68,13 @@
     }
     #docbar .spacer { flex: 1; }
     #docbar .meta { color: var(--muted); font-size: 10px; }
+    #docbar .backup-scope {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; flex: 0 0 18px;
+      border: 1px solid var(--hair); border-radius: 50%; color: var(--muted);
+      font-size: 11px; cursor: help;
+    }
+    #docbar .backup-scope:focus { outline: 1px solid var(--accent); }
     #toolbar {
       grid-column: 1 / -1;
       display: flex;
@@ -210,6 +218,7 @@
       overflow: hidden;
     }
     #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #document-status { flex: 0 1 55%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     @media (max-width: 700px) {
       #app { grid-template-columns: minmax(170px, 42vw) minmax(0, 1fr); }
       #docbar { gap: 6px; }
@@ -300,8 +309,10 @@
       <div class="doc-tab"><span data-i18n="workbench.part_tab">Part 1</span></div>
       <div class="spacer"></div>
       <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
-      <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save .cadworkbench.json</span></button>
+      <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save + download</span></button>
       <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json" /></label>
+      <button id="recover-document" type="button" disabled data-i18n-title="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it."><span data-i18n="workbench.recover_document">Recover last saved</span></button>
+      <span id="document-backup-scope" class="backup-scope" tabindex="0" role="note" data-i18n-title="workbench.document_backup_scope" data-i18n-aria-label="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it." aria-label="Only the latest explicit save is kept on this device; Open does not overwrite it.">ⓘ</span>
       <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
     </header>
     <nav id="toolbar">
@@ -473,6 +484,7 @@
     <div id="view"></div>
     <footer id="statusbar">
       <div id="status"><span id="status-text" data-i18n="workbench.status_loading">Loading…</span></div>
+      <div id="document-status" aria-live="polite"><span id="document-status-text"></span></div>
     </footer>
   </div>
   <script src="/static/history-shortcuts.js"></script>
@@ -660,6 +672,11 @@
 
     const busyButtonStates = new WeakMap();
     let workbenchBusy = false;
+    let backupAvailable = false;
+    let backupMetadataRequest = 0;
+    let documentStatusRevision = 0;
+    const documentRecoveryButton = document.getElementById("recover-document");
+    const documentFileInput = document.getElementById("open-document");
     function updateHistoryButtons(mesh = current) {
       const availability = (mesh && mesh.undo_redo) || {};
       WorkbenchHistory.updateButtons(
@@ -673,6 +690,7 @@
     function setWorkbenchBusy(busy) {
       workbenchBusy = !!busy;
       document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
+        if (button === documentRecoveryButton) return;
         if (button.closest("#help-panel-host, #assistant-panel-host")) return;
         if (busy) {
           if (!busyButtonStates.has(button)) busyButtonStates.set(button, button.disabled);
@@ -682,6 +700,10 @@
           busyButtonStates.delete(button);
         }
       });
+      documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
+      documentFileInput.disabled = workbenchBusy;
+      documentFileInput.closest(".file-button").setAttribute("aria-disabled", String(workbenchBusy));
+      document.getElementById("document-name").disabled = workbenchBusy;
       updateHistoryButtons();
       renderPressPullPanel();
     }
@@ -755,6 +777,33 @@
 
     function setStatus(key, params = {}) {
       setText(statusText, key, params);
+    }
+
+    function setDocumentStatus(key, params = {}) {
+      const element = document.getElementById("document-status-text");
+      documentStatusRevision += 1;
+      setText(element, key, params);
+      setTranslatedAttribute(element, "title", key, params);
+    }
+
+    function renderDocumentStatus(status) {
+      if (!status || status.state === "new") return;
+      const keys = {
+        saved: "workbench.document_status_saved",
+        migrated: "workbench.document_status_migrated",
+        verified: "workbench.document_status_verified",
+        modified: "workbench.document_status_modified",
+        recovered: status.source_version === 1
+          ? "workbench.document_status_recovered_migrated"
+          : "workbench.document_status_recovered",
+      };
+      const key = keys[status.state];
+      if (!key) return;
+      setDocumentStatus(key, {
+        name: status.name || "Untitled",
+        features: status.feature_count || 0,
+        checksum: status.checksum || "—",
+      });
     }
 
     function updateDocumentTitle() {
@@ -900,6 +949,7 @@
       clearInterferenceResult();
       clearStaticInterferenceResult();
       current = mesh;
+      renderDocumentStatus(mesh.document_status);
       scene.remove(partGroup);
       partGroup = new THREE.Group();
       faceMesh = null;
@@ -1458,7 +1508,25 @@
 
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
-      const message = (data && data.error) || fallback || "Replay failed";
+      const errorKeys = {
+        invalid_json: "workbench.document_error_invalid_json",
+        duplicate_key: "workbench.document_error_invalid_json",
+        invalid_document: "workbench.document_error_invalid_json",
+        invalid_request: "workbench.document_error_invalid_json",
+        unsupported_fields: "workbench.document_error_invalid_json",
+        integrity_mismatch: "workbench.document_error_integrity",
+        invalid_integrity: "workbench.document_error_integrity",
+        invalid_version: "workbench.document_error_version",
+        unsupported_version: "workbench.document_error_version",
+        document_too_large: "workbench.document_error_too_large",
+        backup_missing: "workbench.document_error_backup_missing",
+        backup_corrupt: "workbench.document_error_backup_corrupt",
+        backup_write_failed: "workbench.document_error_backup_write",
+      };
+      const key = data && errorKeys[data.code];
+      const message = key
+        ? workbenchUI.t(key)
+        : (data && data.error) || fallback || "Replay failed";
       setStatus("workbench.status_error", { message });
     }
 
@@ -1475,6 +1543,49 @@
         throw err;
       }
       return data;
+    }
+
+    async function postRawDocument(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        const err = new Error(data.error || res.statusText);
+        err.payload = data;
+        throw err;
+      }
+      return data;
+    }
+
+    async function refreshBackupMetadata(showStatus = true) {
+      const requestId = ++backupMetadataRequest;
+      const statusRevision = documentStatusRevision;
+      try {
+        const response = await fetch("/api/document/backup");
+        const metadata = await response.json();
+        if (!response.ok || requestId !== backupMetadataRequest) return;
+        backupAvailable = metadata.available === true;
+        documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
+        if (showStatus && statusRevision === documentStatusRevision) {
+          if (backupAvailable) {
+            setDocumentStatus("workbench.document_backup_available", {
+              name: metadata.name,
+              features: metadata.feature_count,
+              checksum: metadata.checksum,
+            });
+          } else {
+            setDocumentStatus("workbench.document_backup_none");
+          }
+        }
+      } catch (_) {
+        if (requestId === backupMetadataRequest) {
+          backupAvailable = false;
+          documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
+        }
+      }
     }
 
     async function apply(op, args) {
@@ -1529,35 +1640,86 @@
     });
 
     document.getElementById("save-document").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
       try {
-        const response = await fetch("/api/document");
-        const documentData = await response.json();
-        if (!response.ok || documentData.ok === false) throw new Error(documentData.error || response.statusText);
-        const blob = new Blob([JSON.stringify(documentData, null, 2)], { type: "application/json" });
+        const response = await fetch("/api/document/save", { method: "POST" });
+        const responseBytes = await response.arrayBuffer();
+        const responseText = new TextDecoder("utf-8", { fatal: true }).decode(responseBytes);
+        if (!response.ok) {
+          let payload = {};
+          try { payload = JSON.parse(responseText); } catch (_) {}
+          const err = new Error(payload.error || response.statusText);
+          err.payload = payload;
+          throw err;
+        }
+        const documentData = JSON.parse(responseText);
+        const blob = new Blob([responseBytes], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         const base = (documentData.name || "Untitled").replace(/[\\/:*?\"<>|]+/g, "_").trim() || "Untitled";
         link.href = url;
         link.download = `${base}.cadworkbench.json`;
         link.click();
-        URL.revokeObjectURL(url);
-        setStatus("workbench.status_saved");
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+        const details = {
+          name: documentData.name,
+          features: (documentData.history || []).length,
+          checksum: documentData.integrity.digest,
+        };
+        setDocumentStatus("workbench.document_status_saved", details);
+        setStatus("workbench.status_document_saved", details);
+        await refreshBackupMetadata(false);
       } catch (err) {
-        setStatus("workbench.status_error", { message: err.message });
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
       }
     });
 
     document.getElementById("open-document").addEventListener("change", async (event) => {
       const file = event.target.files && event.target.files[0];
-      if (!file) return;
+      if (!file || workbenchBusy) return;
       event.target.value = "";
+      if (file.size > 16 * 1024 * 1024) {
+        surfaceFailure({ code: "document_too_large" });
+        return;
+      }
+      setWorkbenchBusy(true);
       try {
-        if (file.size > 16 * 1024 * 1024) throw new Error("Document exceeds the 16 MiB size limit");
-        const imported = JSON.parse(await file.text());
-        show(await post("/api/document/open", { document: imported }));
-        setStatus("workbench.status_opened", { name: file.name });
+        const loaded = await postRawDocument("/api/document/import", await file.arrayBuffer());
+        show(loaded);
+        renderDocumentStatus(loaded.document_status);
+        setStatus("workbench.status_document_opened", {
+          name: loaded.document_status.name,
+          features: loaded.document_status.feature_count,
+          checksum: loaded.document_status.checksum || "—",
+        });
       } catch (err) {
         surfaceFailure(err.payload, err.message);
+        await refreshBackupMetadata(false);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    });
+
+    documentRecoveryButton.addEventListener("click", async () => {
+      if (workbenchBusy || !backupAvailable) return;
+      setWorkbenchBusy(true);
+      try {
+        const loaded = await post("/api/document/recover", {});
+        show(loaded);
+        renderDocumentStatus(loaded.document_status);
+        setStatus("workbench.status_document_recovered", {
+          name: loaded.document_status.name,
+          features: loaded.document_status.feature_count,
+          checksum: loaded.document_status.checksum || "—",
+        });
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+        await refreshBackupMetadata(false);
+      } finally {
+        setWorkbenchBusy(false);
       }
     });
 
@@ -1993,6 +2155,7 @@
     fetch("/api/session").then((r) => r.json()).then(show).catch((err) => {
       setStatus("workbench.status_error", { message: err.message });
     });
+    refreshBackupMetadata();
   </script>
 </body>
 </html>

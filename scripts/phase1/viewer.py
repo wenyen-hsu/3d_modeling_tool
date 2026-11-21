@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
+import hashlib
 import importlib.util
 import ipaddress
 import io
@@ -143,7 +144,8 @@ _joints = _load_module("phase5_joints", JOINTS_PATH)
 JointError = _joints.JointError
 
 DOCUMENT_FORMAT = "3d-modeling-tool-workbench"
-DOCUMENT_VERSION = 1
+LEGACY_DOCUMENT_VERSION = 1
+DOCUMENT_VERSION = 2
 MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
 MAX_UNDO_REDO_DEPTH = 50
 MAX_UNDO_REDO_BYTES = 8 * 1024 * 1024
@@ -192,13 +194,186 @@ def _preferences_path(
 PREFERENCES_PATH = _preferences_path()
 
 
+class DocumentError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.status = 413 if code == "document_too_large" else 400
+
+
+def _document_backup_path(preferences_path: Path | None = None) -> Path:
+    preferences_path = preferences_path or PREFERENCES_PATH
+    return preferences_path.with_name("last-saved-document.cadworkbench.json")
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as target:
+            if hasattr(os, "fchmod"):
+                os.fchmod(target.fileno(), 0o600)
+            else:
+                os.chmod(temporary_path, 0o600)
+            target.write(content)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temporary_path, path)
+        try:
+            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            return
+        try:
+            os.fsync(directory)
+        except OSError:
+            pass
+        finally:
+            os.close(directory)
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate JSON object key")
+            raise DocumentError("duplicate_key", "duplicate JSON object key")
         result[key] = value
     return result
+
+
+def _reject_json_constant(value: str):
+    raise DocumentError("invalid_json", f"non-standard JSON number {value} is not allowed")
+
+
+def _parse_document_bytes(raw: bytes) -> dict:
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise DocumentError("document_too_large", "document exceeds the 16 MiB size limit")
+    try:
+        document = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except DocumentError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise DocumentError("invalid_json", "document JSON is invalid or truncated") from exc
+    if type(document) is not dict:
+        raise DocumentError("invalid_document", "document must be a JSON object")
+    return document
+
+
+def _canonical_json_value(value):
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise DocumentError("invalid_document", "document contains a non-finite number")
+        return int(value) if value.is_integer() else value
+    if isinstance(value, (list, tuple)):
+        return [_canonical_json_value(item) for item in value]
+    if isinstance(value, dict):
+        if not all(type(key) is str for key in value):
+            raise DocumentError("invalid_document", "document object keys must be strings")
+        return {key: _canonical_json_value(item) for key, item in value.items()}
+    raise DocumentError(
+        "invalid_document", f"document contains unsupported JSON value {type(value).__name__}"
+    )
+
+
+def _document_content_digest(document: dict) -> str:
+    content = {
+        key: value
+        for key, value in document.items()
+        if key not in {"version", "integrity"}
+    }
+    if (
+        "undo_redo" not in content
+        and document.get("version", LEGACY_DOCUMENT_VERSION) == LEGACY_DOCUMENT_VERSION
+    ):
+        content["undo_redo"] = {"version": 1, "undo": [], "redo": []}
+    canonical = _canonical_json_value(content)
+    encoded = json.dumps(
+        canonical,
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _encode_document_v2(document: dict) -> tuple[dict, bytes]:
+    document = copy.deepcopy(document)
+    undo_redo_size = len(
+        json.dumps(document.get("undo_redo"), allow_nan=False, separators=(",", ":")).encode("utf-8")
+    )
+    if undo_redo_size > MAX_UNDO_REDO_BYTES:
+        raise DocumentError("document_too_large", "undo_redo exceeds the 8 MiB size limit")
+    document["version"] = DOCUMENT_VERSION
+    document["integrity"] = {
+        "algorithm": "sha256",
+        "digest": _document_content_digest(document),
+    }
+    encoded = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_DOCUMENT_BYTES:
+        raise DocumentError("document_too_large", "document exceeds the 16 MiB size limit")
+    return document, encoded
+
+
+def _validate_document_envelope(document: dict) -> tuple[int, str]:
+    if type(document) is not dict:
+        raise DocumentError("invalid_document", "not a supported CAD workbench document")
+    try:
+        _finite_tree(document)
+        encoded = json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except DocumentError:
+        raise
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise DocumentError("invalid_document", f"document is not valid JSON data: {exc}") from exc
+    if len(encoded) > MAX_DOCUMENT_BYTES:
+        raise DocumentError("document_too_large", "document exceeds the 16 MiB size limit")
+    if document.get("format") != DOCUMENT_FORMAT:
+        raise DocumentError("invalid_document", "not a supported CAD workbench document")
+    version = document.get("version")
+    if type(version) is not int:
+        raise DocumentError("invalid_version", "document version must be an integer")
+    if version not in (LEGACY_DOCUMENT_VERSION, DOCUMENT_VERSION):
+        raise DocumentError("unsupported_version", f"unsupported document version {version!r}")
+    required = {"format", "version", "name", "units", "material", "history", "components", "assembly"}
+    allowed = required.copy()
+    if version == LEGACY_DOCUMENT_VERSION:
+        allowed.add("undo_redo")
+    else:
+        required |= {"undo_redo", "integrity"}
+        allowed |= {"undo_redo", "integrity"}
+    if not required.issubset(document) or set(document) - allowed:
+        raise DocumentError("invalid_document", "document has missing or unsupported fields")
+    if version == LEGACY_DOCUMENT_VERSION:
+        return version, _document_content_digest(document)
+    integrity = document.get("integrity")
+    if (
+        type(integrity) is not dict
+        or set(integrity) != {"algorithm", "digest"}
+        or integrity.get("algorithm") != "sha256"
+        or not isinstance(integrity.get("digest"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", integrity["digest"])
+    ):
+        raise DocumentError("invalid_integrity", "document integrity block is invalid")
+    digest = _document_content_digest(document)
+    if integrity["digest"] != digest:
+        raise DocumentError("integrity_mismatch", "document SHA-256 integrity check failed")
+    return version, digest
 
 
 def _read_locale_preference(path: Path | None = None) -> str | None:
@@ -321,12 +496,10 @@ def _finite_tree(value, depth: int = 0) -> None:
         raise ValueError("document nesting exceeds 64 levels")
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return
-    if isinstance(value, (int, float)):
-        try:
-            finite = math.isfinite(float(value))
-        except (OverflowError, ValueError):
-            finite = False
-        if not finite:
+    if isinstance(value, int):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
             raise ValueError("document contains a non-finite number")
         return
     if isinstance(value, list):
@@ -407,6 +580,50 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
     return stacks[0], stacks[1]
 
 
+def _validate_document_shapes(document: dict) -> None:
+    material_keys = {"name", "density_kg_m3"}
+    history_keys = {"id", "op", "params", "query", "parents"}
+    if type(document.get("material")) is not dict or set(document["material"]) != material_keys:
+        raise DocumentError("invalid_document", "document material has an invalid shape")
+    if type(document.get("history")) is not list or len(document["history"]) > 1000 or any(
+        type(node) is not dict or set(node) != history_keys for node in document["history"]
+    ):
+        raise DocumentError("invalid_document", "document history has an invalid node shape")
+    if type(document.get("components")) is not list or len(document["components"]) > MAX_COMPONENTS:
+        raise DocumentError("invalid_document", "document components must be a list")
+    for component in document["components"]:
+        if type(component) is not dict or set(component) != {"id", "name", "material", "history"}:
+            raise DocumentError("invalid_document", "component snapshot has an invalid shape")
+        if type(component["material"]) is not dict or set(component["material"]) != material_keys:
+            raise DocumentError("invalid_document", "component material has an invalid shape")
+        if type(component["history"]) is not list or len(component["history"]) > 1000 or any(
+            type(node) is not dict or set(node) != history_keys for node in component["history"]
+        ):
+            raise DocumentError("invalid_document", "component history has an invalid node shape")
+    assembly = document.get("assembly")
+    if assembly is None:
+        return
+    if type(assembly) is not dict or set(assembly) != {"name", "root", "parts", "joints"}:
+        raise DocumentError("invalid_document", "assembly definition has an invalid shape")
+    if type(assembly.get("parts")) is not list or len(assembly["parts"]) > MAX_COMPONENTS or any(
+        type(part) is not dict or set(part) != {"id", "local_from_joint"}
+        for part in assembly["parts"]
+    ):
+        raise DocumentError("invalid_document", "assembly parts have an invalid shape")
+    joint_keys = {
+        "id", "kind", "parent", "child", "origin", "axis", "lower", "upper",
+        "target", "slide", "slide_y",
+    }
+    if (
+        type(assembly.get("joints")) is not list
+        or len(assembly["joints"]) > MAX_ASSEMBLY_JOINTS
+        or any(
+            type(joint) is not dict or set(joint) != joint_keys for joint in assembly["joints"]
+        )
+    ):
+        raise DocumentError("invalid_document", "assembly joints have an invalid shape")
+
+
 DEMO_BOXES = {
     "revolute": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
     "slider": {"base": (10.0, 10.0, 2.0), "slide": (3.0, 3.0, 3.0)},
@@ -419,7 +636,7 @@ DEMO_BOXES = {
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, document_backup_path: Path | None = None):
         self.lock = threading.RLock()
         self.dag = HistoryDAG()
         self.undo_stack: list[list[dict]] = []
@@ -429,6 +646,13 @@ class Session:
         self.assembly = None
         self.document_name = "Untitled"
         self.material = dict(DEFAULT_MATERIAL)
+        self.document_backup_path = Path(document_backup_path or _document_backup_path())
+        self._document_integrity_state = {
+            "state": "new",
+            "source_version": None,
+            "checksum": None,
+        }
+        self._validated_document_digest: str | None = None
         self.components: dict[str, dict] = {}
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
@@ -442,6 +666,38 @@ class Session:
     def mesh(self):
         return self.dag.mesh
 
+    def _mark_document_modified(self) -> None:
+        self._document_integrity_state = {
+            "state": "modified",
+            "source_version": self._document_integrity_state.get("source_version"),
+            "checksum": None,
+        }
+        try:
+            document, _ = self._document_bytes()
+            self._validated_document_digest = document["integrity"]["digest"]
+        except Exception:
+            self._validated_document_digest = None
+
+    def _document_status_payload(self) -> dict:
+        state = self._document_integrity_state
+        return {
+            "schema_version": DOCUMENT_VERSION,
+            "source_version": state.get("source_version"),
+            "state": state.get("state", "new"),
+            "checksum": state.get("checksum"),
+            "name": self.document_name,
+            "feature_count": len(self.dag.order),
+        }
+
+    def _set_document_integrity_state(
+        self, state: str, source_version: int | None, checksum: str | None
+    ) -> None:
+        self._document_integrity_state = {
+            "state": state,
+            "source_version": source_version,
+            "checksum": checksum,
+        }
+
     def _run_modeling_command(self, operation):
         if self._modeling_command_depth:
             return operation()
@@ -452,6 +708,7 @@ class Session:
             "redo": copy.deepcopy(self.redo_stack),
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
+            "document_integrity_state": copy.deepcopy(self._document_integrity_state),
         }
         self._modeling_command_depth = 1
         try:
@@ -468,6 +725,7 @@ class Session:
                 self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
+                self._mark_document_modified()
                 self._surface_measurement = None
                 self._measurement_cache = {}
                 return self.payload()
@@ -484,6 +742,7 @@ class Session:
         self.redo_stack = snapshot["redo"]
         self._surface_measurement = snapshot["surface_measurement"]
         self._measurement_cache = snapshot["measurement_cache"]
+        self._document_integrity_state = snapshot["document_integrity_state"]
         if error is not None:
             self.dag.last_error = error
 
@@ -599,6 +858,7 @@ class Session:
         self.material = dict(DEFAULT_MATERIAL)
         self._surface_measurement = None
         self._measurement_cache = {}
+        self._mark_document_modified()
         return self.payload()
 
     def _travel_history(self, source: list[list[dict]], destination: list[list[dict]]) -> dict:
@@ -613,6 +873,7 @@ class Session:
         self.dag = candidate
         self._surface_measurement = None
         self._measurement_cache = {}
+        self._mark_document_modified()
         return self.payload()
 
     @_session_locked
@@ -629,6 +890,7 @@ class Session:
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
             self._set_demo_components(action)
+            self._mark_document_modified()
             return self.payload()
         if action == "capture_component":
             return self.capture_component(data)
@@ -642,6 +904,7 @@ class Session:
             components = copy.deepcopy(self.components)
             components[pid]["material"] = _material(data.get("material") or {})
             self.components = components
+            self._mark_document_modified()
             return self.payload()
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
@@ -668,6 +931,7 @@ class Session:
             drive_options = {"axis": data["axis"]} if data.get("axis") else {}
             steps = data.get("steps", 8)
             self.assembly.drive(jid, start, end, steps, **drive_options)
+            self._mark_document_modified()
             return self.payload()
         if action == "set_q":
             slide = data.get("slide")
@@ -690,6 +954,7 @@ class Session:
             if value is None and not kwargs:
                 value = 0.0
             self.assembly.set_q(jid, value, **kwargs)
+            self._mark_document_modified()
             return self.payload()
         if action == "drive_ball":
             jid = data.get("joint")
@@ -701,6 +966,7 @@ class Session:
                 data.get("end") or [30.0, 45.0, 60.0],
                 data.get("steps", 4),
             )
+            self._mark_document_modified()
             return self.payload()
         raise JointError(f"unknown assembly action {action!r}")
 
@@ -938,12 +1204,18 @@ class Session:
     def set_document_name(self, name: str) -> dict:
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
             raise ValueError("document name must contain 1–120 characters")
-        self.document_name = name.strip()
+        normalized = name.strip()
+        if normalized != self.document_name:
+            self.document_name = normalized
+            self._mark_document_modified()
         return self.payload()
 
     @_session_locked
     def set_material(self, value: dict) -> dict:
-        self.material = _material(value)
+        material = _material(value)
+        if material != self.material:
+            self.material = material
+            self._mark_document_modified()
         self._surface_measurement = None
         return self.payload()
 
@@ -1150,6 +1422,7 @@ class Session:
         self.assembly = proposed_assembly
         self.material = material
         self._measurement_cache = {}
+        self._mark_document_modified()
         return self.payload()
 
     @_session_locked
@@ -1158,23 +1431,18 @@ class Session:
         self.components = {}
         self.component_bodies = {}
         self._measurement_cache = {}
+        self._mark_document_modified()
         return self.payload()
 
     @_session_locked
-    def save_document(self) -> dict:
+    def _document_bytes(self) -> tuple[dict, bytes]:
         undo_redo = {
             "version": 1,
             "undo": copy.deepcopy(self.undo_stack),
             "redo": copy.deepcopy(self.redo_stack),
         }
-        undo_redo_size = len(
-            json.dumps(undo_redo, allow_nan=False, separators=(",", ":")).encode("utf-8")
-        )
-        if undo_redo_size > MAX_UNDO_REDO_BYTES:
-            raise ValueError("undo_redo exceeds the 8 MiB size limit")
         document = {
             "format": DOCUMENT_FORMAT,
-            "version": DOCUMENT_VERSION,
             "name": self.document_name,
             "units": "mm",
             "material": copy.deepcopy(self.material),
@@ -1183,33 +1451,98 @@ class Session:
             "assembly": self.assembly.definition() if self.assembly else None,
             "undo_redo": undo_redo,
         }
-        encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
-        if len(encoded) > MAX_DOCUMENT_BYTES:
-            raise ValueError("document exceeds the 16 MiB size limit")
-        return json.loads(encoded.decode("utf-8"))
+        return _encode_document_v2(document)
 
     @_session_locked
-    def load_document(self, document: dict) -> dict:
-        _finite_tree(document)
+    def save_document(self) -> dict:
+        _, encoded = self._document_bytes()
+        return json.loads(encoded.decode("utf-8"), object_pairs_hook=_unique_json_object)
+
+    @_session_locked
+    def save_document_to_backup(self) -> bytes:
+        _, encoded = self._document_bytes()
+        document = _parse_document_bytes(encoded)
+        _validate_document_envelope(document)
+        _validate_document_shapes(document)
+        digest = document["integrity"]["digest"]
+        if digest != self._validated_document_digest:
+            try:
+                validator = Session(document_backup_path=self.document_backup_path)
+                validator.load_document(document)
+            except DocumentError:
+                raise
+            except Exception as exc:
+                raise DocumentError(
+                    "invalid_document", "active document cannot be replayed for backup"
+                ) from exc
         try:
-            encoded = json.dumps(document, allow_nan=False, separators=(",", ":")).encode("utf-8")
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError(f"document is not valid JSON data: {exc}") from exc
-        if len(encoded) > MAX_DOCUMENT_BYTES:
-            raise ValueError("document exceeds the 16 MiB size limit")
-        if not isinstance(document, dict) or document.get("format") != DOCUMENT_FORMAT:
-            raise ValueError("not a supported CAD workbench document")
-        if document.get("version") != DOCUMENT_VERSION:
-            raise ValueError(f"unsupported document version {document.get('version')!r}")
+            _atomic_write_bytes(self.document_backup_path, encoded)
+        except OSError as exc:
+            raise DocumentError("backup_write_failed", "the last-saved backup could not be written") from exc
+        self._validated_document_digest = digest
+        self._set_document_integrity_state(
+            "saved", DOCUMENT_VERSION, document["integrity"]["digest"]
+        )
+        return encoded
+
+    def _read_backup_bytes(self) -> bytes:
+        try:
+            with self.document_backup_path.open("rb") as source:
+                raw = source.read(MAX_DOCUMENT_BYTES + 1)
+        except FileNotFoundError as exc:
+            raise DocumentError("backup_missing", "no last-saved backup is available") from exc
+        except OSError as exc:
+            raise DocumentError("backup_corrupt", "the last-saved backup could not be read") from exc
+        if len(raw) > MAX_DOCUMENT_BYTES:
+            raise DocumentError("backup_corrupt", "the last-saved backup exceeds the document size limit")
+        return raw
+
+    @_session_locked
+    def backup_metadata(self) -> dict:
+        try:
+            document = _parse_document_bytes(self._read_backup_bytes())
+            _, digest = _validate_document_envelope(document)
+            _validate_document_shapes(document)
+        except DocumentError as exc:
+            return {
+                "available": False,
+                "name": None,
+                "feature_count": 0,
+                "checksum": None,
+                "code": "backup_missing" if exc.code == "backup_missing" else "backup_corrupt",
+            }
+        return {
+            "available": True,
+            "name": document.get("name"),
+            "feature_count": len(document.get("history") or []),
+            "checksum": digest,
+        }
+
+    @_session_locked
+    def recover_document(self) -> dict:
+        try:
+            document = _parse_document_bytes(self._read_backup_bytes())
+            return self.load_document(document, recovered=True)
+        except DocumentError as exc:
+            if exc.code == "backup_missing":
+                raise
+            raise DocumentError("backup_corrupt", "the last-saved backup is invalid and was not recovered") from exc
+        except Exception as exc:
+            raise DocumentError("backup_corrupt", "the last-saved backup is invalid and was not recovered") from exc
+
+    @_session_locked
+    def load_document(self, document: dict, recovered: bool = False) -> dict:
+        version, source_digest = _validate_document_envelope(document)
+        _validate_document_shapes(document)
         if document.get("units") != "mm":
-            raise ValueError("document units must be mm")
+            raise DocumentError("invalid_document", "document units must be mm")
         name = document.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 120:
             raise ValueError("document name must contain 1–120 characters")
         material = _material(document.get("material"))
         history = document.get("history")
-        candidate_dag = _fresh_dag(history)
         undo_stack, redo_stack = _validated_undo_redo(document)
+        candidate_dag = _fresh_dag(history)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -1244,6 +1577,29 @@ class Session:
             candidate_assembly = self._build_assembly(
                 raw_assembly, candidate_components, candidate_bodies
             )
+
+        normalized_document = {
+            "format": DOCUMENT_FORMAT,
+            "version": version,
+            "name": name.strip(),
+            "units": "mm",
+            "material": material,
+            "history": _history_definitions(candidate_dag),
+            "components": [copy.deepcopy(component) for component in candidate_components.values()],
+            "assembly": candidate_assembly.definition() if candidate_assembly else None,
+            "undo_redo": {
+                "version": 1,
+                "undo": copy.deepcopy(undo_stack),
+                "redo": copy.deepcopy(redo_stack),
+            },
+        }
+        if _document_content_digest(normalized_document) != source_digest:
+            raise DocumentError(
+                "unsupported_fields",
+                "document contains persisted fields that cannot be preserved by this version",
+            )
+        current_document, _ = _encode_document_v2(normalized_document)
+
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
@@ -1254,6 +1610,16 @@ class Session:
         self.assembly = candidate_assembly
         self._surface_measurement = None
         self._measurement_cache = {}
+        self._validated_document_digest = current_document["integrity"]["digest"]
+        if recovered:
+            state = "recovered"
+        elif version == LEGACY_DOCUMENT_VERSION:
+            state = "migrated"
+        else:
+            state = "verified"
+        self._set_document_integrity_state(
+            state, version, current_document["integrity"]["digest"]
+        )
         return self.payload()
 
     def _measure_part(self, body, material: dict) -> dict:
@@ -1472,6 +1838,7 @@ class Session:
                 for component in self.components.values()
             ],
         }
+        mesh["document_status"] = self._document_status_payload()
         return mesh
 
     def _sketch_payload(self) -> dict | None:
@@ -3193,6 +3560,8 @@ def check_workbench() -> int:
 
     empty_document = copy.deepcopy(document)
     empty_document["history"] = []
+    empty_document["version"] = LEGACY_DOCUMENT_VERSION
+    empty_document.pop("integrity", None)
     empty_session = Session()
     empty_session.load_document(empty_document)
     if empty_session.dag.order or empty_session.assembly is None or empty_session.payload()["assembly"] is None:
@@ -3203,6 +3572,7 @@ def check_workbench() -> int:
     before_invalid_import = restored.save_document()
     bad_history = copy.deepcopy(document)
     bad_history["history"][0]["op"] = "unknown_operation"
+    bad_history["integrity"]["digest"] = _document_content_digest(bad_history)
     if not rejected("invalid document history", lambda: restored.load_document(bad_history)):
         return 1
     if restored.save_document() != before_invalid_import:
@@ -3210,6 +3580,7 @@ def check_workbench() -> int:
         return 1
     bad_transform = copy.deepcopy(document)
     bad_transform["assembly"]["parts"][1]["local_from_joint"][0][3] = "NaN"
+    bad_transform["integrity"]["digest"] = _document_content_digest(bad_transform)
     if not rejected("numeric-string document transform", lambda: restored.load_document(bad_transform)):
         return 1
     if restored.save_document() != before_invalid_import:
@@ -3607,6 +3978,23 @@ class Handler(BaseHTTPRequestHandler):
         options = {"object_pairs_hook": _unique_json_object} if reject_duplicate_keys else {}
         return json.loads(raw.decode("utf-8") or "{}", **options)
 
+    def _read_raw_document(self) -> bytes:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            raise DocumentError("invalid_request", "document import requires application/json")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise DocumentError("invalid_request", "document import has an invalid content length") from exc
+        if length <= 0:
+            raise DocumentError("invalid_json", "document JSON is empty")
+        if length > MAX_DOCUMENT_BYTES:
+            raise DocumentError("document_too_large", "document exceeds the 16 MiB size limit")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise DocumentError("invalid_json", "document JSON is invalid or truncated")
+        return raw
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
@@ -3676,13 +4064,30 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json(200, SESSION.save_document())
             except Exception as exc:
-                self._json(400, {"ok": False, "error": str(exc)})
+                payload = {"ok": False, "error": str(exc)}
+                if isinstance(exc, DocumentError):
+                    payload["code"] = exc.code
+                self._json(exc.status if isinstance(exc, DocumentError) else 400, payload)
+            return
+        if parsed.path == "/api/document/backup":
+            self._json(200, SESSION.backup_metadata())
             return
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path == "/api/document/save":
+                body = SESSION.save_document_to_backup()
+                self._send(200, body, "application/json; charset=utf-8")
+                return
+            if parsed.path == "/api/document/import":
+                document = _parse_document_bytes(self._read_raw_document())
+                self._json(200, SESSION.load_document(document))
+                return
+            if parsed.path == "/api/document/recover":
+                self._json(200, SESSION.recover_document())
+                return
             if parsed.path == "/api/preferences":
                 try:
                     data = self._read_json(MAX_PREFERENCE_BYTES, reject_duplicate_keys=True)
@@ -3701,7 +4106,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(200, {"locale": locale})
                 return
-            data = self._read_json()
+            data = self._read_json(reject_duplicate_keys=parsed.path == "/api/document/open")
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))
                 return
@@ -3750,7 +4155,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
-            self._json(400, SESSION.fail_payload(exc))
+            payload = SESSION.fail_payload(exc)
+            if isinstance(exc, DocumentError):
+                payload["code"] = exc.code
+            elif parsed.path in {
+                "/api/document/import",
+                "/api/document/open",
+                "/api/document/recover",
+                "/api/document/save",
+            }:
+                payload["code"] = "invalid_document"
+            self._json(exc.status if isinstance(exc, DocumentError) else 400, payload)
             return
         self._send(404, b"not found", "text/plain")
 

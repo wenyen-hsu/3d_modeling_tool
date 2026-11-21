@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from viewer import HistoryReplayError, Session
+from viewer import HistoryReplayError, Session, _document_content_digest
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hi005-box.cadworkbench.json"
@@ -297,23 +297,28 @@ class UndoRedoTests(unittest.TestCase):
 
         wrong_version = copy.deepcopy(baseline)
         wrong_version["undo_redo"]["version"] = 2
+        wrong_version["integrity"]["digest"] = _document_content_digest(wrong_version)
         malformed.append(wrong_version)
 
         invalid_history = copy.deepcopy(baseline)
         invalid_history["undo_redo"]["undo"][0][0]["op"] = "unknown_operation"
+        invalid_history["integrity"]["digest"] = _document_content_digest(invalid_history)
         malformed.append(invalid_history)
 
         invalid_shape = copy.deepcopy(baseline)
         invalid_shape["undo_redo"]["undo"][0][0]["editable"] = ["length"]
+        invalid_shape["integrity"]["digest"] = _document_content_digest(invalid_shape)
         malformed.append(invalid_shape)
 
         excessive_depth = copy.deepcopy(baseline)
         excessive_depth["undo_redo"]["undo"] *= 51
+        excessive_depth["integrity"]["digest"] = _document_content_digest(excessive_depth)
         malformed.append(excessive_depth)
 
         excessive_history_nodes = copy.deepcopy(baseline)
         snapshot = excessive_history_nodes["undo_redo"]["undo"][0]
         excessive_history_nodes["undo_redo"]["undo"][0] = snapshot * 1001
+        excessive_history_nodes["integrity"]["digest"] = _document_content_digest(excessive_history_nodes)
         malformed.append(excessive_history_nodes)
 
         excessive_size = copy.deepcopy(baseline)
@@ -328,6 +333,7 @@ class UndoRedoTests(unittest.TestCase):
             }]],
             "redo": [],
         }
+        excessive_size["integrity"]["digest"] = _document_content_digest(excessive_size)
         malformed.append(excessive_size)
 
         for candidate in malformed:
