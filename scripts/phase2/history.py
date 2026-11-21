@@ -1406,21 +1406,30 @@ class HistoryDAG:
         }
 
     def configure_aspect_entry(self, action, data):
-        candidate = _configurations.set_aspect_entry(self._configuration_table(), action, data)
+        original = self._configuration_table()
+        candidate = _configurations.set_aspect_entry(original, action, data)
         active = candidate["active_id"]
-        ident = data["id"] if action == "configure_aspects" else None
         snapshot = self._snapshot()
         try:
             self._set_configuration_table(candidate)
             self._validate_configuration_aspects()
-            if ident is not None:
-                self._set_configuration_table(_configurations.activate(candidate, ident))
+            changed = []
+            for ident in candidate["rows"]:
+                before = _configurations.resolve_aspects(original, ident)
+                after = _configurations.resolve_aspects(candidate, ident)
+                if any(set(before[key]) != set(after[key]) for key in _configurations.STATE_FIELDS):
+                    changed.append(ident)
+            for ident in changed:
+                if ident != active:
+                    staging = self._snapshot()
+                    try:
+                        self._set_configuration_table(_configurations.activate(candidate, ident))
+                        self.rebuild()
+                    finally:
+                        self._restore(staging)
+            if active in changed:
                 self.rebuild()
-                if ident == active:
-                    self.selection = None
-                else:
-                    self._restore(snapshot)
-                    self._set_configuration_table(candidate)
+                self.selection = None
         except Exception:
             self._restore(snapshot)
             raise

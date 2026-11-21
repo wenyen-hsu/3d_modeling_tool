@@ -4,7 +4,8 @@ import re
 MAX_CONFIGURATIONS = 32
 ASSET_TYPES = ("material", "appearance", "rule")
 VALUE_FIELDS = {f"{kind}_id" for kind in ASSET_TYPES} | {"properties"}
-ROW_FIELDS = VALUE_FIELDS | {"suppressed", "hidden", "themes"}
+STATE_FIELDS = ("suppressed", "hidden")
+RULE_FIELDS = VALUE_FIELDS - {"rule_id"}
 ASPECT_FIELDS = {"aspects", "assets", "theme_tables"}
 
 
@@ -63,7 +64,7 @@ def _number(value, low, high):
     return type(value) in (int, float) and low <= value <= high
 
 
-def _asset(kind, asset):
+def _asset(kind, asset, assets, targets):
     _object(asset, kind)
     if kind == "material":
         if (
@@ -80,6 +81,10 @@ def _asset(kind, asset):
             raise _error("appearance requires a #RRGGBB color")
     elif kind == "rule":
         process = asset.get("process")
+        if process == "configuration":
+            _values({key: value for key, value in asset.items() if key != "process"},
+                    assets, targets, fields=RULE_FIELDS)
+            return
         if process == "sheet_metal":
             if (
                 set(asset) == {"process", "thickness_mm", "bend_radius_mm", "k_factor"}
@@ -95,9 +100,10 @@ def _asset(kind, asset):
         raise _error("rule requires sheet_metal thickness/bend radius/K-factor or plastic wall thickness")
 
 
-def _values(value, assets, extra_fields=()):
+def _values(value, assets, targets, *, fields=VALUE_FIELDS, allow_themes=False):
     _object(value, "configured values")
-    if set(value) - (VALUE_FIELDS | set(extra_fields)):
+    allowed = fields | set(STATE_FIELDS) | ({"themes"} if allow_themes else set())
+    if set(value) - allowed:
         raise _error("unknown configured aspect")
     for kind in ASSET_TYPES:
         key = f"{kind}_id"
@@ -112,13 +118,32 @@ def _values(value, assets, extra_fields=()):
             or type(item) in (int, float) and -1e15 <= item <= 1e15
         ):
             raise _error(f"property {key!r} must be a short string, boolean, or finite number")
+    for field, options in zip(STATE_FIELDS, targets):
+        ids = value.get(field, [])
+        if (
+            type(ids) is not list or len(ids) > 100
+            or any(type(key) is not str or key not in options for key in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise _error(f"{field} must contain unique existing IDs of eligible features/bodies")
+    if allow_themes:
+        for theme_table in _object(value.get("themes", {}), "theme assignments"):
+            _validate_id(theme_table)
+
+
+def _merge_effects(result, values):
+    for field in STATE_FIELDS:
+        result[field] = list(dict.fromkeys(result[field] + values.get(field, [])))
+    for field in VALUE_FIELDS - {"properties"}:
+        if field in values:
+            result[field] = values[field]
+    result["properties"].update(values.get("properties", {}))
 
 
 def resolve_aspects(table, configuration_id):
     row = table.get("aspects", {}).get(configuration_id, {})
     tables = table.get("theme_tables", {})
-    result = {"suppressed": row.get("suppressed", []), "hidden": row.get("hidden", []),
-              "themes": row.get("themes", {}), "properties": {}}
+    result = {"suppressed": [], "hidden": [], "themes": row.get("themes", {}), "properties": {}}
     for theme_table, variant in result["themes"].items():
         if type(variant) is not str or variant not in tables.get(theme_table, {}):
             raise _error(f"unknown theme {theme_table}/{variant}")
@@ -128,14 +153,18 @@ def resolve_aspects(table, configuration_id):
                 if result[key].keys() & value.keys():
                     raise _error("theme tables assign overlapping properties")
                 result[key].update(value)
+            elif key in STATE_FIELDS:
+                result[key] = list(dict.fromkeys(result[key] + value))
             elif key in result:
                 raise _error(f"theme tables assign overlapping {key}")
             else:
                 result[key] = value
-    for key in VALUE_FIELDS - {"properties"}:
-        if key in row:
-            result[key] = row[key]
-    result["properties"].update(row.get("properties", {}))
+    rule_id = row.get("rule_id", result.get("rule_id"))
+    if rule_id is not None:
+        rule = table["assets"]["rule"][rule_id]
+        if rule["process"] == "configuration":
+            _merge_effects(result, rule)
+    _merge_effects(result, row)
     for kind in ASSET_TYPES:
         if key := result.get(f"{kind}_id"):
             result[kind] = table["assets"][kind][key]
@@ -143,48 +172,46 @@ def resolve_aspects(table, configuration_id):
 
 
 def validate_aspects(table, features, bodies):
+    targets = (features, bodies)
     assets = _object(table.get("assets", {}), "asset libraries")
     if set(assets) - set(ASSET_TYPES):
         raise _error("unknown asset library")
     for kind, library in assets.items():
         for ident, asset in _object(library, kind).items():
             _validate_id(ident)
-            _asset(kind, asset)
+            _asset(kind, asset, assets, targets)
     for table_id, variants in _object(table.get("theme_tables", {}), "theme tables").items():
         _validate_id(table_id)
         if not variants:
             raise _error("theme table must have at least one variant")
         for variant, values in _object(variants, "theme variants").items():
             _validate_id(variant)
-            _values(values, assets)
+            _values(values, assets, targets)
     for ident, row in _object(table.get("aspects", {}), "configuration aspects").items():
         _validate_id(ident)
         if ident not in table["rows"]:
             raise _error(f"unknown configuration {ident!r}")
-        _values(row, assets, ROW_FIELDS - VALUE_FIELDS)
-        for field, options in (("suppressed", features), ("hidden", bodies)):
-            ids = row.get(field, [])
-            if (
-                type(ids) is not list or len(ids) > 100
-                or any(type(key) is not str or key not in options for key in ids)
-                or len(set(ids)) != len(ids)
-            ):
-                raise _error(f"{field} must contain unique existing IDs of eligible features/bodies")
-        for theme_table in _object(row.get("themes", {}), "theme assignments"):
-            _validate_id(theme_table)
+        _values(row, assets, targets, allow_themes=True)
         resolve_aspects(table, ident)
 
 
 def retain_aspect_targets(table, node_ids):
-    if "aspects" not in table:
-        return table
-    rows = {}
-    for ident, row in table["aspects"].items():
-        rows[ident] = dict(row)
-        for field in ("suppressed", "hidden"):
-            if field in row:
-                rows[ident][field] = [key for key in row[field] if key in node_ids]
-    return {**table, "aspects": rows}
+    def retain(values):
+        return {**values, **{field: [key for key in values[field] if key in node_ids]
+                            for field in STATE_FIELDS if field in values}}
+    candidate = dict(table)
+    if "aspects" in table:
+        candidate["aspects"] = {ident: retain(values) for ident, values in table["aspects"].items()}
+    if "theme_tables" in table:
+        candidate["theme_tables"] = {
+            ident: {variant: retain(values) for variant, values in variants.items()}
+            for ident, variants in table["theme_tables"].items()
+        }
+    if "rule" in table.get("assets", {}):
+        candidate["assets"] = {
+            **table["assets"], "rule": {ident: retain(asset) for ident, asset in table["assets"]["rule"].items()},
+        }
+    return candidate
 
 
 def set_aspect_entry(table, action, data):

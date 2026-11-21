@@ -462,6 +462,96 @@ class ParameterAcceptanceTests(unittest.TestCase):
         reopened = viewer.Session(document_backup_path=self.backup).load_document(json.loads(before))
         self.assertEqual(reopened["configuration_aspects"], large)
 
+    def test_rule_and_theme_drive_native_model_without_direct_overrides(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("configuration fixture needs OCCT")
+        body = self.session.apply("extrude", {
+            "size_xy": [20, 16], "direction": [0, 0, 1], "distance": 12,
+        })["active_body_id"]
+        rounded = self.session.apply("fillet", {"radius": 1})
+        fillet = rounded["history"][-1]["id"]
+        tool_body = self.session.apply("box", {
+            "length": 4, "width": 3, "height": 2, "origin": [100, 0, 0], "new_body": True,
+        })["active_body_id"]
+        self.add_configuration_pair([])
+        self.session.select_body(body)
+        for ident, color, density in (("AL", "#2255AA", 2700), ("ST", "#CC6622", 7850)):
+            self.aspect_entry("put_configuration_asset", f"MAT-{ident}", {
+                "name": ident, "density_kg_m3": density,
+            }, kind="material")
+            self.aspect_entry("put_configuration_asset", f"AP-{ident}", {"color": color}, kind="appearance")
+        sharp = {"suppressed": [fillet], "hidden": [tool_body], "material_id": "MAT-AL",
+                 "appearance_id": "AP-AL", "properties": {"SKU": "Sharp"}}
+        finished = {"material_id": "MAT-ST", "appearance_id": "AP-ST"}
+
+        def assert_sharp(mesh):
+            active = mesh["configuration_aspects"]["active"]
+            self.assertEqual(active["suppressed"], [fillet])
+            self.assertEqual(active["hidden"], [tool_body])
+            self.assertEqual(active["appearance"]["color"], "#2255AA")
+            self.assertEqual(active["properties"]["SKU"], "Sharp")
+            self.assertAlmostEqual(self.volume(body), 3840)
+            self.assertAlmostEqual(self.volume(tool_body), 24)
+            self.assertLess(mesh["scene_bbox"]["max"][0], 25)
+            self.assertAlmostEqual(mesh["physical"]["part"]["mass_kg"], 3840 * 2700 / 1e9)
+
+        def assert_finished(mesh):
+            self.assertEqual(mesh["configuration_aspects"]["active"]["suppressed"], [])
+            self.assertEqual(mesh["configuration_aspects"]["active"]["hidden"], [])
+            self.assertEqual(mesh["configuration_aspects"]["active"]["appearance"]["color"], "#CC6622")
+            self.assertGreater(mesh["scene_bbox"]["max"][0], 100)
+            self.assertAlmostEqual(self.volume(body), rounded["volume"])
+            self.assertAlmostEqual(mesh["physical"]["part"]["mass_kg"], rounded["volume"] * 7850 / 1e9)
+
+        for ident, values in (("SHARP", sharp), ("FINISHED", finished)):
+            self.aspect_entry("put_configuration_asset", ident, {"process": "configuration", **values}, kind="rule")
+        self.aspect_entry("configure_aspects", "SMALL", {"rule_id": "SHARP"})
+        self.aspect_entry("configure_aspects", "LARGE", {"rule_id": "FINISHED"})
+        assert_sharp(self.activate_configuration("SMALL"))
+        assert_finished(self.activate_configuration("LARGE"))
+        saved = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown material 'MAT99'"):
+            self.aspect_entry("put_configuration_asset", "SHARP", {
+                "process": "configuration", "material_id": "MAT99",
+            }, kind="rule")
+        self.assertEqual(self.session.save_document_to_backup(), saved)
+
+        for variant, values in (("SHARP", sharp), ("FINISHED", finished)):
+            self.aspect_entry("put_theme_variant", "Physical", values, variant=variant)
+        self.aspect_entry("configure_aspects", "SMALL", {"themes": {"Physical": "SHARP"}})
+        self.aspect_entry("configure_aspects", "LARGE", {"themes": {"Physical": "FINISHED"}})
+        assert_finished(self.activate_configuration("LARGE"))
+        assert_sharp(self.activate_configuration("SMALL"))
+        saved = self.session.save_document_to_backup()
+        with self.assertRaisesRegex(ValueError, "unknown theme UnknownPhysical/SHARP"):
+            self.aspect_entry("configure_aspects", "SMALL", {"themes": {"UnknownPhysical": "SHARP"}})
+        self.assertEqual(self.session.save_document_to_backup(), saved)
+        assert_finished(self.aspect_entry("put_theme_variant", "Physical", finished, variant="SHARP"))
+        assert_sharp(self.session.undo())
+        self.session.load_document(json.loads(saved))
+        assert_sharp(self.session.payload())
+        assert_finished(self.activate_configuration("LARGE"))
+
+    def test_rule_and_theme_reject_newly_broken_dependent_replay(self):
+        if not self.session.dag.safe.occt_available():
+            self.skipTest("configuration fixture needs OCCT")
+        target = self.session.apply("box", {"length": 20, "width": 20, "height": 20})["active_body_id"]
+        tool = self.session.apply("box", {"length": 5, "width": 5, "height": 5, "new_body": True})["active_body_id"]
+        self.session.apply("combine", {
+            "operation": "difference", "target_body_id": target, "tool_body_ids": [tool], "keep_tools": True,
+        })
+        self.add_configuration_pair([])
+        for action, ident, value, extra, row in (
+            ("put_configuration_asset", "CUT", {"process": "configuration"}, {"kind": "rule"}, {"rule_id": "CUT"}),
+            ("put_theme_variant", "Physical", {}, {"variant": "CUT"}, {"themes": {"Physical": "CUT"}}),
+        ):
+            self.aspect_entry(action, ident, value, **extra)
+            self.aspect_entry("configure_aspects", "SMALL", row)
+            saved = self.session.save_document_to_backup()
+            with self.assertRaisesRegex(RuntimeError, "combine references missing body ids"):
+                self.aspect_entry(action, ident, {**value, "suppressed": [tool]}, **extra)
+            self.assertEqual(self.session.save_document_to_backup(), saved)
+
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):
             with ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler) as server:

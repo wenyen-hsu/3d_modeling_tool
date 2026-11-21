@@ -657,6 +657,7 @@
             <label for="configuration-asset-value" data-i18n="workbench.configuration_asset_value">Asset values (JSON)</label>
             <textarea id="configuration-asset-value" rows="3"></textarea>
             <p id="configuration-asset-example" class="hint" style="overflow-wrap:anywhere"></p>
+            <p id="configuration-rule-example" class="hint" style="overflow-wrap:anywhere" hidden></p>
             <button id="configuration-asset-save" type="button" data-i18n="workbench.configuration_save_asset">Save asset</button>
           </details>
           <details>
@@ -665,8 +666,8 @@
             <input id="theme-table-id" maxlength="64" />
             <label for="theme-variant-id" data-i18n="workbench.configuration_theme_variant_id">Variant ID</label>
             <input id="theme-variant-id" maxlength="64" />
-            <label for="theme-variant-value" data-i18n="workbench.configuration_theme_values">Material, appearance, rule and properties (JSON)</label>
-            <textarea id="theme-variant-value" rows="3" placeholder='{"material_id":"MAT-AL","appearance_id":"AP-BLUE","rule_id":"RULE-A"}'></textarea>
+            <label for="theme-variant-value" data-i18n="workbench.configuration_theme_values">Suppression, visibility, asset IDs and properties (JSON)</label>
+            <textarea id="theme-variant-value" rows="3" placeholder='{"suppressed":["n3"],"hidden":["n4"],"material_id":"MAT-AL","appearance_id":"AP-BLUE"}'></textarea>
             <button id="theme-variant-save" type="button" data-i18n="workbench.configuration_save_theme">Save theme variant</button>
             <div class="parameter-scroll"><table class="parameter-table">
               <thead><tr><th data-i18n="workbench.configuration_theme_table_id">Table ID</th><th data-i18n="workbench.configuration_theme_variant_id">Variant ID</th><th data-i18n="workbench.configuration_asset_value">Values</th></tr></thead>
@@ -2304,7 +2305,7 @@
     const aspectExamples = {
       material: '{"name":"Aluminum","density_kg_m3":2700}',
       appearance: '{"color":"#2255AA"}',
-      rule: '{"process":"sheet_metal","thickness_mm":2,"bend_radius_mm":3,"k_factor":0.4}',
+      rule: '{"process":"configuration","suppressed":["n3"],"hidden":["n4"],"material_id":"MAT-AL","appearance_id":"AP-BLUE"}',
     };
     let lastAspectInputSignature, lastAspectActiveId;
 
@@ -2368,6 +2369,9 @@
     const assetValue = aspectField("configuration-asset-value");
     function loadAssetDraft() {
       aspectField("configuration-asset-example").textContent = aspectExamples[assetKind.value];
+      const manufacturingExample = aspectField("configuration-rule-example");
+      manufacturingExample.hidden = assetKind.value !== "rule";
+      manufacturingExample.textContent = '{"process":"sheet_metal","thickness_mm":2,"bend_radius_mm":3,"k_factor":0.4}';
       const value = current?.configuration_aspects?.assets?.[assetKind.value]?.[assetId.value];
       assetValue.value = value ? JSON.stringify(value) : "";
     }
@@ -2387,7 +2391,8 @@
         setText(output, "workbench.configuration_aspect_saved");
       } catch (err) {
         const diagnostic = err.payload?.parameter_error;
-        if (diagnostic) setText(output, "workbench.parameter_error_" + diagnostic.code, diagnostic.params);
+        const key = diagnostic ? `workbench.parameter_error_${diagnostic.code}` : null;
+        if (key) setText(output, key, diagnostic.params);
         else output.textContent = err.message;
       } finally {
         setWorkbenchBusy(false);
