@@ -2689,11 +2689,24 @@ def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.
     if type(reference) is not dict or reference.get("kind") != expected:
         raise KernelAssertError("surface reference is incompatible")
     matches = []
+    cylinder_matches = []
     reference_center = _body_reference_center(src)
     for face_id, face in enumerate(faces):
         current = _surface_descriptor(face, face_id, reference_center)
         if _surface_identity_matches(current, reference):
             matches.append((face, current))
+        elif (
+            expected == "cylinder"
+            and current.get("kind") == "cylinder"
+            and current["orientation"] == reference.get("orientation")
+            and abs(current["radius"] - reference["radius"]) <= 1e-6
+            and _dot3(current["axis_direction"], reference["axis_direction"]) >= 0.999999
+            and same_cylinder_source({"surface": current, "internal": query.get("internal")}, query)
+        ):
+            cylinder_matches.append((face, current))
+    rebound = not matches and bool(cylinder_matches)
+    if rebound:
+        matches = cylinder_matches
     if len(matches) != 1:
         detail = "unavailable" if not matches else "ambiguous"
         raise KernelAssertError(f"surface reference is {detail}")
@@ -2717,11 +2730,14 @@ def resolve_surface_query(body: Solid, query: dict, *, placement_offset=(0.0, 0.
     radial = _finite_vec3(query.get("radial"), "cylinder radial reference")
     axis = surface["axis_direction"]
     axial = float(query.get("axial_offset"))
-    if not math.isfinite(axial) or axial < -1e-5 or axial > surface["extent"] + 1e-5:
+    extent = reference["extent"] if rebound else surface["extent"]
+    if not math.isfinite(extent) or extent <= 0 or not math.isfinite(axial) or axial < -1e-5 or axial > extent + 1e-5:
         raise KernelAssertError("cylindrical face local hit is outside its current bounds")
     radial = [radial[i] - _dot3(radial, axis) * axis[i] for i in range(3)]
     radial = list(_unit(radial))
-    axial = max(0.0, min(surface["extent"], axial))
+    axial = max(0.0, min(extent, axial))
+    if rebound:
+        axial *= surface["extent"] / extent
     point = [surface["axis_origin"][i] + axis[i] * (surface["v_min"] + axial) + radial[i] * surface["radius"] for i in range(3)]
     _assert_point_on_face(face, point)
     internal = _cylinder_internal(src, surface)

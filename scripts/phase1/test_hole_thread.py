@@ -70,6 +70,22 @@ def triangle_hit(mesh, face_id):
     return [sum(mesh["positions"][node * 3 + axis] for node in nodes) / 3 for axis in range(3)]
 
 
+def internal_unf_thread_session(full_length=True):
+    session = Session()
+    session.apply("box", {"length": 20, "width": 20, "height": 12})
+    top = next(surface for surface in session.dag.mesh["face_surfaces"] if surface["kind"] == "plane" and surface["normal"][2] > 0.9)
+    session.select("face", top["id"], session.dag.active_body_id, [10, 10, 12])
+    session.apply("hole", {"diameter": 5.4102, "depth": 4, "depth_mode": "blind"})
+    hole_id = session.dag.order[-1]
+    surface = next(surface for surface in session.dag.mesh["face_surfaces"] if surface["kind"] == "cylinder")
+    point = [surface["axis_origin"][i] + surface["axis_direction"][i] * (surface["v_min"] + surface["extent"] * 0.9)
+             + surface["radial_x"][i] * surface["radius"] for i in range(3)]
+    session.select("face", surface["id"], session.dag.active_body_id, point)
+    session.apply("thread", {"standard": "Unified UNF v1", "designation": "1/4-28 UNF", "fit_class": "2B",
+                             "mode": "modeled", "full_length": full_length, "length": 2, "offset": 0 if full_length else 0.5})
+    return session, hole_id
+
+
 def axial_section_vertices(body, angle, radial_limit=math.inf):
     radial = (math.cos(angle), math.sin(angle))
     section = BRepAlgoAPI_Section(
@@ -557,6 +573,95 @@ class HoleThreadHistoryTests(unittest.TestCase):
     def setUp(self):
         self.session = Session()
         self.session.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+
+    def test_internal_full_thread_rebinds_after_blind_hole_depth_edit(self):
+        session, hole_id = internal_unf_thread_session()
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        original_volume = session.dag.body.volume()
+        session.edit(hole_id, {"depth": 5})
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        self.assertLess(session.dag.body.volume(), original_volume)
+        self.assertTrue(session.dag.body.is_manifold_solid())
+        self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        edited_volume = session.dag.body.volume()
+        session.replay()
+        self.assertAlmostEqual(session.dag.body.volume(), edited_volume, places=6)
+        session.undo()
+        self.assertEqual(session.dag.nodes[hole_id].params["depth"], 4)
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 4)
+        session.redo()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        saved = session.save_document()
+        reopened = Session()
+        reopened.load_document(copy.deepcopy(saved))
+        self.assertEqual(reopened.save_document(), saved)
+        self.assertAlmostEqual(reopened.dag.body.volume(), edited_volume, places=6)
+        self.assertEqual(reopened.dag.mesh["thread_callouts"][-1]["length"], 5)
+
+    def test_internal_partial_thread_keeps_window_and_rejects_shortened_bore(self):
+        session, hole_id = internal_unf_thread_session(False)
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        for depth in (5, 3):
+            with self.subTest(depth=depth):
+                session.edit(hole_id, {"depth": depth})
+                session.replay()
+                callout = session.dag.mesh["thread_callouts"][-1]
+                self.assertEqual((callout["length"], callout["offset"], callout["full_length"]), (2, 0.5, False))
+                self.assertTrue(session.dag.body.is_manifold_solid())
+                self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        saved = copy.deepcopy(session.save_document())
+        mesh = copy.deepcopy(session.dag.mesh)
+        undo_depth = len(session.undo_stack)
+        with self.assertRaisesRegex(HistoryReplayError, "thread length is outside the selected cylinder"):
+            session.edit(hole_id, {"depth": 2.4})
+        self.assertEqual(session.save_document(), saved)
+        self.assertEqual(session.dag.mesh, mesh)
+        self.assertEqual(len(session.undo_stack), undo_depth)
+
+    def test_external_full_thread_rebinds_after_height_edit_but_not_radius(self):
+        session = Session()
+        session.apply("cylinder", {"radius": 3.175, "height": 4})
+        cylinder_id = session.dag.order[-1]
+        face_id, point, _ = selected_surface(session.dag.body, "cylinder")
+        session.select("face", face_id, session.dag.active_body_id, point)
+        session.apply("thread", {"standard": "Unified UNC v1", "designation": "1/4-20 UNC", "fit_class": "2A",
+                                 "mode": "modeled", "full_length": True})
+        thread_id = session.dag.order[-1]
+        reference = copy.deepcopy(session.dag.nodes[thread_id].query)
+        session.edit(cylinder_id, {"height": 5})
+        session.replay()
+        self.assertEqual(session.dag.mesh["thread_callouts"][-1]["length"], 5)
+        self.assertTrue(session.dag.body.is_manifold_solid())
+        self.assertEqual(session.dag.nodes[thread_id].params["body_id"], cylinder_id)
+        self.assertEqual(session.dag.nodes[thread_id].query, reference)
+        saved = copy.deepcopy(session.save_document())
+        with self.assertRaisesRegex(HistoryReplayError, "surface reference is unavailable"):
+            session.edit(cylinder_id, {"radius": 3.18})
+        self.assertEqual(session.save_document(), saved)
+
+    def test_internal_thread_rejects_changed_bore_radius_even_if_standard_compatible(self):
+        session, hole_id = internal_unf_thread_session()
+        saved = copy.deepcopy(session.save_document())
+        with self.assertRaisesRegex(HistoryReplayError, "surface reference is unavailable"):
+            session.edit(hole_id, {"diameter": 5.42})
+        self.assertEqual(session.save_document(), saved)
+
+    def test_cylinder_extent_rebinding_rejects_ambiguous_missing_and_shifted_axes(self):
+        blank = safe.box((0, 0, 0), 20, 20, 12)
+        original = safe.boolean_difference(blank, safe.cylinder((10, 10, -1), 2.7051, 14))
+        face_id, point, _ = selected_surface(original, "cylinder")
+        reference = safe.cylindrical_face_query(original, face_id, point)
+        split = safe.boolean_difference(blank, safe.cylinder((10, 10, -1), 2.7051, 5))
+        split = safe.boolean_difference(split, safe.cylinder((10, 10, 8), 2.7051, 5))
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is ambiguous"):
+            safe.resolve_surface_query(split, reference)
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is unavailable"):
+            safe.resolve_surface_query(blank, reference)
+        shifted = safe.boolean_difference(blank, safe.cylinder((11, 10, 0), 2.7051, 5))
+        with self.assertRaisesRegex(safe.KernelAssertError, "surface reference is unavailable"):
+            safe.resolve_surface_query(shifted, reference)
 
     def test_series_timeline_repeat_roundtrip_and_legacy_metric_key(self):
         session = Session()
