@@ -775,6 +775,32 @@ class Session:
     def apply(self, op: str, extra: dict | None = None) -> dict:
         return self._run_modeling_command(lambda: self._apply(op, extra))
 
+    def insert_svg(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy") -> dict:
+        return self.apply("insert_svg", {
+            "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
+            "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+        })
+
+    def insert_dxf(self, raw: bytes, *, scale_mm_per_unit=None, plane="world-xy") -> dict:
+        return self.apply("insert_dxf", {
+            "source_base64": _hist._insert.encode_source(raw, _hist._insert.VECTOR_LIMIT),
+            "scale_mm_per_unit": scale_mm_per_unit, "plane_ref": plane,
+        })
+
+    def insert_canvas(self, raw: bytes, *, name="Canvas", scale_mm_per_px=1.0,
+                      origin=None, attachment=None) -> dict:
+        return self.apply("insert_canvas", {
+            "image_base64": _hist._insert.encode_source(raw, _hist._insert.IMAGE_LIMIT),
+            "name": name, "scale_mm_per_px": scale_mm_per_px, "origin": origin,
+            "attachment": attachment if attachment is not None else {"kind": "plane", "name": "world-xy"},
+        })
+
+    def calibrate_canvas(self, canvas_id, point_a, point_b, distance_mm) -> dict:
+        return self.apply("calibrate_canvas", {
+            "canvas_id": canvas_id, "point_a": point_a, "point_b": point_b,
+            "distance_mm": distance_mm,
+        })
+
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
@@ -1893,6 +1919,7 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
+        mesh["canvases"] = copy.deepcopy(list(self.dag.canvases.values()))
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
@@ -2000,7 +2027,7 @@ class Session:
             downstream_feature = False
             for downstream_id in self.dag.order[sketch_index + 1:]:
                 op = self.dag.nodes[downstream_id].op
-                if op == "sketch":
+                if op in _hist.SKETCH_OPS:
                     break
                 if op in ("sketch_extrude", "sketch_revolve"):
                     downstream_feature = True

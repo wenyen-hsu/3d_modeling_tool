@@ -144,7 +144,7 @@ def export_body(session, path, format):
 def _export_dxf(session, path, sketch_id=None):
     with session.lock:
         sketches = [(nid, session.dag.nodes[nid].params) for nid in session.dag.order
-                    if session.dag.nodes[nid].op == "sketch"]
+                    if session.dag.nodes[nid].op in ("sketch", "insert_svg", "insert_dxf")]
         if sketch_id is not None:
             sketches = [(nid, sk) for nid, sk in sketches if nid == sketch_id]
             if not sketches:
