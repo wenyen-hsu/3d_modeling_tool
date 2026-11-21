@@ -357,6 +357,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
     else:
         required |= {"undo_redo", "integrity"}
         allowed |= {"undo_redo", "integrity"}
+        allowed.add("active_body_id")
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -537,9 +538,13 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
     ]
 
 
-def _fresh_dag(definitions: list[dict]) -> HistoryDAG:
+def _fresh_dag(definitions: list[dict], body_id: str | None = None) -> HistoryDAG:
     dag = HistoryDAG()
     dag.load_definitions(definitions)
+    if body_id is not None:
+        if type(body_id) is not str or body_id not in dag.bodies:
+            raise HistoryReplayError(f"component references missing body id {body_id!r}")
+        dag.select_body(body_id)
     return dag
 
 
@@ -583,6 +588,12 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
 def _validate_document_shapes(document: dict) -> None:
     material_keys = {"name", "density_kg_m3"}
     history_keys = {"id", "op", "params", "query", "parents"}
+    if (
+        "active_body_id" in document
+        and document["active_body_id"] is not None
+        and type(document["active_body_id"]) is not str
+    ):
+        raise DocumentError("invalid_document", "active_body_id must be a string or null")
     if type(document.get("material")) is not dict or set(document["material"]) != material_keys:
         raise DocumentError("invalid_document", "document material has an invalid shape")
     if type(document.get("history")) is not list or len(document["history"]) > 1000 or any(
@@ -592,8 +603,11 @@ def _validate_document_shapes(document: dict) -> None:
     if type(document.get("components")) is not list or len(document["components"]) > MAX_COMPONENTS:
         raise DocumentError("invalid_document", "document components must be a list")
     for component in document["components"]:
-        if type(component) is not dict or set(component) != {"id", "name", "material", "history"}:
+        component_keys = {"id", "name", "material", "history"}
+        if type(component) is not dict or set(component) not in (component_keys, component_keys | {"body_id"}):
             raise DocumentError("invalid_document", "component snapshot has an invalid shape")
+        if "body_id" in component and type(component["body_id"]) is not str:
+            raise DocumentError("invalid_document", "component body_id must be a string")
         if type(component["material"]) is not dict or set(component["material"]) != material_keys:
             raise DocumentError("invalid_document", "component material has an invalid shape")
         if type(component["history"]) is not list or len(component["history"]) > 1000 or any(
@@ -653,6 +667,7 @@ class Session:
             "checksum": None,
         }
         self._validated_document_digest: str | None = None
+        self._persist_active_body_selection = False
         self.components: dict[str, dict] = {}
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
@@ -781,6 +796,8 @@ class Session:
 
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         extra = dict(extra or {})
+        if op == "combine" and self.assembly is not None:
+            raise HistoryReplayError("combine is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":
             if self.assembly is not None:
@@ -833,11 +850,31 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | None) -> dict:
+    def select(self, kind: str | None, ident: int | None, body_id: object = None) -> dict:
         if kind in ("face", "edge") and ident is not None:
-            self.dag.selection = {"kind": kind, "id": int(ident)}
+            if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
+                raise ValueError("face and edge selections must reference the active body")
+            if body_id is None and len(self.dag.bodies) > 1:
+                raise ValueError("body_id is required for face or edge selection with multiple bodies")
+            selected_id = int(ident)
+            self.dag.selection = {"kind": kind, "id": selected_id}
         else:
             self.dag.selection = None
+        return self.payload()
+
+    @_session_locked
+    def select_body(self, body_id: object) -> dict:
+        if type(body_id) is not str:
+            raise ValueError("body_id must be a string")
+        previous_body_id = self.dag.active_body_id
+        try:
+            self.dag.select_body(body_id)
+        except HistoryReplayError as exc:
+            raise ValueError(str(exc)) from exc
+        self._surface_measurement = None
+        if self.dag.active_body_id != previous_body_id:
+            self._persist_active_body_selection = True
+            self._mark_document_modified()
         return self.payload()
 
     @_session_locked
@@ -852,6 +889,7 @@ class Session:
         self.dag.reset()
         self.undo_stack = []
         self.redo_stack = []
+        self._persist_active_body_selection = False
         self.assembly = None
         self.components = {}
         self.component_bodies = {}
@@ -866,6 +904,8 @@ class Session:
             return self.payload()
         current = _history_definitions(self.dag)
         candidate = _fresh_dag(copy.deepcopy(source[-1]))
+        if self.dag.active_body_id in candidate.bodies:
+            candidate.select_body(self.dag.active_body_id)
         candidate.selection = None
         source.pop()
         destination.append(current)
@@ -1363,16 +1403,27 @@ class Session:
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ValueError("component name must contain 1–100 characters")
         material = _material(data.get("material") or self.material)
-        source = _fresh_dag(_history_definitions(self.dag))
+        definitions = _history_definitions(self.dag)
+        source = _fresh_dag(definitions)
+        replay_default_body_id = source.active_body_id
+        body_id = data.get("body_id", self.dag.active_body_id)
+        if type(body_id) is not str:
+            raise ValueError("body_id must be a string")
+        if body_id not in source.bodies:
+            raise ValueError(f"unknown body id {body_id!r}")
+        source.select_body(body_id)
         if source.body is None:
             raise ValueError("the current part has no solid to capture")
         proposed_components = copy.deepcopy(self.components)
-        proposed_components[pid] = {
+        component = {
             "id": pid,
             "name": name.strip(),
             "material": material,
             "history": _history_definitions(source),
         }
+        if len(source.bodies) > 1 or body_id != replay_default_body_id:
+            component["body_id"] = body_id
+        proposed_components[pid] = component
         proposed_bodies = dict(self.component_bodies)
         proposed_bodies[pid] = source.body
         identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
@@ -1451,6 +1502,8 @@ class Session:
             "assembly": self.assembly.definition() if self.assembly else None,
             "undo_redo": undo_redo,
         }
+        if self._persist_active_body_selection:
+            document["active_body_id"] = self.dag.active_body_id
         return _encode_document_v2(document)
 
     @_session_locked
@@ -1543,6 +1596,20 @@ class Session:
         history = document.get("history")
         undo_stack, redo_stack = _validated_undo_redo(document)
         candidate_dag = _fresh_dag(history)
+        has_active_body_id = "active_body_id" in document
+        if has_active_body_id:
+            active_body_id = document["active_body_id"]
+            if active_body_id is None:
+                if candidate_dag.bodies:
+                    raise DocumentError(
+                        "invalid_document", "active_body_id cannot be null when solid bodies exist"
+                    )
+            elif type(active_body_id) is not str or active_body_id not in candidate_dag.bodies:
+                raise DocumentError(
+                    "invalid_document", f"active_body_id references unknown body {active_body_id!r}"
+                )
+            else:
+                candidate_dag.select_body(active_body_id)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -1558,15 +1625,21 @@ class Session:
             if not isinstance(part_name, str) or not part_name.strip() or len(part_name) > 100:
                 raise ValueError(f"component {pid!r} name must contain 1–100 characters")
             component_material = _material(raw.get("material"))
-            part_dag = _fresh_dag(raw.get("history"))
+            try:
+                part_dag = _fresh_dag(raw.get("history"), raw.get("body_id"))
+            except HistoryReplayError as exc:
+                raise DocumentError("invalid_document", f"component {pid!r} is invalid: {exc}") from exc
             if part_dag.body is None:
                 raise ValueError(f"component {pid!r} history does not produce a solid")
-            candidate_components[pid] = {
+            component = {
                 "id": pid,
                 "name": part_name.strip(),
                 "material": component_material,
                 "history": _history_definitions(part_dag),
             }
+            if "body_id" in raw:
+                component["body_id"] = raw["body_id"]
+            candidate_components[pid] = component
             candidate_bodies[pid] = part_dag.body
         raw_assembly = document.get("assembly")
         if raw_assembly is None:
@@ -1593,6 +1666,8 @@ class Session:
                 "redo": copy.deepcopy(redo_stack),
             },
         }
+        if has_active_body_id:
+            normalized_document["active_body_id"] = document["active_body_id"]
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
@@ -1603,6 +1678,7 @@ class Session:
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
+        self._persist_active_body_selection = has_active_body_id
         self.undo_stack = undo_stack
         self.redo_stack = redo_stack
         self.components = candidate_components
@@ -1812,6 +1888,16 @@ class Session:
     @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
+        mesh["bodies"] = [
+            {
+                "id": body_id,
+                "op": self.dag.nodes[body_id].op,
+                "mesh": copy.deepcopy(body_mesh),
+            }
+            for body_id, body_mesh in self.dag.body_meshes.items()
+        ]
+        mesh["active_body_id"] = self.dag.active_body_id
+        mesh["scene_bbox"] = copy.deepcopy(self.dag.scene_bbox)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         mesh["log"] = self.dag.to_list()
         mesh["history"] = self.dag.to_list()
@@ -4117,7 +4203,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if parsed.path == "/api/session/select":
-                self._json(200, SESSION.select(data.get("kind"), data.get("id")))
+                self._json(200, SESSION.select(data.get("kind"), data.get("id"), data.get("body_id")))
+                return
+            if parsed.path == "/api/session/active-body":
+                self._json(200, SESSION.select_body(data.get("body_id")))
                 return
             if parsed.path == "/api/session/replay":
                 self._json(200, SESSION.replay())

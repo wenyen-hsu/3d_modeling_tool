@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
+
+const require = createRequire(import.meta.url);
+const BodyCombine = require("./static/body-combine.js");
 
 const moduleSource = readFileSync(
   fileURLToPath(new URL("./static/ui-i18n.js", import.meta.url)),
@@ -97,6 +101,27 @@ test("workbench message references resolve in both locales", () => {
   for (const locale of ["en", "zh-TW"]) {
     ui.setLocale(locale);
     for (const key of keys) assert.notEqual(ui.t(key), key, `missing ${locale} message: ${key}`);
+  }
+});
+
+test("Combine target and tool labels render localized body text across locale switches", () => {
+  const { ui } = loadWorkbench();
+  const shape = { $message: "workbench.box", params: {} };
+  const labels = [{ textContent: "" }, { textContent: "" }];
+  for (const [locale, expected] of [
+    ["en", "Box · n2"],
+    ["zh-TW", "方塊 · n2"],
+    ["en", "Box · n2"],
+  ]) {
+    ui.setLocale(locale);
+    labels.forEach((label) => {
+      label.textContent = BodyCombine.formatBodyLabel(
+        shape,
+        "n2",
+        (key, params) => ui.t(key, params)
+      );
+    });
+    assert.deepEqual(labels.map((label) => label.textContent), [expected, expected]);
   }
 });
 
