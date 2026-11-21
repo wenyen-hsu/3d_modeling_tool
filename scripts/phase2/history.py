@@ -30,6 +30,7 @@ CONFIGURATIONS_PATH = Path(__file__).with_name("configurations.py")
 THREAD_CATALOG = json.loads(SAFE_PATH.with_name("thread-standards.json").read_text(encoding="utf-8"))
 THREAD_STANDARDS = [series["id"] for series in THREAD_CATALOG["series"]]
 THREAD_DESIGNATIONS = [entry["designation"] for series in THREAD_CATALOG["series"] for entry in series["sizes"]]
+CONFIGURATION_COLUMNS_PATH = Path(__file__).with_name("configuration_columns.py")
 
 
 def _load_module(name, path):
@@ -46,6 +47,7 @@ def _load_module(name, path):
 
 _sketch = _load_module("phase3_sketch", SKETCH_PATH)
 _configurations = _load_module("phase2_configurations", CONFIGURATIONS_PATH)
+_columns = _load_module("phase2_configuration_columns", CONFIGURATION_COLUMNS_PATH)
 ParameterError = _sketch.ParameterError
 ConfigurationError = _configurations.ConfigurationError
 
@@ -1610,6 +1612,12 @@ class HistoryDAG:
         self.order = kept
         for index, nid in enumerate(kept):
             self.nodes[nid].parents = [] if index == 0 else [kept[index - 1]]
+        table = self._configuration_table()
+        columns = table.get("feature_columns", [])
+        if columns:
+            retained = [column for column in columns if column["node_id"] in self.nodes]
+            if len(retained) != len(columns):
+                self._set_configuration_table(self._with_feature_columns(table, retained))
         self.selection = None
 
     def to_list(self) -> list[dict]:
@@ -1723,6 +1731,7 @@ class HistoryDAG:
                 latest_sketch_id = nid
         self.nodes = nodes
         self.order = order
+        self._validate_configuration_columns()
         numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
         self._next_id = max(numeric_ids, default=0) + 1
         self.selection = None
@@ -1793,6 +1802,7 @@ class HistoryDAG:
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
         parameters = self.document_parameters()
+        overrides = self._feature_overrides()
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         body_ops: dict[str, str] = {}
@@ -1858,8 +1868,10 @@ class HistoryDAG:
                 replay_node = copy.copy(node)
                 replay_node.params = dict(node.params)
                 for field in EDITABLE.get(node.op, ()):
-                    expression = node.params.get(field)
-                    if isinstance(expression, str) and model_parameter_unit(field) is not None:
+                    expression = overrides.get((nid, field), node.params.get(field))
+                    if (nid, field) in overrides or (
+                        isinstance(expression, str) and model_parameter_unit(field) is not None
+                    ):
                         replay_node.params[field] = self._model_value(field, expression, parameters)
                 if node.op == "sketch":
                     replay_node.params = resolve_sketch_inputs(node.params, parameters)
@@ -2333,8 +2345,122 @@ class HistoryDAG:
         return parameter_rows(table["rows"])
 
     def configurations(self) -> dict:
-        table = self._parameter_table().get("configurations", {"active_id": None, "rows": {}})
+        table = self._configuration_table()
         return {"active_id": table["active_id"], "ids": list(table["rows"])}
+
+    def _configuration_table(self) -> dict:
+        return self._parameter_table().get("configurations", {"active_id": None, "rows": {}})
+
+    def _set_configuration_table(self, table: dict) -> None:
+        self._set_parameter_table({**self._parameter_table(), "configurations": table})
+
+    @staticmethod
+    def _with_feature_columns(table, columns):
+        table = {key: value for key, value in table.items() if key != "feature_columns"}
+        if columns:
+            table["feature_columns"] = columns
+        return table
+
+    @staticmethod
+    def _column_error():
+        return ConfigurationError("column", "invalid configuration parameter column or values")
+
+    def _feature_parameter(self, node_id, field):
+        if isinstance(node_id, str) and isinstance(field, str):
+            node = self.nodes.get(node_id)
+            if (
+                node and field in EDITABLE.get(node.op, ()) and model_parameter_unit(field) is not None
+                and type(node.params.get(field)) in (str, int, float)
+            ):
+                return node
+        raise self._column_error()
+
+    def _validate_configuration_columns(self):
+        table = self._configuration_table()
+        columns = table.get("feature_columns", [])
+        if not isinstance(columns, list):
+            raise self._column_error()
+        seen = set()
+        parameters = {}
+        for column in columns:
+            if not isinstance(column, dict) or set(column) != {"node_id", "field", "values"}:
+                raise self._column_error()
+            key = (column["node_id"], column["field"])
+            self._feature_parameter(*key)
+            if key in seen:
+                raise self._column_error()
+            seen.add(key)
+            _columns.validate_values(column["values"], table["rows"].keys(), self._column_error)
+            for configuration_id, expression in column["values"].items():
+                if configuration_id not in parameters:
+                    parameters[configuration_id] = parameter_rows(table["rows"][configuration_id])
+                self._model_value(key[1], expression, parameters[configuration_id])
+
+    def configuration_columns(self) -> dict:
+        table = self._configuration_table()
+        if not table["rows"]:
+            return {"user": [], "feature": []}
+        values = _columns.feature_values(table.get("feature_columns", []))
+        return {
+            "user": _columns.user_columns(table["rows"]),
+            "feature": [
+                {"node_id": nid, "field": field, "op": node.op, "unit": model_parameter_unit(field),
+                 "default_expression": node.params[field], "values": dict(values.get((nid, field), {}))}
+                for nid in self.order for node in (self.nodes[nid],)
+                for field in EDITABLE.get(node.op, ()) if model_parameter_unit(field) is not None
+                and type(node.params.get(field)) in (str, int, float)
+            ],
+        }
+
+    def _feature_overrides(self) -> dict:
+        table = self._configuration_table()
+        active = table["active_id"]
+        return {
+            key: values[active] for key, values in _columns.feature_values(table.get("feature_columns", [])).items()
+            if active in values
+        }
+
+    def configure_column(self, kind, target, unit, values):
+        table = self._configuration_table()
+        original_rows = table["rows"]
+        if kind == "user":
+            column = next((col for col in _columns.user_columns(original_rows) if col["name"] == target), None)
+            if column is None or unit != column["unit"]:
+                raise self._column_error()
+            _columns.validate_values(values, original_rows.keys(), self._column_error)
+            candidate = {**table, "rows": _columns.set_user_column(original_rows, target, values)}
+        elif kind == "feature":
+            if not isinstance(target, dict) or set(target) != {"node_id", "field"}:
+                raise self._column_error()
+            key = (target["node_id"], target["field"])
+            self._feature_parameter(*key)
+            if unit != model_parameter_unit(key[1]):
+                raise self._column_error()
+            _columns.validate_values(values, original_rows.keys(), self._column_error, inherit=True)
+            candidate = self._with_feature_columns(
+                table, _columns.set_feature_column(table.get("feature_columns", []), key, values)
+            )
+        else:
+            raise self._column_error()
+
+        for configuration_id in values:
+            if configuration_id == table["active_id"]:
+                continue
+            snapshot = self._snapshot()
+            try:
+                self._set_configuration_table(_configurations.activate(candidate, configuration_id))
+                self.rebuild()
+            finally:
+                self._restore(snapshot)
+        snapshot = self._snapshot()
+        try:
+            self._set_configuration_table(candidate)
+            if table["active_id"] in values:
+                self.rebuild()
+                self.selection = None
+        except Exception:
+            self._restore(snapshot)
+            raise
 
     def _set_parameter_table(self, table: dict) -> None:
         if table["rows"] or "configurations" in table:
@@ -2416,20 +2542,23 @@ class HistoryDAG:
         return value
 
     def model_parameters(self, parameters: dict) -> list[dict]:
+        overrides = self._feature_overrides()
         return [
             {"node_id": nid, "op": node.op, "field": field, "unit": model_parameter_unit(field),
              "expression": expression, "value": self._model_value(field, expression, parameters)
-             if isinstance(expression, str) else expression}
+             if isinstance(expression, str) else expression,
+             **({"configuration_override": True} if (nid, field) in overrides else {})}
             for nid in self.order
             for node in (self.nodes[nid],)
             for field in EDITABLE.get(node.op, ())
             if model_parameter_unit(field) is not None
-            for expression in (node.params.get(field),)
+            for expression in (overrides.get((nid, field), node.params.get(field)),)
             if type(expression) in (int, float, str)
         ]
 
     def _stage_model_parameters(self, edits: list, parameters: dict) -> None:
         seen = set()
+        overrides = self._feature_overrides()
         for edit in edits:
             if not isinstance(edit, dict) or set(edit) != {"node_id", "field", "unit", "expression"}:
                 raise ParameterError("model_edits", "invalid model parameter edit")
@@ -2437,6 +2566,8 @@ class HistoryDAG:
             if not isinstance(node_id, str) or not isinstance(field, str) or (node_id, field) in seen:
                 raise ParameterError("model_edits", "invalid or duplicate model parameter edit")
             seen.add((node_id, field))
+            if (node_id, field) in overrides:
+                raise ConfigurationError("feature_override", "edit the configured feature in the parameter columns table")
             node = self.nodes.get(node_id)
             unit = model_parameter_unit(field)
             if not node or field not in EDITABLE.get(node.op, ()) or unit is None:

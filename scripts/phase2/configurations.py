@@ -34,7 +34,7 @@ def activate(table, configuration_id):
 
 def validate(table, validate_rows):
     if (
-        type(table) is not dict or set(table) != {"active_id", "rows"}
+        type(table) is not dict or set(table) not in ({"active_id", "rows"}, {"active_id", "rows", "feature_columns"})
         or type(table["rows"]) is not dict or not 1 <= len(table["rows"]) <= MAX_CONFIGURATIONS
     ):
         raise ConfigurationError("table", "invalid configuration table")
