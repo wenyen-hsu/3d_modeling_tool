@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +50,47 @@ def _load_mesh_import():
 
 _sketch = _load_sketch()
 _mesh_import = _load_mesh_import()
+
+
+def _load_mesh_operations():
+    path = MESH_IMPORT_PATH.with_name("mesh_operations.py")
+    spec = importlib.util.spec_from_file_location("phase0_mesh_operations", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.pop(0)
+    return mod
+
+
+_mesh_operations = _load_mesh_operations()
+
+MESH_OPERATION_SPECS = {
+    "mesh_combine": ("combine", ("tool_mesh_ids",), ("operation",)),
+    "mesh_convert": ("convert_mesh", (), ("method",)),
+    "mesh_delete_faces": ("delete_faces", ("triangle_ids",), ()),
+    "mesh_direct_edit": ("direct_edit", ("vertex_id", "position"), ()),
+    "mesh_erase_fill": ("erase_and_fill", ("boundary_loop",), ()),
+    "mesh_align": ("align_three_point", ("source_points", "target_points"), ()),
+    "mesh_move_copy": ("move_copy", ("offset",), ("copy",)),
+    "mesh_plane_cut": ("plane_cut", ("point", "normal"), ("keep", "cap")),
+    "mesh_reduce": ("reduce", ("target_triangle_count",), ("target_vertex_count",)),
+    "mesh_remesh": ("remesh", ("max_edge_length",), ()),
+    "mesh_reverse_normals": ("reverse_normals", (), ("triangle_ids",)),
+    "mesh_scale": ("scale", ("factor",), ("center",)),
+    "mesh_separate": ("separate", (), ()),
+    "mesh_shell": ("shell", ("thickness",), ("open_group", "triangle_ids")),
+    "mesh_smooth": ("smooth", (), ("rate", "iterations", "fixed_vertices", "moved_vertices")),
+    "mesh_generate_face_groups": ("generate_face_groups", (), ("angle_tolerance_degrees", "merge_inconsistent_normals")),
+    "mesh_repair": ("repair", (), ("tolerance", "merge_vertices", "remove_degenerate", "fill_holes")),
+    "mesh_create_face_group": ("create_face_group", ("triangle_ids", "group_id"), ()),
+    "mesh_combine_face_groups": ("combine_face_groups", ("group_ids", "group_id"), ()),
+}
+MESH_PROCESSING_OPS = tuple(MESH_OPERATION_SPECS)
 
 CREATE_OPS = (
     "box",
@@ -93,7 +136,7 @@ WORK_OPS = PLANE_OPS + (
     "point_intersect",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
-MESH_OPS = ("mesh_insert",)
+MESH_OPS = ("mesh_insert",) + MESH_PROCESSING_OPS
 ALL_OPS += ("combine",) + MESH_OPS
 
 BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
@@ -230,6 +273,78 @@ def combine_bodies(safe, bodies: dict[str, Any], params: dict):
 
 class HistoryReplayError(RuntimeError):
     """Replay from the root failed; the last good graph was restored."""
+
+
+def validate_mesh_operation_params(op: str, params: dict) -> dict:
+    if op not in MESH_OPERATION_SPECS:
+        raise HistoryReplayError(f"unknown mesh operation: {op!r}")
+    _, required, optional = MESH_OPERATION_SPECS[op]
+    required = {"target_mesh_id", *required}
+    if type(params) is not dict or not required <= params.keys() or params.keys() - required - set(optional):
+        raise HistoryReplayError(f"{op} requires {sorted(required)}; optional inputs: {sorted(optional)}")
+    target = params["target_mesh_id"]
+    if type(target) is not str or not target:
+        raise HistoryReplayError("target_mesh_id must be a nonempty mesh-body id")
+    if op == "mesh_combine":
+        tools = params["tool_mesh_ids"]
+        if (type(tools) is not list or not tools or any(type(t) is not str or not t for t in tools)
+                or len(set(tools)) != len(tools) or target in tools):
+            raise HistoryReplayError("tool_mesh_ids must be distinct mesh-body ids other than the target")
+    try:
+        encoded = json.dumps(params, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise HistoryReplayError(f"invalid {op} inputs: {exc}") from exc
+    if len(encoded.encode("utf-8")) > 1024 * 1024:
+        raise HistoryReplayError("mesh operation inputs exceed 1 MiB")
+    return copy.deepcopy(params)
+
+
+def replay_mesh_operation(op: str, node_id: str, params: dict, mesh_bodies: dict, bodies: dict) -> dict:
+    params = validate_mesh_operation_params(op, params)
+    target_id = params.pop("target_mesh_id")
+
+    def resolve(body_id):
+        if body_id not in mesh_bodies:
+            raise HistoryReplayError(f"mesh body {body_id!r} is missing or deleted")
+        return _mesh_import.validate_canonical_mesh(mesh_bodies[body_id])
+
+    try:
+        target = resolve(target_id)
+        function = getattr(_mesh_operations, MESH_OPERATION_SPECS[op][0])
+        tool_ids = params.pop("tool_mesh_ids", [])
+        result = (function(target, [resolve(t) for t in tool_ids], **params)
+                  if op == "mesh_combine" else function(target, **params))
+        outcome = {"mesh_body_ids": [], "solid_body_ids": []}
+        if op == "mesh_convert":
+            if node_id in bodies:
+                raise HistoryReplayError(f"duplicate solid body id {node_id!r}")
+            bodies[node_id] = result
+            outcome["solid_body_ids"] = [node_id]
+            return outcome
+        if op == "mesh_combine":
+            outcome.update({key: result[key] for key in ("no_change", "empty_intersection")})
+            results = [result["mesh"]]
+        elif isinstance(result, list):
+            results = result[1:] if op == "mesh_move_copy" else result
+        else:
+            results = [result]
+        results = [_mesh_import.validate_canonical_mesh(mesh) for mesh in results]
+        creates = (op == "mesh_separate" or op == "mesh_move_copy" and params.get("copy", False)
+                   or op == "mesh_plane_cut" and params.get("keep", "both") == "both")
+        ids = [f"{node_id}-mesh-{index + 1}" for index in range(len(results))] if creates else [target_id]
+        if creates and any(body_id in mesh_bodies or body_id in bodies for body_id in ids):
+            raise HistoryReplayError("generated mesh-body id already exists")
+        if creates and op != "mesh_move_copy":
+            del mesh_bodies[target_id]
+        for tool_id in tool_ids:
+            del mesh_bodies[tool_id]
+        mesh_bodies.update(zip(ids, results))
+        outcome["mesh_body_ids"] = ids
+        return outcome
+    except HistoryReplayError:
+        raise
+    except Exception as exc:
+        raise HistoryReplayError(f"{op}: {exc}") from exc
 
 
 def _exc_text(exc: BaseException, what: str) -> str:
@@ -831,6 +946,7 @@ class HistoryDAG:
         self.bodies: dict[str, Any] = {}
         self.body_meshes: dict[str, dict] = {}
         self.mesh_bodies: dict[str, dict] = {}
+        self.mesh_operation_results: dict[str, dict] = {}
         self.active_body_id: str | None = None
         self.scene_bbox: dict | None = None
         self.works = WorkBook(self.safe)
@@ -958,6 +1074,7 @@ class HistoryDAG:
             "bodies": dict(self.bodies),
             "body_meshes": copy.deepcopy(self.body_meshes),
             "mesh_bodies": copy.deepcopy(self.mesh_bodies),
+            "mesh_operation_results": copy.deepcopy(self.mesh_operation_results),
             "active_body_id": self.active_body_id,
             "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
@@ -986,6 +1103,7 @@ class HistoryDAG:
         self.bodies = snap["bodies"]
         self.body_meshes = snap["body_meshes"]
         self.mesh_bodies = snap.get("mesh_bodies", {})
+        self.mesh_operation_results = snap.get("mesh_operation_results", {})
         self.active_body_id = snap["active_body_id"]
         self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
@@ -1013,6 +1131,8 @@ class HistoryDAG:
         bodies: dict[str, Any] = {}
         pre_fillets: dict[str, Any] = {}
         mesh_bodies: dict[str, dict] = {}
+        mesh_operation_results: dict[str, dict] = {}
+        converted_body_ids: set[str] = set()
         replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
@@ -1023,6 +1143,16 @@ class HistoryDAG:
                     if node.query is not None:
                         raise HistoryReplayError("mesh_insert does not accept a geometric selection query")
                     mesh_bodies[nid] = _mesh_import.validate_canonical_mesh(node.params)
+                    continue
+                if node.op in MESH_PROCESSING_OPS:
+                    if node.query is not None:
+                        raise HistoryReplayError(f"{node.op} does not accept a geometric selection query")
+                    outcome = replay_mesh_operation(node.op, nid, node.params, mesh_bodies, bodies)
+                    mesh_operation_results[nid] = outcome
+                    if outcome["solid_body_ids"]:
+                        replay_active = outcome["solid_body_ids"][0]
+                        converted_body_ids.add(replay_active)
+                        pre_fillets[replay_active] = None
                     continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
@@ -1055,7 +1185,7 @@ class HistoryDAG:
                 )
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
-                        bodies.clear()
+                        bodies = {bid: body for bid, body in bodies.items() if bid in converted_body_ids}
                         pre_fillets.clear()
                     bodies[nid] = result
                     pre_fillets[nid] = pre_fillet
@@ -1102,6 +1232,9 @@ class HistoryDAG:
         self._pre_fillet = pre_fillets.get(active_body_id)
         self.body_meshes = body_meshes
         self.mesh_bodies = mesh_bodies
+        self.mesh_operation_results = mesh_operation_results
+        if self.selection and self.selection.get("kind") == "mesh_body" and self.selection.get("id") not in mesh_bodies:
+            self.selection = None
         self.mesh = mesh
         self.scene_bbox = scene_bbox
         self.last_error = None
@@ -1118,6 +1251,10 @@ class HistoryDAG:
                 params = _mesh_import.validate_canonical_mesh(params)
             except Exception as exc:
                 raise HistoryReplayError(f"invalid mesh_insert params: {exc}") from exc
+        elif op in MESH_PROCESSING_OPS:
+            if query is not None:
+                raise HistoryReplayError(f"{op} does not accept a geometric selection query")
+            params = validate_mesh_operation_params(op, params)
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -1136,7 +1273,7 @@ class HistoryDAG:
         snap = self._snapshot()
         new_body = params.get("new_body") is True
         multibody_mode = any(
-            node.op == "combine" or node.params.get("new_body") is True
+            node.op in ("combine", "mesh_convert") or node.params.get("new_body") is True
             for node in self.nodes.values()
         )
         if op == "sketch":
@@ -1240,6 +1377,7 @@ class HistoryDAG:
         self.bodies = {}
         self.body_meshes = {}
         self.mesh_bodies = {}
+        self.mesh_operation_results = {}
         self.active_body_id = None
         self.scene_bbox = None
         self._pre_fillets = {}

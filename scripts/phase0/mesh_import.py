@@ -133,6 +133,42 @@ def _topology_warnings(vertices: list[list[float]], triangles: list[list[int]]) 
     return warnings
 
 
+def _orientation_warnings(triangles: list[list[int]]) -> list[dict]:
+    edges = {}
+    for triangle in triangles:
+        for a, b in zip(triangle, triangle[1:] + triangle[:1]):
+            edges.setdefault(tuple(sorted((a, b))), []).append(a < b)
+    count = sum(len(directions) == 2 and directions[0] == directions[1]
+                for directions in edges.values())
+    return [{"code": "inconsistent_orientation", "count": count}] if count else []
+
+
+def _validate_face_groups(groups: object, triangle_count: int) -> list[dict]:
+    if type(groups) is not list or not groups or len(groups) > triangle_count:
+        raise MeshImportError("face_groups must be a nonempty ordered partition")
+    ids, faces, result = set(), set(), []
+    for group in groups:
+        if type(group) is not dict or set(group) != {"id", "triangles"}:
+            raise MeshImportError("face group must contain id and triangles")
+        group_id = group["id"]
+        if type(group_id) is not str or not group_id.strip() or len(group_id) > 128 or group_id in ids:
+            raise MeshImportError("face group ids must be unique nonempty strings of at most 128 characters")
+        ids.add(group_id)
+        members = group["triangles"]
+        if type(members) is not list or not members:
+            raise MeshImportError("face groups cannot be empty")
+        for face in members:
+            if type(face) is not str or not re.fullmatch(r"t(?:0|[1-9]\d*)", face) or len(face) > 8:
+                raise MeshImportError("face group triangle ids must be t<index>")
+            if int(face[1:]) >= triangle_count or face in faces:
+                raise MeshImportError("face_groups must be a disjoint partition of existing triangles")
+            faces.add(face)
+        result.append({"id": group_id, "triangles": list(members)})
+    if len(faces) != triangle_count:
+        raise MeshImportError("face_groups must cover every triangle exactly once")
+    return result
+
+
 def validate_canonical_mesh(params: object) -> dict:
     """Validate canonical indexed geometry on every history rebuild/load."""
     if type(params) is not dict:
@@ -147,7 +183,7 @@ def validate_canonical_mesh(params: object) -> dict:
         "scale",
         "topology_warnings",
     }
-    if set(params) != required:
+    if set(params) - {"face_groups"} != required:
         raise MeshImportError("mesh_insert params have missing or unsupported fields")
     name = _source_name(params["source_name"])
     if name != params["source_name"]:
@@ -195,8 +231,10 @@ def validate_canonical_mesh(params: object) -> dict:
             raise MeshImportError(f"triangle {index} references an out-of-range vertex")
         triangles.append(face)
     warnings = _topology_warnings(vertices, triangles)
-    if params["topology_warnings"] != warnings:
+    extended_warnings = warnings + _orientation_warnings(triangles)
+    if params["topology_warnings"] not in (warnings, extended_warnings):
         raise MeshImportError("mesh_insert topology warnings do not match its geometry")
+    warnings = [dict(warning) for warning in params["topology_warnings"]]
     canonical = {
         "vertices": vertices,
         "triangles": triangles,
@@ -207,6 +245,8 @@ def validate_canonical_mesh(params: object) -> dict:
         "scale": scale,
         "topology_warnings": warnings,
     }
+    if "face_groups" in params:
+        canonical["face_groups"] = _validate_face_groups(params["face_groups"], len(triangles))
     encoded = json.dumps(canonical, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_CANONICAL_BYTES:
         raise MeshImportError("canonical mesh exceeds the 12 MiB document budget")
