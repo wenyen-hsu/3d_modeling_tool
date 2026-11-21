@@ -722,10 +722,13 @@ class Session:
             result = operation()
             if isinstance(result, dict) and result.get("ok") is False:
                 error = str(result.get("error") or "Modeling operation failed")
+                sketch_diagnostics = copy.deepcopy(result.get("sketch_diagnostics"))
                 self._restore_modeling_command(snapshot, error)
                 failed = self.payload()
                 failed["ok"] = False
                 failed["error"] = error
+                if sketch_diagnostics is not None:
+                    failed["sketch_diagnostics"] = sketch_diagnostics
                 return failed
             definitions = _history_definitions(self.dag)
             if definitions != snapshot["definitions"]:
@@ -738,7 +741,14 @@ class Session:
                 return self.payload()
             return result
         except Exception as exc:
+            sketch_diagnostics = copy.deepcopy(getattr(exc, "sketch_diagnostics", None))
             self._restore_modeling_command(snapshot, str(exc))
+            if sketch_diagnostics is not None:
+                failed = self.payload()
+                failed["ok"] = False
+                failed["error"] = str(exc)
+                failed["sketch_diagnostics"] = sketch_diagnostics
+                return failed
             raise
         finally:
             self._modeling_command_depth = 0
@@ -1903,11 +1913,11 @@ class Session:
         for pid, uv in sk["points"].items():
             pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
         circles3 = []
-        for circ in sk.get("circles", {}).values():
+        for cid, circ in (sk.get("circles") or {}).items():
             c = pts3.get(circ["center"])
             if not c:
                 continue
-            circles3.append({"center": c, "r": float(circ["r"]), "id": circ.get("center")})
+            circles3.append({"center": c, "r": float(circ["r"]), "id": cid})
         skmod = _hist._sketch
         splines = {}
         for sid, sp in (sk.get("splines") or {}).items():
@@ -1917,7 +1927,9 @@ class Session:
                 for uv in samples_uv
             ]
             splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
+        solved = sk.get("_solved") or {}
         return {
+            "node_id": self.dag.sketch_node_id(),
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
@@ -1926,10 +1938,19 @@ class Session:
             "splines": splines,
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
-            "status": (sk.get("_solved") or {}).get("status"),
-            "dof": (sk.get("_solved") or {}).get("dof"),
-            "can_drag": (sk.get("_solved") or {}).get("can_drag"),
-            "diagnosis": (sk.get("_solved") or {}).get("diagnosis"),
+            "parameters": sk.get("parameters") or {},
+            "status": solved.get("status"),
+            "dof": solved.get("dof"),
+            "rank": solved.get("rank"),
+            "can_drag": solved.get("can_drag"),
+            "ok": solved.get("ok"),
+            "diagnosis": solved.get("diagnosis"),
+            "residual": solved.get("residual"),
+            "constraint_residuals": solved.get("constraint_residuals") or {},
+            "constraint_row_residuals": solved.get("constraint_row_residuals") or {},
+            "conflict_constraint_ids": solved.get("conflict_constraint_ids") or [],
+            "redundant_constraint_ids": solved.get("redundant_constraint_ids") or [],
+            "failure_type": solved.get("failure_type"),
             "plane": plane,
         }
 
@@ -1952,6 +1973,28 @@ class Session:
             self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
         sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
+        solved_keys = (
+            "status", "dof", "can_drag", "ok", "diagnosis", "residual", "rank",
+            "constraint_residuals", "constraint_row_residuals", "conflict_constraint_ids",
+            "redundant_constraint_ids", "conflict_analysis", "failure_type",
+        )
+
+        def failed(solved, message):
+            payload = self.payload()
+            payload["ok"] = False
+            payload["error"] = message or "Sketch operation failed"
+            payload["sketch_diagnostics"] = {key: copy.deepcopy(solved.get(key)) for key in solved_keys}
+            return payload
+
+        def commit(solved):
+            if not solved.get("ok"):
+                return failed(solved, solved.get("diagnosis"))
+            self.dag.nodes[nid].params = sk
+            self.dag.nodes[nid].params["_solved"] = {key: copy.deepcopy(solved.get(key)) for key in solved_keys}
+            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
+                return self.edit(nid, sk)
+            return self.payload()
+
         if action == "line":
             skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
         elif action == "circle":
@@ -1959,6 +2002,38 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "constrain":
+            kind = data.get("kind")
+            allowed = (
+                "a", "b", "line", "value", "expression", "id", "mode", "line_side",
+                "endpoint", "other_endpoint", "target",
+            )
+            extra = {key: data[key] for key in allowed if key in data and data[key] is not None}
+            skmod.add_constraint(sk, kind, **extra)
+            return commit(skmod.solve(sk))
+        elif action == "fix_origin":
+            skmod.add_constraint(sk, "fix", a=data.get("id"), target=[0.0, 0.0])
+            return commit(skmod.solve(sk))
+        elif action == "unfix":
+            skmod.remove_constraints(sk, entity=str(data.get("id")), kind="fix")
+            return commit(skmod.solve(sk))
+        elif action == "update_constraint":
+            cid = str(data.get("id") or "")
+            updates = {key: data[key] for key in (
+                "kind", "a", "b", "line", "value", "expression", "mode", "line_side",
+                "endpoint", "other_endpoint"
+            ) if key in data}
+            skmod.update_constraint(sk, cid, updates)
+            return commit(skmod.solve(sk))
+        elif action == "delete_constraint":
+            skmod.remove_constraints(sk, cid=str(data.get("id") or ""))
+            return commit(skmod.solve(sk))
+        elif action in ("set_parameter", "update_parameter"):
+            skmod.set_parameter(sk, str(data.get("name") or ""), data.get("expression"))
+            return commit(skmod.solve(sk))
+        elif action == "delete_parameter":
+            skmod.remove_parameter(sk, str(data.get("name") or ""))
+            return commit(skmod.solve(sk))
         elif action == "project":
             if self.dag.body is None:
                 raise ValueError("project edges needs a solid body")
@@ -1970,45 +2045,13 @@ class Session:
                 plane=sk.get("plane") or self.dag.plane,
                 safe=self.dag.safe,
             )
-        elif action == "constrain":
-            kind = data.get("kind")
-            extra = {k: data[k] for k in ("a", "b", "value", "id") if k in data and data[k] is not None}
-            skmod.add_constraint(sk, kind, **extra)
-            solved = skmod.solve(sk)
-            self.dag.nodes[nid].params = sk
-            self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-            }
-            if solved["status"] == "overconstrained":
-                payload = self.payload()
-                payload["ok"] = False
-                payload["error"] = solved.get("diagnosis") or "over-constrained"
-                return payload
-            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
-                return self.edit(nid, sk)
-            return self.payload()
         elif action == "drag":
             solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
-            self.dag.nodes[nid].params = sk
-            self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-            }
-            if not solved.get("ok"):
-                payload = self.payload()
-                payload["ok"] = False
-                payload["error"] = solved.get("diagnosis") or "cannot drag"
-                return payload
-            if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
-                return self.edit(nid, sk)
-            return self.payload()
+            return commit(solved)
         else:
             raise ValueError(f"unknown sketch action {action!r}")
         solved = skmod.solve(sk)
-        self.dag.nodes[nid].params = sk
-        self.dag.nodes[nid].params["_solved"] = {
-            k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
-        }
-        return self.payload()
+        return commit(solved)
 
     @_session_locked
     def fail_payload(self, exc: BaseException) -> dict:

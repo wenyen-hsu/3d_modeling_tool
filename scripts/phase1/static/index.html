@@ -166,6 +166,7 @@
     .workbench-panel[hidden] { display: none; }
     .workbench-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
+    .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -200,6 +201,10 @@
     .workbench-panel .press-pull-distance input { box-sizing: border-box; min-width: 0; }
     .workbench-panel .press-pull-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .workbench-panel .press-pull-controls button { min-width: 0; white-space: normal; }
+    .workbench-panel .sketch-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+    .workbench-panel .sketch-actions button { min-width: 0; white-space: normal; }
+    .workbench-panel .sketch-constraint-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; border-top: 1px solid var(--hair); padding-top: 4px; }
+    .workbench-panel .sketch-constraint-row span { overflow-wrap: anywhere; }
     .workbench-panel .readout { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; }
     .workbench-panel .readout.error { color: var(--warn); }
     .body-list, .body-tools { display: grid; gap: 4px; }
@@ -340,6 +345,7 @@
           <button id="sk-line" type="button" data-i18n-title="workbench.line" title="Line"><svg><use href="#i-line"/></svg><span data-i18n="workbench.line">Line</span></button>
           <button id="sk-circle" type="button" data-i18n-title="workbench.circle" title="Circle"><svg><use href="#i-circle"/></svg><span data-i18n="workbench.circle">Circle</span></button>
           <button id="sk-spline" type="button" data-i18n-title="workbench.closed_spline" title="Closed spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.spline">Spline</span></button>
+          <button id="sk-open-spline" type="button" data-i18n-title="workbench.open_spline" title="Open spline"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.open_spline_short">Open spline</span></button>
           <button id="sk-project" type="button" data-i18n-title="workbench.project_body" title="Project body edges"><svg><use href="#i-axis"/></svg><span data-i18n="workbench.project">Project</span></button>
           <button data-constrain="coincident" data-i18n-title="workbench.coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span data-i18n="workbench.coinc_short">Coinc.</span></button>
           <button data-constrain="horizontal" data-i18n-title="workbench.horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span data-i18n="workbench.horizontal_short">Horiz</span></button>
@@ -428,6 +434,55 @@
       </div>
     </nav>
     <section id="logpane">
+      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
+        <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
+        <p class="hint" data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</p>
+        <div id="sketch-constraint-summary" class="hint" aria-live="polite"></div>
+        <div class="hint" data-i18n="workbench.sketch_entity_ids">Available entity IDs</div>
+        <div id="sketch-entity-list" class="readout" aria-live="polite"></div>
+        <label><span data-i18n="workbench.sketch_entities">Entity IDs</span><input id="sketch-entity-ids" autocomplete="off" placeholder="p1, l1, k1" data-i18n-placeholder="workbench.sketch_ids_placeholder" /></label>
+        <label data-sketch-field="constraint-id" hidden><span data-i18n="workbench.sketch_constraint_id">Constraint ID (edit)</span><input id="sketch-constraint-id" autocomplete="off" /></label>
+        <label><span data-i18n="workbench.sketch_constraint_kind">Constraint / dimension</span><select id="sketch-constraint-kind">
+          <option value="coincident" data-i18n-option="workbench.coincident">Coincident</option>
+          <option value="horizontal" data-i18n-option="workbench.horizontal">Horizontal</option>
+          <option value="vertical" data-i18n-option="workbench.vertical">Vertical</option>
+          <option value="parallel" data-i18n-option="workbench.parallel">Parallel</option>
+          <option value="perpendicular" data-i18n-option="workbench.perpendicular">Perpendicular</option>
+          <option value="tangent" data-i18n-option="workbench.tangent">Tangent</option>
+          <option value="equal" data-i18n-option="workbench.equal">Equal</option>
+          <option value="fix" data-i18n-option="workbench.fix">Fix</option>
+          <option value="midpoint" data-i18n-option="workbench.midpoint_constraint">Midpoint</option>
+          <option value="concentric" data-i18n-option="workbench.concentric">Concentric</option>
+          <option value="collinear" data-i18n-option="workbench.collinear">Collinear</option>
+          <option value="symmetry" data-i18n-option="workbench.symmetry">Symmetry</option>
+          <option value="curvature" data-i18n-option="workbench.curvature">Curvature (G2)</option>
+          <option value="distance" data-i18n-option="workbench.linear_dimension">Distance</option>
+          <option value="horizontal_distance" data-i18n-option="workbench.horizontal_distance">Horizontal distance</option>
+          <option value="vertical_distance" data-i18n-option="workbench.vertical_distance">Vertical distance</option>
+          <option value="radius" data-i18n-option="workbench.radial_dimension">Radius</option>
+          <option value="diameter" data-i18n-option="workbench.diameter">Diameter</option>
+          <option value="angle" data-i18n-option="workbench.angle_dimension">Directed angle</option>
+        </select></label>
+        <label data-sketch-field="dimension" hidden><span data-i18n="workbench.sketch_value">Value / expression</span><input id="sketch-dimension-value" type="text" inputmode="decimal" autocomplete="off" placeholder="10 or width/2" /></label>
+        <label data-sketch-field="symmetry-axis" hidden><span data-i18n="workbench.sketch_axis_line">Symmetry axis line ID</span><input id="sketch-axis-line" autocomplete="off" /></label>
+        <label data-sketch-field="tangent-mode" hidden><span data-i18n="workbench.sketch_tangent_mode">Circle tangency</span><select id="sketch-tangent-mode"><option value="external" data-i18n-option="workbench.external">External</option><option value="internal" data-i18n-option="workbench.internal">Internal</option></select></label>
+        <label data-sketch-field="line-side" hidden><span data-i18n="workbench.sketch_line_side">Line side</span><select id="sketch-line-side"><option value="auto" data-i18n-option="workbench.automatic">Nearest side</option><option value="left" data-i18n-option="workbench.left">Left</option><option value="right" data-i18n-option="workbench.right">Right</option></select></label>
+        <label data-sketch-field="curvature-endpoint" hidden><span data-i18n="workbench.sketch_endpoint">Spline endpoint</span><select id="sketch-endpoint"><option value="start" data-i18n-option="workbench.start">Start</option><option value="end" data-i18n-option="workbench.end">End</option></select></label>
+        <label data-sketch-field="other-endpoint" hidden><span data-i18n="workbench.sketch_other_endpoint">Target line / spline endpoint</span><select id="sketch-other-endpoint"><option value="start" data-i18n-option="workbench.start">Start</option><option value="end" data-i18n-option="workbench.end">End</option></select></label>
+        <div class="sketch-actions">
+          <button id="sketch-apply-constraint" type="button"><span data-i18n="workbench.sketch_apply">Apply / edit constraint</span></button>
+          <button id="sketch-new-constraint" type="button"><span data-i18n="workbench.sketch_new">New / cancel edit</span></button>
+          <button id="sketch-fix-origin" type="button"><span data-i18n="workbench.sketch_fix_origin">Fix point at origin</span></button>
+          <button id="sketch-unfix" type="button"><span data-i18n="workbench.sketch_unfix">Unfix selected</span></button>
+        </div>
+        <label><span data-i18n="workbench.sketch_parameter_name">Parameter name</span><input id="sketch-parameter-name" autocomplete="off" /></label>
+        <label><span data-i18n="workbench.sketch_parameter_expression">Parameter expression</span><input id="sketch-parameter-expression" type="text" autocomplete="off" /></label>
+        <div class="sketch-actions">
+          <button id="sketch-set-parameter" type="button"><span data-i18n="workbench.sketch_set_parameter">Add / update parameter</span></button>
+          <button id="sketch-delete-parameter" type="button"><span data-i18n="workbench.sketch_delete_parameter">Delete parameter</span></button>
+        </div>
+        <div id="sketch-constraint-list" class="readout" aria-live="polite"></div>
+      </section>
       <section class="workbench-panel" data-i18n-aria-label="workbench.part_properties" aria-label="Part properties">
         <h2><span data-i18n="workbench.part_properties">Part properties · mm / kg/m³</span></h2>
         <label><span data-i18n="workbench.material">Material</span><input id="material-name" value="Steel" maxlength="100" /></label>
@@ -819,8 +874,16 @@
     };
     const constraintMessages = {
       coincident: "workbench.coincident", horizontal: "workbench.horizontal", vertical: "workbench.vertical",
-      parallel: "workbench.parallel", tangent: "workbench.tangent", distance: "workbench.linear_dimension",
-      radius: "workbench.radial_dimension",
+      parallel: "workbench.parallel", perpendicular: "workbench.perpendicular", tangent: "workbench.tangent",
+      equal: "workbench.equal", fix: "workbench.fix", midpoint: "workbench.midpoint_constraint",
+      concentric: "workbench.concentric", collinear: "workbench.collinear", symmetry: "workbench.symmetry",
+      curvature: "workbench.curvature", distance: "workbench.linear_dimension",
+      horizontal_distance: "workbench.horizontal_distance", vertical_distance: "workbench.vertical_distance",
+      radius: "workbench.radial_dimension", diameter: "workbench.diameter", angle: "workbench.angle_dimension",
+    };
+    const entityKindMessages = {
+      point: "workbench.sketch_entity_point", line: "workbench.sketch_entity_line",
+      circle: "workbench.sketch_entity_circle", spline: "workbench.sketch_entity_spline",
     };
 
     function operationLabel(operation) {
@@ -1110,6 +1173,7 @@
     let sketchTool = null;
     let sketchPending = [];
     let sketchPick = [];
+    let sketchEditorNodeId = null;
     scene.add(partGroup);
 
     function resize() {
@@ -1277,6 +1341,11 @@
       cancelPressPull(false);
       clearInterferenceResult();
       clearStaticInterferenceResult();
+      const sketchNodeId = mesh.sketch && mesh.sketch.node_id || null;
+      if (sketchNodeId !== sketchEditorNodeId) {
+        clearSketchConstraintEditor({ clearEntities: true });
+        sketchEditorNodeId = sketchNodeId;
+      }
       current = mesh;
       renderBodies(mesh);
       renderDocumentStatus(mesh.document_status);
@@ -1326,6 +1395,7 @@
       showPlane(mesh.plane, mesh.scene_bbox || mesh.bbox);
       showWorks(mesh.works);
       showSketch(mesh.sketch);
+      renderSketchConstraints(mesh.sketch);
       let box = (mesh.assembly && mesh.assembly.bbox) || mesh.scene_bbox || mesh.bbox || { min: [0, 0, 0], max: [10, 10, 10] };
       const xyz = Object.values((mesh.sketch && mesh.sketch.points3) || {});
       if (xyz.length && (!mesh.faces || mesh.volume === 0) && !(mesh.assembly && mesh.assembly.parts && mesh.assembly.parts.length)) {
@@ -1357,15 +1427,21 @@
           underconstrained: "workbench.sketch_underconstrained",
           overconstrained: "workbench.sketch_overconstrained",
           failed: "workbench.sketch_failed",
+          degenerate: "workbench.sketch_failed",
+          numerical_failure: "workbench.sketch_failed",
         };
         const stateKey = sketchStates[sk.status];
         const sketchStatus = stateKey ? localized(stateKey) : (sk.status || "");
         details.push(localized("workbench.sketch_summary", {
           status: sketchStatus,
           dof: sk.dof ?? "?",
+          residual: Number.isFinite(sk.residual) ? Number(sk.residual).toExponential(2) : "—",
         }));
         if (sk.diagnosis) {
           details.push(localized("workbench.status_sketch_diagnosis", { diagnosis: sk.diagnosis }));
+        }
+        if (Array.isArray(sk.conflict_constraint_ids) && sk.conflict_constraint_ids.length) {
+          details.push(localized("workbench.status_sketch_rejected", { ids: sk.conflict_constraint_ids.join(", ") }));
         }
       }
       if (mesh.assembly && mesh.assembly.joints) {
@@ -1601,7 +1677,10 @@
         }
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        sketchGroup.add(new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 })));
+        const curve = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 }));
+        curve.userData.sketchId = circ.id;
+        curve.userData.sketchKind = "circle";
+        sketchGroup.add(curve);
       });
       Object.entries(pts3).forEach(([pid, xyz]) => {
         const mark = new THREE.Mesh(
@@ -1613,7 +1692,166 @@
         mark.userData.sketchKind = "point";
         sketchGroup.add(mark);
       });
+      Object.entries(sketch.splines || {}).forEach(([sid, spline]) => {
+        const samples = spline.samples3 || [];
+        if (samples.length < 2) return;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flatMap((point) => point), 3));
+        const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x9bd37b }));
+        curve.userData.sketchId = sid;
+        curve.userData.sketchKind = "spline";
+        sketchGroup.add(curve);
+      });
       scene.add(sketchGroup);
+    }
+
+    function renderSketchConstraints(sketch) {
+      const list = document.getElementById("sketch-constraint-list");
+      if (!list) return;
+      list.replaceChildren();
+      const entityList = document.getElementById("sketch-entity-list");
+      if (entityList) entityList.replaceChildren();
+      const summary = document.getElementById("sketch-constraint-summary");
+      if (!sketch) {
+        if (summary) summary.textContent = "";
+        clearSketchConstraintEditor({ clearEntities: true });
+        return;
+      }
+      const statusKey = sketch.status === "solved" ? "workbench.sketch_solved"
+        : sketch.status === "underconstrained" ? "workbench.sketch_underconstrained"
+          : sketch.status === "overconstrained" ? "workbench.sketch_overconstrained" : "workbench.sketch_failed";
+      const residual = sketch.residual != null && Number.isFinite(Number(sketch.residual))
+        ? Number(sketch.residual).toExponential(2) : "—";
+      const summaryLines = [localized("workbench.sketch_status_summary", {
+        status: workbenchUI.t(statusKey), dof: sketch.dof ?? "—", residual,
+      })];
+      const conflicts = sketch.conflict_constraint_ids || [];
+      const redundant = sketch.redundant_constraint_ids || [];
+      if (conflicts.length) summaryLines.push(localized("workbench.sketch_conflict_ids", { ids: conflicts.join(", ") }));
+      if (redundant.length) summaryLines.push(localized("workbench.sketch_redundancy_ids", { ids: redundant.join(", ") }));
+      if (summary) summary.textContent = summaryLines.join(" · ");
+      const constraints = sketch.constraints || [];
+      const parameters = sketch.parameters || {};
+      const entities = [
+        ...Object.keys(sketch.points || {}).map((id) => [id, "point"]),
+        ...Object.keys(sketch.lines || {}).map((id) => [id, "line"]),
+        ...Object.keys(sketch.circles || {}).map((id) => [id, "circle"]),
+        ...Object.keys(sketch.splines || {}).map((id) => [id, "spline"]),
+      ];
+      if (entityList) {
+        if (!entities.length) entityList.textContent = workbenchUI.t("workbench.sketch_no_entities");
+        entities.forEach(([id, kind]) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = id + " · " + workbenchUI.t(entityKindMessages[kind]);
+          button.addEventListener("click", () => {
+            if (document.getElementById("sketch-constraint-kind").value === "symmetry" && kind === "line") {
+              document.getElementById("sketch-axis-line").value = id;
+              updateSketchConstraintFields();
+              return;
+            }
+            const input = document.getElementById("sketch-entity-ids");
+            const ids = input.value.split(/[\s,]+/).filter(Boolean);
+            if (!ids.includes(id)) ids.push(id);
+            input.value = ids.join(", ");
+            updateSketchConstraintFields();
+            input.focus();
+          });
+          entityList.appendChild(button);
+        });
+      }
+      if (!constraints.length && !Object.keys(parameters).length) {
+        list.textContent = workbenchUI.t("workbench.sketch_list_empty");
+        return;
+      }
+      constraints.forEach((constraint) => {
+        const row = document.createElement("div");
+        row.className = "sketch-constraint-row";
+        const label = document.createElement("span");
+        const value = constraint.expression ?? constraint.value;
+        const kindKey = constraintMessages[constraint.kind];
+        const kindLabel = kindKey ? workbenchUI.t(kindKey) : constraint.kind;
+        label.textContent = constraint.id + " · " + kindLabel + (value === undefined ? "" : " = " + value);
+        row.appendChild(label);
+        const edit = document.createElement("button");
+        setText(edit, "workbench.edit");
+        edit.type = "button";
+        edit.addEventListener("click", () => {
+          document.getElementById("sketch-constraint-id").value = constraint.id;
+          document.getElementById("sketch-constraint-kind").value = constraint.kind;
+          document.getElementById("sketch-entity-ids").value = [constraint.a, constraint.b].filter(Boolean).join(", ");
+          document.getElementById("sketch-axis-line").value = constraint.line || "";
+          document.getElementById("sketch-dimension-value").value = value ?? "";
+          document.getElementById("sketch-tangent-mode").value = constraint.mode || "external";
+          document.getElementById("sketch-line-side").value = constraint.line_side === -1 ? "right"
+            : constraint.line_side === 1 ? "left" : "auto";
+          document.getElementById("sketch-endpoint").value = constraint.endpoint || "start";
+          document.getElementById("sketch-other-endpoint").value = constraint.other_endpoint || "start";
+          updateSketchConstraintFields();
+        });
+        const remove = document.createElement("button");
+        setText(remove, "workbench.delete");
+        remove.type = "button";
+        remove.addEventListener("click", async () => {
+          await sketchPost({ action: "delete_constraint", id: constraint.id });
+          if (document.getElementById("sketch-constraint-id").value === constraint.id) clearSketchConstraintEditor();
+        });
+        row.append(edit, remove);
+        list.appendChild(row);
+      });
+      Object.entries(parameters).forEach(([name, expression]) => {
+        const row = document.createElement("div");
+        row.className = "sketch-constraint-row";
+        const label = document.createElement("span");
+        label.textContent = `${name} = ${expression}`;
+        row.appendChild(label);
+        const edit = document.createElement("button");
+        setText(edit, "workbench.edit");
+        edit.type = "button";
+        edit.addEventListener("click", () => {
+          document.getElementById("sketch-parameter-name").value = name;
+          document.getElementById("sketch-parameter-expression").value = expression;
+        });
+        const remove = document.createElement("button");
+        setText(remove, "workbench.delete");
+        remove.type = "button";
+        remove.addEventListener("click", () => sketchPost({ action: "delete_parameter", name }));
+        row.append(edit, remove);
+        list.appendChild(row);
+      });
+      updateSketchConstraintFields();
+    }
+
+    function updateSketchConstraintFields() {
+      const kind = document.getElementById("sketch-constraint-kind").value;
+      const ids = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean).slice(0, 2);
+      const sketch = current && current.sketch;
+      const types = ids.map((id) => sketch && sketch.points && id in sketch.points ? "point"
+        : sketch && sketch.lines && id in sketch.lines ? "line"
+          : sketch && sketch.circles && id in sketch.circles ? "circle"
+            : sketch && sketch.splines && id in sketch.splines ? "spline" : null);
+      const circlePair = types.length >= 2 && types.filter((type) => type === "circle").length === 2;
+      const lineCirclePair = types.length >= 2 && types.includes("line") && types.includes("circle");
+      const visible = {
+        "constraint-id": !!document.getElementById("sketch-constraint-id").value.trim(),
+        dimension: ["distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"].includes(kind),
+        "symmetry-axis": kind === "symmetry",
+        "tangent-mode": kind === "tangent" && circlePair,
+        "line-side": kind === "tangent" && lineCirclePair,
+        "curvature-endpoint": kind === "curvature",
+        "other-endpoint": kind === "curvature" && ["line", "spline"].includes(types[1]),
+      };
+      document.querySelectorAll("[data-sketch-field]").forEach((field) => {
+        field.hidden = !visible[field.dataset.sketchField];
+      });
+    }
+
+    function clearSketchConstraintEditor({ clearEntities = false } = {}) {
+      const constraintId = document.getElementById("sketch-constraint-id");
+      const entityIds = document.getElementById("sketch-entity-ids");
+      if (constraintId) constraintId.value = "";
+      if (clearEntities && entityIds) entityIds.value = "";
+      if (constraintId) updateSketchConstraintFields();
     }
 
     function fieldValue(node, key) {
@@ -1865,6 +2103,11 @@
 
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
+      const rejected = data && data.sketch_diagnostics && data.sketch_diagnostics.conflict_constraint_ids;
+      if (rejected && rejected.length) {
+        setStatus("workbench.status_sketch_rejected", { ids: rejected.join(", ") });
+        return;
+      }
       const failureStatus = workbenchUI.documentFailureStatus(data, fallback);
       setStatus(failureStatus.key, failureStatus.params);
     }
@@ -1932,7 +2175,9 @@
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_op", { operation: operationLabel(op) });
       try {
-        show(await post("/api/session/apply", { op, args: args || {} }));
+        const result = await post("/api/session/apply", { op, args: args || {} });
+        show(result);
+        if (result.ok && op === "sketch") clearSketchConstraintEditor({ clearEntities: true });
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
@@ -2424,6 +2669,10 @@
       sketchTool = "circle"; sketchPending = [];
       setStatus("workbench.status_sketch_circle");
     });
+    document.getElementById("sk-open-spline").addEventListener("click", () => {
+      sketchTool = "spline"; sketchPending = [];
+      setStatus("workbench.status_open_spline");
+    });
     document.getElementById("sk-spline").addEventListener("click", async () => {
       await sketchPost({
         action: "spline",
@@ -2444,39 +2693,129 @@
       if (workbenchBusy) return;
       cancelPressPull(false);
       setWorkbenchBusy(true);
-      try { show(await post("/api/sketch", body)); }
+      try {
+        const result = await post("/api/sketch", body);
+        show(result);
+        if (result.ok && ["constrain", "update_constraint", "delete_constraint", "fix_origin", "unfix"].includes(body.action)) {
+          clearSketchConstraintEditor();
+        }
+      }
       catch (err) { surfaceFailure(err.payload, err.message); }
       finally { setWorkbenchBusy(false); }
     }
 
     async function constrain(kind) {
-      const needTwo = ["coincident", "parallel", "tangent", "distance"].includes(kind);
-      if (needTwo && sketchPick.length < 2) {
+      const needsTwo = ["coincident", "parallel", "perpendicular", "tangent", "equal", "midpoint", "concentric", "collinear", "symmetry", "curvature", "angle"].includes(kind);
+      if (needsTwo && sketchPick.length < 2) {
         setStatus("workbench.status_pick_two", {
           constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
         });
         return;
       }
-      if (!needTwo && sketchPick.length < 1) {
+      if (!needsTwo && sketchPick.length < 1) {
         setStatus("workbench.status_pick_one", {
           constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
         });
         return;
       }
       const payload = { action: "constrain", kind, a: sketchPick[0] };
-      if (needTwo) payload.b = sketchPick[1];
-      if (kind === "distance" && current && current.sketch) {
+      if (needsTwo || sketchPick.length > 1) payload.b = sketchPick[1];
+      if (kind === "distance" && current && current.sketch && sketchPick.length > 1) {
         const pts = current.sketch.points || {};
         const a = pts[sketchPick[0]], b = pts[sketchPick[1]];
         if (a && b) payload.value = Math.hypot(a[0] - b[0], a[1] - b[1]);
       }
-      if (kind === "radius" && current && current.sketch) {
+      if (kind === "distance" && current && current.sketch && sketchPick.length === 1) {
+        const ends = current.sketch.lines && current.sketch.lines[sketchPick[0]];
+        const pts = current.sketch.points || {};
+        if (ends && pts[ends[0]] && pts[ends[1]]) payload.value = Math.hypot(
+          pts[ends[0]][0] - pts[ends[1]][0], pts[ends[0]][1] - pts[ends[1]][1]
+        );
+      }
+      if (["radius", "diameter"].includes(kind) && current && current.sketch) {
         const circ = current.sketch.circles[sketchPick[0]];
-        if (circ) payload.value = circ.r;
+        if (circ) payload.value = kind === "diameter" ? 2 * circ.r : circ.r;
+      }
+      if (kind === "tangent") {
+        const types = [sketchPick[0], sketchPick[1]].map((id) => current && current.sketch && current.sketch.circles && id in current.sketch.circles ? "circle"
+          : current && current.sketch && current.sketch.lines && id in current.sketch.lines ? "line" : null);
+        if (types.filter((type) => type === "circle").length === 2) {
+          payload.mode = document.getElementById("sketch-tangent-mode").value;
+        } else if (types.includes("line") && types.includes("circle")) {
+          payload.line_side = document.getElementById("sketch-line-side").value;
+        }
       }
       sketchPick = [];
       await sketchPost(payload);
     }
+
+    function sketchIds() {
+      const entered = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean);
+      return entered.length ? entered : [...sketchPick];
+    }
+
+    document.getElementById("sketch-entity-ids").addEventListener("input", updateSketchConstraintFields);
+    document.getElementById("sketch-constraint-kind").addEventListener("change", updateSketchConstraintFields);
+    document.getElementById("sketch-constraint-id").addEventListener("input", updateSketchConstraintFields);
+    document.getElementById("sketch-new-constraint").addEventListener("click", () => clearSketchConstraintEditor());
+
+    document.getElementById("sketch-apply-constraint").addEventListener("click", async () => {
+      const ids = sketchIds();
+      const kind = document.getElementById("sketch-constraint-kind").value;
+      const needsTwo = ["coincident", "parallel", "perpendicular", "tangent", "equal", "midpoint", "concentric", "collinear", "symmetry", "curvature", "angle"].includes(kind);
+      if (!ids.length || (needsTwo && ids.length < 2)) {
+        setStatus(ids.length ? "workbench.status_pick_two" : "workbench.status_pick_one", {
+          constraint: localized(constraintMessages[kind] || "workbench.operation_raw", { value: kind }),
+        });
+        return;
+      }
+      const payload = { a: ids[0], action: "constrain", kind };
+      if (ids[1]) payload.b = ids[1];
+      if (["distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"].includes(kind)) {
+        payload.expression = document.getElementById("sketch-dimension-value").value;
+      }
+      if (kind === "tangent") {
+        const types = ids.slice(0, 2).map((id) => current && current.sketch && current.sketch.circles && id in current.sketch.circles ? "circle"
+          : current && current.sketch && current.sketch.lines && id in current.sketch.lines ? "line" : null);
+        if (types.filter((type) => type === "circle").length === 2) {
+          payload.mode = document.getElementById("sketch-tangent-mode").value;
+        } else if (types.includes("line") && types.includes("circle")) {
+          payload.line_side = document.getElementById("sketch-line-side").value;
+        }
+      }
+      if (kind === "symmetry") payload.line = document.getElementById("sketch-axis-line").value.trim();
+      if (kind === "curvature") {
+        payload.endpoint = document.getElementById("sketch-endpoint").value;
+        payload.other_endpoint = document.getElementById("sketch-other-endpoint").value;
+      }
+      const constraintId = document.getElementById("sketch-constraint-id").value.trim();
+      if (constraintId) {
+        payload.action = "update_constraint";
+        payload.id = constraintId;
+      }
+      sketchPick = [];
+      await sketchPost(payload);
+    });
+    document.getElementById("sketch-fix-origin").addEventListener("click", () => {
+      const ids = sketchIds();
+      if (!ids.length) { setStatus("workbench.status_pick_one", { constraint: workbenchUI.t("workbench.fix") }); return; }
+      sketchPost({ action: "fix_origin", id: ids[0] });
+    });
+    document.getElementById("sketch-unfix").addEventListener("click", () => {
+      const ids = sketchIds();
+      if (!ids.length) { setStatus("workbench.status_pick_one", { constraint: workbenchUI.t("workbench.sketch_unfix") }); return; }
+      sketchPost({ action: "unfix", id: ids[0] });
+    });
+    document.getElementById("sketch-set-parameter").addEventListener("click", () => {
+      sketchPost({
+        action: "set_parameter",
+        name: document.getElementById("sketch-parameter-name").value.trim(),
+        expression: document.getElementById("sketch-parameter-expression").value,
+      });
+    });
+    document.getElementById("sketch-delete-parameter").addEventListener("click", () => {
+      sketchPost({ action: "delete_parameter", name: document.getElementById("sketch-parameter-name").value.trim() });
+    });
 
     function planeUV(ev, plane) {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -2595,6 +2934,9 @@
               radius: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1,
             });
             sketchPending = [];
+          } else if (sketchTool === "spline" && sketchPending.length >= 4) {
+            await sketchPost({ action: "spline", points: sketchPending.slice(0, 4), closed: false });
+            sketchPending = [];
           }
           return;
         }
@@ -2607,6 +2949,7 @@
         const skHit = raycaster.intersectObjects(sketchGroup.children, false).find((h) => h.object.userData.sketchId);
         if (skHit) {
           sketchPick.push(skHit.object.userData.sketchId);
+          document.getElementById("sketch-entity-ids").value = sketchPick.join(", ");
           setStatus("workbench.status_sketch_pick", { entities: sketchPick.join(", ") });
           return;
         }
