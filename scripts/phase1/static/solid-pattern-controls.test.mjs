@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSolidPatternController, validateSolidPatternCommand } from "./solid-pattern-controls.js";
+import { constructionPatternDirection, createSolidPatternController, validateSolidPatternCommand } from "./solid-pattern-controls.js";
 
 const rectangular = {
   count_u: 3,
@@ -96,4 +96,38 @@ test("hole feature patterns require a seed and an explicit supported compute mod
   assert.deepEqual(calls, []);
   await controller.apply(args);
   assert.deepEqual(calls, [{ op: "pattern_feature", params: args }]);
+});
+
+test("construction patterns validate seeds, default directions, and geometry-free dispatch", async () => {
+  assert.deepEqual(constructionPatternDirection("plane", { normal: [0, 1, 0] }), [0, 1, 0]);
+  assert.deepEqual(constructionPatternDirection("axis", { direction: [1, 0, 0] }), [1, 0, 0]);
+  assert.deepEqual(constructionPatternDirection("point", { origin: [1, 2, 3] }), [1, 0, 0]);
+  const args = { seed_kind: "plane", seed_ref: "world-xy", count: 3, spacing: 5, direction: null };
+  assert.equal(validateSolidPatternCommand("pattern_construction", args), args);
+  assert.doesNotThrow(() => validateSolidPatternCommand("pattern_construction", { ...args, count: 1 }));
+  for (const seed_kind of ["plane", "axis", "point"]) {
+    assert.doesNotThrow(() => validateSolidPatternCommand("pattern_construction", { ...args, seed_kind, direction: [1, 2, 3] }));
+  }
+  for (const spacing of [Infinity, NaN, true, "5"]) {
+    assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...args, spacing }), /invalid_spacing/);
+  }
+  for (const count of [0, -1, 1.5, true, "3", 101]) {
+    assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...args, count }), /invalid_count/);
+  }
+  assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...args, count: 1, direction: [0, 0, 0] }), /invalid_direction/);
+  assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...args, seed_ref: "" }), /missing_seed/);
+  assert.throws(() => validateSolidPatternCommand("pattern_construction", { ...args, seed_kind: "sketch" }), /missing_seed/);
+  const calls = [];
+  const controller = createSolidPatternController(async (op, params) => {
+    calls.push({ op, params });
+    return { ok: true };
+  });
+  controller.open("pattern_construction");
+  controller.cancel();
+  assert.deepEqual(calls, []);
+  controller.open("pattern_construction");
+  await assert.rejects(controller.apply({ ...args, spacing: Infinity }), /invalid_spacing/);
+  assert.deepEqual(calls, []);
+  await controller.apply(args);
+  assert.deepEqual(calls, [{ op: "pattern_construction", params: args }]);
 });

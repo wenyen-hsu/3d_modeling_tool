@@ -1,4 +1,4 @@
-const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature"]);
+const solidPatternOps = new Set(["mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature", "pattern_construction"]);
 
 function fail(key) {
   throw new TypeError(key);
@@ -20,9 +20,29 @@ function nonzero(value) {
   return Math.hypot(...value) > 1e-12;
 }
 
+export function constructionPatternDirection(kind, seed) {
+  const direction = kind === "plane" ? seed?.normal : kind === "axis" ? seed?.direction : [1, 0, 0];
+  if (!["plane", "axis", "point"].includes(kind) || !vector(direction) || !nonzero(direction)) {
+    fail("workbench.solid_pattern_invalid_direction");
+  }
+  return [...direction];
+}
+
 export function validateSolidPatternCommand(op, args) {
   if (!solidPatternOps.has(op) || !args || typeof args !== "object" || Array.isArray(args)) {
     fail("workbench.solid_pattern_invalid_number");
+  }
+  if (op === "pattern_construction") {
+    if (!["plane", "axis", "point"].includes(args.seed_kind)
+        || typeof args.seed_ref !== "string" || !args.seed_ref.trim()) {
+      fail("workbench.construction_pattern_missing_seed");
+    }
+    if (!count(args.count)) fail("workbench.solid_pattern_invalid_count");
+    if (!finiteNumber(args.spacing)) fail("workbench.solid_pattern_invalid_spacing");
+    if (args.direction != null && (!vector(args.direction) || !nonzero(args.direction))) {
+      fail("workbench.solid_pattern_invalid_direction");
+    }
+    return args;
   }
   if (op === "pattern_feature") {
     if (typeof args.seed_hole_id !== "string" || !args.seed_hole_id.trim()) {

@@ -808,7 +808,7 @@ class Session:
         extra = dict(extra or {})
         if op == "combine" and self.assembly is not None:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
-        if op in ("mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature") and self.assembly is not None:
+        if op in ("mirror", "pattern_rect", "pattern_circ", "pattern_path", "pattern_feature", "pattern_construction") and self.assembly is not None:
             raise HistoryReplayError(f"{op} is unavailable while an assembly is displayed")
         query = extra.get("query")
         if op == "press_pull":

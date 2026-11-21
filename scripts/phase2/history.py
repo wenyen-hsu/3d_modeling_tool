@@ -80,6 +80,7 @@ WORK_OPS = PLANE_OPS + (
     "point_xyz",
     "point_mid",
     "point_intersect",
+    "pattern_construction",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
 ALL_OPS += ("combine",)
@@ -91,6 +92,11 @@ PATTERN_MIRROR_OPS = ("mirror", "pattern_rect", "pattern_circ", "pattern_path")
 def _generated_body_id(node_id: str, instance: int) -> str:
     digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:16]
     return f"copy-{digest}-{instance}"
+
+
+def _generated_construction_id(node_id: str, instance: int) -> str:
+    digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:16]
+    return f"construction-{digest}-{instance}"
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
@@ -107,6 +113,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "press_pull": ("distance",),
     "hole": ("origin", "direction", "diameter", "depth", "extent", "target_point", "target_normal"),
     "pattern_feature": ("seed_hole_id", "count", "spacing", "direction", "compute"),
+    "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction"),
     "mirror": ("point", "normal", "result_mode", "keep_original"),
     "pattern_rect": (
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
@@ -152,6 +159,8 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     },
     "pattern_feature": {"seed_hole_id": "", "count": 3, "spacing": 20.0,
                         "direction": [1.0, 0.0, 0.0], "compute": "adjust"},
+    "pattern_construction": {"seed_kind": "plane", "seed_ref": "world-xy", "count": 3,
+                             "spacing": 5.0, "direction": None},
     "pattern_rect": {
         "count_u": 3,
         "count_v": 2,
@@ -480,6 +489,30 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     op = node.op
     p = node.params
     plane = works.plane
+    if op == "pattern_construction":
+        kind = p.get("seed_kind", "plane")
+        if kind not in ("plane", "axis", "point"):
+            raise HistoryReplayError("construction seed_kind must be plane, axis, or point")
+        ref = p.get("seed_ref", "world-xy")
+        if not isinstance(ref, str) or not ref:
+            raise HistoryReplayError("construction pattern requires an existing named seed")
+        resolver, collection = {
+            "plane": (works.resolve_plane, works.planes),
+            "axis": (works.resolve_axis, works.axes),
+            "point": (works.resolve_point, works.points),
+        }[kind]
+        seed = resolver(ref)
+        copies = safe.pattern_construction_copies(
+            seed, count=p.get("count", 3), spacing=p.get("spacing", 5),
+            direction=p.get("direction"),
+        )
+        for instance, item in enumerate(copies, 1):
+            name = _generated_construction_id(node.id, instance)
+            if name in collection:
+                raise HistoryReplayError(f"construction id {name!r} is already in use")
+            item.update(name=name, pattern_node_id=node.id, seed_ref=seed["name"], instance=instance)
+            collection[name] = item
+        return body, pre_fillet
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(

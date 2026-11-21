@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import copy
 import math
 import tempfile
 from pathlib import Path
@@ -1379,6 +1380,28 @@ def work_axis(kind: str = "x") -> dict:
 def work_point(xyz: Sequence[float] = (0.0, 0.0, 0.0), name: str = "origin") -> dict:
     """Named construction point."""
     return {"name": name, "kind": "xyz", "origin": _vec3(xyz)}
+
+
+def pattern_construction_copies(seed: dict, *, count: int, spacing: float, direction=None) -> list[dict]:
+    """Translate construction definitions only; count includes the unchanged seed."""
+    count = _pattern_count(count, "construction pattern count")
+    spacing = _finite_number(spacing, "construction pattern spacing")
+    origin = _strict_vector(seed["origin"], "construction seed origin")
+    for key in ("normal", "direction", "xdir"):
+        if key in seed:
+            _strict_vector(seed[key], f"construction seed {key}", nonzero=True)
+    if direction is None:
+        direction = seed.get("normal", seed.get("direction", [1, 0, 0]))
+    unit = _strict_unit(direction, "construction pattern direction")
+    copies = []
+    for instance in range(1, count):
+        item = copy.deepcopy(seed)
+        item["origin"] = _strict_vector(
+            tuple(origin[i] + instance * spacing * unit[i] for i in range(3)),
+            "construction pattern station",
+        )
+        copies.append(item)
+    return copies
 
 
 def plane_from_points(
