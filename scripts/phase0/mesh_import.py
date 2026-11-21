@@ -147,7 +147,7 @@ def validate_canonical_mesh(params: object) -> dict:
         "scale",
         "topology_warnings",
     }
-    if set(params) != required:
+    if not required.issubset(params) or set(params) - required - {"face_groups"}:
         raise MeshImportError("mesh_insert params have missing or unsupported fields")
     name = _source_name(params["source_name"])
     if name != params["source_name"]:
@@ -194,6 +194,15 @@ def validate_canonical_mesh(params: object) -> dict:
         if any(value < 0 or value >= len(vertices) for value in face):
             raise MeshImportError(f"triangle {index} references an out-of-range vertex")
         triangles.append(face)
+    groups = params.get("face_groups", {})
+    if type(groups) is not dict:
+        raise MeshImportError("face_groups must be an object")
+    for ident, members in groups.items():
+        if (type(ident) is not str or not ident or len(ident) > 100
+                or type(members) is not list or not members
+                or any(type(index) is not int or index < 0 or index >= len(triangles) for index in members)
+                or len(set(members)) != len(members)):
+            raise MeshImportError("face group must have an ID and distinct in-range triangle indices")
     warnings = _topology_warnings(vertices, triangles)
     if params["topology_warnings"] != warnings:
         raise MeshImportError("mesh_insert topology warnings do not match its geometry")
@@ -207,6 +216,8 @@ def validate_canonical_mesh(params: object) -> dict:
         "scale": scale,
         "topology_warnings": warnings,
     }
+    if "face_groups" in params:
+        canonical["face_groups"] = {ident: list(members) for ident, members in groups.items()}
     encoded = json.dumps(canonical, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_CANONICAL_BYTES:
         raise MeshImportError("canonical mesh exceeds the 12 MiB document budget")

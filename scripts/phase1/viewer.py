@@ -35,6 +35,8 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
+import selection_filters as _selection
+
 HERE = Path(__file__).resolve().parent
 HISTORY_PATH = HERE.parent / "phase2" / "history.py"
 SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
@@ -617,8 +619,13 @@ def _validate_document_shapes(document: dict) -> None:
     assembly = document.get("assembly")
     if assembly is None:
         return
-    if type(assembly) is not dict or set(assembly) != {"name", "root", "parts", "joints"}:
+    assembly_keys = {"name", "root", "parts", "joints"}
+    if type(assembly) is not dict or set(assembly) not in (assembly_keys, assembly_keys | {"joint_origins"}):
         raise DocumentError("invalid_document", "assembly definition has an invalid shape")
+    origins = assembly.get("joint_origins", [])
+    if (type(origins) is not list or len(origins) > MAX_ASSEMBLY_JOINTS
+            or any(type(row) is not dict or set(row) != {"id", "xyz"} for row in origins)):
+        raise DocumentError("invalid_document", "assembly joint origins have an invalid shape")
     if type(assembly.get("parts")) is not list or len(assembly["parts"]) > MAX_COMPONENTS or any(
         type(part) is not dict or set(part) != {"id", "local_from_joint"}
         for part in assembly["parts"]
@@ -672,6 +679,8 @@ class Session:
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
         self._measurement_cache: dict[int, dict] = {}
+        self.selection_filters = _selection.FilterState()
+        self.filtered_selection = None
 
     @property
     def log(self) -> list[dict]:
@@ -680,6 +689,36 @@ class Session:
     @property
     def mesh(self):
         return self.dag.mesh
+
+    @_session_locked
+    def selection_filter_payload(self) -> dict:
+        return {"ok": True, **self.selection_filters.payload(),
+                "selection": copy.deepcopy(self.filtered_selection)}
+
+    @_session_locked
+    def set_selection_filters(self, data: dict) -> dict:
+        self.selection_filters = self.selection_filters.updated(data)
+        if self.filtered_selection and self.filtered_selection["kind"] not in self.selection_filters.enabled_kinds:
+            self.filtered_selection = None
+        return self.selection_filter_payload()
+
+    @_session_locked
+    def pick_selection(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise _selection.SelectionRejected("invalid_pick")
+        if set(data) == {"ray"}:
+            ray = data["ray"]
+            if not isinstance(ray, dict) or set(ray) != {"origin", "direction"}:
+                raise _selection.SelectionRejected("invalid_ray")
+            hits = _selection.pick_ray(self, ray["origin"], ray["direction"])
+            selected = hits[-1] if self.selection_filters.select_through else hits[0]
+        elif set(data) == {"kind", "id"}:
+            selected = _selection.resolve(self, data["kind"], data["id"])
+            hits = [selected]
+        else:
+            raise _selection.SelectionRejected("invalid_pick")
+        self.filtered_selection = copy.deepcopy(selected)
+        return {"ok": True, "selection": selected, "hits": hits}
 
     def _mark_document_modified(self) -> None:
         self._document_integrity_state = {
@@ -1357,6 +1396,13 @@ class Session:
             raise ValueError("assembly joints must be a list of at most 200 joints")
         part_ids = []
         assembly = _joints.Assembly(name.strip())
+        origins = definition.get("joint_origins", [])
+        if not isinstance(origins, list) or len(origins) > MAX_ASSEMBLY_JOINTS:
+            raise ValueError("joint origins must be a list of at most 200 origins")
+        for row in origins:
+            if not isinstance(row, dict) or set(row) != {"id", "xyz"}:
+                raise ValueError("invalid joint origin")
+            assembly.add_joint_origin(_identifier(row.get("id"), "joint origin id"), row["xyz"])
         for part in parts:
             if not isinstance(part, dict):
                 raise ValueError("assembly part must be an object")
@@ -1980,6 +2026,17 @@ class Session:
                     "max": [max(scene_bbox["max"][axis], assembly_bbox["max"][axis]) for axis in range(3)],
                 }
         mesh["scene_bbox"] = scene_bbox
+        for body in mesh["bodies"]:
+            body["mesh"]["vertex_frames"] = [
+                {**vertex, "id": f"{body['id']}:{vertex['id']}", "owner": body["id"]}
+                for vertex in _selection.body_vertices(body["mesh"])
+            ]
+        mesh["vertex_frames"] = next(
+            (body["mesh"]["vertex_frames"] for body in mesh["bodies"]
+             if body["id"] == self.dag.active_body_id), []
+        )
+        mesh["selection_filters"] = self.selection_filters.payload()
+        mesh["filtered_selection"] = copy.deepcopy(self.filtered_selection)
         mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
         history_payload = self.dag.to_list()
         for node in history_payload:
@@ -2001,6 +2058,8 @@ class Session:
         mesh["ok"] = True
         mesh["error"] = None
         mesh["sketch"] = self._sketch_payload()
+        if mesh["sketch"]:
+            mesh["sketch"].update(_selection.sketch_metadata(mesh["sketch"]))
         mesh["assembly"] = assembly_snapshot
         mesh["physical"] = self._physical_payload()
         mesh["document"] = {
@@ -2017,7 +2076,7 @@ class Session:
 
     def _sketch_payload(self) -> dict | None:
         sk = self.dag.current_sketch()
-        if not sk or not sk.get("points"):
+        if not sk or not (sk.get("points") or sk.get("texts")):
             return None
         plane = sk.get("plane") or self.dag.plane
         pts3 = {}
@@ -2048,6 +2107,9 @@ class Session:
             "circles3": circles3,
             "splines": splines,
             "projected": sk.get("projected") or {},
+            "texts": {tid: {**copy.deepcopy(text),
+                            "xyz": list(self.dag.safe.plane_point_uv(plane, *text["anchor"]))}
+                      for tid, text in (sk.get("texts") or {}).items()},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
             "status": solved.get("status"),
@@ -4234,6 +4296,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/selection/filters":
+            self._json(200, SESSION.selection_filter_payload())
+            return
         if parsed.path in ("/", "/index.html"):
             template = (STATIC / "index.html").read_text(encoding="utf-8")
             body = _inject_optional_modules(template).encode("utf-8")
@@ -4314,6 +4379,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
+            if parsed.path in ("/api/selection/filters", "/api/selection/pick"):
+                data = self._read_json(reject_duplicate_keys=True)
+                result = (SESSION.set_selection_filters(data) if parsed.path.endswith("filters")
+                          else SESSION.pick_selection(data))
+                self._json(200, result)
+                return
             if parsed.path == "/api/document/save":
                 body = SESSION.save_document_to_backup()
                 self._send(200, body, "application/json; charset=utf-8")
@@ -4409,6 +4480,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, result)
                 return
         except Exception as exc:
+            if parsed.path.startswith("/api/selection/"):
+                reason = exc.reason if isinstance(exc, _selection.SelectionRejected) else "invalid_request"
+                self._json(400, {"ok": False, "reason": reason, "error": str(exc)})
+                return
             payload = SESSION.fail_payload(exc)
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
