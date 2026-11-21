@@ -37,6 +37,7 @@ _sketch = _load_sketch()
 
 CREATE_OPS = (
     "box",
+    "cylinder",
     "extrude",
     "revolve",
     "sweep",
@@ -78,9 +79,13 @@ WORK_OPS = PLANE_OPS + (
     "point_intersect",
 )
 ALL_OPS = CREATE_OPS + MODIFY_OPS + WORK_OPS + SKETCH_OPS
+ALL_OPS += ("combine",)
+
+BODY_TARGET_OPS = MODIFY_OPS + ("plane_offset", "axis_edge", "sketch")
 
 EDITABLE: dict[str, tuple[str, ...]] = {
     "box": ("length", "width", "height"),
+    "cylinder": ("radius", "height"),
     "extrude": ("distance",),
     "revolve": ("outer", "height"),
     "contour": ("distance",),
@@ -99,6 +104,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
+    "cylinder": {"origin": [0.0, 0.0, 0.0], "radius": 5.0, "height": 10.0},
     "extrude": {
         "size_xy": [2.0, 2.0],
         "direction": [1.0, 0.0, 1.0],
@@ -109,6 +115,7 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "loft": {},
     "contour": {"distance": 4.0},
     "boolean": {},
+    "combine": {},
     "mirror": {},
     "fillet": {"radius": 1.0},
     "chamfer": {"distance": 1.0},
@@ -162,6 +169,48 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "sketch_extrude": {"distance": 4.0},
     "sketch_revolve": {},
 }
+
+
+def validate_combine_params(params: dict) -> dict:
+    required = {"operation", "target_body_id", "tool_body_ids", "keep_tools"}
+    if type(params) is not dict or set(params) != required:
+        raise HistoryReplayError("combine requires operation, target_body_id, tool_body_ids, and keep_tools")
+    operation = params["operation"]
+    if type(operation) is not str or operation not in ("union", "difference", "intersection"):
+        raise HistoryReplayError("combine operation must be union, difference, or intersection")
+    target = params["target_body_id"]
+    if type(target) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", target):
+        raise HistoryReplayError("combine target_body_id must be a valid body id")
+    tools = params["tool_body_ids"]
+    if type(tools) is not list or not tools:
+        raise HistoryReplayError("combine requires one or more tool body ids")
+    if any(type(tool) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool) for tool in tools):
+        raise HistoryReplayError("combine tool body ids must be valid body ids")
+    if target in tools or len(set(tools)) != len(tools):
+        raise HistoryReplayError("combine target and tool body ids must be distinct")
+    if type(params["keep_tools"]) is not bool:
+        raise HistoryReplayError("combine keep_tools must be a boolean")
+    return copy.deepcopy(params)
+
+
+def combine_bodies(safe, bodies: dict[str, Any], params: dict):
+    params = validate_combine_params(params)
+    target_id = params["target_body_id"]
+    tool_ids = params["tool_body_ids"]
+    missing = [body_id for body_id in [target_id, *tool_ids] if body_id not in bodies]
+    if missing:
+        raise HistoryReplayError(f"combine references missing body ids: {', '.join(missing)}")
+    tool_union = bodies[tool_ids[0]].copy()
+    for tool_id in tool_ids[1:]:
+        tool_union = safe.boolean_union(tool_union.copy(), bodies[tool_id].copy())
+    operation = {
+        "union": safe.boolean_union,
+        "difference": safe.boolean_difference,
+        "intersection": safe.boolean_intersection,
+    }[params["operation"]]
+    result = operation(bodies[target_id].copy(), tool_union.copy())
+    safe.assert_solid(result, label=f"combine_{params['operation']}")
+    return result
 
 
 class HistoryReplayError(RuntimeError):
@@ -405,6 +454,15 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             float(p.get("width", 10.0)),
             float(p.get("height", 10.0)),
         ), None
+    if op == "cylinder":
+        return (
+            safe.cylinder(
+                _vec(p.get("origin") or (0.0, 0.0, 0.0)),
+                float(p.get("radius", 5.0)),
+                float(p.get("height", 10.0)),
+            ),
+            None,
+        )
     if op == "extrude":
         size = tuple(p.get("size_xy") or (2.0, 2.0))
         if p.get("axis_ref"):
@@ -735,7 +793,7 @@ class HistoryNode:
 
 
 class HistoryDAG:
-    """Single-part command DAG. Roots have no parents; replay is root → tips."""
+    """Single-part command DAG with replay-derived solid bodies."""
 
     def __init__(self, safe=None):
         self.safe = safe or _load_safe()
@@ -743,6 +801,10 @@ class HistoryDAG:
         self.order: list[str] = []
         self._next_id = 1
         self.body = None
+        self.bodies: dict[str, Any] = {}
+        self.body_meshes: dict[str, dict] = {}
+        self.active_body_id: str | None = None
+        self.scene_bbox: dict | None = None
         self.works = WorkBook(self.safe)
         self.plane = self.works.plane
         self.axis = self.works.axis
@@ -751,6 +813,7 @@ class HistoryDAG:
         self.selection: dict | None = None
         self.last_error: str | None = None
         self._pre_fillet = None
+        self._pre_fillets: dict[str, Any] = {}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -759,6 +822,21 @@ class HistoryDAG:
 
     def _retain(self, pred) -> None:
         kept = [nid for nid in self.order if pred(self.nodes[nid])]
+        referenced = set()
+        for nid in kept:
+            node = self.nodes[nid]
+            if node.op == "combine" and isinstance(node.params, dict):
+                target = node.params.get("target_body_id")
+                tools = node.params.get("tool_body_ids")
+                if isinstance(target, str):
+                    referenced.add(target)
+                if isinstance(tools, list):
+                    referenced.update(tool for tool in tools if isinstance(tool, str))
+        indexes = [self.order.index(body_id) for body_id in referenced if body_id in self.order]
+        if indexes:
+            protected = set(self.order[: max(indexes) + 1])
+            kept_ids = set(kept) | protected
+            kept = [nid for nid in self.order if nid in kept_ids]
         self.nodes = {nid: self.nodes[nid] for nid in kept}
         self.order = kept
         for index, nid in enumerate(kept):
@@ -768,7 +846,7 @@ class HistoryDAG:
     def to_list(self) -> list[dict]:
         return [self.nodes[nid].as_dict() for nid in self.order]
 
-    def load_definitions(self, definitions: list[dict]) -> dict:
+    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
         if not isinstance(definitions, list):
             raise HistoryReplayError("history must be a list")
         if len(definitions) > 1000:
@@ -808,6 +886,7 @@ class HistoryDAG:
         numeric_ids = [int(match.group(1)) for nid in order if (match := re.fullmatch(r"n(\d+)", nid))]
         self._next_id = max(numeric_ids, default=0) + 1
         self.selection = None
+        self.active_body_id = active_body_id
         self.last_error = None
         return self.rebuild()
 
@@ -817,12 +896,17 @@ class HistoryDAG:
             "order": list(self.order),
             "next_id": self._next_id,
             "body": self.body,
+            "bodies": dict(self.bodies),
+            "body_meshes": copy.deepcopy(self.body_meshes),
+            "active_body_id": self.active_body_id,
+            "scene_bbox": copy.deepcopy(self.scene_bbox),
             "plane": copy.deepcopy(self.plane),
             "axis": copy.deepcopy(self.axis),
             "point": copy.deepcopy(self.point),
             "mesh": copy.deepcopy(self.mesh),
             "selection": copy.deepcopy(self.selection),
             "pre_fillet": self._pre_fillet,
+            "pre_fillets": dict(self._pre_fillets),
             "works": copy.deepcopy({
                 "planes": self.works.planes,
                 "axes": self.works.axes,
@@ -839,12 +923,17 @@ class HistoryDAG:
         self.order = snap["order"]
         self._next_id = snap["next_id"]
         self.body = snap["body"]
+        self.bodies = snap["bodies"]
+        self.body_meshes = snap["body_meshes"]
+        self.active_body_id = snap["active_body_id"]
+        self.scene_bbox = snap["scene_bbox"]
         self.plane = snap["plane"]
         self.axis = snap.get("axis") or self.safe.work_axis("z")
         self.point = snap.get("point") or self.safe.work_point((0.0, 0.0, 0.0), name="origin")
         self.mesh = snap["mesh"]
         self.selection = snap["selection"]
         self._pre_fillet = snap["pre_fillet"]
+        self._pre_fillets = snap["pre_fillets"]
         work_snap = snap["works"]
         self.works.planes = work_snap["planes"]
         self.works.axes = work_snap["axes"]
@@ -858,45 +947,127 @@ class HistoryDAG:
         self.last_error = snap["last_error"]
 
     def rebuild(self) -> dict:
-        body = None
-        pre_fillet = None
+        requested_active = self.active_body_id
+        bodies: dict[str, Any] = {}
+        pre_fillets: dict[str, Any] = {}
+        replay_active: str | None = None
         works = WorkBook(self.safe)
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
             try:
-                if node.query and body is not None:
-                    resolved = resolve_query(self.safe.tessellate(body), node.query)
-                body, pre_fillet = run_node(
-                    self.safe, node, resolved, body, pre_fillet, works
+                if node.op == "combine":
+                    params = validate_combine_params(node.params)
+                    result = combine_bodies(self.safe, bodies, params)
+                    target_id = params["target_body_id"]
+                    bodies[target_id] = result
+                    pre_fillets[target_id] = None
+                    if not params["keep_tools"]:
+                        for tool_id in params["tool_body_ids"]:
+                            del bodies[tool_id]
+                            pre_fillets.pop(tool_id, None)
+                    replay_active = target_id
+                    continue
+
+                target_id = node.params.get("body_id", replay_active)
+                target_body = bodies.get(target_id) if target_id is not None else None
+                if node.op in MODIFY_OPS and target_body is None:
+                    raise HistoryReplayError(
+                        f"{node.op} references missing body id {target_id!r}"
+                    )
+                if node.query and target_body is not None:
+                    resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                result, pre_fillet = run_node(
+                    self.safe,
+                    node,
+                    resolved,
+                    target_body,
+                    pre_fillets.get(target_id) if target_id is not None else None,
+                    works,
                 )
+                if node.op in CREATE_OPS:
+                    if node.params.get("new_body") is not True:
+                        bodies.clear()
+                        pre_fillets.clear()
+                    bodies[nid] = result
+                    pre_fillets[nid] = pre_fillet
+                    replay_active = nid
+                elif node.op in MODIFY_OPS:
+                    body_id = node.params.get("body_id", replay_active)
+                    if body_id not in bodies:
+                        raise HistoryReplayError(
+                            f"{node.op} references missing body id {body_id!r}"
+                        )
+                    bodies[body_id] = result
+                    pre_fillets[body_id] = pre_fillet
+                    replay_active = body_id
+                elif target_id in bodies:
+                    bodies[target_id] = result
             except HistoryReplayError:
                 raise
             except Exception as exc:
                 raise HistoryReplayError(
                     _exc_text(exc, f"replay failed at {node.op} ({nid})")
                 ) from exc
-        self.body = body
+        active_body_id = requested_active if requested_active in bodies else replay_active
+        body_meshes = {
+            body_id: self.safe.tessellate(body)
+            for body_id, body in bodies.items()
+        }
+        mesh = body_meshes.get(active_body_id, empty_mesh())
+        boxes = [body_mesh.get("bbox") for body_mesh in body_meshes.values() if body_mesh.get("bbox")]
+        scene_bbox = None
+        if boxes:
+            scene_bbox = {
+                "min": [min(box["min"][axis] for box in boxes) for axis in range(3)],
+                "max": [max(box["max"][axis] for box in boxes) for axis in range(3)],
+            }
+        self.bodies = bodies
+        self._pre_fillets = pre_fillets
+        self.active_body_id = active_body_id
+        self.body = bodies.get(active_body_id)
         self.works = works
         self.plane = works.plane
         self.axis = works.axis
         self.point = works.point
-        self._pre_fillet = pre_fillet
-        self.mesh = empty_mesh() if body is None else self.safe.tessellate(body)
+        self._pre_fillet = pre_fillets.get(active_body_id)
+        self.body_meshes = body_meshes
+        self.mesh = mesh
+        self.scene_bbox = scene_bbox
         self.last_error = None
         return self.mesh
 
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
+        params = dict(params or {})
+        if "new_body" in params and type(params["new_body"]) is not bool:
+            raise HistoryReplayError("new_body must be a boolean")
+        if params.get("new_body") and op not in CREATE_OPS:
+            raise HistoryReplayError("new_body is only valid for a body creation operation")
+        if op == "combine":
+            params = validate_combine_params(params)
+        elif op in MODIFY_OPS:
+            if self.active_body_id is None:
+                raise HistoryReplayError(f"{op} requires an active body")
+            params["body_id"] = self.active_body_id
+        elif op in BODY_TARGET_OPS:
+            if self.active_body_id is not None:
+                params["body_id"] = self.active_body_id
         snap = self._snapshot()
+        new_body = params.get("new_body") is True
+        multibody_mode = any(
+            node.op == "combine" or node.params.get("new_body") is True
+            for node in self.nodes.values()
+        )
         if op == "sketch":
             # Keep the solid + work features so Project Edges can see the part.
             # Drop prior sketches / sketch features only.
-            self._retain(
-                lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
-            )
-        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve"):
+            if not multibody_mode:
+                self._retain(
+                    lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
+                )
+        elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
             self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
@@ -904,7 +1075,8 @@ class HistoryDAG:
                 if self.nodes[nid].op == "sketch":
                     last_sketch = nid
                     break
-            self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
+            if not new_body:
+                self._retain(lambda n: n.op in WORK_OPS or n.id == last_sketch)
             if last_sketch and (params is None or "sketch" not in params):
                 params = dict(params or {})
                 params["sketch"] = copy.deepcopy(self.nodes[last_sketch].params)
@@ -917,6 +1089,12 @@ class HistoryDAG:
         )
         self.nodes[node.id] = node
         self.order.append(node.id)
+        if op in CREATE_OPS:
+            self.active_body_id = node.id
+        elif op == "combine":
+            self.active_body_id = node.params["target_body_id"]
+        elif op in BODY_TARGET_OPS + MODIFY_OPS and node.params.get("body_id"):
+            self.active_body_id = node.params["body_id"]
         try:
             self.rebuild()
         except Exception as exc:
@@ -944,9 +1122,27 @@ class HistoryDAG:
         self.nodes = {}
         self.order = []
         self.selection = None
+        self.bodies = {}
+        self.body_meshes = {}
+        self.active_body_id = None
+        self.scene_bbox = None
+        self._pre_fillets = {}
+        self.body = None
+        self.mesh = empty_mesh()
+        self._pre_fillet = None
         self.last_error = None
         self.add("box")
         return self.mesh or empty_mesh()
+
+    def select_body(self, body_id: str) -> dict:
+        if body_id not in self.bodies:
+            raise HistoryReplayError(f"unknown body id {body_id!r}")
+        self.active_body_id = body_id
+        self.body = self.bodies[body_id]
+        self.mesh = self.body_meshes[body_id]
+        self._pre_fillet = self._pre_fillets.get(body_id)
+        self.selection = None
+        return self.mesh
 
     def current_sketch(self) -> dict | None:
         for nid in reversed(self.order):
