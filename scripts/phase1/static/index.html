@@ -2469,7 +2469,7 @@
         const pose = mesh.assembly?.parts?.find((row) => row.id === part.id);
         const bbox = pose?.bbox;
         const span = bbox ? ` · X: ${decimal(bbox.min[0])}…${decimal(bbox.max[0])} mm` : "";
-        item.textContent = `${part.id}: ${localized("workbench." + (ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
+        item.textContent = `${part.id}: ${workbenchUI.t("workbench." + (ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
         return item;
       }));
       for (const id of ["stack-bolt", "stack-layers"]) {
@@ -2489,7 +2489,7 @@
     async function readLinkSource() {
       const file = field("link-file").files[0];
       if (!file) return null;
-      if (file.size > 16 * 1024 * 1024) throw new Error(localized("workbench.link_file_error"));
+      if (file.size > 16 * 1024 * 1024) throw new Error(workbenchUI.t("workbench.link_file_error"));
       return JSON.parse(await file.text());
     }
 
@@ -2516,14 +2516,14 @@
         try {
           const source = ["publish_link_source", "break_link"].includes(action) ? null : await readLinkSource();
           if (!source && !["publish_link_source", "break_link"].includes(action)) {
-            throw new Error(localized("workbench.choose_link_source"));
+            throw new Error(workbenchUI.t("workbench.choose_link_source"));
           }
           show(await post("/api/assembly", {
             action, source, id: field("link-component").value,
             body_id: field("link-body").value || null, parent: field("link-parent").value,
             origin: ["link-x", "link-y", "link-z"].map(fieldNumber),
           }));
-          showPanelResult("link-result", localized("workbench.link_updated"));
+          showPanelResult("link-result", workbenchUI.t("workbench.link_updated"));
         } catch (err) {
           showPanelResult("link-result", err.message);
         } finally {
@@ -2542,7 +2542,7 @@
           diameter_mm: fieldNumber("stack-diameter"),
         });
         const report = result.fastener_stack;
-        const summary = localized("workbench.stack_summary", {
+        const summary = workbenchUI.t("workbench.stack_summary", {
           thickness: decimal(report.thickness_mm), exposed: decimal(report.exposed_mm),
           diameter: decimal(report.nominal_diameter_mm),
         });
@@ -2564,7 +2564,7 @@
       const valid = header.byteLength === 24 && header.getUint32(0) === 0x89504e47
         && header.getUint32(4) === 0x0d0a1a0a && header.getUint32(12) === 0x49484452;
       if (!valid || file.size > 65536 || [16, 20].some((i) => header.getUint32(i) < 2 || header.getUint32(i) > 16)
-        || !(limit >= 0.001 && limit <= 10000)) throw new Error(localized("workbench.texture_png_error"));
+        || !(limit >= 0.001 && limit <= 10000)) throw new Error(workbenchUI.t("workbench.texture_png_error"));
       const bitmap = await createImageBitmap(file, { colorSpaceConversion: "none" });
       try {
         const canvas = document.createElement("canvas");
@@ -2575,7 +2575,7 @@
         const pixels = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
         return Array.from({ length: bitmap.height }, (_, y) => Array.from({ length: bitmap.width }, (_, x) => {
           const i = (y * bitmap.width + x) * 4;
-          if (pixels[i + 3] !== 255) throw new Error(localized("workbench.texture_png_error"));
+          if (pixels[i + 3] !== 255) throw new Error(workbenchUI.t("workbench.texture_png_error"));
           const value = (pixels[i] * 0.2126 + pixels[i + 1] * 0.7152 + pixels[i + 2] * 0.0722) / 255;
           return 0.001 + (limit - 0.001) * Math.min(1, value);
         }));
@@ -2592,7 +2592,7 @@
         const result = await post("/api/session/apply", { op: "texture_extrude", args: { heights } });
         show(result);
         const volume = result.texture_extrude;
-        showPanelResult("texture-result", localized("workbench.texture_summary", {
+        showPanelResult("texture-result", workbenchUI.t("workbench.texture_summary", {
           base: decimal(volume.base_volume_mm3), added: decimal(volume.added_volume_mm3),
           total: decimal(volume.total_volume_mm3),
         }));
