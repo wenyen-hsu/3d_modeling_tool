@@ -1965,6 +1965,10 @@ class Session:
         }
 
     @_session_locked
+    def analyze(self, op, params):
+        return self.dag.safe.native_analyze(op, params, self.dag.bodies, self.dag.body_meshes, self.dag.active_body_id)
+
+    @_session_locked
     def payload(self) -> dict:
         mesh = dict(self.dag.mesh or _hist.empty_mesh())
         mesh["bodies"] = [
@@ -4244,6 +4248,7 @@ class Handler(BaseHTTPRequestHandler):
                     "works": list(WORK_OPS),
                     "joints": list(_joints.FUSION_AUTHORED),
                     "native_brep": _hist.NATIVE_SCHEMAS,
+                    "analyses": SESSION.dag.safe.native_analysis_schemas(),
                 },
             )
             return
@@ -4324,6 +4329,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"locale": locale})
                 return
             data = self._read_json(reject_duplicate_keys=parsed.path == "/api/document/open")
+            if parsed.path == "/api/session/analyze":
+                try:
+                    self._json(200, SESSION.analyze(data.get("op", ""), data.get("params", {})))
+                except Exception as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                return
             if parsed.path == "/api/session/apply":
                 self._json(200, SESSION.apply(data.get("op", ""), data.get("args") or {}))
                 return

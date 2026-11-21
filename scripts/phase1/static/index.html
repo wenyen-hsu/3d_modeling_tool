@@ -492,6 +492,7 @@
         <div class="hint"><span data-i18n="workbench.active_body_physical_scope">Mass properties and single-body exports apply to the active body. Save the document to retain all bodies.</span></div>
       </section>
       <section id="native-brep-panel" class="workbench-panel"></section>
+      <section id="native-analysis-panel" class="workbench-panel"></section>
       <section id="body-panel" class="workbench-panel" data-i18n-aria-label="workbench.bodies_panel_title" aria-label="Solid bodies">
         <h2><span data-i18n="workbench.bodies_panel_title">Solid bodies</span></h2>
         <div class="hint"><span data-i18n="workbench.body_list_hint">Click a body to make it active for later modeling actions.</span></div>
@@ -609,6 +610,7 @@
   <script src="/static/press-pull.js"></script>
   <script src="/static/body-combine.js"></script>
   <script src="/static/brep-features.js" defer></script>
+  <script src="/static/brep-analysis.js" defer></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -1340,7 +1342,53 @@
       combineButton.disabled = bodies.length < 2 || !combineToolSelection.size || !!mesh.assembly;
     }
 
+    const analysisGroup = new THREE.Group();
+    scene.add(analysisGroup);
+    const analysisColors = new Map();
+    function clearNativeAnalysis() {
+      for (const [mesh, original] of analysisColors) {
+        mesh.geometry.attributes.color.array.set(original.colors);
+        mesh.material.color.copy(original.material);
+        mesh.geometry.attributes.color.needsUpdate = true;
+      }
+      analysisColors.clear();
+      for (const child of [...analysisGroup.children]) {
+        child.geometry?.dispose(); child.material?.dispose(); analysisGroup.remove(child);
+      }
+    }
+    window.addEventListener("native-analysis:render", ({ detail }) => {
+      clearNativeAnalysis();
+      const line = (points) => {
+        const geometry = new THREE.BufferGeometry().setFromPoints(points.map((point) => new THREE.Vector3(...point)));
+        analysisGroup.add(new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0xffa000, depthTest: false })));
+      };
+      for (const result of detail) {
+        for (const sample of result.samples || []) line(sample.polyline);
+        for (const points of result.polylines || []) line(points);
+        for (const loop of result.loops || []) for (const points of loop.polylines) line(points);
+        if (result.clearance_points) line(result.clearance_points);
+        for (const pair of result.pairs || []) if (pair.bbox) {
+          analysisGroup.add(new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(...pair.bbox.min), new THREE.Vector3(...pair.bbox.max)), 0xff4040));
+        }
+        const mesh = bodyFaceMeshes.find((entry) => entry.userData.bodyId === result.body_id);
+        if (!mesh || result.mode === "isocurve") continue;
+        const colors = mesh.geometry.attributes.color;
+        if (!analysisColors.has(mesh)) analysisColors.set(mesh, { colors: colors.array.slice(), material: mesh.material.color.clone() });
+        mesh.material.color.set(0xffffff);
+        for (const map of result.scalar_maps || []) map.vertex_indices.forEach((index, i) => {
+          const value = map.values[i];
+          const color = result.mode === "environment" ? new THREE.Color(...map.rgb[i])
+            : result.mode === "zebra" ? new THREE.Color().setScalar(value > 0.5 ? 1 : 0.03)
+            : new THREE.Color().setHSL(Math.max(0, Math.min(0.66, 0.33-value/(result.mode === "draft" ? 180 : 2))), 1, 0.5);
+          colors.setXYZ(index, color.r, color.g, color.b);
+        });
+        colors.needsUpdate = true;
+      }
+    });
+
     function show(mesh) {
+      clearNativeAnalysis();
+      window.dispatchEvent(new CustomEvent("native-analysis:invalidate"));
       cancelPressPull(false);
       clearInterferenceResult();
       clearStaticInterferenceResult();
@@ -1383,6 +1431,7 @@
             active ? 0x55b7c8 : colors[index % colors.length],
           );
           bodyFaceMeshes.push(rendered);
+          rendered.userData.bodyId = body.id;
           if (active) {
             faceMesh = rendered;
             const vertexColors = new Float32Array((bodyMesh.positions.length / 3) * 3);

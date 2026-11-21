@@ -1007,6 +1007,149 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("native_extrude", {"thin": True, "thickness": 0}))
         self.roundtrip()
 
+    def inspect_readonly(self, op, **params):
+        self.session.save_document_to_backup()
+        before = self.signature()
+        digest = hashlib.sha256(self.backup.read_bytes()).hexdigest()
+        stacks = (len(self.session.undo_stack), len(self.session.redo_stack))
+        result = self.session.analyze(op, params)
+        self.assertTrue(result["read_only"])
+        json.dumps(result, allow_nan=False)
+        self.assertEqual(self.signature(), before)
+        self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), digest)
+        self.assertEqual((len(self.session.undo_stack), len(self.session.redo_stack)), stacks)
+        return result
+
+    def test_measure(self):
+        self.inspect_readonly("measure")
+        self.create("box")
+        result = self.inspect_readonly("measure")
+        self.close(result["distance_mm"], 10)
+        self.close(result["angle_deg"], 90)
+        self.assertEqual(result["endpoints"], [[0,0,0], [10,0,0], [10,10,0]])
+        self.rejected(lambda: self.session.analyze("measure", {"b": [0,0,0]}))
+        self.rejected(lambda: self.session.analyze("measure", {"a": []}))
+        self.rejected(lambda: self.session.analyze("unknown_analysis", {}))
+
+    def test_center_of_mass(self):
+        a = self.create("box")
+        b = self.create("box", origin=[10,0,0], new_body=True)
+        result = self.inspect_readonly("center_of_mass", body_ids=[a,b], densities=[2e-6,6e-6])
+        for actual, expected in zip(result["masses_kg"], [.002,.006]):
+            self.close(actual, expected)
+        for actual, expected in zip(result["center_mm"], [12.5,5,5]):
+            self.close(actual, expected)
+        self.rejected(lambda: self.session.analyze("center_of_mass", {"body_ids": [a,b], "densities": [-1,6e-6]}))
+        self.rejected(lambda: self.session.analyze("center_of_mass", {"body_ids": []}))
+
+    def test_interference(self):
+        a = self.create("box")
+        b = self.create("box", origin=[5,0,0], new_body=True)
+        result = self.inspect_readonly("interference", body_ids=[a,b])
+        self.close(result["pairs"][0]["volume_mm3"], 500)
+        self.assertEqual(result["pairs"][0]["bbox"], {"min": [5,0,0], "max": [10,10,10]})
+        self.rejected(lambda: self.session.analyze("interference", {"body_ids": []}))
+        c = self.create("box", origin=[30,0,0], new_body=True)
+        result = self.inspect_readonly("interference", body_ids=[a,c])
+        self.close(result["pairwise_volume_mm3"], 0)
+        self.assertIsNone(result["pairs"][0]["bbox"])
+
+    def test_section_analysis(self):
+        self.create("box", length=20, width=20, height=20)
+        result = self.inspect_readonly("section_analysis")
+        self.close(result["area_mm2"], 400)
+        self.close(result["perimeter_mm"], 80)
+        self.assertEqual(len(result["loops"]), 1)
+        self.assertTrue(result["loops"][0]["closed"])
+        for line in result["loops"][0]["polylines"]:
+            for point in line:
+                self.close(point[0], 10)
+        self.rejected(lambda: self.session.analyze("section_analysis", {"normal": [0,0,0]}))
+        empty = self.inspect_readonly("section_analysis", origin=[30,0,0])
+        self.assertEqual(empty["loops"], [])
+        self.close(empty["area_mm2"], 0)
+
+    def test_curvature_comb_map(self):
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.GeomAbs import GeomAbs_Circle
+        from OCP.TopAbs import TopAbs_EDGE
+        from OCP.TopoDS import TopoDS
+        self.create("cylinder", radius=10, height=10)
+        def edges():
+            unique = []
+            for edge in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_EDGE):
+                if not any(edge.IsSame(old) for old in unique):
+                    unique.append(edge)
+            return unique
+        edge_id = next(i for i,edge in enumerate(edges()) if BRepAdaptor_Curve(TopoDS.Edge_s(edge)).GetType() == GeomAbs_Circle)
+        for reverse in (False, True):
+            result = self.inspect_readonly("curvature_comb_map", edge_id=edge_id, reverse=reverse)
+            for sample in result["samples"]:
+                self.close(sample["curvature_per_mm"], .1)
+                self.close(math.dist(*sample["polyline"]), 1)
+        result = self.inspect_readonly("curvature_comb_map", mode="map", face_id=0)
+        for scalar in result["scalar_maps"][0]["values"]:
+            self.close(scalar, .1)
+        self.create("sphere", radius=10)
+        degenerate = next(i for i,edge in enumerate(edges()) if BRep_Tool.Degenerated_s(TopoDS.Edge_s(edge)))
+        self.rejected(lambda: self.session.analyze("curvature_comb_map", {"edge_id": degenerate}))
+
+    def test_draft_analysis(self):
+        self.create("box")
+        self.create("draft", angle_deg=5)
+        result = self.inspect_readonly("draft_analysis")
+        faces = result["scalar_maps"]
+        self.assertEqual(len(faces), 6)
+        angles = sorted(abs(face["angle_deg"]) for face in faces)
+        for actual, expected in zip(angles, [5,5,5,5,90,90]):
+            self.close(actual, expected)
+        self.assertEqual(next(face for face in faces if face["angle_deg"] > 89)["classification"], "positive")
+        self.assertEqual(next(face for face in faces if face["angle_deg"] < -89)["classification"], "negative")
+        self.rejected(lambda: self.session.analyze("draft_analysis", {"direction": [0,0,0]}))
+
+    def test_environment_map_isocurve_zebra(self):
+        self.open_create("surface_revolve")
+        for mode in ("environment", "isocurve", "zebra"):
+            result = self.inspect_readonly("environment_map_isocurve_zebra", mode=mode)
+            self.assertEqual(result["mode"], mode)
+            scalars = result["scalar_maps"][0]
+            self.assertEqual(len(scalars["vertex_indices"]), len(scalars["values"]))
+            self.assertGreater(max(scalars["values"])-min(scalars["values"]), .1)
+            self.assertTrue(all(0 <= channel <= 1 for color in scalars["rgb"] for channel in color))
+            if mode == "isocurve":
+                self.assertEqual(len(result["polylines"]), 16)
+                for line in result["polylines"]:
+                    for x,y,z in line:
+                        self.close(math.hypot(x,y), 5)
+        self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"face_id": 99}))
+        self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"mode": "unknown"}))
+        self.sheet_metrics(100*math.pi, 20*math.pi, 2)
+
+    def test_accessibility_minimum_radius(self):
+        a = self.create("box", length=2)
+        b = self.create("box", origin=[12,0,0], length=2, new_body=True)
+        args = {"wall_body_ids": [a,b], "wall_face_ids": [1,0]}
+        result = self.inspect_readonly("accessibility_minimum_radius", **args)
+        self.assertFalse(result["accessible"])
+        self.close(result["clearance_mm"], 10)
+        self.close(math.dist(*result["clearance_points"]), 10)
+        self.assertTrue(self.inspect_readonly("accessibility_minimum_radius", **args, tool_diameter=8)["accessible"])
+        self.rejected(lambda: self.session.analyze("accessibility_minimum_radius", {**args, "direction": [0,0,0]}))
+        self.rejected(lambda: self.session.analyze("accessibility_minimum_radius", {**args, "tool_diameter": -1}))
+        self.rejected(lambda: self.session.analyze("accessibility_minimum_radius", {"mode": "minimum_radius", "face_id": 0}))
+        cube = self.create("box")
+        tool = self.create("cylinder", origin=[5,5,0], radius=3, height=10, new_body=True)
+        self.create("combine", operation="difference", target_body_id=cube, tool_body_ids=[tool], keep_tools=False)
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Cylinder
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+        from OCP.TopoDS import TopoDS
+        faces = self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw, TopAbs_FACE)
+        face = next(i for i,face in enumerate(faces) if BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_Cylinder and face.Orientation() == TopAbs_REVERSED)
+        result = self.inspect_readonly("accessibility_minimum_radius", mode="minimum_radius", face_id=face)
+        self.close(result["minimum_radius_mm"], 3)
+
     def test_schema_http_apply_edit_replay_and_empty_error_cases(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1038,6 +1181,8 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
                 for spec in schema["params"].values():
                     self.assertIn("default", spec)
                     self.assertEqual(set(spec["label"]), {"en", "zh-TW"})
+            self.assertEqual(len(payload["analyses"]), 8)
+            self.assertTrue(all(schema["read_only"] for schema in payload["analyses"].values()))
             for op in ("sphere", "torus", "native_extrude"):
                 code, result = request("/api/session/apply", {"op": op, "args": {}})
                 self.assertEqual(code, 200, result)
@@ -1057,6 +1202,12 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             self.assertEqual(code, 200, result)
             self.sheet_metrics(200, 60, 1)
             self.rejected(lambda: request("/api/session/edit", {"id": ident, "params": {"vector": [0, 0, 0]}})[1])
+            before = self.signature()
+            code, analysis = request("/api/session/analyze", {"op": "measure", "params": {}})
+            self.assertEqual(code, 200)
+            self.close(analysis["distance_mm"], 10)
+            self.assertEqual(self.signature(), before)
+            self.rejected(lambda: request("/api/session/analyze", {"op": "measure", "params": {"b": [0,0,0]}})[1])
             self.roundtrip()
 
 

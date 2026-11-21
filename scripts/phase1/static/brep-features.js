@@ -2,7 +2,10 @@
   "use strict";
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
-  else root.addEventListener("DOMContentLoaded", () => api.mount(root));
+  else {
+    root.NativeBrep = api;
+    root.addEventListener("DOMContentLoaded", () => api.mount(root));
+  }
 })(typeof window === "undefined" ? globalThis : window, function () {
   "use strict";
 

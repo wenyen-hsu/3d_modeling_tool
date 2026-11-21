@@ -1,0 +1,176 @@
+"""Browser smoke at clean HEAD. Requires playwright and a local Chrome executable."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-root", type=Path, default=Path("/home/ubuntu/work/evidence"))
+    parser.add_argument("--chrome", default=shutil.which("google-chrome"))
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[2]
+    subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=repo, check=True)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    evidence = args.evidence_root / sha
+    evidence.mkdir(parents=True, exist_ok=True)
+    profile = evidence / "server-profile"
+    profile.mkdir(exist_ok=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    errors, steps, canvas_hashes = [], [], {}
+    def log(message):
+        print(message, flush=True)
+        with (evidence / "smoke.log").open("a") as output:
+            output.write(message + "\n")
+    def files():
+        return {str(path.relative_to(profile)): hashlib.sha256(path.read_bytes()).hexdigest() for path in profile.rglob("*") if path.is_file()}
+    with (evidence / "viewer.log").open("w") as server_log:
+        process = subprocess.Popen([sys.executable, str(repo / "scripts/phase1/viewer.py"), "--no-open", "--port", str(port)], cwd=repo,
+            env={**os.environ, "HOME": str(profile), "XDG_CONFIG_HOME": str(profile / "config")}, stdout=server_log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic()+40
+            while True:
+                try:
+                    with urlopen(base + "/api/session", timeout=1):
+                        break
+                except OSError:
+                    if process.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError("viewer failed to become ready; see viewer.log")
+                    time.sleep(.1)
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(executable_path=args.chrome, headless=True,
+                    args=["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+                context = browser.new_context(viewport={"width": 1600, "height": 1000}, ignore_https_errors=True)
+                page = context.new_page()
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+                page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
+                page.goto(base, wait_until="networkidle")
+                page.locator("#view canvas").wait_for()
+                page.locator("#native-brep-op option").first.wait_for(state="attached")
+                page.locator("#native-analysis-op option").first.wait_for(state="attached")
+                def state():
+                    response = context.request.get(base + "/api/session")
+                    assert response.ok
+                    return response.json()
+                def screenshot(name, payload):
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                    page.screenshot(path=str(evidence / f"{name}.png"))
+                    canvas = page.locator("#view canvas").screenshot()
+                    canvas_hashes[name] = hashlib.sha256(canvas).hexdigest()
+                    (evidence / f"{name}-viewport.png").write_bytes(canvas)
+                    (evidence / f"{name}.json").write_text(json.dumps(payload, indent=2))
+                    steps.append(name)
+                    log(f"PASS {name}")
+                def fill(selector, value):
+                    target = page.locator(selector)
+                    tag = target.evaluate("node => node.tagName")
+                    kind = target.get_attribute("type")
+                    if kind == "checkbox":
+                        target.set_checked(value)
+                    elif tag == "SELECT":
+                        target.select_option(str(value))
+                    else:
+                        target.fill(json.dumps(value) if isinstance(value, (list,dict)) else str(value))
+                def apply(name, op, params, volume, kind="solid"):
+                    before = state()
+                    page.locator("#native-brep-op").select_option(op)
+                    for key, value in params.items():
+                        fill(f"#native-brep-{key}", value)
+                    with page.expect_response(lambda response: response.url.endswith("/api/session/apply") and response.request.method == "POST") as response:
+                        page.locator("#native-brep-panel button[type=submit]").click()
+                    reply = response.value
+                    assert reply.status == 200, reply.text()
+                    payload = reply.json()
+                    assert payload != before
+                    assert payload["kind"] == kind
+                    assert math.isclose(payload["volume"], volume, rel_tol=1e-6, abs_tol=1e-6), (op,payload["volume"],volume)
+                    page.locator("#native-brep-panel button[type=submit]").wait_for(state="visible")
+                    page.wait_for_function("() => !document.querySelector('#native-brep-panel button[type=submit]').disabled")
+                    page.locator("#native-brep-op").scroll_into_view_if_needed()
+                    screenshot(name, payload)
+                    return payload
+                def analyze(name, op, params):
+                    assert context.request.post(base+"/api/document/save").ok
+                    before, hashes = state(), files()
+                    page.locator("#native-analysis-op").select_option(op)
+                    for key,value in params.items():
+                        fill(f'#native-analysis-panel [data-param="{key}"]', value)
+                    with page.expect_response(lambda response: response.url.endswith("/api/session/analyze")) as response:
+                        page.locator("#native-analysis-panel button[type=submit]").click()
+                    reply = response.value
+                    assert reply.status == 200, reply.text()
+                    result = reply.json()
+                    page.wait_for_function("() => !document.querySelector('#native-analysis-panel button[type=submit]').disabled")
+                    assert state() == before
+                    assert files() == hashes
+                    assert result["analysis"] == op and result["read_only"]
+                    assert op in page.locator("#native-analysis-results").inner_text()
+                    page.locator("#native-analysis-op").scroll_into_view_if_needed()
+                    screenshot(name, result)
+                    return result
+                apply("01-primitive", "box", {}, 1000)
+                section = analyze("02-section", "section_analysis", {"origin": [5,0,0]})
+                assert math.isclose(section["area_mm2"], 100)
+                apply("03-extrude-mode", "native_extrude", {"direction_mode": "two", "back_distance": 5, "start_mode": "offset", "start_offset": 2, "new_body": False}, 1500)
+                apply("04-modify", "scale", {}, 12000)
+                draft = analyze("05-draft", "draft_analysis", {})
+                assert len(draft["scalar_maps"]) == 6
+                apply("06-sweep", "native_sweep", {}, 20*math.pi**2)
+                apply("07-loft", "native_loft", {}, 1750*math.pi/3)
+                apply("08-coil", "coil_revolution_height", {}, math.pi*math.hypot(40*math.pi,20))
+                sheet = apply("09-surface", "surface_revolve", {"new_body": False}, 0, "sheet")
+                assert math.isclose(sheet["geometry_measurement"]["area_mm2"], 100*math.pi)
+                measure = analyze("10-measure", "measure", {})
+                assert measure["distance_mm"] == 10 and measure["angle_deg"] == 90
+                assert canvas_hashes["10-measure"] == canvas_hashes["09-surface"], "read-only measure changed viewport"
+                before = state()
+                fill('#native-analysis-panel [data-param="a"]', [])
+                page.locator("#native-analysis-panel button[type=submit]").click()
+                page.wait_for_function("() => document.querySelector('#native-analysis-panel [role=status]').textContent.includes('Analysis failed')")
+                assert state() == before
+                screenshot("10-invalid-input", before)
+                previous = "10-measure"
+                for mode in ("environment", "isocurve", "zebra"):
+                    result = analyze(f"11-{mode}", "environment_map_isocurve_zebra", {"mode": mode})
+                    assert result["scalar_maps"][0]["values"]
+                    if mode == "isocurve":
+                        assert len(result["polylines"]) == 16
+                    assert canvas_hashes[f"11-{mode}"] != canvas_hashes[previous], "overlay did not change rendered viewport"
+                    previous = f"11-{mode}"
+                for mode in ("comb", "map"):
+                    result = analyze(f"12-curvature-{mode}", "curvature_comb_map", {"mode": mode})
+                    values = [sample["curvature_per_mm"] for sample in result["samples"]] if mode == "comb" else result["scalar_maps"][0]["values"]
+                    assert all(math.isclose(value,.2,rel_tol=1e-6) for value in values)
+                before = state()
+                page.locator("#native-analysis-clear").click()
+                assert state() == before
+                assert not errors, errors
+                screenshot("13-cleared", before)
+                assert canvas_hashes["13-cleared"] == canvas_hashes["09-surface"], "clearing overlays failed to restore viewport"
+                browser.close()
+            log(f"PASS browser smoke: {len(steps)} states; 0 console/page errors; HEAD {sha}")
+        finally:
+            process.terminate()
+            process.wait(timeout=20)
+            (evidence / "browser-results.json").write_text(json.dumps({"sha": sha, "steps": steps, "errors": errors, "canvas_sha256": canvas_hashes}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

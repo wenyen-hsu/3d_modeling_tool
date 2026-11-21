@@ -219,6 +219,286 @@ def schemas():
     return copy.deepcopy(SCHEMAS)
 
 
+ANALYSIS_TARGET = {"body_id": field("string", "", "Body (blank = active)", "本體（留白為作用中）", reference="body")}
+ANALYSIS_FACE = {**ANALYSIS_TARGET, "face_id": FACE}
+ANALYSIS_SCHEMAS = {}
+for _op, _en, _zh, _params in [
+    ("measure", "Measure", "量測", {"a": ORIGIN, "b": field("vector3", [10, 0, 0], "B", "B"), "c": field("vector3", [10, 10, 0], "C", "C")}),
+    ("center_of_mass", "Center of Mass", "質心", {"body_ids": field("json", [], "Bodies", "本體", reference="bodies"), "densities": field("json", [2e-6, 6e-6], "Densities (kg/mm³)", "密度（kg/mm³）")}),
+    ("interference", "Interference", "干涉", {"body_ids": field("json", [], "Bodies", "本體", reference="bodies")}),
+    ("section_analysis", "Section Analysis", "剖面分析", {**ANALYSIS_TARGET, "origin": field("vector3", [10, 0, 0], "Plane point", "平面點"), "normal": field("vector3", [1, 0, 0], "Plane normal", "平面法向")}),
+    ("curvature_comb_map", "Curvature Comb / Map", "曲率梳／圖", {**ANALYSIS_FACE, "mode": field("enum", "comb", "Mode", "模式", enum=["comb", "map"]), "edge_id": field("integer", 0, "Edge", "邊", minimum=0, reference="edge"), "reverse": field("boolean", False, "Reverse traversal", "反向走訪")}),
+    ("draft_analysis", "Draft Analysis", "拔模分析", {**ANALYSIS_TARGET, "direction": field("vector3", [0, 0, 1], "Pull direction", "拔模方向")}),
+    ("environment_map_isocurve_zebra", "Environment / Isocurve / Zebra", "環境／等參線／斑馬紋", {**ANALYSIS_FACE, "mode": field("enum", "environment", "Mode", "模式", enum=["environment", "isocurve", "zebra"]), "view_direction": field("vector3", [1, 1, 1], "View direction", "視線方向")}),
+    ("accessibility_minimum_radius", "Accessibility / Minimum Radius", "可達性／最小半徑", {**ANALYSIS_FACE, "mode": field("enum", "accessibility", "Mode", "模式", enum=["accessibility", "minimum_radius"]), "wall_body_ids": field("json", [], "Opposed channel walls", "相對通道壁本體", reference="bodies"), "wall_face_ids": field("json", [1, 0], "Wall faces", "通道壁面"), "direction": field("vector3", [0, 0, 1], "Tool direction", "工具方向"), "tool_diameter": field("number", 12, "Tool diameter (mm)", "工具直徑（mm）", **POSITIVE)}),
+]:
+    ANALYSIS_SCHEMAS[_op] = {"label": {"en": _en, "zh-TW": _zh}, "read_only": True, "params": _params}
+
+
+def analysis_schemas():
+    return copy.deepcopy(ANALYSIS_SCHEMAS)
+
+
+def analysis(op, params, bodies, meshes):
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepLProp import BRepLProp_CLProps, BRepLProp_SLProps
+    from OCP.BRepTools import BRepTools
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds, ShapeAnalysis_Surface
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopTools import TopTools_HSequenceOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
+    if op not in ANALYSIS_SCHEMAS or type(params) is not dict:
+        raise ValueError("unknown analysis or invalid parameters")
+    specs = ANALYSIS_SCHEMAS[op]["params"]
+    if set(params) - set(specs):
+        raise ValueError("unknown analysis parameter")
+    p = {key: copy.deepcopy(spec["default"]) for key, spec in specs.items()}
+    p.update(params)
+    for key, spec in specs.items():
+        value = p[key]
+        if spec["type"] in ("number", "integer"):
+            number(value, key, positive="exclusiveMinimum" in spec)
+            if spec["type"] == "integer" and type(value) is not int:
+                raise ValueError(f"{key} requires an integer")
+        if "enum" in spec and value not in spec["enum"]:
+            raise ValueError(f"invalid {key}")
+        if spec["type"] == "boolean" and type(value) is not bool:
+            raise ValueError(f"{key} requires a boolean")
+
+    def xyz(point):
+        return [point.X(), point.Y(), point.Z()]
+
+    def unit(value, name):
+        direction = vector(value, name)
+        length = math.sqrt(sum(x*x for x in direction))
+        if length < 1e-12:
+            raise ValueError(f"{name} must be nonzero")
+        return [x/length for x in direction]
+
+    def body(ident):
+        if type(ident) is not str or ident not in bodies:
+            raise ValueError("analysis requires an existing native body")
+        return bodies[ident]
+
+    def ids(value, minimum):
+        if type(value) is not list or any(type(x) is not str for x in value) or len(value) < minimum or len(set(value)) != len(value):
+            raise ValueError("select distinct existing bodies")
+        for ident in value:
+            body(ident)
+        return value
+
+    def mass(shape, surface=False):
+        props = GProp_GProps()
+        if surface:
+            BRepGProp.SurfaceProperties_s(shape, props, 1e-10)
+        else:
+            BRepGProp.VolumeProperties_s(shape, props, 1e-10)
+        return props
+
+    def normal_props(face, u, v):
+        props = BRepLProp_SLProps(BRepAdaptor_Surface(face), u, v, 2, 1e-9)
+        if not props.IsNormalDefined():
+            raise ValueError("surface normal is undefined at a sampled point")
+        normal = xyz(props.Normal())
+        if face.Orientation() == TopAbs_REVERSED:
+            normal = [-x for x in normal]
+        return props, normal
+
+    result = {"ok": True, "analysis": op, "read_only": True, "units": {"length": "mm", "area": "mm²", "volume": "mm³", "angle": "deg", "mass": "kg", "curvature": "1/mm"}}
+    if op == "measure":
+        a, b, c = [vector(p[key], key) for key in ("a", "b", "c")]
+        ab, bc = unit([y-x for x,y in zip(a,b)], "AB direction"), unit([y-x for x,y in zip(b,c)], "BC direction")
+        distance = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*a)).Vertex(), BRepBuilderAPI_MakeVertex(gp_Pnt(*b)).Vertex())
+        if not distance.IsDone():
+            raise ValueError("distance calculation failed")
+        return {**result, "distance_mm": distance.Value(), "angle_deg": math.degrees(math.acos(max(-1, min(1, sum(x*y for x,y in zip(ab,bc)))))), "endpoints": [list(a),list(b),list(c)]}
+    if op in ("center_of_mass", "interference"):
+        selected = ids(p["body_ids"], 1 if op == "center_of_mass" else 2)
+        shapes = [native_body(bodies, ident) for ident in selected]
+        if op == "center_of_mass":
+            densities = p["densities"]
+            if type(densities) is not list or len(densities) != len(shapes):
+                raise ValueError("one positive density per body is required")
+            measures = [mass(shape) for shape in shapes]
+            masses = [prop.Mass()*number(density, "density", positive=True) for prop,density in zip(measures,densities)]
+            total = sum(masses)
+            if not math.isfinite(total) or total <= 0:
+                raise ValueError("mass must be positive and finite")
+            centers = [xyz(prop.CentreOfMass()) for prop in measures]
+            return {**result, "masses_kg": masses, "mass_kg": total, "center_mm": [sum(m*c[k] for m,c in zip(masses,centers))/total for k in range(3)]}
+        pairs = []
+        for i, first in enumerate(shapes):
+            for j in range(i+1, len(shapes)):
+                common = BRepAlgoAPI_Common(first, shapes[j])
+                common.Build()
+                if not common.IsDone():
+                    raise ValueError("interference calculation failed")
+                shape = common.Shape()
+                volume = mass(shape).Mass()
+                bbox = None
+                if volume > 1e-9:
+                    from OCP.BRepBndLib import BRepBndLib
+                    from OCP.Bnd import Bnd_Box
+                    bounds = Bnd_Box()
+                    BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+                    values = bounds.Get()
+                    bbox = {"min": list(values[:3]), "max": list(values[3:])}
+                pairs.append({"bodies": [selected[i],selected[j]], "volume_mm3": volume, "bbox": bbox})
+        return {**result, "pairs": pairs, "pairwise_volume_mm3": sum(pair["volume_mm3"] for pair in pairs)}
+    if op == "accessibility_minimum_radius" and p["mode"] == "accessibility":
+        direction = unit(p["direction"], "tool direction")
+        diameter = number(p["tool_diameter"], "tool diameter", positive=True)
+        selected = ids(p["wall_body_ids"], 2)
+        if len(selected) != 2 or type(p["wall_face_ids"]) is not list or len(p["wall_face_ids"]) != 2:
+            raise ValueError("accessibility requires two opposed planar wall faces")
+        faces = [face_by_id(body(ident).raw, face) for ident,face in zip(selected,p["wall_face_ids"])]
+        from OCP.GeomAbs import GeomAbs_Plane
+        normals = []
+        for face in faces:
+            if BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane:
+                raise ValueError("accessibility currently requires planar parallel channel walls")
+            u0,u1,v0,v1 = BRepTools.UVBounds_s(face)
+            _, normal = normal_props(face, (u0+u1)/2, (v0+v1)/2)
+            normals.append(normal)
+            if abs(sum(a*b for a,b in zip(normal,direction))) > 1e-7:
+                raise ValueError("channel walls must be parallel to the tool direction")
+        if sum(a*b for a,b in zip(*normals)) > -1+1e-7:
+            raise ValueError("select opposed channel walls")
+        distance = BRepExtrema_DistShapeShape(*faces)
+        if not distance.IsDone():
+            raise ValueError("channel clearance calculation failed")
+        gap = distance.Value()
+        separation = [a-b for a,b in zip(xyz(distance.PointOnShape2(1)), xyz(distance.PointOnShape1(1)))]
+        axial = sum(a*b for a,b in zip(separation,normals[0]))
+        if math.sqrt(sum((a-axial*b)**2 for a,b in zip(separation,normals[0]))) > 1e-7:
+            raise ValueError("channel wall patches must overlap laterally")
+        return {**result, "mode": p["mode"], "clearance_mm": gap, "tool_diameter_mm": diameter, "accessible": gap >= diameter-1e-9, "clearance_points": [xyz(distance.PointOnShape1(1)), xyz(distance.PointOnShape2(1))]}
+    target = body(p["body_id"])
+    if op == "section_analysis":
+        normal = unit(p["normal"], "section normal")
+        origin = vector(p["origin"], "section origin")
+        plane = gp_Pln(gp_Pnt(*origin), gp_Dir(*normal))
+        section = BRepAlgoAPI_Section(target.raw, plane)
+        section.Build()
+        if not section.IsDone():
+            raise ValueError("section calculation failed")
+        edges, wires = TopTools_HSequenceOfShape(), TopTools_HSequenceOfShape()
+        for edge in subshapes(section.Shape(), TopAbs_EDGE):
+            edges.Append(edge)
+        ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges, 1e-7, False, wires)
+        loops = []
+        for i in range(1, wires.Length()+1):
+            wire = wires.Value(i)
+            curves = []
+            for edge in subshapes(wire, TopAbs_EDGE):
+                curve = BRepAdaptor_Curve(TopoDS.Edge_s(edge))
+                curves.append([xyz(curve.Value(curve.FirstParameter()+(curve.LastParameter()-curve.FirstParameter())*j/32)) for j in range(33)])
+            loops.append({"closed": wire.Closed(), "polylines": curves})
+        lo, hi = target.bounding_box()
+        span = 2*(math.dist(lo,hi)+math.dist(origin, [(a+b)/2 for a,b in zip(lo,hi)])+1)
+        common = BRepAlgoAPI_Common(target.raw, BRepBuilderAPI_MakeFace(plane, -span, span, -span, span).Face())
+        common.Build()
+        if not common.IsDone():
+            raise ValueError("section area calculation failed")
+        perimeter = GProp_GProps()
+        BRepGProp.LinearProperties_s(section.Shape(), perimeter)
+        return {**result, "area_mm2": mass(common.Shape(), True).Mass(), "perimeter_mm": perimeter.Mass(), "loops": loops}
+    if op == "curvature_comb_map" and p["mode"] == "comb":
+        edges = []
+        for edge in subshapes(target.raw, TopAbs_EDGE):
+            if not any(edge.IsSame(old) for old in edges):
+                edges.append(edge)
+        ident = p["edge_id"]
+        if not 0 <= ident < len(edges):
+            raise ValueError("stale edge reference")
+        curve = BRepAdaptor_Curve(TopoDS.Edge_s(edges[ident]))
+        lo, hi = curve.FirstParameter(), curve.LastParameter()
+        if hi-lo <= 1e-12 or BRep_Tool.Degenerated_s(TopoDS.Edge_s(edges[ident])):
+            raise ValueError("degenerate curve")
+        samples = []
+        for i in range(33):
+            t = lo+(hi-lo)*(32-i if p["reverse"] else i)/32
+            prop = BRepLProp_CLProps(curve, t, 2, 1e-9)
+            if not prop.IsTangentDefined():
+                raise ValueError("degenerate curve has no tangent")
+            curvature = prop.Curvature()
+            point = xyz(curve.Value(t))
+            normal = gp_Dir(1,0,0)
+            if curvature > 1e-12:
+                prop.Normal(normal)
+            samples.append({"point": point, "curvature_per_mm": curvature, "polyline": [point, [x+10*curvature*n for x,n in zip(point,xyz(normal))]]})
+        return {**result, "mode": "comb", "samples": samples}
+    mesh = meshes[p["body_id"]]
+    face_ids = range(len(subshapes(target.raw, TopAbs_FACE))) if op == "draft_analysis" else [p["face_id"]]
+    direction = unit(p["direction"], "pull direction") if op == "draft_analysis" else None
+    view = unit(p["view_direction"], "view direction") if op == "environment_map_isocurve_zebra" else None
+    maps, radii, polylines = [], [], []
+    for ident in face_ids:
+        face = face_by_id(target.raw, ident)
+        surface = BRep_Tool.Surface_s(face)
+        projection = ShapeAnalysis_Surface(surface)
+        vertex_ids = sorted({index for t,face_id in enumerate(mesh["tri_face_ids"]) if face_id == ident for index in mesh["indices"][3*t:3*t+3]})
+        values, rgb = [], []
+        for index in vertex_ids:
+            point = gp_Pnt(*mesh["positions"][3*index:3*index+3])
+            uv = projection.ValueOfUV(point, 1e-7)
+            prop, normal = normal_props(face, uv.X(), uv.Y())
+            if op == "draft_analysis":
+                values.append(math.degrees(math.asin(max(-1, min(1, sum(a*b for a,b in zip(normal,direction)))))))
+            elif op == "environment_map_isocurve_zebra":
+                dot = sum(a*b for a,b in zip(normal,view))
+                reflected = [2*dot*n-v for n,v in zip(normal,view)]
+                values.append(0.5+0.5*math.sin(12*math.atan2(reflected[0],reflected[1])))
+                rgb.append([(x+1)/2 for x in reflected])
+            else:
+                if not prop.IsCurvatureDefined():
+                    raise ValueError("surface curvature is undefined")
+                curvature = max(abs(prop.MaxCurvature()), abs(prop.MinCurvature()))
+                values.append(curvature)
+                if curvature > 1e-12:
+                    radii.append(1/curvature)
+        if not values:
+            raise ValueError("analysis target has no surface samples")
+        item = {"face_id": ident, "vertex_indices": vertex_ids, "values": values}
+        if rgb:
+            item["rgb"] = rgb
+        if op == "draft_analysis":
+            angle = sum(values)/len(values)
+            item.update(angle_deg=angle, classification="positive" if angle > 1e-6 else "negative" if angle < -1e-6 else "neutral")
+        maps.append(item)
+        if op == "environment_map_isocurve_zebra" and p["mode"] == "isocurve":
+            from OCP.BRepClass import BRepClass_FaceClassifier
+            from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+            from OCP.gp import gp_Pnt2d
+            u0,u1,v0,v1 = BRepTools.UVBounds_s(face)
+            for axis in (0,1):
+                for line in range(1,9):
+                    segment = []
+                    for sample in range(65):
+                        u,v = (u0+(u1-u0)*line/9, v0+(v1-v0)*sample/64) if axis == 0 else (u0+(u1-u0)*sample/64, v0+(v1-v0)*line/9)
+                        if BRepClass_FaceClassifier(face, gp_Pnt2d(u,v), 1e-7).State() in (TopAbs_IN,TopAbs_ON):
+                            segment.append(xyz(BRepAdaptor_Surface(face).Value(u,v)))
+                        else:
+                            if len(segment) > 1:
+                                polylines.append(segment)
+                            segment = []
+                    if len(segment) > 1:
+                        polylines.append(segment)
+    if op == "accessibility_minimum_radius":
+        if not radii:
+            raise ValueError("minimum radius requires nonzero surface curvature")
+        return {**result, "mode": "minimum_radius", "body_id": p["body_id"], "minimum_radius_mm": min(radii), "scalar_maps": maps}
+    return {**result, "mode": p.get("mode", "draft"), "body_id": p["body_id"], "scalar_maps": maps, "polylines": polylines}
+
+
 def open_properties(shape):
     from OCP.BRep import BRep_Tool
     from OCP.BRepGProp import BRepGProp

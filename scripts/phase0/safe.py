@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import math
 import tempfile
@@ -65,6 +66,24 @@ def native_feature(op: str, params: dict, bodies: dict | None = None) -> "Solid"
 def native_path_metrics(op: str, params: dict) -> dict:
     _require_occt()
     return _brep_features().path_metrics(op, params)
+
+
+def native_analysis_schemas():
+    return _brep_features().analysis_schemas()
+
+
+def native_analyze(op, params, bodies, meshes, active_body_id):
+    _require_occt()
+    if type(params) is not dict:
+        raise ValueError("analysis parameters must be an object")
+    params = copy.deepcopy(params)
+    schema = native_analysis_schemas().get(op)
+    if schema is None:
+        raise ValueError("unknown analysis")
+    if "body_id" in schema["params"] and not params.get("body_id"):
+        params["body_id"] = active_body_id
+    sources = {ident: body.copy() for ident, body in bodies.items() if body.backend == "occt"}
+    return _brep_features().analysis(op, params, sources, meshes)
 
 
 def native_compound(bodies, ids):
