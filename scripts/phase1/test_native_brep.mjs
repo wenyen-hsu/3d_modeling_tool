@@ -95,10 +95,16 @@ test("generic native panel renders fetched schemas, localizes without resetting 
   assert.equal(command.op, "sphere");
   assert.deepEqual(command.args, { radius: 7 });
   assert.equal(status.textContent, "已套用特徵");
+  setLocale("en"); listeners["workbench:languagechange"]();
+  assert.equal(status.textContent, "Feature applied");
+  setLocale("zh-TW"); listeners["workbench:languagechange"]();
+  assert.equal(status.textContent, "已套用特徵");
   assert.equal(apply.disabled, false);
   listeners["native-brep:apply"] = ({ detail }) => detail.reject(new Error("kernel failure"));
   await form.listeners.submit({ preventDefault() {} });
   assert.match(status.textContent, /kernel failure/);
+  setLocale("en"); listeners["workbench:languagechange"]();
+  assert.equal(status.textContent, "Native feature failed: kernel failure");
   assert.equal(apply.disabled, false);
   input.value = "";
   command = null;
@@ -107,11 +113,13 @@ test("generic native panel renders fetched schemas, localizes without resetting 
   assert.match(status.textContent, /number is required/);
 });
 
-test("native schema load failure is visible; index connects Apply to the existing transaction path", async () => {
-  const { root, host } = mockWorkbench();
+test("native schema load failure is visible and relocalizes; index connects Apply to the existing transaction path", async () => {
+  const { root, host, listeners, setLocale } = mockWorkbench();
   root.fetch = async () => { throw new Error("offline"); };
   await panel.mount(root);
   assert.match(host.children[0].textContent, /offline/);
+  setLocale("zh-TW"); listeners["workbench:languagechange"]();
+  assert.equal(host.children[0].textContent, "原生特徵失敗：offline");
   const source = readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
   assert.match(source, /id="native-brep-panel"/);
   assert.match(source, /src="\/static\/brep-features.js"/);
@@ -127,6 +135,7 @@ test("schema-owned enum labels support new sweep/loft modes without hard-coded U
         label: { en: "Guide", "zh-TW": "導引" }, enumLabels: {
           rail: { en: "Guide rail", "zh-TW": "導軌" }, surface: { en: "Guide surface", "zh-TW": "導引面" },
         } },
+      body_id: { type: "string", default: "n2", reference: "body", label: { en: "Body", "zh-TW": "本體" } },
     } },
   } }) });
   await panel.mount(root);
@@ -136,5 +145,10 @@ test("schema-owned enum labels support new sweep/loft modes without hard-coded U
   setLocale("zh-TW");
   listeners["workbench:languagechange"]();
   assert.deepEqual(input.options.map((option) => option.textContent), ["導軌", "導引面"]);
+  assert.equal(input.value, "surface");
+  const selection = host.children[2].children[0].children.at(-1);
+  assert.equal(selection.textContent, "使用目前選取");
+  setLocale("en"); listeners["workbench:languagechange"]();
+  assert.equal(selection.textContent, "Use selection");
   assert.equal(input.value, "surface");
 });

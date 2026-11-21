@@ -128,6 +128,30 @@ def main():
                 apply("01-primitive", "box", {}, 1000)
                 section = analyze("02-section", "section_analysis", {"origin": [5,0,0]})
                 assert math.isclose(section["area_mm2"], 100)
+                def locale(value):
+                    with page.expect_response(lambda response: response.url.endswith("/api/preferences") and response.request.method == "POST") as response:
+                        page.locator("#workbench-locale").select_option(value)
+                    assert response.value.ok
+                before = state()
+                page.locator("#native-brep-op").select_option("native_extrude")
+                fill("#native-brep-distance", 17)
+                locale("zh-TW")
+                page.locator("#native-analysis-op").select_option("curvature_comb_map")
+                fill('#native-analysis-panel [data-param="face_id"]', 0)
+                assert set(page.locator('#native-analysis-panel form button[type="button"]').all_text_contents()) == {"使用選取"}
+                assert set(page.locator('#native-brep-panel button[type="button"]').all_text_contents()) == {"使用目前選取"}
+                assert page.locator('#native-brep-panel [role="status"]').inner_text() == "已套用特徵"
+                assert page.locator('#native-analysis-panel [role="status"]').inner_text() == "不變更文件"
+                screenshot("02-locale-zh", before)
+                locale("en")
+                assert set(page.locator('#native-analysis-panel form button[type="button"]').all_text_contents()) == {"Use selection"}
+                assert set(page.locator('#native-brep-panel button[type="button"]').all_text_contents()) == {"Use selection"}
+                assert page.locator('#native-brep-panel [role="status"]').inner_text() == "Feature applied"
+                assert page.locator('#native-analysis-panel [role="status"]').inner_text() == "No document changes"
+                assert page.locator("#native-brep-distance").input_value() == "17"
+                assert page.locator('#native-analysis-panel [data-param="face_id"]').input_value() == "0"
+                assert state() == before
+                screenshot("02-locale-en", before)
                 apply("03-extrude-mode", "native_extrude", {"direction_mode": "two", "back_distance": 5, "start_mode": "offset", "start_offset": 2, "new_body": False}, 1500)
                 apply("04-modify", "scale", {}, 12000)
                 draft = analyze("05-draft", "draft_analysis", {})
@@ -137,6 +161,18 @@ def main():
                 apply("08-coil", "coil_revolution_height", {}, math.pi*math.hypot(40*math.pi,20))
                 sheet = apply("09-surface", "surface_revolve", {"new_body": False}, 0, "sheet")
                 assert math.isclose(sheet["geometry_measurement"]["area_mm2"], 100*math.pi)
+                page.locator("#body-panel").scroll_into_view_if_needed()
+                assert page.locator("#body-list h3").all_text_contents() == ["Surface bodies"]
+                assert "314.159 mm²" in page.locator("#body-list").inner_text()
+                assert "314.159 mm²" in page.locator("#status-text").inner_text()
+                assert "not manifold" not in page.locator("#status-text").inner_text()
+                screenshot("09-surface-bodies-en", sheet)
+                locale("zh-TW")
+                assert page.locator("#body-list h3").all_text_contents() == ["曲面主體"]
+                assert "面積 314.159 mm²" in page.locator("#status-text").inner_text()
+                assert "非流形" not in page.locator("#status-text").inner_text()
+                screenshot("09-surface-bodies-zh", sheet)
+                locale("en")
                 measure = analyze("10-measure", "measure", {})
                 assert measure["distance_mm"] == 10 and measure["angle_deg"] == 90
                 assert canvas_hashes["10-measure"] == canvas_hashes["09-surface"], "read-only measure changed viewport"

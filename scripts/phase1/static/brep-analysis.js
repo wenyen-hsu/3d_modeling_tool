@@ -22,25 +22,30 @@
     run.type = "submit";
     form.append(fields, run);
     host.append(title, picker, form, clear, status, layers, results);
-    const cached = new Map(), inputs = new Map();
+    const cached = new Map(), inputs = new Map(), labels = [];
+    let statusMessage;
+    const renderStatus = () => { status.textContent = statusMessage ? t(statusMessage.key, statusMessage.args) : ""; };
+    const setStatus = (key, args) => { statusMessage = { key, args }; renderStatus(); };
     let schemas;
     const render = () => window.dispatchEvent(new CustomEvent("native-analysis:render", {
       detail: [...cached.values()].filter((layer) => layer.toggle.checked).map((layer) => layer.result),
     }));
     const localize = () => {
+      renderStatus();
       title.textContent = t("title"); run.textContent = t("run"); clear.textContent = t("clear");
       for (const option of picker.options) option.textContent = ui.t(`analysisSchema.op.${option.value}`);
       for (const [name, field] of inputs) field.label.textContent = ui.t(`analysisSchema.${picker.value}.${name}`);
       for (const layer of cached.values()) layer.label.textContent = layer.result.mode ? t(layer.result.mode) : ui.t(`analysisSchema.op.${layer.result.analysis}`);
+      for (const { node, key } of labels) node.textContent = t(key);
     };
     function buildFields() {
-      fields.replaceChildren(); inputs.clear();
+      fields.replaceChildren(); inputs.clear(); labels.length = 0;
       for (const [name, spec] of Object.entries(schemas[picker.value].params)) {
         const label = element("label"), text = element("span");
         const input = element(spec.enum ? "select" : ["json", "vector3"].includes(spec.type) ? "textarea" : "input");
         input.dataset.param = name;
         if (spec.enum) for (const value of spec.enum) {
-          const option = element("option"); option.value = value; option.textContent = value; input.append(option);
+          const option = element("option"); option.value = value; input.append(option); labels.push({ node: option, key: value });
         }
         else if (input.tagName === "INPUT") input.type = spec.type === "boolean" ? "checkbox" : ["number", "integer"].includes(spec.type) ? "number" : "text";
         input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
@@ -48,14 +53,14 @@
         label.append(text, input); fields.append(label);
         inputs.set(name, { spec, input, label: text });
         if (spec.reference) {
-          const select = element("button"); select.type = "button"; select.textContent = t("selection"); fields.append(select);
+          const select = element("button"); select.type = "button"; labels.push({ node: select, key: "selection" }); fields.append(select);
           select.addEventListener("click", async () => {
             try {
               const state = await (await fetch("/api/session")).json();
               const previous = window.NativeBrep.parseValue(spec, input);
               const value = window.NativeBrep.selectionValue(spec, state, previous);
               input.value = typeof value === "object" ? JSON.stringify(value) : String(value);
-            } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+            } catch (error) { setStatus("failed", { reason: error.message }); }
           });
         }
       }
@@ -85,8 +90,8 @@
         layer.result = result; layer.toggle.checked = true; localize();
         const { scalar_maps, samples, polylines, loops, ...summary } = result;
         results.textContent = JSON.stringify({ ...summary, ...(scalar_maps && { scalar_maps: scalar_maps.map(({ vertex_indices, values, rgb, ...rest }) => ({ ...rest, vertices: vertex_indices.length, minimum: Math.min(...values), maximum: Math.max(...values) })) }), ...(samples && { samples }), ...(polylines && { isocurve_count: polylines.length }), ...(loops && { section_loops: loops.length }) }, null, 2);
-        status.textContent = t("ready"); render();
-      } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+        setStatus("ready"); render();
+      } catch (error) { setStatus("failed", { reason: error.message }); }
       finally { run.disabled = false; }
     });
     try {
@@ -100,6 +105,6 @@
         }
       }
       ui.registerMessages("analysisSchema", tables); buildFields();
-    } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+    } catch (error) { setStatus("failed", { reason: error.message }); }
   });
 })();

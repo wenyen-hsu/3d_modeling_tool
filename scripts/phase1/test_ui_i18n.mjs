@@ -153,6 +153,46 @@ test("built-in English and Traditional Chinese dictionaries have matching keys",
   assert.deepEqual(ui.getMessageKeys("workbench", "en"), ui.getMessageKeys("workbench", "zh-TW"));
 });
 
+test("mixed solid/sheet bodies group by kind and show localized area instead of a manifold warning", () => {
+  const { ui } = loadWorkbench();
+  function node(tag) {
+    return { tag, value: "", children: [], textContent: "", classList: { toggle() {} },
+      appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); },
+      replaceChildren() { this.children = []; }, addEventListener(name, listener) { this[name] = listener; },
+      querySelectorAll() { return this.children.flatMap((child) => child.children || []).filter((child) => child.type === "checkbox"); },
+    };
+  }
+  const nodes = Object.fromEntries(["body-list", "combine-target", "combine-tools", "combine-apply"].map((id) => [id, node("div")]));
+  let selected;
+  const context = { document: { createElement: node, getElementById: (id) => nodes[id] }, workbenchUI: ui, BodyCombine,
+    combineToolSelection: new Set(), operationLabel: (op) => op, localized: (key) => ui.t(key),
+    selectBody: (id) => { selected = id; }, setText: (node, key, params) => { node.textContent = ui.t(key, params); },
+  };
+  vm.createContext(context);
+  vm.runInContext([declaration(indexSource, "function bodyPresentation(body, activeBodyId) {"),
+    declaration(indexSource, "function geometryStatus(mesh, details) {"),
+    declaration(indexSource, "function renderBodies(mesh) {")].join("\n"), context);
+  const sheet = { id: "s2", op: "surface_extrude", kind: "sheet", mesh: { kind: "sheet", volume: 0, geometry_measurement: { area_mm2: 100 } } };
+  const solid = { id: "s1", op: "box", mesh: { volume: 1000 } };
+  const payload = { bodies: [solid, sheet], active_body_id: "s2" };
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale); context.renderBodies(payload);
+    const [solids, surfaces] = nodes["body-list"].children;
+    assert.equal(solids.children[0].textContent, locale === "en" ? "Solid bodies" : "實體主體");
+    assert.equal(surfaces.children[0].textContent, locale === "en" ? "Surface bodies" : "曲面主體");
+    assert.match(surfaces.children[1].textContent, /100\.000 mm²/);
+    assert.doesNotMatch(surfaces.children[1].textContent, /mm³/);
+    surfaces.children[1].click(); assert.equal(selected, "s2");
+    const status = context.geometryStatus({ ...sheet.mesh, op: sheet.op, faces: 1, manifold: false, backend: "occt" }, []);
+    const text = ui.t(status.key, status.params);
+    assert.match(text, /100\.000 mm²/); assert.doesNotMatch(text, /not manifold|非流形|mm³/);
+    const solidStatus = context.geometryStatus({ ...solid.mesh, op: "box", faces: 6, manifold: true, backend: "occt" }, []);
+    assert.match(ui.t(solidStatus.key, solidStatus.params), /1000\.000 mm³/);
+  }
+  context.renderBodies({ bodies: [], active_body_id: null });
+  assert.equal(nodes["body-list"].children[0].textContent, "沒有主體");
+});
+
 test("workbench message references resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const keys = new Set([...indexSource.matchAll(/[\"'=]workbench\.([a-zA-Z0-9_.-]+)/g)]

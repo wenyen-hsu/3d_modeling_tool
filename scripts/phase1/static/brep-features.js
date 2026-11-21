@@ -68,7 +68,13 @@
       if (text !== undefined) node.textContent = text;
       return node;
     };
-    const status = element("div", t("loading"));
+    const status = element("div");
+    let statusMessage;
+    const renderStatus = () => { status.textContent = statusMessage ? t(statusMessage.key, statusMessage.args) : ""; };
+    const setStatus = (key, args) => { statusMessage = key ? { key, args } : null; renderStatus(); };
+    let localize = renderStatus;
+    root.addEventListener("workbench:languagechange", () => localize());
+    setStatus("loading");
     status.setAttribute("role", "status");
     status.setAttribute("aria-live", "polite");
     host.appendChild(status);
@@ -102,7 +108,7 @@
       apply.type = "submit";
       form.append(fields, apply);
       host.replaceChildren(title, pickerLabel, form, status);
-      status.textContent = "";
+      setStatus(null);
       for (const op of Object.keys(schemas)) {
         const option = element("option");
         option.value = op;
@@ -111,13 +117,14 @@
       const inputs = new Map();
       const labels = [];
       let busy = false;
-      function localize() {
+      localize = () => {
+        renderStatus();
         title.textContent = t("title");
         pickerText.textContent = t("operation");
         apply.textContent = t("apply");
         for (const option of picker.options) option.textContent = ui.t(`nativeBrepSchema.op.${option.value}`);
         for (const { node, key, prefix } of labels) node.textContent = ui.t(`${prefix}.${key}`);
-      }
+      };
       function renderFields() {
         fields.replaceChildren();
         inputs.clear();
@@ -165,14 +172,13 @@
                 if (spec.reference === "body" && face && state.selection?.kind === "face") {
                   face.input.value = String(state.selection.id);
                 }
-              } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+              } catch (error) { setStatus("failed", { reason: error.message }); }
             });
           }
         }
         localize();
       }
       picker.addEventListener("change", renderFields);
-      root.addEventListener("workbench:languagechange", localize);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         if (busy) return;
@@ -183,12 +189,12 @@
           await new Promise((resolve, reject) => root.dispatchEvent(new root.CustomEvent("native-brep:apply", {
             detail: { op: picker.value, args, resolve, reject },
           })));
-          status.textContent = t("done");
-        } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+          setStatus("done");
+        } catch (error) { setStatus("failed", { reason: error.message }); }
         finally { busy = false; apply.disabled = picker.disabled = false; }
       });
       renderFields();
-    } catch (error) { status.textContent = t("failed", { reason: error.message }); }
+    } catch (error) { setStatus("failed", { reason: error.message }); }
   }
 
   return Object.freeze({ parseValue, selectionValue, mount });
