@@ -745,14 +745,16 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         solved = _sketch.solve(sk)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
-        pts = _sketch.closed_loop_uv(sk)
         used = sk.get("plane") or plane
+        exact = safe.occt_available()
+        profile = sk if exact else _sketch.closed_loop_uv(sk)
         if op == "sketch_extrude":
             direction = None
             if p.get("axis_ref"):
                 direction = works.resolve_axis(p["axis_ref"])["direction"]
             return (
-                safe.extrude_contour(pts, float(p.get("distance", 4.0)), used, direction=direction),
+                safe.extrude_contour(
+                    profile, float(p.get("distance", 4.0)), used, direction=direction),
                 None,
             )
         axis_origin = axis_dir = None
@@ -762,7 +764,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         elif used is None or used.get("kind") == "xy":
             used = safe.work_plane("xz")
             sk["plane"] = used
-        return safe.revolve_contour(pts, used, axis_origin=axis_origin, axis_dir=axis_dir), None
+        return safe.revolve_contour(
+            profile, used, axis_origin=axis_origin, axis_dir=axis_dir), None
     raise HistoryReplayError(f"unknown op {op!r}")
 
 
