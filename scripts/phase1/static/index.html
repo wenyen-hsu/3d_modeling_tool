@@ -215,6 +215,9 @@
     .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel [data-plane-condition][hidden] { display: none; }
     .workbench-panel [hidden] { display: none; }
+    .workbench-panel [data-sk3d-field][hidden] { display: none; }
+    #sk3d-list li { font-size: 11px; word-break: break-word; }
+    #sk3d-status.error { color: #c62828; border-color: #c62828; }
     .workbench-panel input, .workbench-panel select {
       min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
@@ -929,6 +932,34 @@
         </form>
         <div class="readout error" role="alert" aria-live="assertive"><span id="solid-pattern-error"></span></div>
       </section>
+      <section id="sketch3d-panel" class="workbench-panel" data-i18n-aria-label="workbench.sk3d_title" aria-label="3D sketch">
+        <h2><span data-i18n="workbench.sk3d_title">3D sketch · spatial curves</span></h2>
+        <div class="hint"><span data-i18n="workbench.sk3d_hint">World coordinates in mm (x, y, z). Curves are native OCCT edges; Include / Intersection use the active body.</span></div>
+        <label><span data-i18n="workbench.sk3d_kind">Entity</span><select id="sk3d-kind"><option value="point" data-i18n-option="workbench.sk3d_kind_point">Point</option><option value="line" data-i18n-option="workbench.sk3d_kind_line">Line</option><option value="arc" data-i18n-option="workbench.sk3d_kind_arc">Arc</option><option value="circle" data-i18n-option="workbench.sk3d_kind_circle">Circle</option><option value="ellipse" data-i18n-option="workbench.sk3d_kind_ellipse">Ellipse</option><option value="rectangle" data-i18n-option="workbench.sk3d_kind_rectangle">Rectangle</option><option value="spline" data-i18n-option="workbench.sk3d_kind_spline">Spline</option><option value="conic" data-i18n-option="workbench.sk3d_kind_conic">Conic</option><option value="text" data-i18n-option="workbench.sk3d_kind_text">Text</option><option value="include" data-i18n-option="workbench.sk3d_kind_include">Include</option><option value="intersection" data-i18n-option="workbench.sk3d_kind_intersection">Intersection</option></select></label>
+        <label data-sk3d-field="point" hidden><span data-i18n="workbench.sk3d_field_point">point</span><input id="sk3d-point" autocomplete="off" value="0, 0, 12" /></label>
+        <label data-sk3d-field="start" hidden><span data-i18n="workbench.sk3d_field_start">start</span><input id="sk3d-start" autocomplete="off" value="0, 0, 0" /></label>
+        <label data-sk3d-field="end" hidden><span data-i18n="workbench.sk3d_field_end">end</span><input id="sk3d-end" autocomplete="off" value="10, 0, 5" /></label>
+        <label data-sk3d-field="center" hidden><span data-i18n="workbench.sk3d_field_center">center</span><input id="sk3d-center" autocomplete="off" value="0, 0, 0" /></label>
+        <label data-sk3d-field="radius" hidden><span data-i18n="workbench.sk3d_field_radius">radius</span><input id="sk3d-radius" autocomplete="off" value="5" /></label>
+        <label data-sk3d-field="normal" hidden><span data-i18n="workbench.sk3d_field_normal">normal</span><input id="sk3d-normal" autocomplete="off" value="0, 1, 1" /></label>
+        <label data-sk3d-field="major" hidden><span data-i18n="workbench.sk3d_field_major">major</span><input id="sk3d-major" autocomplete="off" value="0, 10, 0" /></label>
+        <label data-sk3d-field="minor" hidden><span data-i18n="workbench.sk3d_field_minor">minor</span><input id="sk3d-minor" autocomplete="off" value="0, 0, 5" /></label>
+        <label data-sk3d-field="origin" hidden><span data-i18n="workbench.sk3d_field_origin">origin</span><input id="sk3d-origin" autocomplete="off" value="0, 0, 0" /></label>
+        <label data-sk3d-field="u" hidden><span data-i18n="workbench.sk3d_field_u">u</span><input id="sk3d-u" autocomplete="off" value="10, 0, 5" /></label>
+        <label data-sk3d-field="v" hidden><span data-i18n="workbench.sk3d_field_v">v</span><input id="sk3d-v" autocomplete="off" value="0, 10, 0" /></label>
+        <label data-sk3d-field="points" hidden><span data-i18n="workbench.sk3d_field_points">points</span><input id="sk3d-points" autocomplete="off" value="0, 0, 0; 5, 0, 5; 10, 5, 10" /></label>
+        <label data-sk3d-field="shoulder" hidden><span data-i18n="workbench.sk3d_field_shoulder">shoulder</span><input id="sk3d-shoulder" autocomplete="off" value="10, 5, 0" /></label>
+        <label data-sk3d-field="rho" hidden><span data-i18n="workbench.sk3d_field_rho">rho</span><input id="sk3d-rho" autocomplete="off" value="0.5" /></label>
+        <label data-sk3d-field="text" hidden><span data-i18n="workbench.sk3d_field_text">text</span><input id="sk3d-text" autocomplete="off" value="3D" /></label>
+        <label data-sk3d-field="anchor" hidden><span data-i18n="workbench.sk3d_field_anchor">anchor</span><input id="sk3d-anchor" autocomplete="off" value="0, 0, 12" /></label>
+        <label data-sk3d-field="height" hidden><span data-i18n="workbench.sk3d_field_height">height</span><input id="sk3d-height" autocomplete="off" value="5" /></label>
+        <label data-sk3d-field="edge_id" hidden><span data-i18n="workbench.sk3d_field_edge_id">edge_id</span><input id="sk3d-edge-id" autocomplete="off" value="0" /></label>
+        <label data-sk3d-field="plane_origin" hidden><span data-i18n="workbench.sk3d_field_plane_origin">plane_origin</span><input id="sk3d-plane-origin" autocomplete="off" value="5, 5, 5" /></label>
+        <label data-sk3d-field="plane_normal" hidden><span data-i18n="workbench.sk3d_field_plane_normal">plane_normal</span><input id="sk3d-plane-normal" autocomplete="off" value="1, 1, 1" /></label>
+        <button id="sk3d-add" type="button"><span data-i18n="workbench.sk3d_add">Add to 3D sketch</span></button>
+        <div id="sk3d-status" class="readout" aria-live="polite"></div>
+        <ol id="sk3d-list" class="body-list"></ol>
+      </section>
       <section id="press-pull-panel" class="workbench-panel" aria-labelledby="press-pull-heading" hidden>
         <h2 id="press-pull-heading"><span data-i18n="workbench.press_pull_panel_title">Press/Pull</span></h2>
         <div id="press-pull-face-readout" class="readout" role="status" aria-live="polite"><span data-i18n="workbench.press_pull_pick_face">Select a face in the model.</span></div>
@@ -1573,7 +1604,7 @@
     }
 
     const operationMessages = {
-      sketch: "workbench.sketch", sketch_extrude: "workbench.extrude_sketch",
+      sketch: "workbench.sketch", sketch3d: "workbench.sk3d_title", sketch_extrude: "workbench.extrude_sketch",
       sketch_revolve: "workbench.revolve_sketch", box: "workbench.box",
       extrude: "workbench.extrude", revolve: "workbench.revolve", sweep: "workbench.sweep",
       loft: "workbench.loft", contour: "workbench.contour_extrude", boolean: "workbench.legacy_boolean",
@@ -2439,6 +2470,7 @@
       syncConstructionPlanePicker(mesh);
       showSketch(mesh.sketch);
       showSelectionOverlays(mesh);
+      showSketch3d(mesh.sketch3d);
       renderSketchConstraints(mesh.sketch);
       renderParameters(mesh);
       renderConfigurations(mesh);
@@ -6315,6 +6347,118 @@
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));
     });
+
+    const SK3D_FIELDS = {"point": ["point"], "line": ["start", "end"], "arc": ["center", "radius", "normal", "start", "end"], "circle": ["center", "radius", "normal"], "ellipse": ["center", "major", "minor"], "rectangle": ["origin", "u", "v"], "spline": ["points"], "conic": ["start", "end", "shoulder", "rho"], "text": ["text", "anchor", "u", "v", "height"], "include": ["edge_id"], "intersection": ["plane_origin", "plane_normal"]};
+    const SK3D_KIND_KEYS = { point: "workbench.sk3d_kind_point", line: "workbench.sk3d_kind_line", arc: "workbench.sk3d_kind_arc", circle: "workbench.sk3d_kind_circle", ellipse: "workbench.sk3d_kind_ellipse", rectangle: "workbench.sk3d_kind_rectangle", spline: "workbench.sk3d_kind_spline", conic: "workbench.sk3d_kind_conic", text: "workbench.sk3d_kind_text", include: "workbench.sk3d_kind_include", intersection: "workbench.sk3d_kind_intersection" };
+    const SK3D_SCALARS = new Set(["radius", "rho", "height", "edge_id"]);
+    let sketch3dGroup = null;
+    let sketch3dEntityFocus = null;
+
+    function sk3dVector(text) {
+      return String(text).split(",").map((part) => (part.trim() === "" ? NaN : Number(part)));
+    }
+
+    function sk3dReadEntity() {
+      const kind = document.getElementById("sk3d-kind").value;
+      const entity = { kind };
+      (SK3D_FIELDS[kind] || []).forEach((field) => {
+        const raw = document.getElementById("sk3d-" + field.replace("_", "-")).value;
+        if (field === "text") entity.text = raw;
+        else if (field === "points") entity.points = raw.split(";").filter((p) => p.trim()).map(sk3dVector);
+        else if (field === "edge_id") entity.edge_id = raw.trim() === "" ? null : Number(raw);
+        else if (SK3D_SCALARS.has(field)) entity[field] = raw.trim() === "" ? null : Number(raw);
+        else entity[field] = sk3dVector(raw);
+      });
+      return entity;
+    }
+
+    function syncSk3dFields() {
+      const active = new Set(SK3D_FIELDS[document.getElementById("sk3d-kind").value] || []);
+      document.querySelectorAll("[data-sk3d-field]").forEach((field) => {
+        field.hidden = !active.has(field.dataset.sk3dField);
+      });
+    }
+
+    function sk3dMetricText(entity) {
+      const fmt = (v) => (typeof v === "number" ? Number(v.toFixed(4)) : Array.isArray(v) ? "[" + v.map(fmt).join(", ") + "]" : v);
+      return Object.entries(entity.metrics || {})
+        .filter(([key]) => !["endpoints", "bbox"].includes(key))
+        .map(([key, value]) => key + "=" + fmt(value)).join(" · ");
+    }
+
+    function showSketch3d(sketch3d) {
+      if (sketch3dGroup) scene.remove(sketch3dGroup);
+      sketch3dGroup = new THREE.Group();
+      const list = document.getElementById("sk3d-list");
+      list.replaceChildren();
+      (sketch3d && sketch3d.entities || []).forEach((entity) => {
+        const color = entity.reference ? 0x2f8cff : (entity.id === sketch3dEntityFocus ? 0xff3355 : 0xff8a1a);
+        (entity.curves || []).forEach((samples) => {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(samples.flat(), 3));
+          const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, depthTest: false }));
+          line.renderOrder = 5;
+          line.userData.sketch3dId = entity.id;
+          sketch3dGroup.add(line);
+        });
+        if ((entity.points || []).length) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute("position", new THREE.Float32BufferAttribute(entity.points.flat(), 3));
+          const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: 7, sizeAttenuation: false, depthTest: false }));
+          pts.renderOrder = 6;
+          sketch3dGroup.add(pts);
+        }
+        const item = document.createElement("li");
+        item.dataset.sk3dId = entity.id;
+        item.dataset.sk3dKind = entity.kind;
+        const kindLabel = document.createElement("span");
+        setText(kindLabel, SK3D_KIND_KEYS[entity.kind] || "workbench.operation_raw", { value: entity.kind });
+        item.append(entity.id + " · ", kindLabel);
+        if (entity.reference) {
+          const ref = document.createElement("span");
+          setText(ref, "workbench.sk3d_reference", {});
+          item.append(" · ", ref);
+        }
+        item.append(" · " + sk3dMetricText(entity));
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "sk3d-delete";
+        del.textContent = "×";
+        setTranslatedAttribute(del, "title", "workbench.sk3d_delete", {});
+        del.addEventListener("click", () => sketch3dPost({ action: "delete", entity_id: entity.id }));
+        item.appendChild(del);
+        list.appendChild(item);
+      });
+      scene.add(sketch3dGroup);
+    }
+
+    async function sketch3dPost(body) {
+      if (workbenchBusy) return;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      const status = document.getElementById("sk3d-status");
+      try {
+        const result = await post("/api/sketch3d", body);
+        show(result);
+        const entities = (result.sketch3d && result.sketch3d.entities) || [];
+        const last = entities[entities.length - 1];
+        status.dataset.state = "ok";
+        status.classList.remove("error");
+        if (body.action === "add" && last) setText(status, "workbench.sk3d_added", { id: last.id, metrics: sk3dMetricText(last) });
+        else setText(status, "workbench.sk3d_updated", { count: entities.length });
+      }
+      catch (err) {
+        status.dataset.state = "error";
+        status.classList.add("error");
+        setText(status, "workbench.sk3d_rejected", { error: (err.payload && err.payload.error) || err.message });
+        surfaceFailure(err.payload, err.message);
+      }
+      finally { setWorkbenchBusy(false); }
+    }
+
+    document.getElementById("sk3d-kind").addEventListener("change", syncSk3dFields);
+    document.getElementById("sk3d-add").addEventListener("click", () => sketch3dPost({ action: "add", entity: sk3dReadEntity() }));
+    syncSk3dFields();
 
     async function sketchPost(body) {
       if (workbenchBusy) return;

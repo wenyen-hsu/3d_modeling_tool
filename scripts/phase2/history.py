@@ -31,6 +31,7 @@ THREAD_CATALOG = json.loads(SAFE_PATH.with_name("thread-standards.json").read_te
 THREAD_STANDARDS = [series["id"] for series in THREAD_CATALOG["series"]]
 THREAD_DESIGNATIONS = [entry["designation"] for series in THREAD_CATALOG["series"] for entry in series["sizes"]]
 CONFIGURATION_COLUMNS_PATH = Path(__file__).with_name("configuration_columns.py")
+SKETCH3D_PATH = Path(__file__).resolve().parent.parent / "phase3" / "sketch3d.py"
 
 
 def _load_module(name, path):
@@ -51,6 +52,21 @@ _columns = _load_module("phase2_configuration_columns", CONFIGURATION_COLUMNS_PA
 ParameterError = _sketch.ParameterError
 ConfigurationError = _configurations.ConfigurationError
 
+
+def _load_sketch3d():
+    import sys
+
+    spec = importlib.util.spec_from_file_location("phase3_sketch3d", SKETCH3D_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {SKETCH3D_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["phase3_sketch3d"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_sketch3d = _load_sketch3d()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -65,7 +81,7 @@ CREATE_OPS = (
     "sketch_revolve",
     "import_step",
 )
-SKETCH_OPS = ("sketch",)
+SKETCH_OPS = ("sketch", "sketch3d")
 MODIFY_OPS = (
     "fillet",
     "chamfer",
@@ -125,7 +141,7 @@ PARAMETER_NODE = "document_parameters"
 
 BODY_TARGET_OPS = MODIFY_OPS + (
     "plane_offset", "plane_tangent", "plane_perpendicular", "axis_edge", "sketch",
-    "axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_center",
+    "sketch3d", "axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_center",
     "point_edge_plane", "point_path",
 )
 PATTERN_MIRROR_OPS = ("mirror", "pattern_rect", "pattern_circ", "pattern_path")
@@ -476,6 +492,7 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "sketch": {},
     "sketch_extrude": {"distance": 4.0, "region_ids": None, "result_mode": "separate"},
     "sketch_revolve": {"angle_deg": 360.0, "region_ids": None, "result_mode": "separate"},
+    "sketch3d": {"entities": []},
 }
 
 
@@ -751,6 +768,7 @@ class WorkBook:
         self.plane = safe.work_plane("xy")
         self.axis = safe.work_axis("z")
         self.point = safe.work_point((0.0, 0.0, 0.0), name="origin")
+        self.sketch3d: dict[str, dict] = {}
         self._seed()
 
     def _seed(self) -> None:
@@ -1540,6 +1558,14 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             )
         )
         return body, pre_fillet
+    if op == "sketch3d":
+        try:
+            works.sketch3d[node.id] = _sketch3d.evaluate_sketch(
+                p, body, edge_lister=lambda raw: safe._unique_edge_polylines(raw, 0.2)[1]
+            )
+        except _sketch3d.Sketch3DError as exc:
+            raise HistoryReplayError(f"3D sketch {node.id}: {exc}") from exc
+        return body, pre_fillet
     if op == "sketch":
         if p.get("plane_ref"):
             plane = works.resolve_plane(_named_reference(p["plane_ref"], "sketch plane"))
@@ -1888,6 +1914,7 @@ class HistoryDAG:
                 "axes": self.works.axes,
                 "points": self.works.points,
                 "systems": self.works.systems,
+                "sketch3d": self.works.sketch3d,
                 "plane": self.works.plane,
                 "axis": self.works.axis,
                 "point": self.works.point,
@@ -1917,6 +1944,7 @@ class HistoryDAG:
         self.works.axes = work_snap["axes"]
         self.works.points = work_snap["points"]
         self.works.systems = work_snap["systems"]
+        self.works.sketch3d = work_snap["sketch3d"]
         self.works.plane = work_snap["plane"]
         self.works.axis = work_snap["axis"]
         self.works.point = work_snap["point"]

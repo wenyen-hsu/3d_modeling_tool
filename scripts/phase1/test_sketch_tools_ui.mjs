@@ -723,5 +723,40 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
       assert.equal(JSON.stringify((await (await page.request.get(base + "/api/session")).json()).history), before);
     });
   }
+  await t.test("spatial sketch panel adds point/line and rejects coincident endpoints atomically", async () => {
+    await page.keyboard.press("Escape");
+    const empty = await (await page.request.post(base + "/api/sketch3d", { data: { action: "new" } })).json();
+    assert.equal(empty.ok, true, JSON.stringify(empty));
+    await page.reload();
+    await page.waitForSelector("#view canvas");
+    async function submit() {
+      const response = page.waitForResponse((r) => r.url().endsWith("/api/sketch3d") && r.request().method() === "POST");
+      await page.locator("#sk3d-add").click();
+      const value = await (await response).json();
+      await page.waitForFunction(() => !document.getElementById("sk3d-add").disabled);
+      return value;
+    }
+    await page.locator("#sk3d-kind").selectOption("point");
+    await page.locator("#sk3d-point").fill("2, 3, 4");
+    const point = await submit();
+    assert.equal(point.ok, true, JSON.stringify(point));
+    assert.deepEqual(point.sketch3d.entities.at(-1).points, [[2, 3, 4]]);
+    await page.locator("#sk3d-kind").selectOption("line");
+    await page.locator("#sk3d-start").fill("0, 0, 0");
+    await page.locator("#sk3d-end").fill("10, 0, 5");
+    const line = await submit();
+    assert.equal(line.ok, true, JSON.stringify(line));
+    near(line.sketch3d.entities.at(-1).length, Math.sqrt(125), 1e-7);
+    await page.locator("#sk3d-end").fill("0, 0, 0");
+    const rejected = await submit();
+    assert.equal(rejected.ok, false);
+    const after = await (await page.request.get(base + "/api/session")).json();
+    assert.deepEqual(after.history, line.history);
+    assert.deepEqual(after.sketch3d, line.sketch3d);
+    assert.deepEqual(after.undo_redo, line.undo_redo);
+    assert.equal(await page.locator("#sk3d-status").getAttribute("data-state"), "error");
+    assert.equal(await page.locator("#sk3d-end").inputValue(), "0, 0, 0");
+    await page.screenshot({ path: join(evidence, "spatial-sketch-rejection.png") });
+  });
   assert.deepEqual(errors, []);
 });
