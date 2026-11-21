@@ -237,8 +237,7 @@ def test_open_conversion_and_grids():
         safe.tspline_patches_to_solid([], closed=True)
     with pytest.raises(safe.KernelAssertError, match="square grids of size >=4 required"):
         safe.tspline_patches_to_solid([[[[0, 0, 0]]]], closed=True)
-    with pytest.raises(t.TSplineError, match="conversion: requires quad cage faces"):
-        t.limit_grids(t.form_sphere())
+    assert len(t.limit_grids(t.form_sphere())) == sum(map(len, t.form_sphere()["faces"]))
     with pytest.raises(safe.KernelAssertError, match="tolerance must be positive"):
         safe.tspline_patches_to_solid(grids, closed=True, tolerance=0)
 
@@ -376,3 +375,21 @@ def test_display_budget_and_pure_module():
             assert not (node.module or "").startswith("OCP")
     mesh = t.display_mesh(t.form_box(divisions=(18, 18, 18)))
     assert len(mesh["indices"])//3 <= 60000
+
+
+@pytest.mark.parametrize("cage", [t.form_sphere(), t.form_modify(box(), "insert_point", edge=[0, 1], t=.5)], ids=["sphere", "insert-point"])
+def test_nonquad_conversion(cage):
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+
+    before = copy.deepcopy(cage)
+    solid = t.form_to_brep(cage, converter=safe.tspline_patches_to_solid)
+    assert solid.is_manifold_solid() and solid.volume() > 0
+    exp = TopExp_Explorer(solid.raw, TopAbs_FACE)
+    count = 0
+    while exp.More():
+        count += 1
+        exp.Next()
+    assert count == sum(map(len, cage["faces"]))
+    assert solid.volume() == pytest.approx(t.stats(cage)["limit_volume"], rel=.01)
+    assert cage == before

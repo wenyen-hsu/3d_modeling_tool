@@ -487,7 +487,8 @@ def limit_grids(cage, level=3):
     """One uniform, limit-projected grid per original quad face."""
     c = validate(cage)
     _integer(level, 1, 5, "level")
-    _fail(all(len(f) == 4 for f in c["faces"]), "conversion: requires quad cage faces")
+    if any(len(f) != 4 for f in c["faces"]):
+        c, _ = _step(c)
     grids = [[[f[0], f[3]], [f[1], f[2]]] for f in c["faces"]]
     for _ in range(level):
         edges = _edges(c["faces"])

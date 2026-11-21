@@ -109,9 +109,10 @@ approximately 60,000 triangles. `stats` uses a denser level-4 limit-projected
 mesh for area/volume estimates; open cages have `limit_volume: null`.
 `form_to_brep(cage, converter=safe.tspline_patches_to_solid)` samples level-3,
 9-by-9 limit grids and constructs a native OCCT solid with one spline face per
-cage face. Conversion currently requires a closed, all-quad cage. Triangles and
-n-gons remain editable/evaluable, but their conversion is explicitly rejected
-rather than silently changing the one-cage-face/one-B-rep-face correspondence.
+cage face for all-quad cages. If any face is not a quad, conversion first applies
+one Catmull-Clark level to the entire cage; the B-rep face count then equals the
+sum of the original polygon side counts. This refinement does not change the
+persistent cage. Open forms cannot be converted to solids.
 
 Match, Pull, and B-rep-face conversion take injected samplers/projectors; the
 native implementations are `safe.edge_polyline`, `safe.closest_points_on_body`,
