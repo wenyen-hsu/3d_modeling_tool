@@ -17,33 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import selection_filters as filters
 import viewer
-
-
-def selection_fixture(backup_path):
-    session = viewer.Session(document_backup_path=backup_path)
-    sketch = viewer._hist._sketch.empty_sketch(session.dag.safe.work_plane("xy"))
-    sketch["points"] = {"P1": [2, 3], "P2": [2, 3], "Q1": [12, 3],
-                        "A": [20, 0], "B": [24, 0], "C": [24, 4], "D": [20, 4]}
-    sketch["lines"] = {"S1": ["P1", "Q1"], "AB": ["A", "B"], "BC": ["B", "C"],
-                       "CD": ["C", "D"], "DA": ["D", "A"]}
-    sketch["constraints"] = [
-        {"id": "DIM_D1", "kind": "distance", "a": "P1", "b": "Q1", "value": 10.0},
-        {"id": "CONSTRAINT_COINCIDENT_1", "kind": "coincident", "a": "P1", "b": "P2"},
-    ]
-    rows = [
-        ("BODY_A", "box", {"origin": [0, 0, 0], "length": 10, "width": 10, "height": 10, "new_body": True}),
-        ("B_FRONT", "box", {"origin": [40, 0, 10], "length": 10, "width": 10, "height": 2, "new_body": True}),
-        ("B_BACK", "box", {"origin": [40, 0, 0], "length": 10, "width": 10, "height": 2, "new_body": True}),
-        ("FEATURE_EXTRUDE_1", "extrude", {"direction": [0, 0, 1], "distance": 2, "new_body": True}),
-        ("WORK_W1", "plane_offset", {"name": "W1", "distance": 5}),
-        ("SKETCH_1", "sketch", sketch),
-    ]
-    definitions = []
-    for ident, op, params in rows:
-        definitions.append({"id": ident, "op": op, "params": params, "query": None,
-                            "parents": [definitions[-1]["id"]] if definitions else []})
-    session.dag = viewer._fresh_dag(definitions)
-    return session
+from selection_fixture import selection_fixture
 
 
 class SelectionFilterTests(unittest.TestCase):
