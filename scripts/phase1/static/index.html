@@ -690,6 +690,7 @@
         + (selected.xyz ? `\nxyz: ${selected.xyz.map((v) => Number(v.toFixed(4))).join(", ")} mm` : "")
         + (selected.value !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.value} ${selected.units || ""}` : "")
         + (selected.payload !== undefined ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.payload}` : "")
+        + (selected.members ? `\n${workbenchUI.t("selectionFilters.info")}: ${selected.members.join(", ")}` : "")
         : workbenchUI.t("selectionFilters.none");
       const key = (filteredError || "").replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
       document.getElementById("filtered-selection-error").textContent = filteredError
@@ -1450,6 +1451,7 @@
         })
       );
       rendered.userData.meshBodyId = body.id;
+      rendered.userData.meshFaceGroups = body.face_groups || {};
       annotate(rendered, "mesh_body", body.id);
       group.add(rendered);
       return rendered;
@@ -1533,11 +1535,29 @@
     }
 
     function highlightFilteredSelection() {
+      selectionOverlayGroup.children.filter((object) => object.userData.meshGroupHighlight).forEach((object) => {
+        selectionOverlayGroup.remove(object);
+        object.geometry.dispose();
+        object.material.dispose();
+      });
       selectionOverlayGroup.children.forEach((object) => {
         const selected = filteredSelection && object.userData.selectionKind === filteredSelection.kind
           && object.userData.selectionId === filteredSelection.id;
         if (object.userData.baseScale) object.scale.copy(object.userData.baseScale).multiplyScalar(selected ? 1.4 : 1);
       });
+      if (filteredSelection?.kind === "mesh_face_group") {
+        const body = current?.mesh_bodies?.[filteredSelection.owner];
+        const members = body?.face_groups?.[filteredSelection.local_id];
+        if (!members) return;
+        const positions = members.flatMap((index) => body.triangles[index].flatMap((vertex) => body.vertices[vertex]));
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+        const highlight = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xffc857,
+          transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+        highlight.userData.meshGroupHighlight = true;
+        selectionOverlayGroup.add(highlight);
+      }
     }
 
     function showSelectionOverlays(mesh) {
@@ -1609,8 +1629,10 @@
         const data = hit.object.userData;
         if (data.meshBodyId && hit.object.isMesh) {
           const bodyKind = filterState.enabled_kinds.includes("mesh_body");
-          hits.push({ kind: bodyKind ? "mesh_body" : "mesh_face",
-            id: bodyKind ? data.meshBodyId : `${data.meshBodyId}:mesh_face:t${hit.faceIndex}`,
+          const group = Object.keys(data.meshFaceGroups || {}).sort().find((id) => data.meshFaceGroups[id].includes(hit.faceIndex));
+          const groupKind = filterState.enabled_kinds.includes("mesh_face_group") && group !== undefined;
+          hits.push({ kind: bodyKind ? "mesh_body" : groupKind ? "mesh_face_group" : "mesh_face",
+            id: bodyKind ? data.meshBodyId : groupKind ? `${data.meshBodyId}:mesh_face_group:${group}` : `${data.meshBodyId}:mesh_face:t${hit.faceIndex}`,
             triangleIndex: hit.faceIndex, distance: hit.distance, occludes: true });
         } else if (data.componentId && hit.object.isMesh) {
           hits.push({ kind: "component", id: data.componentId, distance: hit.distance, occludes: true });
@@ -1642,7 +1664,7 @@
         await pickFiltered(null, true);
         return;
       }
-      const throughRay = filterState.select_through && ["body", "component", "mesh_body", "mesh_face"].includes(chosen.kind);
+      const throughRay = filterState.select_through && ["body", "component", "mesh_body", "mesh_face", "mesh_face_group"].includes(chosen.kind);
       if (!await pickFiltered(chosen, throughRay)) return;
       if ((chosen.kind === "body_face" || chosen.kind === "body_edge") && chosen.owner === current.active_body_id) {
         await selectFromPointer({ kind: chosen.kind === "body_face" ? "face" : "edge", id: chosen.localId });

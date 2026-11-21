@@ -52,7 +52,8 @@ def build_fixture(name, backup_path=None):
                      (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
         obj = "\n".join(["v " + " ".join(map(str, point)) for point in vertices]
                         + ["f " + " ".join(str(i + 1) for i in face) for face in triangles])
-        session.import_mesh(obj.encode(), "closed_cube.obj", "mm")
+        imported = session.import_mesh(obj.encode(), "closed_cube.obj", "mm")
+        session.dag.edit(imported["imported_mesh_id"], {"face_groups": {"G_TOP": [0, 1]}})
         facets = []
         for face in (((60, 0, 5), (62, 0, 5), (62, 2, 5)),
                      ((60, 0, 5), (62, 2, 5), (60, 2, 5))):

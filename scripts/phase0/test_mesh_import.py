@@ -55,6 +55,24 @@ TRANSFORMED_3MF = '''<?xml version="1.0" encoding="UTF-8"?>
 
 
 class MeshImportTests(unittest.TestCase):
+    def test_optional_face_groups_are_preserved_without_geometry_changes(self):
+        mesh = parse_mesh((FIXTURES / "mesh-open-ascii.stl").read_bytes(), "part.stl", "mm")
+        self.assertNotIn("face_groups", mesh)
+        mesh["face_groups"] = {"G": [0]}
+        validated = validate_canonical_mesh(mesh)
+        self.assertEqual(validated, mesh)
+        validated["face_groups"]["G"].append(0)
+        self.assertEqual(mesh["face_groups"], {"G": [0]})
+        mesh["face_groups"] = {}
+        self.assertEqual(validate_canonical_mesh(mesh)["face_groups"], {})
+
+    def test_face_groups_reject_invalid_ids_and_triangle_references(self):
+        mesh = parse_mesh((FIXTURES / "mesh-open-ascii.stl").read_bytes(), "part.stl", "mm")
+        for groups in ([], {"": [0]}, {1: [0]}, {"G": []}, {"G": [1]}, {"G": [-1]},
+                       {"G": [True]}, {"G": [0.0]}, {"G": [0, 0]}, {"G": "t0"}):
+            with self.subTest(groups=groups), self.assertRaises(MeshImportError):
+                validate_canonical_mesh({**mesh, "face_groups": groups})
+
     def test_ascii_stl_open_surface_is_retained_with_topology_warning(self):
         mesh = parse_mesh((FIXTURES / "mesh-open-ascii.stl").read_bytes(), "part.stl", "mm")
         self.assertEqual(mesh["source_format"], "stl")

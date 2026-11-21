@@ -28,6 +28,7 @@ KIND_LABELS = {
     "joint_origin": ("Joint Origins", "接頭原點"),
     "mesh_body": ("Mesh bodies", "網格實體"),
     "mesh_face": ("Mesh faces", "網格面"),
+    "mesh_face_group": ("Mesh Face Groups", "網格面群組"),
 }
 DIMENSION_KINDS = frozenset({
     "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle",
@@ -224,6 +225,13 @@ def _resolve_mesh(bodies, kind, ident):
     if kind == "mesh_body":
         if ident in bodies:
             return {"kind": kind, "id": ident}
+    elif kind == "mesh_face_group":
+        owner, separator, local = ident.rpartition(":mesh_face_group:")
+        body = bodies.get(owner)
+        if separator and body and local in body.get("face_groups", {}):
+            indices = list(body["face_groups"][local])
+            return {"kind": kind, "id": ident, "owner": owner, "local_id": local,
+                    "members": [f"t{i}" for i in indices], "triangle_indices": indices}
     else:
         owner, separator, local = ident.rpartition(":mesh_face:")
         body = bodies.get(owner)
@@ -324,8 +332,13 @@ def pick_ray(session, origin, direction, state: FilterState | None = None) -> li
         hit = _ray_hit({"positions": mesh["vertices"], "indices": mesh["triangles"]}, origin, direction)
         if hit:
             distance, triangle = hit
-            kind = "mesh_body" if "mesh_body" in state.enabled_kinds else "mesh_face"
-            ident = owner if kind == "mesh_body" else f"{owner}:mesh_face:t{triangle}"
+            group = next((gid for gid, members in sorted(mesh.get("face_groups", {}).items()) if triangle in members), None)
+            if "mesh_body" in state.enabled_kinds:
+                kind, ident = "mesh_body", owner
+            elif "mesh_face_group" in state.enabled_kinds and group is not None:
+                kind, ident = "mesh_face_group", f"{owner}:mesh_face_group:{group}"
+            else:
+                kind, ident = "mesh_face", f"{owner}:mesh_face:t{triangle}"
             hits.append({"kind": kind, "id": ident, "distance": distance,
                          "xyz": (origin + distance * direction).tolist()})
     hits.sort(key=lambda hit: (hit["distance"], hit["id"]))
