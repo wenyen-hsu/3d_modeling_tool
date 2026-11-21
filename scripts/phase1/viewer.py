@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -32,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import combinations
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 HERE = Path(__file__).resolve().parent
@@ -536,6 +537,71 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
         {key: copy.deepcopy(node[key]) for key in ("id", "op", "params", "query", "parents")}
         for node in dag.to_list()
     ]
+
+
+def _dxf_sketch(source: bytes) -> dict:
+    sketch = _hist._sketch.empty_sketch()
+    lines = source.decode("utf-8-sig").splitlines()
+    if len(lines) % 2:
+        raise ValueError("DXF has a truncated group pair")
+    groups = [(int(code), value.strip()) for code, value in zip(lines[::2], lines[1::2])]
+    if not groups or groups.pop() != (0, "EOF"):
+        raise ValueError("DXF has no EOF marker")
+    sections = {}
+    cursor = 0
+    while cursor < len(groups):
+        if (
+            cursor + 1 == len(groups)
+            or groups[cursor] != (0, "SECTION")
+            or groups[cursor + 1][0] != 2
+        ):
+            raise ValueError("DXF has invalid section framing")
+        name = groups[cursor + 1][1]
+        if name in sections:
+            raise ValueError("DXF repeats a section")
+        end = groups.index((0, "ENDSEC"), cursor + 2)
+        sections[name] = groups[cursor + 2:end]
+        cursor = end + 1
+    header = sections.get("HEADER", [])
+    if not any(a == (9, "$INSUNITS") and b == (70, "4") for a, b in zip(header, header[1:])):
+        raise ValueError("DXF requires explicit millimetre insertion units")
+
+    entities = sections.get("ENTITIES", [])
+    layers = {}
+    cursor = 0
+    while cursor < len(entities):
+        code, kind = entities[cursor]
+        if code != 0 or kind not in {"LINE", "CIRCLE"}:
+            raise ValueError("DXF supports only LINE and CIRCLE model-space entities")
+        cursor += 1
+        fields = {}
+        while cursor < len(entities) and entities[cursor][0] != 0:
+            tag, value = entities[cursor]
+            fields[tag] = value
+            cursor += 1
+        if len(layers) >= 100 or not fields.get(8):
+            raise ValueError("DXF requires layers and supports at most 100 entities")
+        if (
+            fields.get(67, "0") != "0"
+            or any(float(fields.get(tag, 0)) != 0 for tag in (30, 31, 39, 210, 220))
+            or float(fields.get(230, 1)) != 1
+        ):
+            raise ValueError("DXF requires flat XY model-space entities")
+        required = (10, 20, 11, 21) if kind == "LINE" else (10, 20, 40)
+        if any(tag not in fields for tag in required):
+            raise ValueError(f"DXF {kind} is missing coordinates or radius")
+        start = (float(fields[10]), float(fields[20]))
+        if kind == "LINE":
+            end = (float(fields[11]), float(fields[21]))
+            if start == end:
+                raise ValueError("DXF LINE has zero length")
+            entity_id = _hist._sketch.add_line(sketch, start, end)
+        else:
+            entity_id = _hist._sketch.add_circle(sketch, start, float(fields[40]))
+        layers[entity_id] = fields[8]
+    if not layers:
+        raise ValueError("DXF contains no supported model-space entities")
+    return {**sketch, "source_layers": layers}
 
 
 def _fresh_dag(definitions: list[dict], body_id: str | None = None) -> HistoryDAG:
@@ -1593,6 +1659,36 @@ class Session:
             raise DocumentError("backup_corrupt", "the last-saved backup is invalid and was not recovered") from exc
 
     @_session_locked
+    def open_exchange(self, filename: str, source: bytes) -> dict:
+        name = Path(filename).name.strip()
+        suffix = Path(name).suffix.lower().lstrip(".")
+        candidate = HistoryDAG()
+        if not 1 <= len(name) <= 120 or not 0 < len(source) <= candidate.safe.MAX_EXCHANGE_BYTES:
+            raise DocumentError("invalid_exchange", "invalid exchange filename or size")
+        try:
+            if suffix == "dxf":
+                candidate.add("sketch", _dxf_sketch(source))
+            elif suffix in candidate.safe.EXCHANGE_SOLID_FORMATS:
+                candidate.add("import_solid", {
+                    "format": suffix, "source": base64.b64encode(source).decode("ascii"),
+                })
+            else:
+                raise ValueError("unsupported exchange format")
+        except Exception as exc:
+            raise DocumentError("invalid_exchange", f"{suffix.upper()} import rejected: {exc}") from exc
+        document, _ = _encode_document_v2({
+            "format": DOCUMENT_FORMAT,
+            "name": name,
+            "units": "mm",
+            "material": dict(DEFAULT_MATERIAL),
+            "history": _history_definitions(candidate),
+            "components": [],
+            "assembly": None,
+            "undo_redo": {"version": 1, "undo": [], "redo": []},
+        })
+        return self.load_document(document)
+
+    @_session_locked
     def load_document(self, document: dict, recovered: bool = False) -> dict:
         version, source_digest = _validate_document_envelope(document)
         _validate_document_shapes(document)
@@ -1967,6 +2063,7 @@ class Session:
             "lines": sk["lines"],
             "circles": sk.get("circles") or {},
             "circles3": circles3,
+            **({"source_layers": sk["source_layers"]} if "source_layers" in sk else {}),
             "splines": splines,
             "projected": sk.get("projected") or {},
             "constraints": sk.get("constraints") or [],
@@ -4135,6 +4232,20 @@ class Handler(BaseHTTPRequestHandler):
             raise DocumentError("invalid_json", "document JSON is invalid or truncated")
         return raw
 
+    def _read_raw_exchange(self) -> bytes:
+        if self.headers.get("Content-Type") != "application/octet-stream":
+            raise DocumentError("invalid_request", "exchange import requires application/octet-stream")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise DocumentError("invalid_request", "invalid exchange content length") from exc
+        if not 0 < length <= SESSION.dag.safe.MAX_EXCHANGE_BYTES:
+            raise DocumentError("invalid_exchange", "exchange file must be between 1 byte and 2 MiB")
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise DocumentError("invalid_exchange", "exchange upload is truncated")
+        return raw
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
@@ -4224,6 +4335,12 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/document/import":
                 document = _parse_document_bytes(self._read_raw_document())
                 self._json(200, SESSION.load_document(document))
+                return
+            if parsed.path == "/api/exchange/open":
+                names = parse_qs(parsed.query).get("filename", [])
+                if len(names) != 1:
+                    raise DocumentError("invalid_request", "exchange import requires one filename")
+                self._json(200, SESSION.open_exchange(names[0], self._read_raw_exchange()))
                 return
             if parsed.path == "/api/document/recover":
                 self._json(200, SESSION.recover_document())
