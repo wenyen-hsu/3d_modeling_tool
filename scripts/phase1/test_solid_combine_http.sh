@@ -116,4 +116,33 @@ assert combined["history"][-1]["params"] == {
     "keep_tools": False,
 }
 print("PASS POST /api/session/apply records a target-preserving Combine")
+
+status, retained_tool = request("/api/session/apply", {
+    "op": "box",
+    "args": {"origin": [30, 0, 0], "length": 2, "width": 2, "height": 2, "new_body": True},
+})
+assert status == 200 and len(retained_tool["bodies"]) == 2
+retained_tool_id = retained_tool["active_body_id"]
+
+status, kept = request("/api/session/apply", {
+    "op": "combine",
+    "args": {
+        "operation": "difference",
+        "target_body_id": target_id,
+        "tool_body_ids": [retained_tool_id],
+        "keep_tools": True,
+    },
+})
+assert status == 200 and len(kept["bodies"]) == 2
+status, selected_tool = request("/api/session/active-body", {"body_id": retained_tool_id})
+assert status == 200 and selected_tool["active_body_id"] == retained_tool_id
+status, saved_document = request("/api/document/save", {})
+assert status == 200 and saved_document["active_body_id"] == retained_tool_id
+
+status, switched_target = request("/api/session/active-body", {"body_id": target_id})
+assert status == 200 and switched_target["active_body_id"] == target_id
+status, reopened = request("/api/document/import", saved_document)
+assert status == 200 and reopened["active_body_id"] == retained_tool_id
+assert {body["id"] for body in reopened["bodies"]} == {target_id, retained_tool_id}
+print("PASS save/open restores explicitly selected retained tool body")
 PY

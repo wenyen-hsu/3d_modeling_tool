@@ -260,6 +260,42 @@ class DocumentRecoveryTests(unittest.TestCase):
             flush=True,
         )
 
+    def test_recovery_restores_saved_active_body_selection(self) -> None:
+        target_id = self.session.apply(
+            "box",
+            {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 8.0, "height": 6.0},
+        )["active_body_id"]
+        tool_id = self.session.apply(
+            "box",
+            {
+                "origin": [6.0, 1.0, 1.0],
+                "length": 6.0,
+                "width": 6.0,
+                "height": 4.0,
+                "new_body": True,
+            },
+        )["active_body_id"]
+        self.session.apply(
+            "combine",
+            {
+                "operation": "intersection",
+                "target_body_id": target_id,
+                "tool_body_ids": [tool_id],
+                "keep_tools": True,
+            },
+        )
+        self.session.select_body(tool_id)
+        saved = json.loads(self.session.save_document_to_backup())
+        self.assertEqual(saved["active_body_id"], tool_id)
+        self.session.select_body(target_id)
+
+        restarted = Session(document_backup_path=self.backup_path)
+        payload = restarted.recover_document()
+        self.assertEqual(payload["document_status"]["state"], "recovered")
+        self.assertEqual(payload["active_body_id"], tool_id)
+        self.assertAlmostEqual(payload["physical"]["part"]["volume_mm3"], 144.0, places=6)
+        self.assertEqual(payload["physical"]["part"]["centroid_mm"], [9.0, 4.0, 3.0])
+
     def test_tuple_history_parameters_save_and_recover_as_json_arrays(self) -> None:
         self.session.apply("box")
         self.session.apply("translate", {"offset": (2.0, 0.0, 0.0)})

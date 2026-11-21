@@ -365,6 +365,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
     else:
         required |= {"undo_redo", "integrity"}
         allowed |= {"undo_redo", "integrity"}
+        allowed.add("active_body_id")
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -595,6 +596,12 @@ def _validated_undo_redo(document: dict) -> tuple[list[list[dict]], list[list[di
 def _validate_document_shapes(document: dict) -> None:
     material_keys = {"name", "density_kg_m3"}
     history_keys = {"id", "op", "params", "query", "parents"}
+    if (
+        "active_body_id" in document
+        and document["active_body_id"] is not None
+        and type(document["active_body_id"]) is not str
+    ):
+        raise DocumentError("invalid_document", "active_body_id must be a string or null")
     if type(document.get("material")) is not dict or set(document["material"]) != material_keys:
         raise DocumentError("invalid_document", "document material has an invalid shape")
     if type(document.get("history")) is not list or len(document["history"]) > 1000 or any(
@@ -668,6 +675,7 @@ class Session:
             "checksum": None,
         }
         self._validated_document_digest: str | None = None
+        self._persist_active_body_selection = False
         self.components: dict[str, dict] = {}
         self.component_bodies: dict[str, object] = {}
         self._surface_measurement = None
@@ -876,11 +884,15 @@ class Session:
     def select_body(self, body_id: object) -> dict:
         if type(body_id) is not str:
             raise ValueError("body_id must be a string")
+        previous_body_id = self.dag.active_body_id
         try:
             self.dag.select_body(body_id)
         except HistoryReplayError as exc:
             raise ValueError(str(exc)) from exc
         self._surface_measurement = None
+        if self.dag.active_body_id != previous_body_id:
+            self._persist_active_body_selection = True
+            self._mark_document_modified()
         return self.payload()
 
     @_session_locked
@@ -895,6 +907,7 @@ class Session:
         self.dag.reset()
         self.undo_stack = []
         self.redo_stack = []
+        self._persist_active_body_selection = False
         self.assembly = None
         self.components = {}
         self.component_bodies = {}
@@ -1506,6 +1519,8 @@ class Session:
             "assembly": self.assembly.definition() if self.assembly else None,
             "undo_redo": undo_redo,
         }
+        if self._persist_active_body_selection:
+            document["active_body_id"] = self.dag.active_body_id
         return _encode_document_v2(document)
 
     @_session_locked
@@ -1664,6 +1679,20 @@ class Session:
         history = document.get("history")
         undo_stack, redo_stack = _validated_undo_redo(document)
         candidate_dag = _fresh_dag(history)
+        has_active_body_id = "active_body_id" in document
+        if has_active_body_id:
+            active_body_id = document["active_body_id"]
+            if active_body_id is None:
+                if candidate_dag.bodies:
+                    raise DocumentError(
+                        "invalid_document", "active_body_id cannot be null when solid bodies exist"
+                    )
+            elif type(active_body_id) is not str or active_body_id not in candidate_dag.bodies:
+                raise DocumentError(
+                    "invalid_document", f"active_body_id references unknown body {active_body_id!r}"
+                )
+            else:
+                candidate_dag.select_body(active_body_id)
         raw_components = document.get("components")
         if not isinstance(raw_components, list) or len(raw_components) > MAX_COMPONENTS:
             raise ValueError(f"components must be a list of at most {MAX_COMPONENTS} items")
@@ -1720,6 +1749,8 @@ class Session:
                 "redo": copy.deepcopy(redo_stack),
             },
         }
+        if has_active_body_id:
+            normalized_document["active_body_id"] = document["active_body_id"]
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
@@ -1730,6 +1761,7 @@ class Session:
         self.document_name = name.strip()
         self.material = material
         self.dag = candidate_dag
+        self._persist_active_body_selection = has_active_body_id
         self.undo_stack = undo_stack
         self.redo_stack = redo_stack
         self.components = candidate_components
