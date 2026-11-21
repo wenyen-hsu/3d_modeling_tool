@@ -39,6 +39,16 @@ def _load_sketch():
 
 _sketch = _load_sketch()
 
+
+def _load_replay_cache():
+    spec = importlib.util.spec_from_file_location("phase2_replay_cache", Path(__file__).with_name("replay_cache.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_replay_cache = _load_replay_cache()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -1024,7 +1034,7 @@ class HistoryDAG:
             if node.op == "sketch":
                 latest_sketch_id = node_id
 
-    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None) -> dict:
+    def load_definitions(self, definitions: list[dict], active_body_id: str | None = None, *, use_cache: bool = False) -> dict:
         if not isinstance(definitions, list):
             raise HistoryReplayError("history must be a list")
         if len(definitions) > 1000:
@@ -1070,7 +1080,12 @@ class HistoryDAG:
         self.selection = None
         self.active_body_id = active_body_id
         self.last_error = None
-        return self.rebuild()
+        key = _replay_cache.key_for(self) if use_cache else None
+        if _replay_cache.restore(self, key):
+            return self.mesh
+        mesh = self.rebuild()
+        _replay_cache.store(self, key)
+        return mesh
 
     def _snapshot(self) -> dict:
         return {

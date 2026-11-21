@@ -540,7 +540,7 @@ def _history_definitions(dag: HistoryDAG) -> list[dict]:
 
 def _fresh_dag(definitions: list[dict], body_id: str | None = None) -> HistoryDAG:
     dag = HistoryDAG()
-    dag.load_definitions(definitions)
+    dag.load_definitions(definitions, use_cache=True)
     if body_id is not None:
         if type(body_id) is not str or body_id not in dag.bodies:
             raise HistoryReplayError(f"component references missing body id {body_id!r}")

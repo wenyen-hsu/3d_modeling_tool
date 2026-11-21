@@ -12,6 +12,7 @@ No sketch solver, feature tree, or joints.
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import tempfile
@@ -47,6 +48,28 @@ class KernelAssertError(RuntimeError):
 
 class MeasurementUnavailable(RuntimeError):
     """Exact mass properties could not be established for a solid."""
+
+
+def encode_native_solid(body: Solid) -> bytes:
+    from OCP.BinTools import BinTools
+
+    if body.backend != "occt":
+        raise KernelAssertError("native cache requires an OCCT body")
+    stream = io.BytesIO()
+    BinTools.Write_s(body.raw, stream)
+    return stream.getvalue()
+
+
+def decode_native_solid(data: bytes) -> Solid:
+    from OCP.BinTools import BinTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    shape = TopoDS_Shape()
+    BinTools.Read_s(shape, io.BytesIO(data))
+    body = Solid("occt", shape)
+    if shape.IsNull() or not body.is_manifold_solid():
+        raise KernelAssertError("invalid cached native body")
+    return body
 
 
 def thread_specification(designation: str, standard: str = THREAD_STANDARD) -> dict:
