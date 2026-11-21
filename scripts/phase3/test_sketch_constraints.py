@@ -296,6 +296,27 @@ class SketchConstraintTests(unittest.TestCase):
         self.assertLess(center[1], 0)
         self.assertAlmostEqual(signed_distance, -legacy["circles"]["circle"]["r"], delta=TOL)
 
+    def test_explicit_line_side_tangent_after_internal_circle_tangency(self):
+        base = sketch.empty_sketch()
+        sketch.add_circle(base, (-3.5637, 3.2040), 3.8133, "k1")
+        sketch.add_circle(base, (-2.5420, 0.2247), 0.6637, "k2")
+        sketch.add_line(base, (1.8191, 3.4647), (-4.8737, -5.6598), "l1")
+        sketch.add_constraint(base, "tangent", a="k1", b="k2", mode="internal", id="c33")
+        self.solve(base)
+        for side, sign in (("left", 1.0), ("right", -1.0)):
+            sk = copy.deepcopy(base)
+            row = sketch.add_constraint(sk, "tangent", a="l1", b="k2", line_side=side, id="side")
+            self.assertEqual(row["line_side"], sign)
+            self.solve(sk)
+            self.assertEqual([con["id"] for con in sk["constraints"]], ["c33", "side"])
+            large, small = sk["circles"]["k1"], sk["circles"]["k2"]
+            c1, c2 = sk["points"][large["center"]], sk["points"][small["center"]]
+            self.assertAlmostEqual(distance(c1, c2), abs(large["r"] - small["r"]), delta=TOL)
+            a, b = [sk["points"][pid] for pid in sk["lines"]["l1"]]
+            signed = ((b[0] - a[0]) * (c2[1] - a[1]) - (b[1] - a[1]) * (c2[0] - a[0])) / distance(a, b)
+            self.assertAlmostEqual(signed, sign * small["r"], delta=TOL)
+            self.assertGreater(small["r"], 0.1)
+
     def test_dimensions_angle_wrap_and_redundancy(self):
         sk = sketch.empty_sketch()
         sketch.add_line(sk, (0, 0), (4, 1), "horizontal")
