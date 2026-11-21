@@ -2136,7 +2136,7 @@
       const sketch = current && current.sketch;
       const types = ids.map((id) => sketch && sketch.points && id in sketch.points ? "point"
         : sketch && sketch.lines && id in sketch.lines ? "line"
-          : sketch && sketch.circles && id in sketch.circles ? "circle"
+          : sketch && ((sketch.circles && id in sketch.circles) || (sketch.arcs && id in sketch.arcs)) ? "circle"
             : sketch && sketch.splines && id in sketch.splines ? "spline" : null);
       const circlePair = types.length >= 2 && types.filter((type) => type === "circle").length === 2;
       const lineCirclePair = types.length >= 2 && types.includes("line") && types.includes("circle");
@@ -3777,7 +3777,7 @@
         payload.expression = document.getElementById("sketch-dimension-value").value;
       }
       if (kind === "tangent") {
-        const types = ids.slice(0, 2).map((id) => current && current.sketch && current.sketch.circles && id in current.sketch.circles ? "circle"
+        const types = ids.slice(0, 2).map((id) => current && current.sketch && ((current.sketch.circles && id in current.sketch.circles) || (current.sketch.arcs && id in current.sketch.arcs)) ? "circle"
           : current && current.sketch && current.sketch.lines && id in current.sketch.lines ? "line" : null);
         if (types.filter((type) => type === "circle").length === 2) {
           payload.mode = document.getElementById("sketch-tangent-mode").value;

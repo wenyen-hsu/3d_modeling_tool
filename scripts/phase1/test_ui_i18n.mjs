@@ -182,6 +182,43 @@ test("linked sketch path hints include both arc modes and sketch choices list ar
   assert.equal(text, 'sketch1: quarter-arc');
 });
 
+test("constraint panel exposes and submits tangent line side for arcs in either selection order", async () => {
+  const nodes = new Map();
+  const get = (id) => { if (!nodes.has(id)) nodes.set(id, { value: '', addEventListener(_event, listener) { this.click = listener; } }); return nodes.get(id); };
+  const fields = ['line-side', 'tangent-mode', 'dimension'].map((key) => ({ dataset: { sketchField: key }, hidden: true }));
+  const calls = [];
+  const state = vm.createContext({ document: { getElementById: get, querySelectorAll() { return fields; } },
+    current: { sketch: { points: {}, lines: { line: {} }, circles: { circle: {} }, arcs: { arc: {}, otherArc: {} } } },
+    sketchIds: () => get('sketch-entity-ids').value.split(',').filter(Boolean), sketchPick: [],
+    sketchPost: async (payload) => calls.push(payload) });
+  const prefix = 'document.getElementById("sketch-apply-constraint").addEventListener("click", async () => {';
+  vm.runInContext(declaration(indexSource, 'function updateSketchConstraintFields() {') + '\n' + declaration(indexSource, prefix) + ');', state);
+  get('sketch-constraint-kind').value = 'tangent';
+  for (const pair of [['line', 'arc'], ['arc', 'line'], ['line', 'circle']]) {
+    get('sketch-entity-ids').value = pair.join(',');
+    state.updateSketchConstraintFields();
+    assert.equal(fields[0].hidden, false); assert.equal(fields[1].hidden, true);
+    for (const side of ['left', 'right']) {
+      get('sketch-line-side').value = side;
+      await get('sketch-apply-constraint').click();
+      assert.equal(calls.at(-1).line_side, side);
+      assert.equal(calls.at(-1).a, pair[0]); assert.equal(calls.at(-1).b, pair[1]);
+    }
+  }
+  get('sketch-entity-ids').value = 'arc,otherArc';
+  get('sketch-tangent-mode').value = 'internal';
+  get('sketch-constraint-id').value = 'existing-tangent';
+  state.updateSketchConstraintFields();
+  assert.equal(fields[0].hidden, true); assert.equal(fields[1].hidden, false);
+  await get('sketch-apply-constraint').click();
+  assert.equal(calls.at(-1).mode, 'internal'); assert.equal(calls.at(-1).action, 'update_constraint');
+  for (const ids of ['', 'line', 'line,missing']) {
+    get('sketch-entity-ids').value = ids;
+    state.updateSketchConstraintFields();
+    assert.equal(fields[0].hidden, true);
+  }
+});
+
 test("profile region picker preserves selected fingerprints and translates creation and timeline choices", () => {
   const state = loadWorkbench();
   const regions = [
