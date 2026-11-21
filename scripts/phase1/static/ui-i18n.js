@@ -139,11 +139,12 @@
 
   function modelingFailureMessage(data) {
     const keys = { feature_pattern_rejected: "modeling_feature_rejected", construction_pattern_rejected: "modeling_construction_rejected",
-      sketch_region_rejected: "modeling_region_rejected", sketch_pattern_rejected: "modeling_sketch_rejected" };
+      sketch_region_rejected: "modeling_region_rejected", sketch_pattern_rejected: "modeling_sketch_rejected",
+      path_pattern_rejected: "modeling_path_rejected", sketch_arc_rejected: "modeling_arc_rejected" };
     if (!data || typeof data.code !== "string" || !own(keys, data.code)) return null;
     const params = isPlainObject(data.params) ? data.params : {};
     const reasons = ["edge_fingerprint_stale", "open_profile", "no_closed_regions", "invalid_region_selection", "invalid_compute",
-      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry"];
+      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking"];
     const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
     const values = { reason: { $message: `workbench.modeling_reason_${reason}`, params: {} } };
     let key = keys[data.code];
@@ -544,6 +545,16 @@
       solid_pattern_panel_title: "Pattern and mirror", solid_pattern_scope: "Patterns copy the active whole solid, not individual features or faces.",
       feature_pattern: "Feature pattern", feature_pattern_seed: "Seed feature",
       profile_regions: "Sketch regions", profile_region_option: "Region {index} · {area} mm²", sketch_entity_arc: "Arc",
+      arc_three_point: "3-point arc", arc_center_start_end: "Center-start-end arc", arc_mode: "Arc mode",
+      arc_hint: "Click three points or edit UV coordinates below. Existing sketch points snap within 8 pixels.",
+      arc_start: "Start U / V", arc_middle: "Middle U / V", arc_end: "End U / V", arc_center: "Center U / V",
+      arc_new: "New arc", arc_status: "Arc: click three points on the work plane; Escape cancels.",
+      arc_edit_timeline: "Edit arcs",
+      path_banking: "Banking", banking_minimal: "Minimal rotation", banking_frenet: "Frenet frame", banking_fixed_up: "Fixed up vector",
+      path_up_vector: "Up vector X / Y / Z", path_bank_deg: "Terminal twist (°)",
+      modeling_path_rejected: "Path pattern rejected: {reason}", modeling_arc_rejected: "Sketch arc rejected: {reason}",
+      modeling_reason_invalid_arc: "Arc points must define a nonzero radius and sweep; three-point arcs must not be collinear.",
+      modeling_reason_invalid_banking: "Choose a valid follow-path banking frame and an up vector not parallel to the tangent.",
       profile_hint: "Select bounded regions. Nested interiors are holes by default. Fused results may contain disconnected solids.",
       profile_depth_angle: "Distance (mm) / angle (°)", profile_select_region: "Select one or more nonzero-area regions.",
       profile_missing_sketch: "Create or open a closed sketch first.",
@@ -591,7 +602,7 @@
       pattern_direction_v: "Direction V", pattern_axis_origin: "Axis origin",
       pattern_axis_direction: "Axis direction", pattern_path_start: "Path start",
       pattern_path_end: "Path end",
-      pattern_path_seed_hint: "Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch circles, ordered lines and sampled splines are supported.",
+      pattern_path_seed_hint: "Count includes the unchanged seed at the chosen path start. Equal-distance copies keep the seed's initial offset; reversing starts at the other end. Sketch arcs (both modes), circles, ordered lines and sampled splines are supported.",
       mirror_plane_point: "Plane point", mirror_plane_normal: "Plane normal",
       mirror_keep_original: "Keep original body", mirror_result_hint: "Keep original off returns only the reflection. With it on, choose separate bodies or a fused result.",
       solid_pattern_invalid_number: "Enter finite numeric values.", solid_pattern_invalid_count: "Counts must be integers from 1 to 100, with at most 100 total instances.",
@@ -1130,6 +1141,16 @@
       solid_pattern_panel_title: "陣列與鏡射", solid_pattern_scope: "陣列會複製作用中的整個實體，不會複製個別特徵或面。",
       feature_pattern: "特徵陣列", feature_pattern_seed: "來源特徵",
       profile_regions: "草圖區域", profile_region_option: "區域 {index} · {area} 平方毫米", sketch_entity_arc: "圓弧",
+      arc_three_point: "三點圓弧", arc_center_start_end: "圓心－起點－終點圓弧", arc_mode: "圓弧模式",
+      arc_hint: "點選三個點，或編輯下方 UV 座標。距離 8 像素內會吸附至現有草圖點。",
+      arc_start: "起點 U / V", arc_middle: "中間點 U / V", arc_end: "終點 U / V", arc_center: "圓心 U / V",
+      arc_new: "新增圓弧", arc_status: "圓弧：在工作平面點選三個點；按 Escape 取消。",
+      arc_edit_timeline: "編輯圓弧",
+      path_banking: "路徑傾轉", banking_minimal: "最小旋轉", banking_frenet: "Frenet 標架", banking_fixed_up: "固定向上向量",
+      path_up_vector: "向上向量 X / Y / Z", path_bank_deg: "終點扭轉角（度）",
+      modeling_path_rejected: "路徑陣列遭拒：{reason}", modeling_arc_rejected: "草圖圓弧遭拒：{reason}",
+      modeling_reason_invalid_arc: "圓弧半徑及掃掠角不得為零；三點圓弧的三點不得共線。",
+      modeling_reason_invalid_banking: "請選擇有效的沿路徑傾轉標架，且向上向量不得平行於切線。",
       profile_hint: "請選取封閉區域。巢狀內部預設為孔洞；融合結果可能包含不相連的實體。",
       profile_depth_angle: "距離（毫米）／角度（度）", profile_select_region: "請選取至少一個非零面積區域。",
       profile_missing_sketch: "請先建立或開啟封閉草圖。",
@@ -1177,7 +1198,7 @@
       pattern_direction_v: "V 方向", pattern_axis_origin: "軸線原點",
       pattern_axis_direction: "軸線方向", pattern_path_start: "路徑起點",
       pattern_path_end: "路徑終點",
-      pattern_path_seed_hint: "數量包含位於所選路徑起點且不移動的來源。複本以等弧長分布並保留初始偏移；反向會從另一端開始。支援草圖圓、依序線段及取樣樣條線。",
+      pattern_path_seed_hint: "數量包含位於所選路徑起點且不移動的來源。複本以等弧長分布並保留初始偏移；反向會從另一端開始。支援兩種模式的草圖圓弧、圓、依序線段及取樣樣條線。",
       mirror_plane_point: "平面點", mirror_plane_normal: "平面法線",
       mirror_keep_original: "保留原始實體", mirror_result_hint: "取消保留原始實體時僅保留鏡射結果；勾選時可選擇分離實體或融合結果。",
       solid_pattern_invalid_number: "請輸入有限的數值。", solid_pattern_invalid_count: "數量須為 1 至 100 的整數，總實例不得超過 100。",

@@ -443,8 +443,8 @@ def _fixed_snapshot(sk: dict, entity: str, target=None) -> dict:
         circle = sk["circles"][entity]
         snapshot["points"][circle["center"]] = list(sk["points"][circle["center"]])
         snapshot["radii"][entity] = float(circle["r"])
-    elif entity in sk.get("splines", {}):
-        for pid in sk["splines"][entity]["points"]:
+    elif entity in sk.get("splines", {}) or entity in sk.get("arcs", {}):
+        for pid in _tools()._refs(sk, entity):
             snapshot["points"][pid] = list(sk["points"][pid])
     else:
         raise SolverError(f"fix needs a point, line, circle, or spline; got {entity!r}")
@@ -496,7 +496,7 @@ def _nearest_line_circle_side(system: ConstraintSystem, line_id: str, circle_id:
 
 
 def _capture_tangent_side(sk: dict, row: dict, requested=None) -> None:
-    pair = _line_circle_pair(row, sk.get("lines", {}), sk.get("circles", {}))
+    pair = _line_circle_pair(row, sk.get("lines", {}), {**sk.get("circles", {}), **sk.get("arcs", {})})
     if pair is None:
         row.pop("line_side", None)
         return
@@ -579,7 +579,7 @@ def to_system(sk: dict) -> ConstraintSystem:
         sys_.add_circle(aid, arc["center"], math.dist(center, start))
         for endpoint in ("start", "end"):
             sys_.add_constraint("coincident", a=arc[endpoint], b=aid, id=f"{aid}:{endpoint}")
-        if "points" in arc:
+        if "points" in arc and arc.get("mode", "three_point") == "three_point":
             sys_.add_constraint("coincident", a=arc["points"][1], b=aid, id=f"{aid}:through")
     for sid, spline in (sk.get("splines") or {}).items():
         sys_.add_spline(sid, spline.get("points") or [], closed=spline.get("closed", False))
@@ -589,7 +589,7 @@ def to_system(sk: dict) -> ConstraintSystem:
                 sys_.splines[sid][key] = copy.deepcopy(spline[key])
     for con in sk["constraints"]:
         payload = copy.deepcopy({k: v for k, v in con.items() if k != "kind"})
-        tangent_pair = _line_circle_pair(con, sys_.lines, sys_.circles) if con["kind"] == "tangent" else None
+        tangent_pair = _line_circle_pair(con, sys_.lines, sys_.rounds) if con["kind"] == "tangent" else None
         if con["kind"] == "tangent" and payload.get("mode") is None:
             payload["mode"] = "internal" if payload.get("inner") else "external"
         if tangent_pair and payload.get("line_side") not in (1, -1, 1.0, -1.0):
@@ -767,6 +767,8 @@ def entity_pattern(sk: dict, kind: str, params: dict, pattern_id: str | None = N
                     row["points"] = [mapping[pid] for pid in row["points"]]
                 if kind == "mirror":
                     row["ccw"] = not row["ccw"]
+                    if row.get("mode") == "center_start_end":
+                        row["clockwise"] = not row.get("clockwise", False)
                 put(collection, copied, row)
             else:
                 put(collection, copied, {**copy.deepcopy(value), "points": [mapping[pid] for pid in value["points"]]})
@@ -951,14 +953,56 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
 
 
-def add_arc(sk: dict, points, aid: str | None = None) -> str:
-    """Define an analytic three-point arc from solved sketch point references."""
-    if len(points) != 3 or any(pid not in sk["points"] for pid in points):
-        raise SolverError("arc requires start, middle and end sketch point IDs")
-    aid = aid or _nid(sk, "arc")
-    _ensure_entity_id_available(sk, aid, "arcs")
-    sk.setdefault("arcs", {})[aid] = {"points": list(points)}
-    _tools().refresh_three_point_arcs(sk)
+def add_arc(sk: dict, points, aid: str | None = None, mode="three_point", *, update=False) -> str:
+    candidate = copy.deepcopy(sk)
+    _tools().refresh_three_point_arcs(candidate)
+    if len(points) != 3:
+        raise SolverError("arc requires three finite points")
+    ids = [p if isinstance(p, str) and p in candidate["points"] else add_point(candidate, *p)
+           if isinstance(p, (list, tuple)) and len(p) == 2 else None for p in points]
+    if None in ids:
+        raise SolverError("arc references missing points")
+    coordinates = [candidate["points"][pid] for pid in ids]
+    cx, cy, radius = _solver.arc_circle(coordinates, mode)
+    if mode == "center_start_end":
+        end = coordinates[-1]
+        length = math.hypot(end[0]-cx, end[1]-cy)
+        if length <= 1e-9:
+            raise SolverError("arc radius and sweep must be nonzero")
+        candidate["points"][ids[-1]] = [cx+(end[0]-cx)*radius/length, cy+(end[1]-cy)*radius/length]
+        if math.dist(candidate["points"][ids[1]], candidate["points"][ids[2]]) <= 1e-9:
+            raise SolverError("arc radius and sweep must be nonzero")
+    aid = aid or _nid(candidate, "arc")
+    previous = {}
+    if update:
+        if aid not in candidate.get("arcs", {}) or any(aid in group.get("owned", {}).get("arcs", []) for group in candidate.get("patterns", {}).values()):
+            raise SolverError("edit patterned arcs through their source points")
+        previous = candidate["arcs"][aid]
+        if "points" in previous and previous.get("mode", "three_point") == mode:
+            old = previous["points"]
+        elif mode == "center_start_end":
+            old = [previous["center"], previous["start"], previous["end"]]
+        else:
+            old = [previous["start"], add_point(candidate, *candidate["points"][ids[1]]), previous["end"]]
+        for pid, xy in zip(old, [candidate["points"][pid] for pid in ids]):
+            candidate["points"][pid] = list(xy)
+        for pid in set(ids)-set(old)-set(sk["points"]):
+            candidate["points"].pop(pid)
+        ids = old
+    else:
+        _ensure_entity_id_available(candidate, aid, "arcs")
+    candidate.setdefault("arcs", {})[aid] = {"points": ids, "mode": mode}
+    if previous and mode == "three_point":
+        candidate["arcs"][aid]["center"] = previous["center"]
+    elif previous and (previous.get("mode") == mode or "points" not in previous):
+        candidate["arcs"][aid]["clockwise"] = previous.get("clockwise", not previous.get("ccw", True))
+    _tools().refresh_three_point_arcs(candidate)
+    if update:
+        for group_id, group in list(candidate.get("patterns", {}).items()):
+            if aid in group.get("params", {}).get("entities", []):
+                entity_pattern(candidate, group["kind"], {}, group_id)
+    sk.clear()
+    sk.update(candidate)
     return aid
 
 

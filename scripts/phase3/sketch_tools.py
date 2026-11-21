@@ -1174,6 +1174,9 @@ def refresh_three_point_arcs(sk):
         points = row["points"]
         if len(points) != 3:
             raise SolverError("arc requires start, middle and end sketch point IDs")
+        if row.get("mode") == "center_start_end":
+            row.update(center=points[0], start=points[1], end=points[2], ccw=not row.get("clockwise", False))
+            continue
         a, b, c = [xy(sk, pid) for pid in points]
         center, _ = circumcircle(a, b, c)
         if "center" not in row:

@@ -66,7 +66,7 @@ test("tool commands preserve degree angles, numeric/point/entity arguments and r
   ]) assert.throws(() => buildCommand(action, points, values), message);
 });
 
-test("browser: all 49 sketch actions, exact-curve selection and slot extrusion", { timeout: 240000 }, async (t) => {
+test("browser: all 49 sketch actions, exact-curve selection and slot extrusion", { timeout: 360000 }, async (t) => {
   const { chromium } = require("playwright");
   const THREE = require("three");
   const evidence = process.env.EVIDENCE_DIR || join(homedir(), "evidence");
@@ -639,4 +639,37 @@ test("browser: all 49 sketch actions, exact-curve selection and slot extrusion",
   assert.deepEqual(errors, []);
   console.log("Screenshots: " + ["sketch-tools-en.png", "sketch-tools-zh-TW.png", "sketch-slot-extrude.png"].map((name) => join(evidence, name)).join(", "));
   console.log("Slot volume: " + solid.volume.toFixed(6) + " mm³");
+  for (const mode of ["three_point", "center_start_end"]) {
+    await t.test("dedicated arc create/edit/reject/cancel: " + mode, async () => {
+      await newSketch([[-8, -8], [8, 8]]);
+      const button = mode === "three_point" ? "#sk-arc-three" : "#sk-arc-center";
+      const fill = async (points) => {
+        for (let i = 0; i < 3; i++) for (const [j, axis] of ["u", "v"].entries()) {
+          await page.locator(`#arc-${i}-${axis}`).fill(String(points[i][j]));
+        }
+      };
+      await page.locator(button).click();
+      await fill(mode === "three_point" ? [[5, 0], [0, 5], [-5, 0]] : [[0, 0], [5, 0], [-5, 0]]);
+      let created = await result(() => page.locator("#arc-apply").click());
+      const id = Object.keys(created.arcs)[0];
+      near(created.arcs[id].circle[2], 5, 1e-6);
+      await page.locator(button).click();
+      await page.locator("#arc-edit").selectOption(id);
+      await fill(mode === "three_point" ? [[6, 0], [0, 6], [-6, 0]] : [[0, 0], [6, 0], [-6, 0]]);
+      created = await result(() => page.locator("#arc-apply").click());
+      near(created.arcs[id].circle[2], 6, 1e-6);
+      await page.locator(button).click();
+      await page.locator("#arc-edit").selectOption(id);
+      const before = JSON.stringify((await (await page.request.get(base + "/api/session")).json()).history);
+      await fill([[0, 0], [0, 0], [0, 0]]);
+      await page.locator("#arc-apply").click();
+      await page.waitForFunction(() => document.getElementById("arc-error").textContent.length > 0);
+      assert.equal(JSON.stringify((await (await page.request.get(base + "/api/session")).json()).history), before);
+      await page.screenshot({ path: join(evidence, "dedicated-arc-" + mode + ".png") });
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#arc-panel").isVisible(), false);
+      assert.equal(JSON.stringify((await (await page.request.get(base + "/api/session")).json()).history), before);
+    });
+  }
+  assert.deepEqual(errors, []);
 });

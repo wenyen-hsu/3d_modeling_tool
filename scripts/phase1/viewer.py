@@ -2448,6 +2448,9 @@ class Session:
                 samples = skmod.sample_entity_uv(sk, eid)
                 samples3 = [world_samples(loop) for loop in samples] if collection == "texts" else world_samples(samples)
                 curves[collection][eid] = {**row, "samples_uv": samples, "samples3": samples3}
+                if collection == "arcs":
+                    center = sk["points"][row["center"]]
+                    curves[collection][eid]["circle"] = [*center, math.dist(center, sk["points"][row["start"]])]
                 if collection == "texts":
                     anchor = row.get("anchor")
                     if anchor is None:
@@ -2518,9 +2521,9 @@ class Session:
     def _sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
         legacy_sketch_pattern = action in ("pattern_rect", "pattern_circ", "update_pattern") or (action == "mirror" and "params" in data)
-        if legacy_sketch_pattern:
+        if legacy_sketch_pattern or action in ("arc", "update_arc"):
             if self.assembly is not None or self.dag.sketch_node_id() is None:
-                raise ValueError("sketch patterns require an active sketch outside assembly display")
+                raise ValueError("sketch patterns and arcs require an active sketch outside assembly display")
         tool_arguments = _sketch_tool_arguments(action, data) if action in SKETCH_TOOL_ACTIONS and not legacy_sketch_pattern else None
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
@@ -2528,6 +2531,10 @@ class Session:
                 args["plane_ref"] = self.dag.plane["name"]
             return self.apply("sketch", args)
         nid = self.dag.sketch_node_id()
+        if action == "update_arc" and data.get("node_id"):
+            nid = str(data["node_id"])
+            if nid not in self.dag.nodes or self.dag.nodes[nid].op != "sketch":
+                raise ValueError("arc editor requires an existing sketch node")
         if nid is None:
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -2598,8 +2605,8 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
-        elif action == "arc":
-            skmod.add_arc(sk, data.get("points") or [], data.get("id"))
+        elif action in ("arc", "update_arc"):
+            skmod.add_arc(sk, data.get("points") or [], data.get("id"), data.get("mode", "three_point"), update=action == "update_arc")
         elif action == "constrain":
             kind = data.get("kind")
             allowed = (
@@ -5019,13 +5026,19 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/session/edit":
                 node = SESSION.dag.nodes.get(str(data.get("id") or ""))
                 operation = node.op if node else None
-            elif parsed.path == "/api/sketch" and data.get("action") in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
-                operation = "sketch_pattern"
+            elif parsed.path == "/api/sketch":
+                if data.get("action") in ("mirror", "pattern_rect", "pattern_circ", "update_pattern"):
+                    operation = "sketch_pattern"
+                elif data.get("action") in ("arc", "update_arc"):
+                    operation = "sketch_arc"
             details = SESSION.dag.safe.modeling_error_details(exc, operation)
             if details:
                 payload.update(details)
                 if parsed.path == "/api/session/edit":
                     payload["params"]["edit_node_id"] = str(data.get("id") or "")
+                elif parsed.path == "/api/sketch" and data.get("action") == "update_arc":
+                    payload["params"]["edit_node_id"] = str(data.get("node_id") or SESSION.dag.sketch_node_id() or "")
+                    payload["params"]["editor"] = "sketch_arc"
             if isinstance(exc, DocumentError):
                 payload["code"] = exc.code
             elif isinstance(exc, StepError):

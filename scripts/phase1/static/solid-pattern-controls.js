@@ -113,6 +113,10 @@ export function validateSolidPatternCommand(op, args) {
     const source = args.path_source === undefined ? "segment" : args.path_source;
     const orientation = args.orientation === undefined ? "identical" : args.orientation;
     const fraction = args.path_fraction === undefined ? 1 : args.path_fraction;
+    const banking = args.banking ?? "minimal", bank = args.bank_deg ?? 0;
+    if (!["minimal", "frenet", "fixed_up"].includes(banking) || !finiteNumber(bank)
+        || (orientation !== "path_direction" && (banking !== "minimal" || bank !== 0))
+        || (banking === "fixed_up" && (!vector(args.up_vector) || !nonzero(args.up_vector)))) fail("workbench.modeling_reason_invalid_banking");
     if (!["segment", "edge", "sketch"].includes(source)
         || !["identical", "path_direction"].includes(orientation)
         || (args.reverse !== undefined && typeof args.reverse !== "boolean")

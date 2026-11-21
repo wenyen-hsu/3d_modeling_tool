@@ -201,17 +201,17 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     ),
     "pattern_feature": ("seed_feature_id", "seed_hole_id", "layout", "count", "spacing", "direction", "compute",
                         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "angle_deg", "axis_origin", "axis_dir",
-                        "path_source", "path_start", "path_end", "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
+                        "path_source", "path_start", "path_end", "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg"),
     "pattern_construction": ("seed_kind", "seed_ref", "count", "spacing", "direction", "layout", "axis_ref",
                              "axis_origin", "axis_dir", "angle_deg", "path_source", "path_start", "path_end",
-                             "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
+                             "path_body_id", "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg"),
     "mirror": ("point", "normal", "result_mode", "keep_original"),
     "pattern_rect": (
         "count_u", "count_v", "spacing_u", "spacing_v", "dir_u", "dir_v", "result_mode"
     ),
     "pattern_circ": ("count", "angle_deg", "axis_origin", "axis_dir", "result_mode"),
     "pattern_path": ("count", "path_start", "path_end", "result_mode", "path_source", "path_body_id",
-                     "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction"),
+                     "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg"),
     "point_xyz": ("origin",),
 }
 
@@ -1023,7 +1023,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             axis_origin=axis["origin"] if axis else p.get("axis_origin", [0, 0, 0]),
             axis_dir=axis["direction"] if axis else p.get("axis_dir", [0, 0, 1]),
             angle_deg=p.get("angle_deg", 360), curve=resolved.get("path_wire"),
-            **{key: p[key] for key in ("path_start", "path_end", "orientation", "reverse", "path_fraction") if key in p},
+            **{key: p[key] for key in ("path_start", "path_end", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg") if key in p},
         )
         for instance, item in enumerate(copies, 1):
             name = _generated_construction_id(node.id, instance)
@@ -1288,6 +1288,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             "orientation": p.get("orientation", "identical"),
             "reverse": p.get("reverse", False),
             "path_fraction": p.get("path_fraction", 1.0),
+            "banking": p.get("banking", "minimal"), "up_vector": p.get("up_vector", [0, 0, 1]), "bank_deg": p.get("bank_deg", 0),
         }
         if result_mode == "separate":
             return safe.pattern_path_copies(body, **options), pre_fillet
