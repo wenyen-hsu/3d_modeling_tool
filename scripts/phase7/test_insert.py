@@ -14,12 +14,21 @@ import numpy as np
 from PIL import Image
 from exchange import export_design_dxf
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+from OCP.Bnd import Bnd_Box
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase1"))
 from viewer import Session, _document_content_digest
 from test_step_import_export import _metrics, _read_step_solids
+
+
+def _geometric_metrics(raw):
+    metrics = _metrics(raw)
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(raw, box, False, False)
+    return {**metrics, "bbox": box.Get()}
 
 
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect id="outline" width="10" height="10"/><circle id="hole" cx="5" cy="5" r="2"/></svg>'
@@ -199,11 +208,11 @@ class InsertTests(unittest.TestCase):
                 BRepPrimAPI_MakeBox(gp_Pnt(0, -10, 0), 10, 10, height).Shape(),
                 BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5, -5, 0), gp_Dir(0, 0, 1)), 2, height).Shape(),
             ).Shape()
-            expected = _metrics(oracle)
+            expected = _geometric_metrics(oracle)
             step = _read_step_solids(self.session.export_step("active"))
             self.assertEqual(len(step), 1)
             for raw in (self.session.dag.bodies[body_id].raw, step[0]):
-                actual = _metrics(raw)
+                actual = _geometric_metrics(raw)
                 self.assertTrue(actual["valid"])
                 self.assertAlmostEqual(actual["volume"], expected["volume"], places=6)
                 for key in ("bbox", "centroid"):
