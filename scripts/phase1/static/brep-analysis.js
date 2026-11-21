@@ -41,7 +41,7 @@
         if (spec.enum) for (const value of spec.enum) {
           const option = element("option"); option.value = value; option.textContent = value; input.append(option);
         }
-        else input.type = spec.type === "boolean" ? "checkbox" : ["number", "integer"].includes(spec.type) ? "number" : "text";
+        else if (input.tagName === "INPUT") input.type = spec.type === "boolean" ? "checkbox" : ["number", "integer"].includes(spec.type) ? "number" : "text";
         input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
         input.checked = spec.default === true;
         label.append(text, input); fields.append(label);
