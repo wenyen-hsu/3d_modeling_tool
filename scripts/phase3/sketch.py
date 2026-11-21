@@ -44,6 +44,13 @@ _solver = _load_solver()
 ConstraintSystem = _solver.ConstraintSystem
 SolverError = _solver.SolverError
 
+
+class ParameterError(SolverError):
+    def __init__(self, code: str, message: str, **params):
+        super().__init__(message)
+        self.diagnostic = {"code": code, "params": params}
+
+
 CONSTRAINT_KINDS = (
     "coincident",
     "horizontal",
@@ -306,43 +313,43 @@ def evaluate_expression(
         _context = {"memo": {}, "nodes": 0}
     _context["nodes"] += 1
     if _context["nodes"] > MAX_EXPRESSION_EVALUATION_NODES:
-        raise SolverError("parameter expression evaluation budget exceeded")
+        raise ParameterError("expression_complex", "parameter expression evaluation budget exceeded")
     if isinstance(expression, bool):
-        raise SolverError("dimension value must be a finite number or expression")
+        raise ParameterError("expression", "dimension value must be a finite number or expression")
     if isinstance(expression, (int, float)):
         try:
             value = float(expression)
         except (OverflowError, ValueError):
-            raise SolverError("dimension value must be finite and within ±1e12") from None
+            raise ParameterError("expression_range", "dimension value must be finite and within ±1e12") from None
         if math.isfinite(value) and abs(value) <= 1e12:
             return value
-        raise SolverError("dimension value must be finite and within ±1e12")
+        raise ParameterError("expression_range", "dimension value must be finite and within ±1e12")
     if not isinstance(expression, str) or not expression.strip():
-        raise SolverError("dimension expression must be non-empty")
+        raise ParameterError("expression", "dimension expression must be non-empty")
     try:
         tree = ast.parse(expression, mode="eval")
     except (SyntaxError, ValueError) as exc:
-        raise SolverError(f"invalid dimension expression: {exc}") from exc
+        raise ParameterError("expression", f"invalid dimension expression: {exc}") from exc
     if sum(1 for _ in ast.walk(tree)) > 64:
-        raise SolverError("dimension expression is too complex")
+        raise ParameterError("expression_complex", "dimension expression is too complex")
 
     def bounded(value):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise SolverError("dimension expression must evaluate to a real number")
+            raise ParameterError("expression_range", "dimension expression must evaluate to a real number")
         try:
             value = float(value)
         except (OverflowError, ValueError):
-            raise SolverError("dimension expression must be finite and within ±1e12") from None
+            raise ParameterError("expression_range", "dimension expression must be finite and within ±1e12") from None
         if not math.isfinite(value) or abs(value) > 1e12:
-            raise SolverError("dimension expression must be finite and within ±1e12")
+            raise ParameterError("expression_range", "dimension expression must be finite and within ±1e12")
         return value
 
     def evaluate(node, depth=0):
         _context["nodes"] += 1
         if _context["nodes"] > MAX_EXPRESSION_EVALUATION_NODES:
-            raise SolverError("parameter expression evaluation budget exceeded")
+            raise ParameterError("expression_complex", "parameter expression evaluation budget exceeded")
         if depth > 16:
-            raise SolverError("dimension expression is too deeply nested")
+            raise ParameterError("expression_complex", "dimension expression is too deeply nested")
         if isinstance(node, ast.Expression):
             return evaluate(node.body, depth + 1)
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
@@ -351,11 +358,20 @@ def evaluate_expression(
             name = node.id
             parameters = sk.get("parameters") or {}
             if name not in parameters:
-                raise SolverError(f"undefined sketch parameter {name!r}")
+                document_parameters = sk.get("_document_parameters") or {}
+                if name in document_parameters:
+                    row = document_parameters[name]
+                    unit = _context.get("unit")
+                    if unit is not None and row["unit"] not in ("", unit):
+                        raise ParameterError("units", f"parameter {name!r} has incompatible units; expected {unit}",
+                                             name=name, unit=unit)
+                    return bounded(row["value"])
+                raise ParameterError("missing", f"undefined sketch parameter {name!r}", name=name)
             if name in _stack:
-                raise SolverError("parameter cycle: " + " → ".join((*_stack, name)))
+                path = " → ".join((*_stack, name))
+                raise ParameterError("cycle", f"parameter cycle: {path}", path=path)
             if len(_stack) >= 16:
-                raise SolverError("parameter reference chain is too deep")
+                raise ParameterError("expression_complex", "parameter reference chain is too deep")
             if name not in _context["memo"]:
                 _context["memo"][name] = evaluate_expression(
                     sk, parameters[name], _stack=(*_stack, name), _context=_context
@@ -377,17 +393,17 @@ def evaluate_expression(
                 result = left * right
             elif isinstance(node.op, ast.Div):
                 if right == 0:
-                    raise SolverError("division by zero in dimension expression")
+                    raise ParameterError("division", "division by zero in dimension expression")
                 result = left / right
             else:
                 if abs(right) > 12:
-                    raise SolverError("dimension exponent magnitude must be at most 12")
+                    raise ParameterError("exponent", "dimension exponent magnitude must be at most 12")
                 try:
                     result = left**right
                 except (OverflowError, ValueError, ZeroDivisionError) as exc:
-                    raise SolverError(f"invalid exponentiation: {exc}") from exc
+                    raise ParameterError("exponent", f"invalid exponentiation: {exc}") from exc
             return bounded(result)
-        raise SolverError("dimension expressions allow only numbers, names, +, -, *, /, and **")
+        raise ParameterError("expression", "dimension expressions allow only numbers, names, +, -, *, /, and **")
 
     return bounded(evaluate(tree))
 
@@ -399,10 +415,13 @@ def _validate_parameters(sk: dict) -> None:
 
 
 def _resolved_dimension(sk: dict, row: dict) -> float:
-    value = evaluate_expression(sk, row["expression"] if "expression" in row else row.get("value"))
     kind = row["kind"]
+    value = evaluate_expression(
+        sk, row["expression"] if "expression" in row else row.get("value"),
+        _context={"memo": {}, "nodes": 0, "unit": "deg" if kind == "angle" else "mm"},
+    )
     if kind in {"distance", "radius", "diameter"} and value <= 0:
-        raise SolverError(f"{kind} dimension must be positive")
+        raise ParameterError("positive", f"{kind} dimension must be positive", kind=kind)
     if kind == "angle":
         value = (value + 180.0) % 360.0 - 180.0
     return value

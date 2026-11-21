@@ -86,6 +86,14 @@ This remains a work-in-progress modeling and open-chain assembly workbench, not 
 
 UI gate: wrapped API only + `harness.py` green + `viewer.py --check` green.
 
+### Document parameters
+
+Open **Timeline → Parameters**. Add named numeric values or equations, such as `width = 20` and `height = width / 2`, and select a unit (mm, deg, or unitless). Use those names in sketch dimensions or scalar model parameters. Existing sketch-local names take precedence within their sketch. Model parameter rows show the feature ID, current expression, evaluated value, and unit.
+
+Use **Apply** to commit individual table edits or **Compute All** to commit staged user and model parameter edits together and replay the complete timeline. A failed calculation keeps the last valid geometry and parameters. Assembly component captures remain independent snapshots; Compute All re-evaluates their relationships without replacing the captures. Parameter edits participate in Undo/Redo and native document Save/Open.
+
+Text parameters are literal strings. With a sketch present, add a sketch label with a template such as `Part: ${PART_CODE}` and a position in the sketch plane. Labels don't change profiles or solids. **Import/Export CSV** exchanges user and text definitions using UTF-8 columns `name,type,unit,expression`. Import updates matching names only when their types and units agree, and rejects duplicate names in a file.
+
 ## Workbench localization and optional UI modules
 
 The workbench language selector switches between English (`en`) and Traditional Chinese (`zh-TW`). Initial locale priority is a valid application preference, a valid `cadworkbench.locale` browser storage value, then the browser language (`zh*` selects Traditional Chinese; other languages select English). The server persists only `{"locale":"en"}` or `{"locale":"zh-TW"}` in `~/Library/Application Support/3D Modeling Tool/preferences.json` on macOS; Linux uses `$XDG_CONFIG_HOME/3D Modeling Tool/preferences.json` or `~/.config/3D Modeling Tool/preferences.json`. Malformed or unavailable preferences fall back without blocking the page. Locale changes update only explicitly marked text/attributes and the document title; they do not reload or mutate the model document, user names, field values, selection, or camera state.
