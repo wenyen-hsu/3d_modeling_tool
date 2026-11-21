@@ -67,7 +67,7 @@
     },
     "saved_reopened": {
       "live_body_ids": ["n1", "n3"],
-      "document_version": 2
+      "document_version": 3
     },
     "assembly_slider_plus_z_3": {
       "joint_origin_mm": [0, 0, 0],
