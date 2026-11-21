@@ -850,6 +850,37 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 200+20*math.sqrt(116))
         self.roundtrip()
 
+    def test_widen_surface_patch_nonplanar_and_native_boundary(self):
+        edges = [[[0,0,0],[10,0,0]], [[10,0,0],[10,10,5]], [[10,10,5],[0,10,0]], [[0,10,0],[0,0,0]]]
+        self.open_create("surface_patch", edges=edges)
+        metrics = self.session.payload()["geometry_measurement"]
+        self.assertGreater(metrics["area_mm2"], 100)
+        self.assertLess(metrics["area_mm2"], 125)
+        self.sheet_metrics(metrics["area_mm2"], 20+2*math.sqrt(125), 1)
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": []}))
+        self.rejected(lambda: self.session.apply("surface_patch", {"edges": edges[:-1]}))
+        self.roundtrip()
+        host = self.create("box")
+        curve = self.open_create("project_to_surface", target_body_id=host, face_id=self.face_at(host,10),
+                                 direction=[0,0,-1], points=[[0,0,20],[10,0,20],[10,10,20],[0,10,20],[0,0,20]])
+        self.rejected(lambda: self.session.apply("surface_patch", {"boundary_curve_ids": ["STALE"]}))
+        self.open_create("surface_patch", boundary_curve_ids=[curve])
+        self.sheet_metrics(100,40,1)
+        self.roundtrip()
+
+    def test_widen_revolve_native_curve_and_independent_ruled_edges(self):
+        host = self.create("cylinder")
+        curve = self.open_create("project_to_surface", target_body_id=host, face_id=0, direction=[0,1,0], points=[[0,-10,0],[0,-10,10]])
+        self.rejected(lambda: self.session.apply("surface_revolve", {"source_curve_id": "STALE"}))
+        self.open_create("surface_revolve", source_curve_id=curve)
+        self.sheet_metrics(100*math.pi,20*math.pi,2)
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("ruled_surface", {"second_points": [[0,5,0],[5,5,0],[10,5,0]]}))
+        self.open_create("ruled_surface", points=[[0,0,0],[10,0,0]], second_points=[[0,5,0],[10,5,5]])
+        area = 50*sum(math.sqrt(1+((i+.5)/400)**2+((j+.5)/400)**2/4) for i in range(400) for j in range(400))/400**2
+        self.sheet_metrics(area,15+math.sqrt(125)+math.sqrt(50),1)
+        self.roundtrip()
+
     def test_surface_extrude(self):
         self.open_create("surface_extrude")
         self.sheet_metrics(100, 40, 1)

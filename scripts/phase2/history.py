@@ -1186,7 +1186,7 @@ class HistoryDAG:
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
             if not ((op == "native_sweep" and (params.get("source_mode") == "solid" or params.get("guide_body_id")))
                     or (op == "native_loft" and params.get("mode") in ("g1", "g2"))
-                    or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id")))):
+                    or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id") or params.get("boundary_curve_ids")))):
                 self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
@@ -1277,6 +1277,7 @@ class HistoryDAG:
             node = self.nodes[ident]
             refs = [node.params.get(key) for key in dependent_keys]
             refs.extend(node.params.get("tool_body_ids", []))
+            refs.extend(node.params.get("boundary_curve_ids", []))
             if node_id in refs or any(isinstance(ref, str) and ref.startswith(f"{node_id}:result:") for ref in refs):
                 raise HistoryReplayError(f"feature {node_id} has dependent {ident}")
             if node_id in node.parents:

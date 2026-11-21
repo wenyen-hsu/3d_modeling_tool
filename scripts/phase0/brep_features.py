@@ -186,6 +186,7 @@ CURVE_INPUT = {
 SHEET_SCHEMAS = {
     "surface_extrude": ("Surface Extrude", "曲面擠出", {**CURVE_INPUT, "vector": field("vector3", [0, 0, 10], "Extrusion vector", "擠出向量")}),
     "surface_revolve": ("Surface Revolve", "曲面旋轉", {
+        "source_curve_id": CURVE_INPUT["source_curve_id"],
         "points": field("json", [[5, 0, 0], [5, 0, 10]], "Source generator", "來源母線"),
         "angle_deg": field("number", 360, "Angle", "角度", **POSITIVE, maximum=360),
         "axis_origin": ORIGIN, "axis_direction": field("vector3", [0, 0, 1], "Axis", "軸向")}),
@@ -196,10 +197,10 @@ SHEET_SCHEMAS = {
         "angle_deg": field("number", 90, "Path angle", "路徑角度", **POSITIVE, maximum=360),
         "height": field("number", 10, "Generator length", "母線長度", **POSITIVE)}),
     "surface_loft": ("Surface Loft", "曲面放樣", {"sections": copy.deepcopy(SCHEMAS["native_loft"]["params"]["sections"])}),
-    "surface_patch": ("Surface Patch", "曲面修補", {"edges": field("json", [
+    "surface_patch": ("Surface Patch", "曲面修補", {"boundary_curve_ids": field("json", [], "Ordered native boundary curves", "依序排列的原生邊界曲線"), "edges": field("json", [
         [[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]],
         [[10, 10, 0], [0, 10, 0]], [[0, 10, 0], [0, 0, 0]]], "Closed ordered boundary edges", "依序閉合邊界邊")}),
-    "ruled_surface": ("Ruled Surface", "直紋曲面", {**CURVE_INPUT, "vector": field("vector3", [0, 5, 0], "Ruling vector", "直紋向量")}),
+    "ruled_surface": ("Ruled Surface", "直紋曲面", {**CURVE_INPUT, "second_points": field("json", [], "Second boundary (empty: translation)", "第二邊界（空白：平移）"), "vector": field("vector3", [0, 5, 0], "Ruling vector", "直紋向量")}),
 }
 for _op, (_en, _zh, _params) in SHEET_SCHEMAS.items():
     SCHEMAS[_op] = {"label": {"en": _en, "zh-TW": _zh}, "result_kind": "sheet", "params": {
@@ -1483,6 +1484,61 @@ def curve_source(p, bodies):
     return line_wire(p["points"])
 
 
+def filling_patch(p, bodies):
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt
+
+    ids = p["boundary_curve_ids"]
+    if not isinstance(ids, list):
+        raise ValueError("boundary curve references must be a list")
+    edges = []
+    if ids:
+        for ident in ids:
+            source = bodies.get(ident)
+            if source is None or source.backend != "occt" or source.kind != "curve":
+                raise ValueError("patch requires retained native boundary curves")
+            edges.extend(TopoDS.Edge_s(edge) for edge in subshapes(source.raw, TopAbs_EDGE))
+    else:
+        if not isinstance(p["edges"], list) or len(p["edges"]) < 3:
+            raise ValueError("patch requires a closed boundary")
+        for pair in p["edges"]:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("each boundary edge requires two endpoints")
+            a,b = [vector(point, "boundary point") for point in pair]
+            if math.dist(a,b) < 1e-9:
+                raise ValueError("zero length patch boundary")
+            edges.append(BRepBuilderAPI_MakeEdge(gp_Pnt(*a), gp_Pnt(*b)).Edge())
+    if not edges:
+        raise ValueError("empty patch boundary")
+    builder = BRepBuilderAPI_MakeWire()
+    for edge,next_edge in zip(edges, edges[1:]+edges[:1]):
+        end = BRep_Tool.Pnt_s(TopExp.LastVertex_s(edge, True))
+        start = BRep_Tool.Pnt_s(TopExp.FirstVertex_s(next_edge, True))
+        if end.Distance(start) > 1e-8:
+            raise ValueError("patch boundary is not an ordered closed loop")
+        builder.Add(edge)
+    wire = builder.Wire()
+    face = BRepBuilderAPI_MakeFace(wire, True)
+    if face.IsDone():
+        if not BRepCheck_Analyzer(face.Face()).IsValid():
+            raise ValueError("patch boundary is self-intersecting or invalid")
+        return face.Face()
+    filling = BRepOffsetAPI_MakeFilling(Tol2d=1e-8, Tol3d=1e-8)
+    for edge in subshapes(wire, TopAbs_EDGE):
+        filling.Add(TopoDS.Edge_s(edge), GeomAbs_C0, True)
+    filling.Build()
+    if not filling.IsDone():
+        raise ValueError("nonplanar boundary filling failed")
+    return filling.Shape()
+
+
 def surface_feature(op, p, bodies):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire, BRepBuilderAPI_Sewing, BRepBuilderAPI_Transform
     from OCP.BRepFill import BRepFill
@@ -1494,6 +1550,19 @@ def surface_feature(op, p, bodies):
 
     if op in ("surface_extrude", "ruled_surface"):
         source = curve_source(p, bodies)
+        if op == "ruled_surface" and p["second_points"]:
+            first = subshapes(source, TopAbs_EDGE)
+            second = subshapes(line_wire(p["second_points"]), TopAbs_EDGE)
+            if len(first) != len(second):
+                raise ValueError("ruled boundaries require corresponding edge counts")
+            faces = [BRepFill.Face_s(TopoDS.Edge_s(a), TopoDS.Edge_s(b)) for a,b in zip(first,second)]
+            if len(faces) == 1:
+                return faces[0]
+            sewing = BRepBuilderAPI_Sewing(1e-7)
+            for face in faces:
+                sewing.Add(face)
+            sewing.Perform()
+            return sewing.SewedShape()
         vec = gp_Vec(*vector(p["vector"], "extrusion vector"))
         if vec.Magnitude() < 1e-9:
             raise ValueError("zero extrusion/ruling vector")
@@ -1515,7 +1584,7 @@ def surface_feature(op, p, bodies):
         return sewing.SewedShape()
     if op == "surface_revolve":
         axis = gp_Ax1(gp_Pnt(*vector(p["axis_origin"], "axis origin")), gp_Dir(*vector(p["axis_direction"], "axis direction")))
-        return BRepPrimAPI_MakeRevol(line_wire(p["points"]), axis, math.radians(p["angle_deg"])).Shape()
+        return BRepPrimAPI_MakeRevol(curve_source(p, bodies), axis, math.radians(p["angle_deg"])).Shape()
     if op == "surface_sweep":
         if p["path_points"]:
             if not p["profile_points"]:
@@ -1556,23 +1625,7 @@ def surface_feature(op, p, bodies):
         if not builder.IsDone():
             raise ValueError("surface loft failed")
         return builder.Shape()
-    edges = p["edges"]
-    if not isinstance(edges, list) or len(edges) < 3:
-        raise ValueError("patch requires a closed edge loop")
-    segments = []
-    for edge in edges:
-        if not isinstance(edge, list) or len(edge) != 2:
-            raise ValueError("patch edge needs two endpoints")
-        segments.append([vector(point, "boundary point") for point in edge])
-    if any(math.dist(edge[1], following[0]) > 1e-8 for edge, following in zip(segments, segments[1:] + segments[:1])):
-        raise ValueError("patch boundary is not closed; gaps are not bridged")
-    builder = BRepBuilderAPI_MakeWire()
-    for a,b in segments:
-        builder.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(*a), gp_Pnt(*b)).Edge())
-    face = BRepBuilderAPI_MakeFace(builder.Wire(), True)
-    if not face.IsDone():
-        raise ValueError("patch currently requires a planar closed boundary")
-    return face.Face()
+    return filling_patch(p, bodies)
 
 
 def project_curves(p, bodies):
