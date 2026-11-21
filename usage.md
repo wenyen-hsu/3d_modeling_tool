@@ -117,7 +117,18 @@ persistent cage. Open forms cannot be converted to solids.
 Match, Pull, and B-rep-face conversion take injected samplers/projectors; the
 native implementations are `safe.edge_polyline`, `safe.closest_points_on_body`,
 and `safe.face_uv_grid`. UV face sampling covers the UV bounding rectangle, not
-the trimmed face interior. No form history, HTTP endpoint, or UI is wired yet.
+the trimmed face interior.
+
+Forms are replay-derived history definitions and participate in undo/redo,
+save/open, and saved-document recovery. `POST /api/form` accepts
+`{"action":"apply","op":"form_box","params":{}}` (and the other form ops),
+or `{"action":"select","form_id":"n2","filter":"tspline_body"}`.
+Selection rejects solid-body ids. Payloads expose `forms` and `active_form_id`;
+form selection is transient, not a history edit. Form-to-B-rep adds a new native
+solid without replacing existing solid bodies and removes the converted form.
+Adding a sketch while forms exist preserves their history. Creating an ordinary
+non-`new_body` solid replaces the whole model, dropping form nodes while retaining
+work features. Form toolbar/panel/viewport UI is not wired yet.
 
 ## Plans
 
