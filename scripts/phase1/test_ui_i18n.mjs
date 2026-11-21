@@ -453,6 +453,36 @@ test("parameter validation detail switches locale with the status prefix", () =>
   assert.equal(readout.textContent, "Error: Duplicate parameter: width.");
 });
 
+test("duplicate configuration feedback translates without changing the ID", () => {
+  const { ui } = loadWorkbench();
+  const status = ui.documentFailureStatus({
+    parameter_error: { code: "configuration_duplicate", params: { id: "SMALL" } },
+  });
+  assert.equal(ui.t(status.key, status.params), "Error: Duplicate configuration ID: SMALL.");
+  ui.setLocale("zh-TW");
+  assert.equal(ui.t(status.key, status.params), "錯誤：組態 ID 重複：SMALL。");
+});
+
+test("configuration column option, cell and validation feedback translate", () => {
+  const { ui, elements } = loadWorkbench();
+  const option = element("OPTION", {
+    "data-i18n-option": "workbench.configuration_feature_option",
+    "data-i18n-params": JSON.stringify({ node: "n2", field: { $message: "workbench.parameter_radius" } }),
+  });
+  const cell = element("INPUT", {
+    "data-i18n-aria-label": "workbench.configuration_column_cell",
+    "data-i18n-params": JSON.stringify({ id: "SMALL" }),
+  });
+  const group = element("OPTGROUP", { "data-i18n-label": "workbench.configuration_feature_columns" });
+  elements.push(option, cell, group);
+  ui.setLocale("zh-TW");
+  assert.equal(option.textContent, "n2 · 半徑 (mm)");
+  assert.equal(cell.getAttribute("aria-label"), "SMALL 的算式");
+  assert.equal(group.getAttribute("label"), "特徵參數");
+  const { key, params } = ui.documentFailureStatus({ parameter_error: { code: "configuration_column" } });
+  assert.equal(ui.t(key, params), "錯誤：請選擇有效的參數欄，並提供相符的單位與組態值。");
+});
+
 test("opening the exact same document clears user, model, and label drafts before Compute All", async () => {
   const { control, submitted } = parameterControls(loadWorkbench());
   const field = (id, name) => control(id).querySelector(`[data-field="${name}"]`);
