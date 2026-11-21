@@ -362,7 +362,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
         self.session.select("face", 0, extrusion_id)
         self.assert_rejected_without_change(
             lambda: self.configuration_column("feature", radius, "mm", SMALL="20", LARGE="3"),
-            "fillet|NotDone",
+            "fillet|command not done",
         )
         restored = viewer.Session(document_backup_path=self.backup).load_document(
             json.loads(self.backup.read_bytes())
