@@ -953,9 +953,11 @@
         <label data-sk3d-field="text" hidden><span data-i18n="workbench.sk3d_field_text">text</span><input id="sk3d-text" autocomplete="off" value="3D" /></label>
         <label data-sk3d-field="anchor" hidden><span data-i18n="workbench.sk3d_field_anchor">anchor</span><input id="sk3d-anchor" autocomplete="off" value="0, 0, 12" /></label>
         <label data-sk3d-field="height" hidden><span data-i18n="workbench.sk3d_field_height">height</span><input id="sk3d-height" autocomplete="off" value="5" /></label>
+        <label data-sk3d-field="element" hidden><span data-i18n="workbench.sk3d_field_element">element</span><select id="sk3d-element"><option value="edge" data-i18n-option="workbench.sk3d_element_edge">Edge</option><option value="face" data-i18n-option="workbench.sk3d_element_face">Face</option></select></label>
         <label data-sk3d-field="edge_id" hidden><span data-i18n="workbench.sk3d_field_edge_id">edge_id</span><input id="sk3d-edge-id" autocomplete="off" value="0" /></label>
         <label data-sk3d-field="plane_origin" hidden><span data-i18n="workbench.sk3d_field_plane_origin">plane_origin</span><input id="sk3d-plane-origin" autocomplete="off" value="5, 5, 5" /></label>
         <label data-sk3d-field="plane_normal" hidden><span data-i18n="workbench.sk3d_field_plane_normal">plane_normal</span><input id="sk3d-plane-normal" autocomplete="off" value="1, 1, 1" /></label>
+        <label data-sk3d-field="face_id" hidden><span data-i18n="workbench.sk3d_field_face_id">face_id</span><input id="sk3d-face-id" autocomplete="off" value="" data-i18n-placeholder="workbench.sk3d_face_id_placeholder" placeholder="All faces" /></label>
         <button id="sk3d-add" type="button"><span data-i18n="workbench.sk3d_add">Add to 3D sketch</span></button>
         <div id="sk3d-status" class="readout" aria-live="polite"></div>
         <ol id="sk3d-list" class="body-list"></ol>
@@ -6348,9 +6350,9 @@
       b.addEventListener("click", () => constrain(b.dataset.constrain));
     });
 
-    const SK3D_FIELDS = {"point": ["point"], "line": ["start", "end"], "arc": ["center", "radius", "normal", "start", "end"], "circle": ["center", "radius", "normal"], "ellipse": ["center", "major", "minor"], "rectangle": ["origin", "u", "v"], "spline": ["points"], "conic": ["start", "end", "shoulder", "rho"], "text": ["text", "anchor", "u", "v", "height"], "include": ["edge_id"], "intersection": ["plane_origin", "plane_normal"]};
+    const SK3D_FIELDS = {"point": ["point"], "line": ["start", "end"], "arc": ["center", "radius", "normal", "start", "end"], "circle": ["center", "radius", "normal"], "ellipse": ["center", "major", "minor"], "rectangle": ["origin", "u", "v"], "spline": ["points"], "conic": ["start", "end", "shoulder", "rho"], "text": ["text", "anchor", "u", "v", "height"], "include": ["element", "edge_id"], "intersection": ["plane_origin", "plane_normal", "face_id"]};
     const SK3D_KIND_KEYS = { point: "workbench.sk3d_kind_point", line: "workbench.sk3d_kind_line", arc: "workbench.sk3d_kind_arc", circle: "workbench.sk3d_kind_circle", ellipse: "workbench.sk3d_kind_ellipse", rectangle: "workbench.sk3d_kind_rectangle", spline: "workbench.sk3d_kind_spline", conic: "workbench.sk3d_kind_conic", text: "workbench.sk3d_kind_text", include: "workbench.sk3d_kind_include", intersection: "workbench.sk3d_kind_intersection" };
-    const SK3D_SCALARS = new Set(["radius", "rho", "height", "edge_id"]);
+    const SK3D_SCALARS = new Set(["radius", "rho", "height", "edge_id", "face_id"]);
     let sketch3dGroup = null;
     let sketch3dEntityFocus = null;
 
@@ -6363,9 +6365,9 @@
       const entity = { kind };
       (SK3D_FIELDS[kind] || []).forEach((field) => {
         const raw = document.getElementById("sk3d-" + field.replace("_", "-")).value;
-        if (field === "text") entity.text = raw;
+        if (field === "text" || field === "element") entity[field] = raw;
         else if (field === "points") entity.points = raw.split(";").filter((p) => p.trim()).map(sk3dVector);
-        else if (field === "edge_id") entity.edge_id = raw.trim() === "" ? null : Number(raw);
+        else if (field === "face_id") { if (raw.trim() !== "") entity.face_id = Number(raw); }
         else if (SK3D_SCALARS.has(field)) entity[field] = raw.trim() === "" ? null : Number(raw);
         else entity[field] = sk3dVector(raw);
       });
@@ -6444,13 +6446,17 @@
         const last = entities[entities.length - 1];
         status.dataset.state = "ok";
         status.classList.remove("error");
-        if (body.action === "add" && last) setText(status, "workbench.sk3d_added", { id: last.id, metrics: sk3dMetricText(last) });
-        else setText(status, "workbench.sk3d_updated", { count: entities.length });
+        const message = document.createElement("span");
+        status.replaceChildren(message);
+        if (body.action === "add" && last) setText(message, "workbench.sk3d_added", { id: last.id, metrics: sk3dMetricText(last) });
+        else setText(message, "workbench.sk3d_updated", { count: entities.length });
       }
       catch (err) {
         status.dataset.state = "error";
         status.classList.add("error");
-        setText(status, "workbench.sk3d_rejected", { error: (err.payload && err.payload.error) || err.message });
+        const message = document.createElement("span");
+        status.replaceChildren(message);
+        setText(message, "workbench.sk3d_rejected", { error: (err.payload && err.payload.error) || err.message });
         surfaceFailure(err.payload, err.message);
       }
       finally { setWorkbenchBusy(false); }
