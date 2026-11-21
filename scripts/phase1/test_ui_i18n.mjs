@@ -6,6 +6,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { validateSketchPattern } from "./static/sketch-pattern-controls.js";
 import { createSolidPatternController } from "./static/solid-pattern-controls.js";
+import { arcDefinition } from "./static/sketch-arc-controls.js";
 
 const require = createRequire(import.meta.url);
 const BodyCombine = require("./static/body-combine.js");
@@ -735,6 +736,66 @@ test("module namespaces accept camelCase and dotted message keys", () => {
   assert.equal(ui.t("guide.startHeading"), "Getting started");
   assert.equal(ui.t("guide.section.introTitle"), "Introduction");
   assert.equal(ui.t("assistant.questionLabel"), "Question");
+});
+
+test("arc toolbar controller creates, edits and cancels both modes with localized failures", async () => {
+  const workbench = loadWorkbench();
+  const nodes = new Map();
+  const get = (id) => {
+    if (!nodes.has(id)) {
+      const node = element('INPUT', {}, ''); node.hidden = false; node.children = [];
+      node.replaceChildren = (...children) => { node.children = children; }; node.appendChild = (child) => node.children.push(child);
+      nodes.set(id, node); workbench.elements.push(node);
+    }
+    return nodes.get(id);
+  };
+  const calls = [];
+  const state = vm.createContext({ document: { getElementById: get }, workbenchUI: workbench.ui, arcDefinition,
+    Option: function (text, value) { Object.assign(this, element('OPTION', {}, value)); this.textContent = text; },
+    sketchPost: async (body) => { calls.push(body); return { ok: true }; },
+    setStatus() {}, localized: (key, params = {}) => ({ key, params }),
+    workbenchBusy: false, current: { sketch: { points: {}, arcs: {} } }, arcPreview: null, arcEditNode: null, sketchPending: [], sketchTool: null,
+    modelingFailures: new Map(), renderHistory() {} });
+  vm.runInContext([declaration(indexSource, 'function setText(element, key, params = {}) {'),
+    declaration(indexSource, 'function renderModelingFailure(data) {'),
+    ...['function clearArcPreview() {', 'function arcLabels() {', 'function arcSketch() {', 'function loadArcDefinition() {', 'function openArcEditor(node) {', 'function renderArcTools(mesh) {', 'function startArc(mode) {', 'async function submitArc(points) {', 'function cancelArc() {'].map((prefix) => declaration(indexSource, prefix))].join('\n'), state);
+  for (const mode of ['three_point', 'center_start_end']) {
+    state.startArc(mode);
+    assert.equal(state.sketchTool, 'arc');
+    assert.equal(get('arc-panel').hidden, false);
+    const points = mode === 'three_point' ? [[5, 0], [0, 5], [-5, 0]] : [[0, 0], [5, 0], [0, 5]];
+    await state.submitArc(points);
+    assert.equal(calls.at(-1).action, 'arc'); assert.equal(calls.at(-1).mode, mode);
+    get('arc-edit').value = 'saved-arc';
+    await state.submitArc(points);
+    assert.equal(calls.at(-1).action, 'update_arc'); assert.equal(calls.at(-1).id, 'saved-arc');
+    state.cancelArc(); assert.equal(state.sketchTool, null); assert.equal(get('arc-panel').hidden, true);
+  }
+  for (const locale of ['en', 'zh-TW']) {
+    workbench.ui.setLocale(locale); state.startArc('three_point');
+    await state.submitArc([[0, 0], [1, 1], [2, 2]]);
+    assert.equal(get('arc-error').textContent, workbench.ui.t('workbench.modeling_reason_invalid_arc'));
+    assert.equal(get('arc-point-0').textContent, workbench.ui.t('workbench.arc_start'));
+    for (const [code, reason] of [['sketch_arc_rejected', 'invalid_arc'], ['path_pattern_rejected', 'invalid_banking']]) {
+      const message = workbench.ui.modelingFailureMessage({ code, params: { reason_code: reason } });
+      const text = workbench.ui.t(message.key, message.params);
+      assert.ok(!text.includes('[object Object]')); assert.ok(text.includes(workbench.ui.t(`workbench.modeling_reason_${reason}`)));
+    }
+  }
+  const source = { id: 'historic-sketch', op: 'sketch', params: { points: { a: [0, 0], b: [5, 0], c: [0, 5] }, arcs: { saved: { points: ['a', 'b', 'c'], mode: 'center_start_end' } } } };
+  state.current.history = [source]; state.openArcEditor(source);
+  assert.equal(get('arc-mode').value, 'center_start_end'); assert.equal(get('arc-1-u').value, 5);
+  await state.submitArc([[0, 0], [6, 0], [0, 6]]);
+  assert.equal(calls.at(-1).node_id, source.id);
+  state.renderModelingFailure({ code: 'sketch_region_rejected', params: { edit_node_id: source.id, editor: 'sketch_arc', reason_code: 'open_profile' } });
+  assert.ok(get('arc-error').textContent.includes(workbench.ui.t('workbench.modeling_reason_open_profile')));
+  assert.ok(state.modelingFailures.has(source.id));
+  state.workbenchBusy = true; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, true);
+  state.workbenchBusy = false; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, false);
+  state.current = { assembly: {} }; state.renderArcTools(state.current);
+  assert.equal(get('sk-arc-three').disabled, true);
 });
 
 test("locale selection persists, updates DOM translations, lang, selector, and event", () => {
