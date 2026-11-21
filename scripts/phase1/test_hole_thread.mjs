@@ -95,4 +95,28 @@ assert.equal(repeated.hand, "left");
 assert.equal(tools.repeatThreadSettings([]), null);
 assert.equal(tools.readTypedFields({ placement_offset: { type: "vector2" } }, { placement_offset: [null, true] }), null);
 assert.equal(tools.validFaceSelection(threadSelection, "body-a", [], "cylinder", false), null);
+const indexSource = readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
+const i18nWindow = {};
+runInNewContext(readFileSync(new URL("./static/ui-i18n.js", import.meta.url), "utf8"), { window: i18nWindow });
+const panelFunction = indexSource.match(/    function renderThreadPanel\(\) \{[\s\S]*?\n    \}/)[0];
+for (const [locale, message] of [["en", "Thread requires a cylindrical face."], ["zh-TW", "螺紋需要圓柱面。"]]) {
+  i18nWindow.WorkbenchUI.setLocale(locale);
+  const readout = {};
+  const apply = {};
+  const context = {
+    threadPanel: {}, threadFaceReadout: readout, threadApplyButton: apply,
+    current: { selection: planarSelection, active_body_id: "body-a", face_surfaces: [null, null, planar] },
+    assemblyDisplayed: false, featureSelectionInFlight: false, featureOperationInFlight: false,
+    workbenchBusy: false, threadPending: true, threadRepeatAvailable: true,
+    holeThreadTools: tools, threadFormValues: () => threadValues,
+    threadRepeatButton: {}, threadError: null, threadErrorReadout: {},
+    document: { getElementById: () => ({ checked: false }) },
+    setText: (element, key, params) => { element.textContent = i18nWindow.WorkbenchUI.t(key, params); },
+    renderThreadCallout: () => {},
+  };
+  runInNewContext(`${panelFunction}\nrenderThreadPanel();`, context);
+  assert.equal(readout.textContent, message);
+  assert.equal(apply.disabled, true);
+}
 console.log("PASS hole/thread payloads, typed edits, pick guards, and repeat prefill");
+console.log("PASS planar Thread pick requires cylindrical face in EN/zh-TW and disables Apply");

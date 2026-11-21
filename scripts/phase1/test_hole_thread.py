@@ -54,7 +54,59 @@ def internal_m6_body():
     return safe.boolean_difference(blank, bore)
 
 
+def triangle_hit(mesh, face_id):
+    triangle = mesh["tri_face_ids"].index(face_id)
+    nodes = mesh["indices"][triangle * 3:triangle * 3 + 3]
+    return [sum(mesh["positions"][node * 3 + axis] for node in nodes) / 3 for axis in range(3)]
+
+
 class HoleThreadGeometryTests(unittest.TestCase):
+    def test_cylindrical_triangle_hits_project_to_trimmed_analytic_faces(self):
+        for body, internal in ((internal_m6_body(), True), (safe.cylinder((0, 0, 0), 3, 12), False)):
+            mesh = safe.tessellate(body)
+            surface = next(surface for surface in mesh["face_surfaces"] if surface["kind"] == "cylinder")
+            point = triangle_hit(mesh, surface["id"])
+            hit = safe.face_hit(body, surface["id"], point)
+            displacement = math.dist(hit["point"], point)
+            self.assertGreater(displacement, 1e-4)
+            self.assertLess(displacement, safe.TESSELLATION_DEFLECTION)
+            query = safe.cylindrical_face_query(body, surface["id"], point)
+            self.assertEqual(query["internal"], internal)
+            replay = safe.resolve_surface_query(body, query)
+            for actual, expected in zip(replay["point"], hit["point"]):
+                self.assertAlmostEqual(actual, expected, places=8)
+            cosmetic = safe.thread(body, query, fit_class="6H" if internal else "6g")
+            self.assertAlmostEqual(cosmetic.volume(), body.volume(), places=8)
+            radial = query["radial"]
+            for distance in (0.01, 1.0):
+                off_face = [point[i] + distance * radial[i] for i in range(3)]
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.face_hit(body, surface["id"], off_face)
+            outside = [point[i] + 24 * surface["axis_direction"][i] for i in range(3)]
+            with self.assertRaises(safe.KernelAssertError):
+                safe.cylindrical_face_query(body, surface["id"], outside)
+
+    def test_projection_rejects_nearby_other_face_and_preserves_planar_placement(self):
+        tube = safe.boolean_difference(safe.cylinder((0, 0, 0), 3, 12), safe.cylinder((0, 0, -1), 2.9, 14))
+        mesh = safe.tessellate(tube)
+        outer = next(surface for surface in mesh["face_surfaces"] if surface["kind"] == "cylinder" and abs(surface["radius"] - 3) < 1e-6)
+        other_face_point = [
+            outer["axis_origin"][i] + outer["axis_direction"][i] * (outer["v_min"] + 6)
+            + outer["radial_x"][i] * 2.9 for i in range(3)
+        ]
+        with self.assertRaises(safe.KernelAssertError):
+            safe.face_hit(tube, outer["id"], other_face_point)
+        box = safe.box((0, 0, 0), 20, 20, 12)
+        face_id, point, surface = selected_surface(box, "plane")
+        near_plane = [point[i] + surface["normal"][i] * 5e-5 for i in range(3)]
+        hit = safe.face_hit(box, face_id, near_plane)
+        for actual, expected in zip(hit["point"], point):
+            self.assertAlmostEqual(actual, expected, places=8)
+        query = safe.planar_face_query(box, face_id, near_plane)
+        self.assertEqual(safe.resolve_surface_query(box, query)["point"], hit["point"])
+        with self.assertRaises(safe.KernelAssertError):
+            safe.face_hit(box, face_id, [point[i] + 50 * surface["x_axis"][i] for i in range(3)])
+
     def test_off_center_picks_on_all_planar_orientations(self):
         body = safe.box((0, 0, 0), 20, 30, 40)
         mesh = safe.tessellate(body)
@@ -179,6 +231,32 @@ class HoleThreadHistoryTests(unittest.TestCase):
     def setUp(self):
         self.session = Session()
         self.session.load_document(json.loads(BOX_FIXTURE.read_text(encoding="utf-8")))
+
+    def test_thread_apply_from_internal_and_external_mesh_chord_selection(self):
+        for internal in (True, False):
+            session = Session()
+            if internal:
+                session.apply("box", {"length": 20, "width": 20, "height": 12})
+                mesh = session.dag.mesh
+                top = next(surface for surface in mesh["face_surfaces"] if surface["kind"] == "plane" and surface["normal"][2] > 0.9)
+                session.select("face", top["id"], session.dag.active_body_id, [10, 10, 12])
+                session.apply("hole", {"diameter": 5, "depth": 12, "depth_mode": "through_all"})
+            else:
+                session.apply("cylinder", {"radius": 3, "height": 12})
+            mesh = session.dag.mesh
+            surface = next(surface for surface in mesh["face_surfaces"] if surface["kind"] == "cylinder")
+            chord_point = triangle_hit(mesh, surface["id"])
+            session.select("face", surface["id"], session.dag.active_body_id, chord_point)
+            selected = session.dag.selection
+            self.assertEqual(selected["internal"], internal)
+            self.assertGreater(math.dist(selected["point"], chord_point), 1e-4)
+            before = session.dag.body.volume()
+            session.apply("thread", {"fit_class": "6H" if internal else "6g", "mode": "cosmetic"})
+            self.assertAlmostEqual(session.dag.body.volume(), before, places=8)
+            node = session.dag.nodes[session.dag.order[-1]]
+            resolved = safe.resolve_surface_query(session.dag.body, node.query)
+            for actual, expected in zip(resolved["point"], selected["point"]):
+                self.assertAlmostEqual(actual, expected, places=8)
 
     def test_picked_hole_edit_translation_replay_undo_redo_and_roundtrip(self):
         session = self.session

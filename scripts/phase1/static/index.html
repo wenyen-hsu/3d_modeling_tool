@@ -2394,8 +2394,9 @@
       if (assemblyDisplayed) setText(threadFaceReadout, "workbench.feature_assembly_unsupported");
       else if (featureSelectionInFlight) setText(threadFaceReadout, "workbench.press_pull_selecting_face");
       else if (!selection || selection.kind !== "face") setText(threadFaceReadout, "workbench.feature_pick_cylinder");
-      else if (kind !== "cylinder" || selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
-        setText(threadFaceReadout, "workbench.feature_wrong_face", { surface: featureSurfaceKey(selection.surface) });
+      else if (kind !== "cylinder") setText(threadFaceReadout, "workbench.thread_requires_cylindrical_face");
+      else if (selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
+        setText(threadFaceReadout, "workbench.feature_no_face_hit");
       } else setText(threadFaceReadout, "workbench.feature_selected_face", { id: selection.id });
       if (selection && typeof selection.internal === "boolean") {
         document.getElementById("thread-fit").value = selection.internal ? "6H" : "6g";

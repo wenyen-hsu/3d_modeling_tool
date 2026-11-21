@@ -2426,6 +2426,9 @@ def _surface_descriptor(face, face_id: int, reference_center) -> dict:
     return descriptor
 
 
+TESSELLATION_DEFLECTION = 0.2
+
+
 def _native_view_faces(body: Solid) -> tuple[Solid, list]:
     src = _occt_primitive_or_convert(body)
     from OCP.BRep import BRep_Tool
@@ -2435,7 +2438,7 @@ def _native_view_faces(body: Solid) -> tuple[Solid, list]:
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
 
-    BRepMesh_IncrementalMesh(src.raw, 0.2, False, 0.5, True)
+    BRepMesh_IncrementalMesh(src.raw, TESSELLATION_DEFLECTION, False, 0.5, True)
     faces = []
     exp = TopExp_Explorer(src.raw, TopAbs_FACE)
     while exp.More():
@@ -2473,8 +2476,71 @@ def face_hit(body: Solid, face_id: int, point, expected_kind: str | None = None)
     _src, face, surface = _face_entry(body, face_id)
     if expected_kind is not None and surface["kind"] != expected_kind:
         raise KernelAssertError(f"selection requires a {expected_kind} face")
-    _assert_point_on_face(face, point)
+    point = _project_face_hit(face, surface, point)
     return {"face_id": face_id, "point": list(point), "surface": surface}
+
+
+def _point_on_face_mesh(face, point) -> bool:
+    from OCP.BRep import BRep_Tool
+    from OCP.TopLoc import TopLoc_Location
+
+    location = TopLoc_Location()
+    mesh = BRep_Tool.Triangulation_s(face, location)
+    if mesh is None:
+        return False
+    transform = location.Transformation()
+    for index in range(1, mesh.NbTriangles() + 1):
+        vertices = []
+        for node_id in mesh.Triangle(index).Get():
+            node = mesh.Node(node_id).Transformed(transform)
+            vertices.append((node.X(), node.Y(), node.Z()))
+        a, b, c = vertices
+        ab = [b[i] - a[i] for i in range(3)]
+        ac = [c[i] - a[i] for i in range(3)]
+        ap = [point[i] - a[i] for i in range(3)]
+        normal = _cross(ab, ac)
+        normal_squared = _dot3(normal, normal)
+        if normal_squared <= 1e-24:
+            continue
+        if abs(_dot3(ap, normal)) > 1e-4 * math.sqrt(normal_squared):
+            continue
+        d00, d01, d11 = _dot3(ab, ab), _dot3(ab, ac), _dot3(ac, ac)
+        d20, d21 = _dot3(ap, ab), _dot3(ap, ac)
+        denominator = d00 * d11 - d01 * d01
+        if denominator <= 1e-24:
+            continue
+        u = (d11 * d20 - d01 * d21) / denominator
+        v = (d00 * d21 - d01 * d20) / denominator
+        if u >= -1e-7 and v >= -1e-7 and u + v <= 1.0 + 1e-7:
+            return True
+    return False
+
+
+def _project_face_hit(face, surface: dict, point) -> list:
+    kind = surface["kind"]
+    if kind == "plane":
+        delta = [point[i] - surface["origin"][i] for i in range(3)]
+        distance = _dot3(delta, surface["normal"])
+        projected = [point[i] - distance * surface["normal"][i] for i in range(3)]
+        tolerance = 1e-4
+    elif kind == "cylinder":
+        delta = [point[i] - surface["axis_origin"][i] for i in range(3)]
+        axial = _dot3(delta, surface["axis_direction"])
+        radial = [delta[i] - axial * surface["axis_direction"][i] for i in range(3)]
+        radial = _unit(radial)
+        projected = [
+            surface["axis_origin"][i] + axial * surface["axis_direction"][i]
+            + surface["radius"] * radial[i] for i in range(3)
+        ]
+        tolerance = min(TESSELLATION_DEFLECTION, surface["radius"] * 0.1) + 1e-4
+    else:
+        _assert_point_on_face(face, point)
+        return list(point)
+    distance = _distance3(point, projected)
+    if distance > tolerance or (distance > 1e-4 and not _point_on_face_mesh(face, point)):
+        raise KernelAssertError("picked point is not on the selected face")
+    _assert_point_on_face(face, projected)
+    return projected
 
 
 def planar_face_query(body: Solid, face_id: int, point) -> dict:
@@ -2510,8 +2576,7 @@ def cylindrical_face_query(body: Solid, face_id: int, point) -> dict:
     src, face, surface = _face_entry(body, face_id)
     if surface["kind"] != "cylinder":
         raise KernelAssertError("thread requires a cylindrical face")
-    point = _finite_vec3(point, "picked point")
-    _assert_point_on_face(face, point)
+    point = _project_face_hit(face, surface, _finite_vec3(point, "picked point"))
     delta = [point[i] - surface["axis_origin"][i] for i in range(3)]
     axial = _dot3(delta, surface["axis_direction"])
     radial = [delta[i] - axial * surface["axis_direction"][i] for i in range(3)]
@@ -2619,7 +2684,7 @@ def same_surface_query(left: dict, right: dict) -> bool:
     return _distance3(radial_delta, (0.0, 0.0, 0.0)) <= 1e-5
 
 
-def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
+def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> dict:
     """Shaded-face triangles plus B-Rep edge polylines for the viewport.
 
     Display only. Does not call refused product APIs.
