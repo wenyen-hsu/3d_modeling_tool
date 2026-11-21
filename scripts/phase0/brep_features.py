@@ -874,6 +874,42 @@ def swept_feature(p, bodies):
     return pipe_shell(spine, [profile])
 
 
+def section_wire(section, closed=True):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.BRepCheck import BRepCheck_Analyzer
+
+    if not isinstance(section, dict):
+        raise ValueError("section must be an object")
+    if "points" in section:
+        points = [vector(point, "section point") for point in section["points"]]
+        if closed and (len(points) < 4 or math.dist(points[0], points[-1]) > 1e-8):
+            raise ValueError("solid loft sections must be explicitly closed")
+        wire = line_wire(points)
+        if closed:
+            face = BRepBuilderAPI_MakeFace(wire, True)
+            if not face.IsDone() or not BRepCheck_Analyzer(face.Face()).IsValid():
+                raise ValueError("solid section must be a valid planar closed wire")
+        return wire
+    center = section.get("center", [0, 0, section.get("z", 0)])
+    normal = section.get("normal", [0, 0, 1])
+    return circle_wire(number(section.get("radius"), "section radius", positive=True), vector(center, "section center"), vector(normal, "section normal"))
+
+
+def general_sections(sections, solid):
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+
+    if not isinstance(sections, list) or len(sections) < 2:
+        raise ValueError("loft requires at least two sections")
+    builder = BRepOffsetAPI_ThruSections(solid, True, 1e-8)
+    builder.CheckCompatibility(True)
+    for section in sections:
+        builder.AddWire(section_wire(section, closed=solid))
+    builder.Build()
+    if not builder.IsDone():
+        raise ValueError("general section loft failed")
+    return builder.Shape()
+
+
 def loft_feature(p, bodies):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeWire
     from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
@@ -893,6 +929,10 @@ def loft_feature(p, bodies):
         sections = [sections[ids.index(ident)] for ident in refs]
     if len(sections) < 2:
         raise ValueError("loft needs two or more sections")
+    if any(any(key in section for key in ("points", "center", "normal")) for section in sections):
+        if p["mode"] != "g0":
+            raise ValueError("general sections currently support G0; adjacent-face G1/G2 and guided/closed modes require the circular contract")
+        return general_sections(sections, True)
     radii = [number(s.get("radius"), "section radius", positive=True) for s in sections]
     mode = p["mode"]
     if mode == "closed":
@@ -1358,6 +1398,8 @@ def surface_feature(op, p, bodies):
         sections = p["sections"]
         if not isinstance(sections, list) or len(sections) < 2:
             raise ValueError("surface loft requires at least two sections")
+        if any(any(key in section for key in ("points", "center", "normal")) for section in sections):
+            return general_sections(sections, False)
         heights = [number(s.get("z"), "section height") for s in sections]
         if any(a >= b for a,b in zip(heights, heights[1:])):
             raise ValueError("surface loft sections must have increasing heights")

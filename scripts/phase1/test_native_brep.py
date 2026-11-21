@@ -784,6 +784,34 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
 
+    def test_widen_loft_polygon_and_oblique_circles(self):
+        self.create("box")
+        sections = [{"id": "a", "points": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]},
+                    {"id": "b", "points": [[4,0,10],[14,0,10],[14,10,10],[4,10,10],[4,0,10]]}]
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": sections, "mode": "g1"}))
+        self.rejected(lambda: self.session.apply("native_loft", {"sections": [sections[0], {"id": "b", "points": [[0,0,1],[1,0,1]]}]}))
+        self.create("native_loft", sections=sections)
+        self.volume(1000)
+        self.bbox([0,0,0], [14,10,10])
+        self.roundtrip()
+        sections = [{"id": "a", "radius": 2, "center": [0,0,0], "normal": [1,0,0]},
+                    {"id": "b", "radius": 2, "center": [10,0,0], "normal": [1,0,0]}]
+        self.create("native_loft", sections=sections)
+        self.volume(40*math.pi)
+        self.bbox([0,-2,-2], [10,2,2])
+        self.roundtrip()
+
+    def test_widen_surface_loft_open_and_polygon(self):
+        self.open_create("surface_loft", sections=[{"points": [[0,0,0],[10,0,0]]}, {"points": [[0,0,10],[10,0,10]]}])
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 100)
+        self.roundtrip()
+        self.rejected(lambda: self.session.apply("surface_loft", {"sections": []}))
+        sections = [{"points": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]},
+                    {"points": [[4,0,10],[14,0,10],[14,10,10],[4,10,10],[4,0,10]]}]
+        self.open_create("surface_loft", sections=sections)
+        self.close(self.session.payload()["geometry_measurement"]["area_mm2"], 200+20*math.sqrt(116))
+        self.roundtrip()
+
     def test_surface_extrude(self):
         self.open_create("surface_extrude")
         self.sheet_metrics(100, 40, 1)
