@@ -233,6 +233,24 @@ def _load_safe():
     return mod
 
 
+NATIVE_SCHEMAS = _load_safe().brep_feature_schemas()
+NATIVE_CREATE_OPS = ("sphere", "torus", "native_extrude", "native_compound", "native_sweep", "native_loft",
+                     "coil_revolution_height", "coil_revolution_pitch", "coil_height_pitch", "coil_spiral", "pipe", "boundary_fill")
+NATIVE_MODIFY_OPS = ("draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "rib", "web", "emboss")
+NATIVE_OPEN_CREATE_OPS = ("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_patch", "ruled_surface", "project_to_surface")
+NATIVE_CREATE_OPS += NATIVE_OPEN_CREATE_OPS
+NATIVE_MODIFY_OPS += ("remove_faces", "replace_face", "draft_parting_line", "silhouette_split")
+CREATE_OPS += NATIVE_CREATE_OPS
+MODIFY_OPS += NATIVE_MODIFY_OPS
+BODY_TARGET_OPS += NATIVE_MODIFY_OPS
+ALL_OPS += NATIVE_CREATE_OPS + NATIVE_MODIFY_OPS + ("delete_feature",)
+for _op, _schema in NATIVE_SCHEMAS.items():
+    EDITABLE[_op] = tuple(_schema["params"])
+    DEFAULT_PARAMS.setdefault(_op, {
+        name: copy.deepcopy(spec["default"]) for name, spec in _schema["params"].items()
+    })
+
+
 def _vec(value) -> tuple[float, float, float]:
     if value is None:
         return (0.0, 0.0, 0.0)
@@ -427,7 +445,8 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     extra = dict(extra or {})
     extra.pop("query", None)
     extra.pop("edge_ids", None)
-    extra.pop("face_id", None)
+    if "face_id" not in NATIVE_SCHEMAS.get(op, {}).get("params", {}):
+        extra.pop("face_id", None)
     if op == "sketch" and "points" not in extra:
         plane = extra.get("plane")
         params = _sketch.default_extrude_sketch(plane)
@@ -441,11 +460,23 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     return params
 
 
-def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
+def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook, bodies=None):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
     p = node.params
+    if body is not None and node.op in MODIFY_OPS:
+        safe.assert_solid(body, label=node.op)
     plane = works.plane
+    if op == "native_compound":
+        return safe.native_compound(bodies, p["body_ids"]), None
+    if (op in NATIVE_MODIFY_OPS + ("fillet", "chamfer")
+            or op == "shell" and p.get("open_top")
+            or op == "press_pull" and "face_id" in p):
+        return safe.native_modify(op, p, body, resolved), body.copy() if op == "fillet" else pre_fillet
+    if op in NATIVE_CREATE_OPS or op in ("box", "cylinder", "revolve"):
+        if op == "project_to_surface" and "project_points" in resolved:
+            p = {**p, "points": resolved["project_points"]}
+        return safe.native_feature(op, p, bodies), None
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
@@ -1014,6 +1045,8 @@ class HistoryDAG:
                     continue
 
                 target_id = node.params.get("body_id", replay_active)
+                if node.op == "move_copy":
+                    target_id = node.params.get("source_body_id", target_id)
                 target_body = bodies.get(target_id) if target_id is not None else None
                 if node.op in MODIFY_OPS and target_body is None:
                     raise HistoryReplayError(
@@ -1021,6 +1054,17 @@ class HistoryDAG:
                     )
                 if node.query and target_body is not None:
                     resolved = resolve_query(self.safe.tessellate(target_body), node.query)
+                if node.op == "project_to_surface" and node.params.get("sketch_id"):
+                    source_id = node.params["sketch_id"]
+                    source = self.nodes.get(source_id)
+                    if source is None or source.op != "sketch" or self.order.index(source_id) >= self.order.index(nid):
+                        raise HistoryReplayError("projection references a missing or later source sketch")
+                    sk = source.params
+                    endpoints = sk.get("lines", {}).get(node.params.get("sketch_line_id"))
+                    if endpoints is None:
+                        raise HistoryReplayError("projection references a missing sketch line")
+                    used = sk.get("plane") or works.plane
+                    resolved["project_points"] = [self.safe.plane_point_uv(used, *sk["points"][pid]) for pid in endpoints]
                 result, pre_fillet = run_node(
                     self.safe,
                     node,
@@ -1028,6 +1072,7 @@ class HistoryDAG:
                     target_body,
                     pre_fillets.get(target_id) if target_id is not None else None,
                     works,
+                    bodies=bodies,
                 )
                 if node.op in CREATE_OPS:
                     if node.params.get("new_body") is not True:
@@ -1036,8 +1081,20 @@ class HistoryDAG:
                     bodies[nid] = result
                     pre_fillets[nid] = pre_fillet
                     replay_active = nid
+                elif node.op in ("split_body", "silhouette_split"):
+                    del bodies[target_id]
+                    pre_fillets.pop(target_id, None)
+                    for index, solid in enumerate(result):
+                        ident = f"{nid}:result:{index}"
+                        bodies[ident] = solid
+                        pre_fillets[ident] = None
+                    replay_active = f"{nid}:result:0"
+                elif node.op == "move_copy" and node.params.get("copy", True):
+                    bodies[nid] = result
+                    pre_fillets[nid] = None
+                    replay_active = nid
                 elif node.op in MODIFY_OPS:
-                    body_id = node.params.get("body_id", replay_active)
+                    body_id = target_id
                     if body_id not in bodies:
                         raise HistoryReplayError(
                             f"{node.op} references missing body id {body_id!r}"
@@ -1085,6 +1142,11 @@ class HistoryDAG:
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         params = dict(params or {})
+        if op == "delete_feature":
+            return self.delete_feature(params.get("feature_id"))
+        if op == "native_extrude":
+            params.setdefault("new_body", True)
+            params["component_id"] = self.body_component(self.active_body_id)
         if "new_body" in params and type(params["new_body"]) is not bool:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
@@ -1097,10 +1159,18 @@ class HistoryDAG:
             if self.active_body_id is None:
                 raise HistoryReplayError(f"{op} requires an active body")
             params["body_id"] = self.active_body_id
+            if op == "move_copy":
+                source = params.get("source_body_id") or self.active_body_id
+                if source not in self.bodies:
+                    raise HistoryReplayError("copy source body is missing")
+                params["source_body_id"] = source
+                params["body_id"] = source
         elif op in BODY_TARGET_OPS:
             if self.active_body_id is not None:
                 params["body_id"] = self.active_body_id
         snap = self._snapshot()
+        if op in NATIVE_OPEN_CREATE_OPS:
+            params = {"new_body": True, **params}
         new_body = params.get("new_body") is True
         multibody_mode = any(
             node.op == "combine" or node.params.get("new_body") is True
@@ -1114,7 +1184,10 @@ class HistoryDAG:
                     lambda n: n.op not in ("sketch", "sketch_extrude", "sketch_revolve")
                 )
         elif op in CREATE_OPS and op not in ("sketch_extrude", "sketch_revolve") and not new_body:
-            self._retain(lambda n: n.op in WORK_OPS)
+            if not ((op == "native_sweep" and params.get("source_mode") == "solid")
+                    or (op == "native_loft" and params.get("mode") in ("g1", "g2"))
+                    or (op in NATIVE_OPEN_CREATE_OPS and (params.get("source_curve_id") or params.get("target_body_id")))):
+                self._retain(lambda n: n.op in WORK_OPS)
         elif op in ("sketch_extrude", "sketch_revolve"):
             last_sketch = None
             for nid in reversed(self.order):
@@ -1139,6 +1212,8 @@ class HistoryDAG:
         self.nodes[node.id] = node
         self.order.append(node.id)
         if op in CREATE_OPS:
+            self.active_body_id = node.id
+        elif op == "move_copy" and node.params.get("copy", True):
             self.active_body_id = node.id
         elif op == "combine":
             self.active_body_id = node.params["target_body_id"]
@@ -1181,6 +1256,42 @@ class HistoryDAG:
                 linked = False
             if linked:
                 downstream.params["sketch"] = copy.deepcopy(updated)
+
+    def body_component(self, body_id):
+        node = self.nodes.get((body_id or "").split(":result:")[0])
+        if node is None:
+            return "root"
+        if node.params.get("output_mode") == "new_component":
+            return node.id
+        if node.params.get("component_id"):
+            return node.params["component_id"]
+        source = node.params.get("body_id")
+        return self.body_component(source) if source and source != body_id else "root"
+
+    def delete_feature(self, node_id):
+        if node_id not in self.nodes:
+            raise HistoryReplayError("unknown feature to delete")
+        index = self.order.index(node_id)
+        dependent_keys = ("body_id", "source_body_id", "source_sketch_id", "target_body_id", "start_body_id", "component_id", "support_body_id", "source_curve_id", "sketch_id")
+        for ident in self.order[index + 1:]:
+            node = self.nodes[ident]
+            refs = [node.params.get(key) for key in dependent_keys]
+            refs.extend(node.params.get("tool_body_ids", []))
+            if node_id in refs or any(isinstance(ref, str) and ref.startswith(f"{node_id}:result:") for ref in refs):
+                raise HistoryReplayError(f"feature {node_id} has dependent {ident}")
+            if node_id in node.parents:
+                raise HistoryReplayError(f"feature {node_id} has dependent {ident}")
+        snap = self._snapshot()
+        try:
+            self.order.remove(node_id)
+            del self.nodes[node_id]
+            for index, ident in enumerate(self.order):
+                self.nodes[ident].parents = [self.order[index - 1]] if index else []
+            self.rebuild()
+        except Exception:
+            self._restore(snap)
+            raise
+        return None
 
     def edit(self, node_id: str, params: dict) -> dict:
         if node_id not in self.nodes:
