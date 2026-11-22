@@ -206,33 +206,54 @@ def restore_embed(dag, artifact) -> bool:
 
 
 def restore(dag, key: str | None) -> bool:
+    try:
+        state = _read_entry(key, ".cache")
+        if state is not None and _restore_state(dag, state):
+            dag._local_replay_cache_key = key
+            _record_local_geometry(dag, state)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _read_entry(key, suffix):
     if key is None:
-        return False
+        return None
     try:
         directory = _directory()
-        path = directory / (key + ".cache")
+        path = directory / (key + suffix)
         if path.stat().st_size > MAX_ENTRY_BYTES:
-            return False
+            return None
         data = path.read_bytes()
         signature, compressed = data[:32], data[32:]
         expected = hmac.digest(_secret(directory), key.encode() + b"\0" + compressed, "sha256")
         if not hmac.compare_digest(signature, expected):
-            return False
+            return None
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
             encoded = stream.read(MAX_DECODED_BYTES + 1)
         if len(encoded) > MAX_DECODED_BYTES:
-            return False
-        return _restore_state(dag, json.loads(encoded))
+            return None
+        return json.loads(encoded)
     except Exception:
-        return False
+        return None
 
 
 def store(dag, key: str | None) -> None:
     if key is None or not dag.bodies:
         return
+    try:
+        state = _state_for(dag)
+        _store_entry(state, key, ".cache")
+        _record_local_geometry(dag, state)
+    except Exception:
+        pass
+
+
+def _store_entry(state, key, suffix):
     temporary = None
     try:
-        encoded = json.dumps(_state_for(dag), allow_nan=False, separators=(",", ":")).encode()
+        encoded = json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
         if len(encoded) > MAX_DECODED_BYTES:
             return
         compressed = gzip.compress(encoded, compresslevel=1, mtime=0)
@@ -243,9 +264,10 @@ def store(dag, key: str | None) -> None:
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as file:
             temporary = Path(file.name)
             file.write(signature + compressed)
-        os.replace(temporary, directory / (key + ".cache"))
+        os.replace(temporary, directory / (key + suffix))
         temporary = None
-        entries = sorted(directory.glob("*.cache"), key=lambda path: path.stat().st_mtime, reverse=True)
+        entries = sorted((path for path in directory.iterdir() if path.suffix in (".cache", ".measurements")),
+                         key=lambda path: path.stat().st_mtime, reverse=True)
         size = 0
         for index, path in enumerate(entries):
             size += path.stat().st_size
@@ -259,3 +281,80 @@ def store(dag, key: str | None) -> None:
                 temporary.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _measurement_key(dag):
+    if key_for(dag) is None:
+        return None
+    return hashlib.sha256(("measurements-v1\0" + key_for(dag, portable=True)).encode()).hexdigest()
+
+
+def _record_local_geometry(dag, state):
+    dag._local_replay_geometry = {
+        bid: (dag.bodies[bid], hashlib.sha256(base64.b64decode(data, validate=True)).hexdigest())
+        for bid, data in state["bodies"].items()
+    }
+
+
+def _measurement_binding(dag):
+    import OCP
+
+    accuracy = dag.safe.VOLUME_ACCURACY
+    geometry = getattr(dag, "_local_replay_geometry", {})
+    if set(geometry) != set(dag.bodies) or any(geometry[bid][0] is not body for bid, body in dag.bodies.items()):
+        raise ValueError("local native geometry is unavailable")
+    return {
+        "version": 1, "engine": _engine_stamp(), "occt": OCP.__version__,
+        "precision": {"relative_accuracy": accuracy, "gauss_pair": [min(1e-10, accuracy), min(1e-12, accuracy)],
+                      "gk_moments_initial": min(1e-10, accuracy), "gk_minimum": 1e-12},
+        "bodies": {bid: {"sha256": geometry[bid][1],
+                          "backend": body.backend, "kind": body.kind, "native_exact": body.native_exact}
+                   for bid, body in dag.bodies.items()},
+    }
+
+
+def _valid_measurements(dag, values):
+    if type(values) is not dict or set(values) != set(dag.bodies):
+        return False
+    for value in values.values():
+        if type(value) is not dict or set(value) != {
+            "available", "exact", "accuracy", "volume_mm3", "centroid_mm", "inertia_mm5", "backend"
+        }:
+            return False
+        if value["available"] is not True or value["exact"] is not True or value["accuracy"] != "exact" or value["backend"] != "occt":
+            return False
+        center, matrix = value["centroid_mm"], value["inertia_mm5"]
+        if type(center) is not list or len(center) != 3 or type(matrix) is not list or len(matrix) != 3:
+            return False
+        if any(type(row) is not list or len(row) != 3 for row in matrix):
+            return False
+        numbers = [value["volume_mm3"], *center, *(number for row in matrix for number in row)]
+        if any(type(number) not in (float, int) or not math.isfinite(number) for number in numbers) or value["volume_mm3"] <= 0:
+            return False
+    return True
+
+
+def restore_measurements(dag):
+    if not getattr(dag, "_local_replay_cache_key", None) or getattr(dag, "_restored_from_embed", False):
+        return {}
+    try:
+        key = _measurement_key(dag)
+        entry = _read_entry(key, ".measurements")
+        if (type(entry) is dict and set(entry) == {"binding", "measurements"}
+                and entry["binding"] == _measurement_binding(dag)
+                and _valid_measurements(dag, entry["measurements"])):
+            return entry["measurements"]
+    except Exception:
+        pass
+    return {}
+
+
+def store_measurements(dag, values):
+    if getattr(dag, "_restored_from_embed", False) or not dag.bodies:
+        return
+    try:
+        key = _measurement_key(dag)
+        if key is not None and _valid_measurements(dag, values):
+            _store_entry({"binding": _measurement_binding(dag), "measurements": values}, key, ".measurements")
+    except Exception:
+        pass

@@ -977,6 +977,7 @@ class Session:
                     "replaced": True, "mismatch": not matched, "source": "history_replay",
                     "elapsed_seconds": time.monotonic() - started,
                 }
+                _hist._replay_cache.store_measurements(self.dag, result["measurements"])
             except Exception as exc:
                 for name, value in previous.items():
                     setattr(self, name, value)
@@ -2906,7 +2907,16 @@ class Session:
             "revision": self._geometry_verification["revision"] + 1,
             "notice_key": "geometry_verifying" if unverified else "geometry_replayed" if document.get("replay_artifact") else None,
         }
+        if not unverified:
+            proposed._measurement_cache = {
+                id(candidate_dag.bodies[bid]): value
+                for bid, value in _hist._replay_cache.restore_measurements(candidate_dag).items()
+            }
         payload = proposed.payload()
+        if not unverified:
+            _hist._replay_cache.store_measurements(candidate_dag, {
+                bid: proposed._measurement_cache.get(id(body)) for bid, body in candidate_dag.bodies.items()
+            })
         self.__dict__.update(proposed.__dict__)
         self._verification_event.clear() if unverified else self._verification_event.set()
         if unverified:

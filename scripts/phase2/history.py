@@ -2135,6 +2135,8 @@ class HistoryDAG:
         self.active_body_id = active_body_id
         self.last_error = None
         self._restored_from_embed = False
+        self._local_replay_cache_key = None
+        self._local_replay_geometry = {}
         if validate_only:
             return empty_mesh()
         key = _replay_cache.key_for(self) if use_cache else None
