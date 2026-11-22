@@ -93,6 +93,17 @@ test("sidebar pickers stack to show selected text and empty-list placeholders at
   assert.match(indexSource, /label\.appendChild\(input\);\s*fields\.appendChild\(label\)/);
 });
 
+test("native file and numeric controls reserve full-width tracks for browser-owned text and decimal values", () => {
+  const css = indexSource.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.workbench-panel label:has\(> input\[type=file\]\),\s*\.workbench-panel label:has\(> input\[type=number\]\)\s*\{\s*grid-template-columns: minmax\(0, 1fr\); gap: 3px; min-width: 0/);
+  for (const id of ["insert-file", "canvas-file", "texture-file", "link-file"]) {
+    assert.match(indexSource, new RegExp(`id="${id}" type="file"`));
+  }
+  for (const id of ["arc-1-u", "arc-1-v"]) {
+    assert.match(indexSource, new RegExp(`id="${id}" type="number"`));
+  }
+});
+
 test("construction commands and parameter dialogs resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];

@@ -242,6 +242,8 @@
     .workbench-panel .field-row > * { min-width: 0; }
     .workbench-panel input[type=checkbox] { width: auto; justify-self: start; }
     .workbench-panel label:has(> select) { grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+    .workbench-panel label:has(> input[type=file]),
+    .workbench-panel label:has(> input[type=number]) { grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
     .workbench-panel[aria-labelledby="external-component-heading"] label,
     #hole-form label, #sheet-metal-panel label { grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
     .workbench-panel[aria-labelledby="external-component-heading"] input,
