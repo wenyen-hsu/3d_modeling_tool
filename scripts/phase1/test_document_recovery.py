@@ -302,7 +302,7 @@ class DocumentRecoveryTests(unittest.TestCase):
         last_node = self.session.dag.nodes[self.session.dag.order[-1]]
         self.assertIsInstance(last_node.params["offset"], tuple)
 
-        internal_document, expected_bytes = self.session._document_bytes()
+        internal_document, expected_bytes = self.session._document_bytes(include_replay=True)
         with self.assertRaisesRegex(DocumentError, "tuple"):
             _validate_document_envelope(internal_document)
 
@@ -313,7 +313,11 @@ class DocumentRecoveryTests(unittest.TestCase):
         self.assertEqual(saved_document["history"][-1]["params"]["offset"], [2.0, 0.0, 0.0])
 
         restarted = Session(document_backup_path=self.backup_path)
-        payload = restarted.recover_document()
+        with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
+            payload = restarted.recover_document()
+        self.assertEqual(payload["geometry_verification"]["status"], "unverified")
+        restarted.wait_for_geometry_verification()
+        payload = restarted.payload()
         self.assertEqual(payload["document_status"]["state"], "recovered")
         self.assertEqual(_history_definitions(restarted.dag), saved_document["history"])
         self.assertAlmostEqual(restarted.dag.body.volume(), self.session.dag.body.volume(), places=6)

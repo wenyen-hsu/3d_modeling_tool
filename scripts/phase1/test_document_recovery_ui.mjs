@@ -49,9 +49,15 @@ test("document controls and backup scope are bilingual", () => {
     "workbench.status_document_saved",
     "workbench.document_status_migrated",
     "workbench.document_status_verified",
+    "workbench.document_status_replay_verified",
     "workbench.document_status_recovered",
     "workbench.document_error_invalid_json",
     "workbench.document_error_backup_corrupt",
+    "workbench.geometry_verifying",
+    "workbench.geometry_replaced",
+    "workbench.geometry_replayed",
+    "workbench.geometry_rejected",
+    "workbench.document_error_geometry_verifying",
   ]) {
     const english = ui.t(key);
     ui.setLocale("zh-TW");
@@ -61,6 +67,17 @@ test("document controls and backup scope are bilingual", () => {
     assert.notEqual(english, chinese, `locale strings should differ: ${key}`);
     ui.setLocale("en");
   }
+});
+
+test("unverified geometry polls authoritative status, blocks controls and hides provisional volume", () => {
+  assert.match(html, /workbenchBusy = !!busy \|\| geometryVerificationPending/);
+  assert.match(html, /verification.status === "unverified"/);
+  assert.match(html, /fetch\("\/api\/document\/verification"\)/);
+  assert.match(html, /show\(await finalResponse.json\(\)\)/);
+  assert.match(html, /body.mesh.volume == null \? "—"/);
+  assert.match(html, /mesh.volume == null \? "—"/);
+  const ui = loadMessages();
+  assert.equal(ui.documentFailureStatus({code: "geometry_verifying"}).params.message.$message, "workbench.document_error_geometry_verifying");
 });
 
 test("save downloads server response bytes and import posts raw file bytes", () => {
@@ -77,6 +94,49 @@ test("save downloads server response bytes and import posts raw file bytes", () 
   const documentOpenHandler = html.match(/    document\.getElementById\("open-document"\)\.addEventListener\("change", async \(event\) => \{[\s\S]*?\n    \}\);/)[0];
   assert.doesNotMatch(documentOpenHandler, /JSON\.parse\(await file\.text\(\)\)/);
   assert.doesNotMatch(html, /JSON\.stringify\(documentData, null, 2\)/);
+});
+
+test("pending verification locks and polls, then shows localized replacement and rejection notices", async () => {
+  for (const locale of ["en", "zh-TW"]) {
+    const ui = loadMessages();
+    ui.setLocale(locale);
+    const notices = [];
+    const busy = [];
+    const requests = [];
+    const context = {
+      geometryVerificationPending: false, geometryVerificationPoll: null,
+      setTimeout(fn) { context.next = fn; return 1; },
+      setWorkbenchBusy() { busy.push(context.geometryVerificationPending); },
+      setDocumentStatus(key, params) { notices.push(ui.t(key, params)); },
+      async fetch(path) {
+        requests.push(path);
+        return {ok: true, async json() {
+          return path.endsWith("verification") ? {status: "verified"}
+            : {document_status: {state: "verified", geometry_verification: {status: "verified", notice_key: "geometry_replaced"}}};
+        }};
+      },
+      show(mesh) { context.renderDocumentStatus(mesh.document_status); },
+    };
+    vm.createContext(context);
+    const renderFrom = html.indexOf("    function renderDocumentStatus(status)");
+    const pollFrom = html.indexOf("    function pollGeometryVerification()", renderFrom);
+    const pollTo = html.indexOf("    function ", pollFrom + 20);
+    vm.runInContext(html.slice(renderFrom, pollTo), context);
+    context.renderDocumentStatus({state: "unverified", geometry_verification: {status: "unverified", notice_key: "geometry_verifying"}});
+    assert.equal(context.geometryVerificationPending, true);
+    assert.equal(busy.at(-1), true);
+    assert.equal(notices.at(-1), ui.t("workbench.geometry_verifying"));
+    await context.next();
+    assert.deepEqual(requests, ["/api/document/verification", "/api/session"]);
+    assert.equal(context.geometryVerificationPending, false);
+    assert.equal(busy.at(-1), false);
+    assert.equal(notices.at(-1), ui.t("workbench.geometry_replaced"));
+    context.renderDocumentStatus({state: "verified", name: "Honest", feature_count: 10, checksum: "abc", geometry_verification: {status: "verified", source: "history_replay", replaced: true, mismatch: false, notice_key: null}});
+    assert.equal(notices.at(-1), ui.t("workbench.document_status_replay_verified", {name: "Honest", features: 10, checksum: "abc"}));
+    assert.equal(context.geometryVerificationPending, false);
+    context.renderDocumentStatus({state: "rejected", geometry_verification: {status: "rejected", notice_key: "geometry_rejected"}});
+    assert.equal(notices.at(-1), ui.t("workbench.geometry_rejected"));
+  }
 });
 
 test("open, save, and recovery use busy guards and recovery requires a saved backup", () => {

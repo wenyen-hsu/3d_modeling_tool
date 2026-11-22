@@ -1847,6 +1847,8 @@
 
     const busyButtonStates = new WeakMap();
     let workbenchBusy = false;
+    let geometryVerificationPending = false;
+    let geometryVerificationPoll = null;
     let backupAvailable = false;
     let backupMetadataRequest = 0;
     let documentStatusRevision = 0;
@@ -1866,13 +1868,13 @@
     }
 
     function setWorkbenchBusy(busy) {
-      workbenchBusy = !!busy;
+      workbenchBusy = !!busy || geometryVerificationPending;
       kinematicsPanel?.setBusy(workbenchBusy);
       document.querySelectorAll("#docbar button, #toolbar button, #logpane button").forEach((button) => {
         if (button === documentRecoveryButton) return;
         if (button.closest("#help-panel-host, #assistant-panel-host")) return;
         if (button.closest("#kinematics-panel")) return;
-        if (busy) {
+        if (workbenchBusy) {
           if (!busyButtonStates.has(button)) busyButtonStates.set(button, button.disabled);
           button.disabled = true;
         } else if (busyButtonStates.has(button)) {
@@ -2225,10 +2227,19 @@
 
     function renderDocumentStatus(status) {
       if (!status || status.state === "new") return;
+      const verification = status.geometry_verification || {};
+      const wasPending = geometryVerificationPending;
+      geometryVerificationPending = verification.status === "unverified";
+      if (geometryVerificationPending) pollGeometryVerification();
+      if (geometryVerificationPending || wasPending) setWorkbenchBusy(false);
+      if (verification.notice_key) {
+        setDocumentStatus(`workbench.${verification.notice_key}`);
+        return;
+      }
       const keys = {
         saved: "workbench.document_status_saved",
         migrated: "workbench.document_status_migrated",
-        verified: "workbench.document_status_verified",
+        verified: verification.source === "history_replay" ? "workbench.document_status_replay_verified" : "workbench.document_status_verified",
         modified: "workbench.document_status_modified",
         recovered: status.source_version === 1
           ? "workbench.document_status_recovered_migrated"
@@ -2241,6 +2252,25 @@
         features: status.feature_count || 0,
         checksum: status.checksum || "—",
       });
+    }
+
+    function pollGeometryVerification() {
+      if (geometryVerificationPoll !== null) return;
+      geometryVerificationPoll = setTimeout(async () => {
+        geometryVerificationPoll = null;
+        try {
+          const response = await fetch("/api/document/verification");
+          if (!response.ok) throw new Error("verification status unavailable");
+          const verification = await response.json();
+          if (verification.status !== "unverified") {
+            const finalResponse = await fetch("/api/session");
+            if (!finalResponse.ok) throw new Error("verified document unavailable");
+            show(await finalResponse.json());
+            return;
+          }
+        } catch (_) {}
+        if (geometryVerificationPending) pollGeometryVerification();
+      }, 500);
     }
 
     function updateDocumentTitle() {
@@ -2928,6 +2958,7 @@
 
     function bodyPresentation(body, activeBodyId) {
       const mesh = body.mesh || body;
+      body = { ...body, mesh };
       const kind = body.kind || mesh.kind || "solid";
       const active = body.id === activeBodyId;
       return {
@@ -2936,14 +2967,14 @@
           : kind === "curve" ? (active ? "workbench.curve_entry_active" : "workbench.curve_entry")
           : (active ? "workbench.body_entry_active" : "workbench.body_entry"),
         params: { shape: operationLabel(body.op), id: body.id,
-          volume: (mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(mesh.volume || 0).toFixed(3),
+          volume: body.mesh.volume == null ? "—" : (mesh.volume_accuracy === "approximate" ? "≈ " : "") + Number(mesh.volume).toFixed(3),
           area: Number(mesh.geometry_measurement?.area_mm2 || 0).toFixed(3),
           length: Number(mesh.geometry_measurement?.length_mm || 0).toFixed(3) },
       };
     }
 
     function geometryStatus(mesh, details) {
-      const params = { operation: operationLabel(mesh.op), volume: Number(mesh.volume).toFixed(3), faces: mesh.faces,
+      const params = { operation: operationLabel(mesh.op), volume: mesh.volume == null ? "—" : Number(mesh.volume).toFixed(3), faces: mesh.faces,
         area: Number(mesh.geometry_measurement?.area_mm2 || 0).toFixed(3),
         length: Number(mesh.geometry_measurement?.length_mm || 0).toFixed(3),
         topology: localized(mesh.manifold ? "workbench.manifold" : "workbench.not_manifold"), backend: mesh.backend, details };
@@ -3354,7 +3385,7 @@
         });
       } else {
         setText(partReadoutText, part.accuracy === "approximate" ? "workbench.approximate_mass_unavailable" : "workbench.unavailable", {
-          reason: part.reason || localized("workbench.unsupported_measurement"),
+          reason: part.reason_key ? localized(`workbench.${part.reason_key}`) : part.reason || localized("workbench.unsupported_measurement"),
         });
       }
 
