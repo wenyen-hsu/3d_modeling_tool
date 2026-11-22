@@ -25,6 +25,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 from functools import lru_cache
@@ -1441,6 +1442,25 @@ def _sat_polygons(source: bytes):
         yield tuple(tuple(mesh.vertices[i]) for i in face)
 
 
+def _assimp_environment(reader: str) -> dict[str, str]:
+    environment = os.environ.copy()
+    if sys.platform != "darwin":
+        return environment
+    executable = Path(reader).resolve()
+    library_dirs = [executable.parent.parent / "lib"]
+    if executable.parent == Path(sys.prefix).resolve() / "bin":
+        spec = importlib.util.find_spec("cmeel")
+        if spec and spec.origin:
+            library_dirs.insert(0, Path(spec.origin).parent.parent / "cmeel.prefix" / "lib")
+    libraries = [str(path) for path in library_dirs if path.is_dir()]
+    if libraries:
+        for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+            environment[key] = os.pathsep.join(
+                part for part in (*libraries, environment.get(key, "")) if part
+            )
+    return environment
+
+
 def _fbx_triangles(path: Path, source: bytes):
     reader = os.environ.get("CAD_WORKBENCH_ASSIMP")
     if not reader or not Path(reader).is_absolute():
@@ -1461,6 +1481,7 @@ def _fbx_triangles(path: Path, source: bytes):
         subprocess.run(
             [reader, "export", str(path), str(output), "-fassjson"],
             cwd=path.parent, check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=_assimp_environment(reader),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Assimp could not read the FBX scene") from exc

@@ -3,7 +3,7 @@
   "python_packages": [
     {"distribution": "cadquery-ocp-novtk", "module": "OCP", "version": "7.9.3.1.1", "license": "Apache-2.0", "redistribution_allowed": true, "conditions": "Retain binding notices and the OCCT LGPL/exception terms.", "license_files": ["OCP/LICENSE", "OCCT/LICENSE_LGPL_21.txt", "OCCT/OCCT_LGPL_EXCEPTION.txt"]},
     {"distribution": "ezdxf", "module": "ezdxf", "version": "1.4.3", "license": "MIT", "redistribution_allowed": true, "conditions": "Retain copyright and permission notices.", "license_files": ["Readers/ezdxf-LICENSE"]},
-    {"distribution": "rhino3dm", "module": "rhino3dm", "version": "8.17.0", "license": "MIT", "redistribution_allowed": true, "conditions": "Retain copyright and permission notices.", "license_files": ["Readers/rhino3dm-LICENSE"]},
+    {"distribution": "rhino3dm", "module": "rhino3dm", "version": "8.35.0", "license": "MIT", "redistribution_allowed": true, "conditions": "Retain copyright and permission notices.", "license_files": ["Readers/rhino3dm-LICENSE"], "wheel_sha256": "b94beb50307693d28d958c02373d71610680bdc39e1a70f0c982df95597109db"},
     {"distribution": "trimesh", "module": "trimesh", "version": "4.10.1", "license": "MIT", "redistribution_allowed": true, "conditions": "Retain copyright and permission notices.", "license_files": ["Readers/trimesh-LICENSE.md"]},
     {"distribution": "cmeel-assimp", "version": "6.0.5", "license": "BSD-3-Clause", "redistribution_allowed": true, "conditions": "Retain notices and disclaimer; no endorsement.", "license_files": ["cmeel/Assimp/LICENSE"]},
     {"distribution": "cmeel", "version": "0.62.0", "license": "BSD-2-Clause", "redistribution_allowed": true, "conditions": "Retain notices and disclaimer.", "license_files": ["cmeel/LICENSE"]},

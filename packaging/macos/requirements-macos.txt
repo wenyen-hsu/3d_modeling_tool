@@ -1,3 +1,4 @@
+-c constraints-macos.txt
 cadquery-ocp-novtk==7.9.3.1.1
 pin==4.1.0
 scipy==1.16.3
@@ -6,7 +7,7 @@ mcp==1.30.0
 PyInstaller==6.22.3
 pyinstaller-hooks-contrib==2026.10
 ezdxf==1.4.3
-rhino3dm==8.17.0
+rhino3dm==8.35.0
 trimesh==4.10.1
 cmeel-assimp==6.0.5
 cmeel==0.62.0

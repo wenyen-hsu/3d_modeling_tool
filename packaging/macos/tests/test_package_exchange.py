@@ -143,6 +143,65 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             backend._configure_frozen_environment(PACKAGE)
             self.assertEqual(os.environ["CAD_WORKBENCH_ASSIMP"], str(PACKAGE / "bin/assimp"))
 
+    def test_rhino_wheel_lock_matches_manifest_and_macos_floor(self):
+        manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
+        rhino = next(row for row in manifest["python_packages"] if row["distribution"] == "rhino3dm")
+        self.assertIn("-c constraints-macos.txt", (PACKAGE / "requirements-macos.txt").read_text())
+        lock = (PACKAGE / "constraints-macos.txt").read_text()
+        self.assertIn(f'rhino3dm-{rhino["version"]}-cp312-cp312-macosx_14_0_universal2.whl', lock)
+        self.assertIn("#sha256=" + rhino["wheel_sha256"], lock)
+
+    def test_assimp_child_environment_handles_venv_and_bundle_without_parent_changes(self):
+        safe = self.viewer.SESSION.dag.safe
+        with tempfile.TemporaryDirectory(prefix="assimp libraries ") as directory:
+            for layout in ("venv/cmeel.prefix", "app/Backend/_internal/cmeel.prefix"):
+                prefix = Path(directory) / layout
+                (prefix / "lib").mkdir(parents=True)
+                reader = str(prefix / "bin/assimp")
+                for inherited in ({}, {"DYLD_LIBRARY_PATH": "/existing/lib", "DYLD_FALLBACK_LIBRARY_PATH": "/fallback"}):
+                    with self.subTest(layout=layout, inherited=inherited), mock.patch.dict(os.environ, inherited, clear=True), mock.patch.object(safe.sys, "platform", "darwin"):
+                        environment = safe._assimp_environment(reader)
+                        for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+                            self.assertEqual(environment[key].split(os.pathsep)[0], str(prefix / "lib"))
+                            if key in inherited:
+                                self.assertEqual(environment[key].split(os.pathsep)[1:], [inherited[key]])
+                        self.assertEqual(dict(os.environ), inherited)
+                for platform, executable in (("linux", reader), ("darwin", str(prefix / "missing/bin/assimp"))):
+                    with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(safe.sys, "platform", platform):
+                        self.assertEqual(safe._assimp_environment(executable), {})
+
+    def test_fbx_import_passes_discovered_library_paths_to_child(self):
+        safe = self.viewer.SESSION.dag.safe
+        fixture = ROOT / "scripts/phase1/fixtures/legal-import/fbx-open.fbx"
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            (prefix / "lib").mkdir()
+            reader = str(prefix / "bin/assimp")
+            with mock.patch.dict(os.environ, {"CAD_WORKBENCH_ASSIMP": reader}, clear=True), mock.patch.object(safe.sys, "platform", "darwin"), mock.patch.object(safe.subprocess, "run", side_effect=subprocess.CalledProcessError(250, reader)) as run:
+                with self.assertRaisesRegex(ValueError, "Assimp could not read"):
+                    list(safe._fbx_triangles(fixture, fixture.read_bytes()))
+            environment = run.call_args.kwargs["env"]
+            self.assertEqual(environment["DYLD_LIBRARY_PATH"], str(prefix / "lib"))
+            self.assertEqual(environment["DYLD_FALLBACK_LIBRARY_PATH"], str(prefix / "lib"))
+
+    def test_assimp_venv_wrapper_discovers_cmeel_libraries(self):
+        safe = self.viewer.SESSION.dag.safe
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            site = prefix / "lib/python3.12/site-packages"
+            libraries = site / "cmeel.prefix/lib"
+            libraries.mkdir(parents=True)
+            spec = mock.Mock(origin=str(site / "cmeel/__init__.py"))
+            reader = str(prefix / "bin/assimp")
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(safe.sys, "platform", "darwin"), mock.patch.object(safe.sys, "prefix", str(prefix)), mock.patch.object(safe.importlib.util, "find_spec", return_value=spec):
+                environment = safe._assimp_environment(reader)
+                for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+                    self.assertEqual(environment[key].split(os.pathsep)[0], str(libraries))
+                self.assertEqual(dict(os.environ), {})
+            for missing in (None, mock.Mock(origin=None)):
+                with mock.patch.object(safe.sys, "platform", "darwin"), mock.patch.object(safe.sys, "prefix", str(prefix)), mock.patch.object(safe.importlib.util, "find_spec", return_value=missing):
+                    self.assertEqual(safe._assimp_environment(reader), dict(os.environ, DYLD_LIBRARY_PATH=str(prefix / "lib") + (os.pathsep + os.environ["DYLD_LIBRARY_PATH"] if os.environ.get("DYLD_LIBRARY_PATH") else ""), DYLD_FALLBACK_LIBRARY_PATH=str(prefix / "lib") + (os.pathsep + os.environ["DYLD_FALLBACK_LIBRARY_PATH"] if os.environ.get("DYLD_FALLBACK_LIBRARY_PATH") else "")))
+
 
 class MacMinimumTests(unittest.TestCase):
     def test_app_floor_may_exceed_all_wheel_and_native_minimums(self):

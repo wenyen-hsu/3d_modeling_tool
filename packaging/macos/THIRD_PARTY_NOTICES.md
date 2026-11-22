@@ -39,7 +39,7 @@ against those pins before building and by the copied-app verifier.
 | Reader/runtime | Version | License and packaged text |
 | --- | --- | --- |
 | ezdxf | 1.4.3 | MIT; `Readers/ezdxf-LICENSE` |
-| rhino3dm/openNURBS | 8.17.0 | MIT; `Readers/rhino3dm-LICENSE` |
+| rhino3dm/openNURBS | 8.35.0 | MIT; `Readers/rhino3dm-LICENSE` |
 | trimesh | 4.10.1 | MIT; `Readers/trimesh-LICENSE.md` |
 | fonttools | 4.68.0 | MIT and external OFL-1.1 font notices; `Readers/fonttools-LICENSE*` |
 | pyparsing | 3.3.3 | MIT; `Readers/pyparsing-LICENSE` |
@@ -50,6 +50,11 @@ against those pins before building and by the copied-app verifier.
 
 The NumPy wheel SHA-256 is
 `b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4`.
+
+The CPython 3.12 rhino3dm wheel is locked to `macosx_14_0_universal2`
+(including arm64), SHA-256
+`b94beb50307693d28d958c02373d71610680bdc39e1a70f0c982df95597109db`.
+Its MIT license text matches the packaged `Readers/rhino3dm-LICENSE` byte-for-byte.
 Its actual Mach-O payload uses `libscipy_openblas64_.dylib`, not Accelerate;
 no separately loaded GCC runtime dylibs were found in its load commands.
 The full wheel license at `NumPy/LICENSE.txt` includes the OpenBLAS BSD notices,
