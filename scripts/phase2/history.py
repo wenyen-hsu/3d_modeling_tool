@@ -148,6 +148,14 @@ FORM_OPS = tuple("form_" + name for name in (
     "modify", "to_brep", "from_brep_face", "from_quad_mesh", "finish", "edit",
 )) + FORM_SKETCH_OPS
 
+
+def _load_sheet_metal():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "phase6"))
+    return importlib.import_module("history_adapter")
+
+
+_sheet = _load_sheet_metal()
+
 CREATE_OPS = (
     "box",
     "cylinder",
@@ -225,6 +233,7 @@ MESH_OPS = ("mesh_insert",) + MESH_PROCESSING_OPS
 ALL_OPS += ("combine", "import_solid") + CANVAS_OPS + MESH_OPS
 PARAMETER_NODE = "document_parameters"
 BODY_CREATE_OPS = CREATE_OPS + ("import_solid",)
+ALL_OPS += _sheet.OPS
 
 BODY_TARGET_OPS = MODIFY_OPS + (
     "plane_offset", "plane_tangent", "plane_perpendicular", "axis_edge", "sketch",
@@ -317,6 +326,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
                      "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg"),
     "point_xyz": ("origin",),
 }
+EDITABLE.update({op: tuple(sorted(required | optional)) for op, (required, optional) in _sheet.SCHEMAS.items()})
 
 
 def model_parameter_unit(field: str) -> str | None:
@@ -1938,6 +1948,8 @@ class HistoryDAG:
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
         self.canvases: dict[str, dict] = {}
+        self.sheet_metal = _sheet.empty_state()
+        self.sheet_metal_payload = {"rules": {}, "tables": {}, "sheets": [], "flat_patterns": []}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -2137,6 +2149,8 @@ class HistoryDAG:
             "selection": copy.deepcopy(self.selection),
             "pre_fillet": self._pre_fillet,
             "pre_fillets": dict(self._pre_fillets),
+            "sheet_metal": copy.deepcopy(self.sheet_metal),
+            "sheet_metal_payload": copy.deepcopy(self.sheet_metal_payload),
             "works": copy.deepcopy({
                 "planes": self.works.planes,
                 "axes": self.works.axes,
@@ -2173,6 +2187,8 @@ class HistoryDAG:
         self.selection = snap["selection"]
         self._pre_fillet = snap["pre_fillet"]
         self._pre_fillets = snap["pre_fillets"]
+        self.sheet_metal = snap["sheet_metal"]
+        self.sheet_metal_payload = snap["sheet_metal_payload"]
         work_snap = snap["works"]
         self.works.planes = work_snap["planes"]
         self.works.axes = work_snap["axes"]
@@ -2262,6 +2278,7 @@ class HistoryDAG:
         works = WorkBook(self.safe)
         sketches = path_sketches
         canvases = {}
+        sheet_state = _sheet.empty_state()
         for nid in self.order:
             node = self.nodes[nid]
             if node.op == PARAMETER_NODE or nid in suppressed:
@@ -2329,16 +2346,28 @@ class HistoryDAG:
                         body_ops[created_body] = node.op
                         pre_fillets[created_body] = None
                     continue
+                if node.op in _sheet.OPS:
+                    if node.query is not None:
+                        raise HistoryReplayError("sheet-metal operations do not accept selection queries")
+                    sheet_state["sheets"] = {key: value for key, value in sheet_state["sheets"].items() if key in bodies}
+                    changed_body = _sheet.replay(node.op, replay_node.params, nid, sheet_state, bodies, self.safe)
+                    if changed_body is not None:
+                        pre_fillets[changed_body] = None
+                        replay_active = changed_body
+                        body_ops[changed_body] = node.op
+                    continue
                 if node.op == "combine":
                     params = validate_combine_params(node.params)
                     result = combine_bodies(self.safe, bodies, params)
                     target_id = params["target_body_id"]
                     bodies[target_id] = result
+                    sheet_state["sheets"].pop(target_id, None)
                     pre_fillets[target_id] = None
                     if not params["keep_tools"]:
                         for tool_id in params["tool_body_ids"]:
                             del bodies[tool_id]
                             body_ops.pop(tool_id, None)
+                            sheet_state["sheets"].pop(tool_id, None)
                             pre_fillets.pop(tool_id, None)
                     replay_active = target_id
                     continue
@@ -2652,6 +2681,7 @@ class HistoryDAG:
                             f"{node.op} references missing body id {body_id!r}"
                         )
                     bodies[body_id] = result
+                    sheet_state["sheets"].pop(body_id, None)
                     pre_fillets[body_id] = pre_fillet
                     replay_active = body_id
                 elif target_id in bodies:
@@ -2665,6 +2695,8 @@ class HistoryDAG:
                     error.code = details["code"]
                     error.params = {**details["params"], "node_id": nid}
                 raise error from exc
+        sheet_state["sheets"] = {key: value for key, value in sheet_state["sheets"].items() if key in bodies}
+        sheet_payload = _sheet.payload(sheet_state)
         active_body_id = requested_active if requested_active in bodies else replay_active
         body_meshes = {
             body_id: self.safe.tessellate(body)
@@ -2705,6 +2737,8 @@ class HistoryDAG:
         self.mesh = mesh
         self.scene_bbox = scene_bbox
         self.canvases = canvases
+        self.sheet_metal = sheet_state
+        self.sheet_metal_payload = sheet_payload
         self.last_error = None
         return self.mesh
 
@@ -2713,6 +2747,13 @@ class HistoryDAG:
             raise HistoryReplayError(f"unknown op {op!r}")
         if op == "thread" and (type(query) is not dict or query.get("kind") != "cylindrical_face"):
             raise HistoryReplayError("thread requires a selected cylindrical face")
+        if op in _sheet.OPS:
+            if query is not None:
+                raise HistoryReplayError("sheet-metal operations do not accept selection queries")
+            try:
+                params = _sheet.prepare(op, {} if params is None else params, self.sheet_metal)
+            except Exception as exc:
+                raise HistoryReplayError(str(exc)) from exc
         params = dict(params or {})
         if op == "plane_offset" and "reference_mode" not in params:
             if params.get("plane_ref"):
@@ -2770,7 +2811,7 @@ class HistoryDAG:
             raise HistoryReplayError("new_body must be a boolean")
         if "source_sketch_id" in params and op not in ("sketch_extrude", "sketch_revolve"):
             raise HistoryReplayError("source_sketch_id is only valid for sketch features")
-        if params.get("new_body") and op not in CREATE_OPS:
+        if params.get("new_body") and op not in CREATE_OPS + _sheet.CREATE_OPS:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
@@ -2833,7 +2874,7 @@ class HistoryDAG:
             self.active_form_id = params.get("form_id", node.id)
             if op == "form_to_brep":
                 self.active_body_id = node.id
-        if op in BODY_CREATE_OPS and not modifying_extrusion:
+        if op in BODY_CREATE_OPS + _sheet.CREATE_OPS and not modifying_extrusion:
             self.active_body_id = node.id
         elif op in NATIVE_SURFACE_OPS:
             self.active_body_id = None
@@ -2841,6 +2882,8 @@ class HistoryDAG:
             self.active_body_id = node.id
         elif op == "combine":
             self.active_body_id = node.params["target_body_id"]
+        elif op in _sheet.BODY_OPS and node.params.get("body_id"):
+            self.active_body_id = node.params["body_id"]
         elif op in BODY_TARGET_OPS + MODIFY_OPS and node.params.get("body_id"):
             self.active_body_id = node.params["body_id"]
         try:
@@ -2931,6 +2974,9 @@ class HistoryDAG:
                 raise HistoryReplayError("construction-plane face rebind requires a captured body")
             if "body_id" in params and params["body_id"] != captured_body_id:
                 raise HistoryReplayError("construction-plane face binding cannot change its captured body")
+        if self.nodes[node_id].op in _sheet.OPS:
+            if type(params) is not dict or set(params) - set(EDITABLE[self.nodes[node_id].op]):
+                raise HistoryReplayError("unsupported sheet-metal edit fields")
         snap = self._snapshot()
         original = copy.deepcopy(self.nodes[node_id].params)
         merged = copy.deepcopy(self.nodes[node_id].params)

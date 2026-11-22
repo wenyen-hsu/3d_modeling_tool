@@ -142,6 +142,7 @@ function openSceneHarness(loaded, failure = null) {
     showSelectionOverlays: noOp, showSketch3d: noOp, exchangeUI: { update: noOp },
     kinematicsPanel: { update: noOp },
     formUI: { render: noOp, bounds: (box) => box },
+    renderSheetMetal: noOp, renderFlatPatterns: (mesh, box) => box,
     renderParameters: noOp, renderConfigurations: noOp, renderSketchPatterns: noOp, renderArcTools: noOp,
     constructionPlaneVisualBounds: (box) => box, constructionPlaneSize: 100, sketchTextViews: [],
     renderBodies: noOp, renderMeshBodies: noOp, renderMeshTools: noOp, renderDocumentStatus: noOp, paintSelection: noOp,
