@@ -200,10 +200,13 @@ def _rings(rings, caps=False):
     return _cage([p for ring in rings for p in ring], faces)
 
 
-def form_cylinder(origin=(0, 0, 0), radius=1, height=1, sides=8, height_divisions=1):
+def form_cylinder(origin=(0, 0, 0), radius=1, height=1, sides=8, height_divisions=1, caps=True):
     o, r, h = _vec(origin), _positive(radius, "radius"), _positive(height, "height")
     n, d = _integer(sides, 3, 128, "sides"), _integer(height_divisions, 1, 32, "height_divisions")
-    cage = _rings([[_add(o, [r*math.cos(2*math.pi*i/n), r*math.sin(2*math.pi*i/n), h*j/d]) for i in range(n)] for j in range(d+1)], True)
+    _fail(type(caps) is bool, "caps: expected boolean")
+    cage = _rings([[_add(o, [r*math.cos(2*math.pi*i/n), r*math.sin(2*math.pi*i/n), h*j/d]) for i in range(n)] for j in range(d+1)], caps)
+    if not caps:
+        return form_modify(cage, "interpolate", iterations=20)
     if n > 4 and n % 2 == 0:
         cage["faces"] = cage["faces"][:-2]
         for j in (0, d):
@@ -224,7 +227,7 @@ def form_sphere(center=(0, 0, 0), radius=1, longitude=8, latitude=4):
     faces = [[j*n+i, j*n+(i+1)%n, (j+1)*n+(i+1)%n, (j+1)*n+i] for j in range(d-2) for i in range(n)]
     faces += [[bottom, (i+1)%n, i] for i in range(n)]
     faces += [[top, (d-2)*n+i, (d-2)*n+(i+1)%n] for i in range(n)]
-    return _cage(vertices, faces)
+    return form_modify(_cage(vertices, faces), "interpolate", iterations=20)
 
 
 def form_torus(center=(0, 0, 0), major_radius=2, minor_radius=0.5, major_sides=8, minor_sides=8):
@@ -232,7 +235,8 @@ def form_torus(center=(0, 0, 0), major_radius=2, minor_radius=0.5, major_sides=8
     _fail(r > s, "torus: major_radius must exceed minor_radius")
     n, m = _integer(major_sides, 3, 128, "major_sides"), _integer(minor_sides, 3, 128, "minor_sides")
     vertices = [_add(o, [(r+s*math.cos(2*math.pi*j/m))*math.cos(2*math.pi*i/n), (r+s*math.cos(2*math.pi*j/m))*math.sin(2*math.pi*i/n), s*math.sin(2*math.pi*j/m)]) for i in range(n) for j in range(m)]
-    return _cage(vertices, [[i*m+j, ((i+1)%n)*m+j, ((i+1)%n)*m+(j+1)%m, i*m+(j+1)%m] for i in range(n) for j in range(m)])
+    return form_modify(_cage(vertices, [[i*m+j, ((i+1)%n)*m+j, ((i+1)%n)*m+(j+1)%m, i*m+(j+1)%m] for i in range(n) for j in range(m)]),
+                       "interpolate", iterations=20)
 
 
 def _path(points):
@@ -286,8 +290,11 @@ def _polygon_normal(points):
 
 
 def form_sketch_extrude(profile=None, distance=1):
-    pts = _profile(profile)
     _fail(isinstance(distance, (int, float)) and math.isfinite(distance) and distance != 0, "distance: must be finite and nonzero")
+    if isinstance(profile, (list, tuple)) and len(profile) == 2:
+        pts = _path(profile)
+        return _cage(pts + [_add(p, [0, 0, distance]) for p in pts], [[0, 1, 3, 2]])
+    pts = _profile(profile)
     n = _polygon_normal(pts)
     result = _rings([pts, [_add(p, _mul(n, distance)) for p in pts]], True)
     if distance < 0:
@@ -300,11 +307,16 @@ def _rotate(p, axis, angle):
 
 
 def form_sketch_revolve(profile=None, axis_origin=(0, 0, 0), axis_dir=(0, 0, 1), angle_deg=360, segments=8):
-    pts, o, axis = _profile(profile), _vec(axis_origin), _unit(axis_dir)
+    open_profile = isinstance(profile, (list, tuple)) and len(profile) == 2
+    pts, o, axis = (_path(profile) if open_profile else _profile(profile)), _vec(axis_origin), _unit(axis_dir)
     n = _integer(segments, 3, 128, "segments")
     _fail(isinstance(angle_deg, (int, float)) and math.isfinite(angle_deg) and 0 < angle_deg <= 360, "angle_deg: must be in (0,360]")
     closed = angle_deg == 360
     rings = [[_add(o, _rotate(_sub(p, o), axis, math.radians(angle_deg)*i/n)) for p in pts] for i in range(n if closed else n+1)]
+    if open_profile:
+        return _cage([p for ring in rings for p in ring],
+                     [[2*i, 2*((i+1)%len(rings)), 2*((i+1)%len(rings))+1, 2*i+1]
+                      for i in range(n)])
     cage = _rings(rings, not closed)
     if closed:
         m = len(pts)
@@ -316,6 +328,15 @@ def form_sketch_revolve(profile=None, axis_origin=(0, 0, 0), axis_dir=(0, 0, 1),
 
 
 def form_sketch_loft(profile=None, second_profile=None, offset=(0, 0, 1), scale=1):
+    if isinstance(profile, (list, tuple)) and len(profile) == 2:
+        a = _path(profile)
+        if second_profile is None:
+            s, o, c = _positive(scale, "scale"), _vec(offset), _avg(a)
+            b = [_add(_add(c, o), _mul(_sub(p, c), s)) for p in a]
+        else:
+            b = _path(second_profile)
+        _fail(len(b) == 2, "loft: profile counts must match")
+        return _cage(a+b, [[0, 1, 3, 2]])
     a = _profile(profile)
     if second_profile is not None:
         b = _profile(second_profile)
@@ -327,9 +348,10 @@ def form_sketch_loft(profile=None, second_profile=None, offset=(0, 0, 1), scale=
 
 
 def form_sketch_sweep(profile=None, path=()):
-    pts, path = _profile(profile), _path(path)
+    open_profile = isinstance(profile, (list, tuple)) and len(profile) == 2
+    pts, path = (_path(profile) if open_profile else _profile(profile)), _path(path)
     center = _avg(pts)
-    previous = _polygon_normal(pts)
+    previous = _unit(_sub(path[1], path[0])) if open_profile else _polygon_normal(pts)
     relative = [_sub(p, center) for p in pts]
     rings = []
     for i, q in enumerate(path):
@@ -344,6 +366,9 @@ def form_sketch_sweep(profile=None, path=()):
             relative = [_rotate(v, axis, math.pi) for v in relative]
         rings.append([_add(_add(center, _sub(q, path[0])), v) for v in relative])
         previous = tangent
+    if open_profile:
+        return _cage([p for ring in rings for p in ring],
+                     [[2*i, 2*i+1, 2*i+3, 2*i+2] for i in range(len(rings)-1)])
     return _rings(rings, True)
 
 
@@ -356,6 +381,8 @@ def form_from_brep_face(body, face_id, nu=4, nv=4, *, sampler):
     _integer(nu, 2, 32, "nu")
     _integer(nv, 2, 32, "nv")
     grid = _call("face sampler", sampler, body, face_id, nu, nv)
+    if isinstance(grid, dict):
+        return validate(grid)
     _fail(isinstance(grid, (list, tuple)) and len(grid) == nu and all(isinstance(row, (list, tuple)) and len(row) == nv for row in grid), "face sampler: invalid grid")
     return _cage([p for row in grid for p in row], [[i*nv+j, (i+1)*nv+j, (i+1)*nv+j+1, i*nv+j+1] for i in range(nu-1) for j in range(nv-1)])
 
@@ -516,6 +543,7 @@ def limit_grids(cage, level=3):
 
 def form_to_brep(cage, *, converter, tolerance=1e-6):
     c = validate(cage)
+    _check_surface_intersections(c)
     _fail(all(len(u) == 2 for u in _edges(c["faces"]).values()), "conversion: open form cannot become a solid")
     _positive(tolerance, "tolerance")
     return _call("conversion", converter, limit_grids(c, level=4), closed=True, tolerance=tolerance)
@@ -531,8 +559,36 @@ def _call(label, function, *args, **kwargs):
         raise TSplineError(f"{label}: {exc}") from exc
 
 
+def _check_surface_intersections(c):
+    vertices, faces = c["vertices"], c["faces"]
+    for fi, face in enumerate(faces):
+        for a, b in zip(face, face[1:]+face[:1]):
+            p, direction = vertices[a], _sub(vertices[b], vertices[a])
+            for oi, other in enumerate(faces):
+                if oi == fi:
+                    continue
+                for j in range(1, len(other)-1):
+                    triangle = (other[0], other[j], other[j+1])
+                    if a in triangle or b in triangle:
+                        continue
+                    origin, q, r = [vertices[k] for k in triangle]
+                    e1, e2 = _sub(q, origin), _sub(r, origin)
+                    h = _cross(direction, e2)
+                    determinant = _dot(e1, h)
+                    if abs(determinant) < 1e-12:
+                        continue
+                    s = _sub(p, origin)
+                    u = _dot(s, h)/determinant
+                    cross = _cross(s, e1)
+                    v = _dot(direction, cross)/determinant
+                    t = _dot(e2, cross)/determinant
+                    _fail(not (1e-9 < t < 1-1e-9 and u > 1e-9 and v > 1e-9 and u+v < 1-1e-9),
+                          "form: self-intersecting surface")
+
+
 def form_finish(cage):
     c = validate(cage)
+    _check_surface_intersections(c)
     c["finished"] = True
     return c
 

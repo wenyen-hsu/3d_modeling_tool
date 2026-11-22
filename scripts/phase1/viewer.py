@@ -3189,6 +3189,80 @@ class Session:
     def form_action(self, data: dict) -> dict:
         return self._run_modeling_command(lambda: self._form_action(data))
 
+    def _form_reference_params(self, op: str, params: dict) -> dict:
+        params = copy.deepcopy(params)
+
+        def sketch(source_id):
+            node = self.dag.nodes.get(source_id) if isinstance(source_id, str) else None
+            if node is None or node.op not in _hist.PLANAR_SKETCH_OPS or source_id not in self.dag.order:
+                raise ValueError(f"{op} references missing sketch id {source_id!r}")
+            result = _hist.resolve_sketch_inputs(node.params, self.dag.document_parameters())
+            _hist._sketch.solve(result)
+            plane = result.get("plane") or self.dag.plane
+            if result.get("plane_ref"):
+                plane = self.dag.works.resolve_plane(result["plane_ref"])
+            return result, plane
+
+        def world_point(source_id, point_id):
+            source, plane = sketch(source_id)
+            if point_id not in source.get("points", {}):
+                raise ValueError(f"{op} references missing point id {source_id + ':' + point_id!r}")
+            return list(self.dag.safe.plane_point_uv(plane, *source["points"][point_id]))
+
+        def polyline(source_id):
+            source, plane = sketch(source_id)
+            lines = list(source.get("lines", {}).values())
+            adjacency = {}
+            for i, (a, b) in enumerate(lines):
+                adjacency.setdefault(a, []).append((i, b))
+                adjacency.setdefault(b, []).append((i, a))
+            ends = [v for v, neighbours in adjacency.items() if len(neighbours) == 1]
+            if not lines or len(ends) not in (0, 2) or any(len(n) > 2 for n in adjacency.values()):
+                raise ValueError(f"{op}: source sketch requires one open or closed polyline")
+            vertex = ends[0] if ends else lines[0][0]
+            ordered, used = [vertex], set()
+            while True:
+                following = next(((i, v) for i, v in adjacency[vertex] if i not in used), None)
+                if following is None:
+                    break
+                i, vertex = following
+                used.add(i)
+                ordered.append(vertex)
+            if len(used) != len(lines):
+                raise ValueError(f"{op}: source sketch requires one connected polyline")
+            return [list(self.dag.safe.plane_point_uv(plane, *source["points"][v])) for v in ordered]
+
+        references = {}
+        if op in _hist.FORM_SKETCH_OPS:
+            references = {"profile_id": "profile", "source_sketch_id": "profile"}
+            if op == "form_sketch_loft":
+                references["second_profile_id"] = "second_profile"
+            if op == "form_sketch_sweep":
+                references["path_id"] = "path"
+        elif op == "form_pipe":
+            references = {"path_id": "path"}
+        resolved = set()
+        for reference, field in references.items():
+            if reference in params:
+                if field in resolved or field in params:
+                    raise ValueError(f"{op}: specify either {field} coordinates or one source id")
+                params[field] = polyline(params.pop(reference))
+                resolved.add(field)
+        if op == "form_face" and "point_ids" in params:
+            if "points" in params:
+                raise ValueError("form_face: specify either points or point_ids")
+            ids = params.pop("point_ids")
+            if not isinstance(ids, list) or len(ids) not in (3, 4):
+                raise ValueError("face: expected three or four points")
+            points = []
+            for point_id in ids:
+                if not isinstance(point_id, str) or ":" not in point_id:
+                    raise ValueError(f"{op} references missing point id {point_id!r}")
+                source_id, local_id = point_id.rsplit(":", 1)
+                points.append(world_point(source_id, local_id))
+            params["points"] = points
+        return params
+
     def _form_action(self, data: dict) -> dict:
         if not isinstance(data, dict):
             raise ValueError("form: request must be an object")
@@ -3208,7 +3282,7 @@ class Session:
             raise ValueError(f"form: unknown operation {op!r}")
         if not isinstance(params, dict):
             raise ValueError("form: params must be an object")
-        self.dag.add(op, params)
+        self.dag.add(op, self._form_reference_params(op, params))
         return self.payload()
 
     @_session_locked

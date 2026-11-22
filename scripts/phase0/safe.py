@@ -5636,14 +5636,16 @@ def tspline_patches_to_solid(grids, *, closed: bool, tolerance=1e-6) -> Solid:
         raise KernelAssertError(f"tspline conversion: {exc}") from exc
 
 
-def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list:
-    """Sample UV bounds of the picked face (not a trim-aware surface fit)."""
+def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list | dict:
+    """Sample rectangular faces, preserving planar polygonal outer trims as cages."""
     if any(type(n) is not int or not 2 <= n <= 128 for n in (nu, nv)):
         raise KernelAssertError("face_uv_grid: sample counts must be integers 2..128")
     if body.backend != "occt":
         raise KernelAssertError("face_uv_grid: native OCCT body required")
     from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+    from OCP.GeomAbs import GeomAbs_Line, GeomAbs_Plane
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
@@ -5660,6 +5662,26 @@ def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list:
     surface = BRep_Tool.Surface_s(face)
     if not all(math.isfinite(x) for x in (u0, u1, v0, v1)):
         raise KernelAssertError("face_uv_grid: unbounded face")
+    if BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane:
+        wire = BRepTools.OuterWire_s(face)
+        explorer = BRepTools_WireExplorer(wire, face)
+        polygon = []
+        while explorer.More():
+            if BRepAdaptor_Curve(explorer.Current()).GetType() != GeomAbs_Line:
+                break
+            polygon.append(list(BRep_Tool.Pnt_s(explorer.CurrentVertex()).Coord()))
+            explorer.Next()
+        else:
+            corners = [list(surface.Value(u, v).Coord()) for u, v in
+                       ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+            rectangular = len(polygon) == 4 and all(
+                any(math.dist(p, q) < 1e-9 for q in corners) for p in polygon)
+            if len(polygon) >= 3 and not rectangular:
+                area = [sum(a[(k+1)%3]*b[(k+2)%3]-a[(k+2)%3]*b[(k+1)%3]
+                            for a, b in zip(polygon, polygon[1:]+polygon[:1])) for k in range(3)]
+                if math.sqrt(sum(x*x for x in area)) <= 1e-12:
+                    raise KernelAssertError("face_uv_grid: zero-area face")
+                return {"vertices": polygon, "faces": [list(range(len(polygon)))]}
     return [[list(surface.Value(u0+(u1-u0)*i/(nu-1), v0+(v1-v0)*j/(nv-1)).Coord()) for j in range(nv)] for i in range(nu)]
 
 
