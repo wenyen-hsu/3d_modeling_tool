@@ -5960,7 +5960,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/document":
             try:
-                self._json(200, SESSION.save_document())
+                self._json(200, SESSION.save_document(include_replay=True))
             except Exception as exc:
                 payload = {"ok": False, "error": str(exc)}
                 if isinstance(exc, DocumentError):
