@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -654,6 +655,8 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         digest = hashlib.sha256(old).hexdigest()
         directory.chmod(0o555)
         try:
+            if format == "step" and os.geteuid() == 0 and os.access(directory, os.W_OK):
+                self.skipTest("root can write to chmod 0o555 directory")
             self.reject_request("/api/export", {**arguments, "path": str(existing)})
         finally:
             directory.chmod(0o755)
@@ -713,12 +716,57 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.reject_request("/api/step/import", raw[:100])
 
     def test_cmd_f7_format_export_step(self):
-        self.request("/api/document/save", {})
-        before = self.session.document_signature()
-        raw = self.request("/api/step/export?scope=active")
+        target, raw = self.export("step", "cube-step-export.step")
         self.cube_points(*read_step_vertices(raw))
-        self.assertEqual(self.session.document_signature(), before)
-        self.reject_request("/api/step/export?scope=unknown", None)
+        self.cube_points(*read_step_vertices(self.request("/api/step/export?scope=active")))
+        arguments = {"format": "step", "path": str(target)}
+        for scope in ("active", "all"):
+            with self.subTest(scope=scope):
+                self.request("/api/document/save", {})
+                signature = self.session.document_signature()
+                backup = self.session.document_backup_path.read_bytes()
+                metadata = self.request("/api/export", {**arguments, "scope": scope})
+                exported = target.read_bytes()
+                self.cube_points(*read_step_vertices(exported))
+                self.assertEqual(metadata["format"], "step")
+                self.assertEqual(metadata["path"], str(target))
+                self.assertEqual(metadata["size"], len(exported))
+                self.assertEqual(metadata["sha256"], hashlib.sha256(exported).hexdigest())
+                self.assertEqual(self.session.document_signature(), signature)
+                self.assertEqual(self.session.document_backup_path.read_bytes(), backup)
+        self.request("/api/session/apply", {"op": "box", "args": {
+            "length": 10, "width": 10, "height": 10, "origin": [20, 0, 0], "new_body": True,
+        }})
+        for scope, count, lower in (("active", 1, [20, 0, 0]), ("all", 2, [0, 0, 0])):
+            with self.subTest(multibody_scope=scope):
+                self.request("/api/export", {**arguments, "scope": scope})
+                points, solids = read_step_vertices(target.read_bytes())
+                self.assertEqual(solids, count)
+                np.testing.assert_allclose([points.min(axis=0), points.max(axis=0)],
+                                           [lower, [30, 10, 10]], atol=1e-6, rtol=0)
+        preserved = target.read_bytes()
+        files = set(self.root.iterdir())
+        for scope in ("unknown", None, []):
+            with self.subTest(invalid_scope=scope):
+                self.reject_request("/api/export", {**arguments, "scope": scope})
+        self.assertEqual(target.read_bytes(), preserved)
+        target.chmod(0o444)
+        try:
+            self.reject_request("/api/export", arguments)
+        finally:
+            target.chmod(0o644)
+        self.assertEqual(target.read_bytes(), preserved)
+        self.assertEqual(set(self.root.iterdir()), files)
+        session, backup = self.session, self.backup
+        self.backup = self.root / "empty-backup.json"
+        self.session = viewer.Session(document_backup_path=self.backup)
+        self.session.dag = viewer.HistoryDAG()
+        try:
+            with patch.object(viewer, "SESSION", self.session):
+                self.reject_request("/api/export", arguments)
+        finally:
+            self.session, self.backup = session, backup
+        self.assertEqual(target.read_bytes(), preserved)
 
     def test_cmd_f7_format_open_obj(self):
         raw = self.fixture("obj-open.obj")

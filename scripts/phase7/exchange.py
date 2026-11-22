@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import math
+import os
 import struct
 import tempfile
 import zipfile
@@ -70,6 +71,13 @@ def _zip(entries, aligned=False):
                 info.extra = struct.pack("<HH", 0x1986, padding) + bytes(padding)
             archive.writestr(info, content)
     return output.getvalue()
+
+
+def export_step(session, path, scope="active"):
+    path = Path(path)
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(f"destination file is not writable: {path}")
+    return _write(path, session.export_step(scope), "step", unit="mm", scope=scope)
 
 
 def export_body(session, path, format):

@@ -528,4 +528,24 @@ test(insertPrefix + "MESH", async () => {
   assert.deepEqual(h.requests.at(-1), { method: "POST", path: "/api/mesh/import?filename=bad.obj&units=mm&scale=1", body: invalidFile, headers: { "Content-Type": "application/octet-stream" } });
   assert.match(statuses.at(-1)[1].reason, /Face index/); assert.equal(h.shown.length, shown); assert.deepEqual(snapshot(h), before);
 });
-test("CMD-F7-FORMAT-EXPORT-STEP", { skip: "STEP UI only downloads GET /api/step/export; no destination-path control for the row's unwritable, pre-existing target recipe" }, () => {});
+test("CMD-F7-FORMAT-EXPORT-STEP", async () => {
+  assert.match(index, /<option value="step" data-i18n-option="workbench.exchange_step">STEP<\/option>/);
+  assert.equal([...source("ui-i18n.js").matchAll(/\bexchange_step: "STEP"/g)].length, 2);
+  for (const scope of ["active", "all"]) {
+    const h = exchangeHarness();
+    h.get("export-format").value = "step";
+    h.get("export-path").value = "/saved/cube-step-export.step";
+    const result = { format: "step", path: h.get("export-path").value, size: 684, sha256: "f7-output-sha", writer: { unit: "mm" } };
+    h.get("export-step-scope").value = scope;
+    const request = { method: "POST", path: "/api/export", body: { format: "step", path: result.path, scope } };
+    h.response(result); await h.get("export-submit").click();
+    assert.deepEqual(h.requests.at(-1), request);
+    assert.match(h.get("export-result").textContent, /cube-step-export\.step.*684.*f7-output-sha/);
+    const before = snapshot(h), scene = clone(h.scene);
+    h.fail("Permission denied: existing target"); await h.get("export-submit").click();
+    assert.deepEqual(h.requests.at(-1), request);
+    assert.match(h.get("export-result").textContent, /Permission denied/);
+    assert.ok(h.get("export-result").classes.has("error"));
+    assert.deepEqual(snapshot(h), before); assert.deepEqual(clone(h.scene), scene);
+  }
+});
