@@ -47,6 +47,7 @@ def _configure_frozen_environment(prefix: Path | None) -> None:
     )
     os.environ["CMEEL_PREFIX"] = str(prefix)
     os.environ["CAD_WORKBENCH_ASSIMP"] = str(prefix / "bin" / "assimp")
+    os.environ["CAD_WORKBENCH_LIBREDWG"] = str(prefix.parent / "libredwg" / "bin")
 
 
 def _usd_brep_present() -> bool:
@@ -199,6 +200,32 @@ def _connection_file() -> Path:
         / "3D Modeling Tool"
         / "connection.json"
     )
+
+
+def _check_dwg(viewer, project_root: Path) -> dict:
+    with tempfile.TemporaryDirectory(prefix="modeling-dwg-check-") as temporary:
+        directory = Path(temporary)
+        session = viewer.Session(directory / "backup.json")
+        fixture = project_root / "scripts/phase1/fixtures/legal-import/autocad_dwg-open.dwg"
+        payload = session.open_exchange(fixture.name, fixture.read_bytes())
+        sketch = payload["sketch"]
+        line_id, ends = next(iter(sketch["lines"].items()))
+        circle_id, circle = next(iter(sketch["circles"].items()))
+        if (len(sketch["lines"]) != 1 or len(sketch["circles"]) != 1
+                or payload["document"]["units"] != "mm"
+                or [sketch["points"][p] for p in ends] != [[0, 0], [20, 0]]
+                or sketch["points"][circle["center"]] != [5, 5] or circle["r"] != 2
+                or [sketch["source_layers"][p] for p in (line_id, circle_id)] != ["LINE", "CIRCLE"]):
+            raise RuntimeError("DWG importer changed exact geometry, layers or units")
+        target = directory / "export.dwg"
+        viewer._exchange.export_design_dwg(session, target)
+        document = viewer._exchange._dxf_document(viewer._exchange.convert_dwg(target.read_bytes(), "DXF"))
+        expected = (4, [("CIRCLE", "CIRCLE", ((5, 5, 0), 2)),
+                        ("LINE", "LINE", ((0, 0, 0), (20, 0, 0)))])
+        if viewer._exchange._drawing_signature(document) != expected:
+            raise RuntimeError("DWG export changed exact geometry, layers or units")
+        return {"backend": "libredwg", "open": True, "export": True, "exact_roundtrip": True,
+                "magic": target.read_bytes()[:6].decode("ascii")}
 
 
 def _load_viewer(project_root: Path):
@@ -473,19 +500,22 @@ def main(argv: list[str] | None = None) -> int:
     checks.add_argument("--check", action="store_true", help="Run the viewer session checks and exit")
     checks.add_argument("--runtime-info", action="store_true", help="Validate and print native runtime and license metadata")
     checks.add_argument("--check-exchange", action="store_true", help="Check bundled importers, export and canvas, then exit")
+    checks.add_argument("--check-dwg", action="store_true", help="Check bundled LibreDWG open/export with exact geometry")
     parser.add_argument("--report-file", type=Path, help="Write check JSON separately from native-reader diagnostics")
     parser.add_argument("--ready-file", type=Path)
     args = parser.parse_args(argv)
-    if args.report_file and not (args.runtime_info or args.check_exchange):
-        parser.error("--report-file requires --runtime-info or --check-exchange")
+    if args.report_file and not (args.runtime_info or args.check_exchange or args.check_dwg):
+        parser.error("--report-file requires --runtime-info, --check-exchange or --check-dwg")
 
     project_root, vendor_root, cmeel_prefix = _roots()
     _configure_frozen_environment(cmeel_prefix)
     viewer = _load_viewer(project_root)
-    if args.runtime_info or args.check_exchange:
+    if args.runtime_info or args.check_exchange or args.check_dwg:
         info = _runtime_info(viewer)
         if args.check_exchange:
             info["exchange"] = _check_exchange(viewer, project_root)
+        if args.check_dwg:
+            info["dwg"] = _check_dwg(viewer, project_root)
         report = json.dumps(info, indent=2)
         if args.report_file:
             args.report_file.write_text(report + "\n", encoding="utf-8")

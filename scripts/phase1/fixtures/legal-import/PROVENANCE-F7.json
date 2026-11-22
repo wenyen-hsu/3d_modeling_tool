@@ -27,6 +27,15 @@
     }
   },
   "tools": {
+    "LibreDWG": {
+      "version": "0.14",
+      "source": "https://ftp.gnu.org/gnu/libredwg/libredwg-0.14.tar.xz",
+      "distribution_sha256": "62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275",
+      "signature": "https://ftp.gnu.org/gnu/libredwg/libredwg-0.14.tar.xz.sig",
+      "signature_verified": "gpgv good signature against https://ftp.gnu.org/gnu/gnu-keyring.gpg; RSA fingerprint 38A4167B0DB69E49C5F7216CB8C28866AB27A7A2. Verification evidence in research7/signature.log. Keyring obtained via GNU HTTPS, not independent identity authentication.",
+      "license": "GPL-3.0-or-later",
+      "role": "Default product DWG reader/writer through separate dwg2dxf/dxf2dwg executables. ODA is an optional independent test reader or explicit user-installed backend only."
+    },
     "ODA File Converter": {
       "version": "27.10.0.0 (Build 27.10.0.151591)",
       "executable_sha256": "bda7c79a901be17d4e0a76ea6e9dfddb24b83601e98cf41d66c158a9c428ca24",

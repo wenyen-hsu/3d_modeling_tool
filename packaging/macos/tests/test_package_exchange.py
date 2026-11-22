@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import backend
 import check_macos_minimum as minimum
+import check_libredwg_bundle as libredwg_bundle
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -139,9 +143,65 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     backend._runtime_info(self.viewer)
 
     def test_frozen_environment_forces_bundled_assimp_instead_of_host(self):
-        with mock.patch.dict(os.environ, {"CAD_WORKBENCH_ASSIMP": "/host/assimp"}):
+        with mock.patch.dict(os.environ, {"CAD_WORKBENCH_ASSIMP": "/host/assimp", "CAD_WORKBENCH_LIBREDWG": "/host/bin"}):
             backend._configure_frozen_environment(PACKAGE)
             self.assertEqual(os.environ["CAD_WORKBENCH_ASSIMP"], str(PACKAGE / "bin/assimp"))
+            self.assertEqual(os.environ["CAD_WORKBENCH_LIBREDWG"], str(PACKAGE.parent / "libredwg/bin"))
+
+    def test_libredwg_real_open_export_smoke(self):
+        with mock.patch.dict(os.environ, {"CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
+            self.assertEqual(backend._check_dwg(self.viewer, ROOT), {
+                "backend": "libredwg", "open": True, "export": True, "exact_roundtrip": True, "magic": "AC1015",
+            })
+
+    def test_libredwg_manifest_build_and_source_distribution(self):
+        manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
+        entry = next(row for row in manifest["native_components"] if row["name"] == "LibreDWG")
+        self.assertEqual(entry["version"], "0.14")
+        self.assertEqual(entry["license"], "GPL-3.0-or-later")
+        self.assertTrue(entry["redistribution_allowed"])
+        self.assertIn("subprocess", entry["integration"])
+        self.assertEqual(entry["source"], "https://ftp.gnu.org/gnu/libredwg/libredwg-0.14.tar.xz")
+        self.assertEqual(entry["source_sha256"], "62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275")
+        script = (PACKAGE / "build-libredwg.sh").read_text()
+        for flag in ("--disable-bindings", "--disable-docs", "--disable-shared", "-arch arm64", 'MACOSX_DEPLOYMENT_TARGET="14.0"', entry["source_sha256"]):
+            self.assertIn(flag, script)
+        self.assertIn("build-libredwg.sh", (PACKAGE / "build.sh").read_text())
+        self.assertIn("third_party_source", (PACKAGE / "build.sh").read_text())
+        self.assertIn('"libredwg/bin"', (PACKAGE / "ModelingBackend.spec").read_text())
+        self.assertIn("--check-dwg", (PACKAGE / "validate_bundle.sh").read_text())
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", (PACKAGE / "licenses/LibreDWG/COPYING").read_text())
+        self.assertIn("LibreDWG", (PACKAGE / "THIRD_PARTY_NOTICES.md").read_text())
+
+    def test_libredwg_corresponding_source_validation(self):
+        manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
+        entry = next(row for row in manifest["native_components"] if row["name"] == "LibreDWG")
+        with tempfile.TemporaryDirectory() as directory:
+            resources = Path(directory)
+            archive, script = [resources / path for path in entry["corresponding_source"]]
+            archive.parent.mkdir()
+            copying = (PACKAGE / "licenses/LibreDWG/COPYING").read_bytes()
+            with tarfile.open(archive, "w:xz") as tar:
+                member = tarfile.TarInfo("libredwg-0.14/COPYING")
+                member.size = len(copying)
+                tar.addfile(member, io.BytesIO(copying))
+            entry["source_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (resources / "THIRD_PARTY_MANIFEST.json").write_text(json.dumps(manifest))
+            license_path = resources / "ThirdPartyLicenses/LibreDWG/COPYING"
+            license_path.parent.mkdir(parents=True)
+            license_path.write_bytes(copying)
+            script.write_text("build commands")
+            libredwg_bundle.check_source(resources)
+            script.write_text("")
+            with self.assertRaisesRegex(RuntimeError, "build script is missing"):
+                libredwg_bundle.check_source(resources)
+            script.write_text("build commands")
+            license_path.write_bytes(b"wrong license")
+            with self.assertRaisesRegex(RuntimeError, "COPYING differs"):
+                libredwg_bundle.check_source(resources)
+            archive.write_bytes(b"corrupt source")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                libredwg_bundle.check_source(resources)
 
     def test_rhino_wheel_lock_matches_manifest_and_macos_floor(self):
         manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())

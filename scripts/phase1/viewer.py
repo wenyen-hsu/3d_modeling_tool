@@ -672,7 +672,7 @@ def _dxf_sketch(source: bytes) -> dict:
     lines = source.decode("utf-8-sig").splitlines()
     if len(lines) % 2:
         raise ValueError("DXF has a truncated group pair")
-    groups = [(int(code), value.strip()) for code, value in zip(lines[::2], lines[1::2])]
+    groups = [(int(code), value.strip()) for code, value in zip(lines[::2], lines[1::2]) if int(code) != 999]
     if not groups or groups.pop() != (0, "EOF"):
         raise ValueError("DXF has no EOF marker")
     sections = {}

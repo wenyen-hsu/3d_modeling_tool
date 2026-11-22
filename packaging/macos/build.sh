@@ -58,10 +58,12 @@ if [[ "$VENV_BASE_PREFIX" != "$BUILD_PYTHON_PREFIX" ]]; then
 fi
 "$VENV/bin/python" -m pip install -r "$SCRIPT_DIR/requirements-macos.txt"
 RUNTIME_INFO="$("$VENV/bin/python" "$SCRIPT_DIR/backend.py" --runtime-info)"
-PYTHONPATH="$SCRIPT_DIR" "$VENV/bin/python" -m unittest discover -s "$SCRIPT_DIR/tests" -p 'test_*.py'
 
 rm -rf "$BUILD_DIR" "$APP_PATH" "$DMG_PATH"
 mkdir -p "$BUILD_DIR/pyinstaller-dist" "$BUILD_DIR/pyinstaller-work" "$BUILD_DIR/stage"
+bash "$SCRIPT_DIR/build-libredwg.sh" "$BUILD_DIR/libredwg-source" "$BUILD_DIR/libredwg"
+export CAD_WORKBENCH_LIBREDWG="$BUILD_DIR/libredwg/bin"
+PYTHONPATH="$SCRIPT_DIR" "$VENV/bin/python" -m unittest discover -s "$SCRIPT_DIR/tests" -p 'test_*.py'
 (
   cd "$REPO_ROOT"
   "$VENV/bin/python" -m PyInstaller \
@@ -78,6 +80,10 @@ cp "$SCRIPT_DIR/Info.plist" "$APP_STAGE/Contents/Info.plist"
 ditto "$BUILD_DIR/pyinstaller-dist/ModelingBackend" "$APP_STAGE/Contents/Resources/Backend"
 cp "$SCRIPT_DIR/THIRD_PARTY_NOTICES.md" "$APP_STAGE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 ditto "$SCRIPT_DIR/licenses" "$APP_STAGE/Contents/Resources/ThirdPartyLicenses"
+mkdir -p "$APP_STAGE/Contents/Resources/third_party_source"
+cp "$BUILD_DIR/libredwg-source/libredwg-0.14.tar.xz" "$SCRIPT_DIR/build-libredwg.sh" \
+  "$APP_STAGE/Contents/Resources/third_party_source/"
+cmp "$SCRIPT_DIR/licenses/LibreDWG/COPYING" "$BUILD_DIR/libredwg-source/libredwg-0.14/COPYING"
 SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 SOURCE_TREE_CLEAN="true"
 if ! git -C "$REPO_ROOT" diff --quiet HEAD -- || [[ -n "$(git -C "$REPO_ROOT" ls-files --others --exclude-standard)" ]]; then
