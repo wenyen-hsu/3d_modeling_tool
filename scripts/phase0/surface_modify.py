@@ -41,6 +41,7 @@ ANALYSES = {
         "edge_point": EDGE_POINT([0, 5, 0]), "samples": field("integer", 11, "Samples", "取樣數", minimum=2, maximum=101)}),
     "surface_validate": ("Validate Surfaces", "驗證曲面", {
         "body_ids": field("json", [], "Model bodies (blank = active)", "模型本體（留白為作用中）", reference="bodies"),
+        "face_id": field("integer", -1, "Gap target face index (-1 = all)", "間隙目標面索引（-1 = 全部）", minimum=-1),
         "gap_tolerance": field("number", 0.1, "Gap search distance (mm)", "間隙搜尋距離（mm）", **POSITIVE)}),
 }
 LIMITS = {"position_gap_mm": 1e-6, "tangent_angle_rad": 1e-4, "curvature_vector_difference_mm^-1": 1e-5}
@@ -731,18 +732,30 @@ def analysis(op, p, shapes, kinds):
         bld.MakeCompound(comp)
         for s in shapes.values():
             bld.Add(comp, s)
-        free = [e for e, fs in _edge_faces(comp) if len(fs) == 1]
+        faces = _faces(comp)
+        target = p["face_id"]
+        if target >= len(faces):
+            raise ValueError("validation target face is unavailable")
+        free = [(edge, fs[0]) for edge, fs in _edge_faces(comp) if len(fs) == 1]
+
+        def edge_label(edge, face):
+            face_number = next(i for i, candidate in enumerate(faces, 1) if candidate.IsSame(face))
+            edge_number = next(i for i, candidate in enumerate(_edges(face), 1) if candidate.IsSame(edge))
+            return f"F{face_number}.E{edge_number}"
+
         gaps = []
-        for i, e in enumerate(free):
-            for f in free[i + 1:]:
+        for i, (e, e_face) in enumerate(free):
+            for f, f_face in free[i + 1:]:
+                if target >= 0 and not (faces[target].IsSame(e_face) or faces[target].IsSame(f_face)):
+                    continue
                 d = _dist(e, f)
                 ea, eb = _edge_ends(e), _edge_ends(f)
                 la, lb = math.dist(*ea), math.dist(*eb)
                 mid = lambda ends: _mul(_add(*ends), 0.5)
                 if 1e-7 < d <= p["gap_tolerance"] and math.dist(mid(ea), mid(eb)) <= p["gap_tolerance"] and abs(la - lb) <= p["gap_tolerance"] and abs(_dot(_unit(_sub(*ea)), _unit(_sub(*eb)))) > 1 - 1e-6:
-                    gaps.append({"distance_mm": d, "edge_a": [list(x) for x in ea], "edge_b": [list(x) for x in eb]})
+                    gaps.append({"distance_mm": d, "edge_a": [list(x) for x in ea], "edge_b": [list(x) for x in eb],
+                                 "edge_a_ref": edge_label(e, e_face), "edge_b_ref": edge_label(f, f_face)})
         props = open_properties(comp)
-        faces = _faces(comp)
         report = []
         for f in faces:
             try:
