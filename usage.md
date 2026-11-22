@@ -306,12 +306,21 @@ moved. Interpolate can write its residual into an optional `report` dictionary.
 `display_mesh` uses level 2 by default, or level 1 for large cages to stay below
 approximately 60,000 triangles. `stats` uses a denser level-4 limit-projected
 mesh for area/volume estimates; open cages have `limit_volume: null`.
-`form_to_brep(cage, converter=safe.tspline_patches_to_solid)` samples level-3,
-9-by-9 limit grids and constructs a native OCCT solid with one spline face per
+`form_to_brep(cage, converter=safe.tspline_patches_to_solid)` samples level-4,
+17-by-17 limit-projected grids and constructs a native OCCT solid with one spline face per
 cage face for all-quad cages. If any face is not a quad, conversion first applies
 one Catmull-Clark level to the entire cage; the B-rep face count then equals the
 sum of the original polygon side counts. This refinement does not change the
 persistent cage. Open forms cannot be converted to solids.
+
+The conversion fits uniform interpolating bicubic splines through the limit
+samples, including shared boundary samples. This reproduces regular bicubic
+regions and approximates extraordinary vertices and crease endpoints; it is
+not an exact symbolic subdivision-surface representation. Conversion accuracy
+tests compare native solid volume to independently evaluated level-6/7/8
+limit-projected meshes, require the final reference change below 0.01%, and
+bound conversion volume error below 0.1%. The coarser display/statistics meshes
+are not accuracy references.
 
 Match, Pull, and B-rep-face conversion take injected samplers/projectors; the
 native implementations are `safe.edge_polyline`, `safe.closest_points_on_body`,
