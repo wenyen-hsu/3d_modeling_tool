@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.phase4 import tspline
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -142,6 +144,118 @@ def topology(form, *, closed, loops):
 def points(form):
     ps = form["mesh"]["positions"]
     return [ps[i:i+3] for i in range(0, len(ps), 3)]
+
+
+def indexed_edges(faces):
+    result = defaultdict(list)
+    for fi, face in enumerate(faces):
+        for a, b in zip(face, face[1:]+face[:1]):
+            result[tuple(sorted((a, b)))].append((fi, a, b))
+    return result
+
+
+def evaluated_chain(form, chain):
+    cage = form["cage"]
+    # Display level 2 retains old vertex indices and appends edge midpoints in
+    # face traversal order. Check that the resulting chain is a real mesh edge.
+    for _ in range(2):
+        mids = {edge: len(cage["vertices"])+i for i, edge in enumerate(edges(cage))}
+        chain = [v for a, b in zip(chain, chain[1:])
+                 for v in (a, mids[tuple(sorted((a, b)))])] + [chain[-1]]
+        cage = tspline.subdivide(cage, 1)
+    mesh_edges = indexed_edges([form["mesh"]["indices"][i:i+3]
+                                for i in range(0, len(form["mesh"]["indices"]), 3)])
+    assert all(tuple(sorted(e)) in mesh_edges for e in zip(chain, chain[1:]))
+    return chain, mesh_edges
+
+
+def assert_line_chain(form, chain, start, end):
+    ids, uses = evaluated_chain(form, chain)
+    ps = [points(form)[i] for i in ids]
+    assert all(len(uses[tuple(sorted(e))]) == 1 for e in zip(ids, ids[1:]))
+    assert ps[0] == pytest.approx(start, abs=1e-9)
+    assert ps[-1] == pytest.approx(end, abs=1e-9)
+    direction = [b-a for a, b in zip(start, end)]
+    length = math.dist(start, end)
+    for p in ps:
+        parameter = sum((p[k]-start[k])*direction[k] for k in range(3))/length**2
+        assert -1e-9 <= parameter <= 1+1e-9
+        projection = [start[k]+parameter*direction[k] for k in range(3)]
+        assert math.dist(p, projection) <= 1e-9
+    for a, b in zip(ps, ps[1:]):
+        tangent = [y-x for x, y in zip(a, b)]
+        assert math.dist(a, b) > 0
+        assert sum(x*y for x, y in zip(tangent, direction))/(math.dist(a, b)*length) == pytest.approx(1, abs=1e-9)
+    assert sum(math.dist(a, b) for a, b in zip(ps, ps[1:])) == pytest.approx(length, abs=1e-9)
+    return set(ids)
+
+
+def curvature_proxy(form, edge):
+    ids, uses = evaluated_chain(form, edge)
+    ps = points(form)
+    total, length = 0., 0.
+    for a, b in zip(ids, ids[1:]):
+        incident = uses[tuple(sorted((a, b)))]
+        assert len(incident) == 2
+        normals = []
+        for fi, _, _ in incident:
+            triangle = form["mesh"]["indices"][3*fi:3*fi+3]
+            u, v = [[ps[j][k]-ps[triangle[0]][k] for k in range(3)] for j in triangle[1:]]
+            n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+            norm = math.sqrt(sum(x*x for x in n))
+            assert norm > 0
+            normals.append([x/norm for x in n])
+        angle = math.acos(max(-1, min(1, sum(x*y for x, y in zip(*normals)))))
+        segment = math.dist(ps[a], ps[b])
+        total += segment*angle
+        length += segment
+    return total/length
+
+
+def evaluation_support(cage, levels=2):
+    """Conservative Catmull-Clark stencils, including the final limit projection."""
+    support = [{i} for i in range(len(cage["vertices"]))]
+
+    def dependencies(c):
+        es = indexed_edges(c["faces"])
+        sharp = {tuple(e) for e in c["creases"]} | {e for e, u in es.items() if len(u) == 1}
+        neighbours = [set() for _ in c["vertices"]]
+        incident = [set() for _ in c["vertices"]]
+        for a, b in es:
+            neighbours[a].add(b)
+            neighbours[b].add(a)
+        for face in c["faces"]:
+            for v in face:
+                incident[v].update(face)
+        deps = []
+        for i, ns in enumerate(neighbours):
+            sn = {v for v in ns if tuple(sorted((i, v))) in sharp}
+            deps.append({i} if len(sn) >= 3 or len(sn) == len(ns) == 2
+                        else {i} | sn if len(sn) == 2 else incident[i])
+        return deps, es, sharp
+
+    for _ in range(levels):
+        deps, es, sharp = dependencies(cage)
+        for edge, uses in es.items():
+            deps.append(set(edge) if edge in sharp else
+                        set(edge).union(*(cage["faces"][u[0]] for u in uses)))
+        deps.extend(set(face) for face in cage["faces"])
+        support = [set().union(*(support[i] for i in dep)) for dep in deps]
+        cage = tspline.subdivide(cage, 1)
+    deps, _, _ = dependencies(cage)
+    return [set().union(*(support[i] for i in dep)) for dep in deps]
+
+
+def assert_outside_support_unchanged(before, after, selected):
+    # Only points whose complete refinement + limit stencil excludes every moved
+    # control vertex are independent; nearby unselected surface points may move.
+    support = evaluation_support(before["cage"])
+    a, b = points(before), points(after)
+    assert len(a) == len(b) == len(support)
+    outside = [i for i, stencil in enumerate(support) if not stencil.intersection(selected)]
+    assert outside and len(outside) < len(a)
+    assert max(math.dist(a[i], b[i]) for i in outside) <= 1e-9
+    assert max(math.dist(p, q) for p, q in zip(a, b)) > 1e-6
 
 
 def bbox(ps):
@@ -443,9 +557,28 @@ def test_CMD_SU_T_SPLINE_FROM_SKETCH_LOFT(api):
                     error="face: degenerate polygon")
     boundary = topology(form, closed=False, loops=1)
     assert len(boundary) == 4
-    # The two open line ends are part of one perimeter, not two fictional loops.
+    end_chains = []
     for z in (0, 10):
-        assert sum(all(form["cage"]["vertices"][v][2] == z for v in e) for e in boundary) == 1
+        chain = sorted((i for i, p in enumerate(form["cage"]["vertices"]) if p[2] == z),
+                       key=lambda i: form["cage"]["vertices"][i][0])
+        assert [form["cage"]["vertices"][i] for i in chain] == [[0, 0, z], [10, 0, z]]
+        assert tuple(sorted(chain)) in boundary
+        end_chains.append(assert_line_chain(form, chain, [0, 0, z], [10, 0, z]))
+    assert end_chains[0].isdisjoint(end_chains[1])
+    _, mesh_edges = evaluated_chain(form, chain)
+    free = [e for e, uses in mesh_edges.items() if len(uses) == 1]
+    adjacency = defaultdict(set)
+    for a, b in free:
+        adjacency[a].add(b)
+        adjacency[b].add(a)
+    assert all(len(ns) == 2 for ns in adjacency.values())
+    seen, pending = set(), [next(iter(adjacency))]
+    while pending:
+        v = pending.pop()
+        if v not in seen:
+            seen.add(v)
+            pending.extend(adjacency[v]-seen)
+    assert seen == set(adjacency), "one evaluated perimeter loop, two open end chains"
     assert_bbox(bbox(points(form)), [[0, 0, 0], [10, 0, 10]])
     assert form["stats"]["limit_area"] == pytest.approx(100, abs=1e-9)
 
@@ -588,6 +721,16 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_EDIT_FORM(api):
     assert edited["elements"] == form["elements"]
     topology(edited, closed=True, loops=0)
     assert edited["stats"]["limit_volume"] > form["stats"]["limit_volume"] > 0
+    local = tspline.stats(edited["cage"])
+    assert local["limit_volume"] == pytest.approx(edited["stats"]["limit_volume"], rel=1e-12)
+    mesh = tspline.display_mesh(edited["cage"], level=4)
+    ps = [mesh["positions"][i:i+3] for i in range(0, len(mesh["positions"]), 3)]
+    terms = []
+    for i in range(0, len(mesh["indices"]), 3):
+        a, b, c = [ps[j] for j in mesh["indices"][i:i+3]]
+        terms.append((a[0]*(b[1]*c[2]-b[2]*c[1]) + a[1]*(b[2]*c[0]-b[0]*c[2])
+                      + a[2]*(b[0]*c[1]-b[1]*c[0]))/6)
+    assert abs(math.fsum(terms)) == pytest.approx(edited["stats"]["limit_volume"], rel=1e-12)
 
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_EDIT_BY_CURVE(api):
@@ -697,6 +840,25 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_FILL_HOLE(api):
     assert len(edited["cage"]["faces"]) == 6
     assert edited["cage"]["vertices"] == opened["cage"]["vertices"]
     assert edited["stats"]["limit_volume"] > 0
+    reference = tspline.limit_grids(cube["cage"], level=2)[top]
+    evaluated = tspline.display_mesh(edited["cage"], level=2)
+    assert evaluated["indices"] == edited["mesh"]["indices"]
+    assert evaluated["positions"] == pytest.approx(edited["mesh"]["positions"], abs=1e-9)
+    grids = tspline.limit_grids(edited["cage"], level=2)
+    flatten = lambda grid: sorted(tuple(round(v, 12) for v in p) for row in grid for p in row)
+    assert max(math.dist(a, b) for a, b in zip(flatten(grids[-1]), flatten(reference))) <= 1e-9
+    assert max(min(math.dist(p, q) for q in points(edited)) for row in grids[-1] for p in row) <= 1e-9
+    for face in opened["cage"]["faces"]:
+        if all(opened["cage"]["vertices"][v][2] == 0 for v in face):
+            continue
+        # The opposite (bottom) edge lies outside the added hole face's support;
+        # samples nearer the hole legitimately change when the boundary closes.
+        boundary_edge = next([a, b] for a, b in zip(face, face[1:]+face[:1])
+                             if all(opened["cage"]["vertices"][v][2] == 0 for v in (a, b)))
+        first, _ = evaluated_chain(opened, boundary_edge)
+        second, _ = evaluated_chain(edited, boundary_edge)
+        assert len(first) == len(second) == 5
+        assert max(math.dist(points(opened)[a], points(edited)[b]) for a, b in zip(first, second)) <= 1e-9
 
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_ERASE_AND_FILL(api):
@@ -764,7 +926,11 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_CREASE_UNCREASE(a
     stale_source = modify(api, stale_source, "insert_point", edge=[0, 1], t=.5)
     reject_modify(api, stale_source, "crease", edges=[deleted_edge], error="edge: not found")
     selected = list(form["elements"]["edge"])
+    curvature = {"before": curvature_proxy(form, [0, 1])}
     sharp = modify(api, form, "crease", edges=selected)
+    curvature["creased"] = curvature_proxy(sharp, [0, 1])
+    assert curvature["creased"] == pytest.approx(math.pi/2, abs=1e-9)
+    assert curvature["creased"] > curvature["before"] + .1
     assert counts(sharp) == counts(form)
     normals = mesh_normals(sharp)
     assert all(max(abs(x) for x in n) == pytest.approx(1, abs=1e-9) for n in normals)
@@ -773,7 +939,12 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_CREASE_UNCREASE(a
     status, payload = api("/api/document/open", {"document": document})
     assert status == 200, payload
     assert mesh_normals(active(payload)) == normals
+    curvature["reopened"] = curvature_proxy(active(payload), [0, 1])
+    assert curvature["reopened"] == pytest.approx(curvature["creased"], abs=1e-12)
     restored = modify(api, sharp, "uncrease", edges=selected)
+    curvature["uncreased"] = curvature_proxy(restored, [0, 1])
+    assert curvature["uncreased"] == pytest.approx(curvature["before"], abs=1e-12)
+    assert all(math.isfinite(value) for value in curvature.values()), curvature
     assert restored["mesh"] == form["mesh"]
     assert restored["cage"] == form["cage"]
     reject_modify(api, restored, "uncrease", edges=["E99"], error="edge: not found")
@@ -867,6 +1038,7 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_PULL(api):
         assert coords[4][:2] == pytest.approx([5, 5], abs=1e-9)
         assert all(edited["cage"]["vertices"][i] == p for i, p in enumerate(form["cage"]["vertices"]) if i != 4)
         assert counts(edited) == counts(form)
+        assert_outside_support_unchanged(form, edited, {4})
 
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_FLATTEN(api):
@@ -910,6 +1082,7 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_MATCH(api):
                   error=f"form_modify references missing body id {removed!r}")
     matched = modify(api, form, "match", vertex_ids=top, body_id=target, edge_id=0, associative=True)
     assert all(matched["cage"]["vertices"][i] == [5*j, 12, 0] for j, i in enumerate(top))
+    assert_line_chain(matched, top, *segments[0])
     independent = open_patch(api)
     independent = modify(api, independent, "match", vertex_ids=top, body_id=target, edge_id=0, associative=False)
     shifted = [[[x, y, z+1] for x, y, z in edge] for edge in segments]
@@ -917,6 +1090,7 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_MATCH(api):
     assert status == 200, payload
     updated = next(f for f in payload["forms"] if f["id"] == form["id"])
     assert all(updated["cage"]["vertices"][i] == [5*j, 12, 1] for j, i in enumerate(top))
+    assert_line_chain(updated, top, *shifted[0])
     assert updated["cage"]["vertices"][:3] == form["cage"]["vertices"][:3]
     assert counts(updated) == counts(form)
     assert next(f for f in payload["forms"] if f["id"] == independent["id"])["cage"] == independent["cage"]
@@ -944,6 +1118,11 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INTERPOLATE(api):
         assert all(p == source["cage"]["vertices"][i] for i, p in enumerate(edited["cage"]["vertices"]) if i not in selected)
         assert counts(edited) == counts(source)
         assert [n for n in api("/api/session")[1]["history"] if n["op"] == "sketch"] == [n for n in before["history"] if n["op"] == "sketch"]
+        local = create(api, "form_plane", length=10, width=10, divisions=[6, 6])
+        local = modify(api, local, "edit_form", vertex_ids=[24], translate=[0, 0, 1])
+        local_id = element(local, "surface", 24)
+        result = modify(api, local, "interpolate", surface_point_ids=[local_id], mode=mode, iterations=100)
+        assert_outside_support_unchanged(local, result, {24})
 
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_THICKEN(api):
