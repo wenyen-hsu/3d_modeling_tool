@@ -620,11 +620,11 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
         index = next(v["id"] for v in state["vertices"] if tuple(v["position"]) == x)
         reload()
         run({"index": index}, vector("point", x))
-        api.setup_post("/api/session/reset", {})
-        state = box()
+        state = api.setup_post("/api/session/reset", {})
         index = next(v["id"] for v in state["vertices"] if tuple(v["position"]) == x)
         api.setup_post("/api/session/select", {"kind": "vertex", "id": index, "body_id": state["active_body_id"]})
-        apply_fixture("delete_feature", feature_id=state["history"][-1]["id"])
+        after_delete = apply_fixture("delete_feature", feature_id=state["active_body_id"])
+        assert not after_delete["bodies"]
         reload()
         run({"index": index})
     elif op == "point_edges":
