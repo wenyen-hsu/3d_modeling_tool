@@ -713,6 +713,7 @@
           <option value="angle" data-i18n-option="workbench.angle_dimension">Directed angle</option>
         </select></label>
         <label data-sketch-field="dimension" hidden><span data-i18n="workbench.sketch_value">Value / expression</span><input id="sketch-dimension-value" type="text" inputmode="decimal" autocomplete="off" placeholder="10 or width/2" /></label>
+        <label data-sketch-field="dimension" hidden><input id="sketch-dimension-driven" type="checkbox" /><span data-i18n="workbench.sketch_driven">Driven (reference) dimension</span></label>
         <label data-sketch-field="symmetry-axis" hidden><span data-i18n="workbench.sketch_axis_line">Symmetry axis line ID</span><input id="sketch-axis-line" autocomplete="off" /></label>
         <label data-sketch-field="tangent-mode" hidden><span data-i18n="workbench.sketch_tangent_mode">Circle tangency</span><select id="sketch-tangent-mode"><option value="external" data-i18n-option="workbench.external">External</option><option value="internal" data-i18n-option="workbench.internal">Internal</option></select></label>
         <label data-sketch-field="line-side" hidden><span data-i18n="workbench.sketch_line_side">Line side</span><select id="sketch-line-side"><option value="auto" data-i18n-option="workbench.automatic">Nearest side</option><option value="left" data-i18n-option="workbench.left">Left</option><option value="right" data-i18n-option="workbench.right">Right</option></select></label>
@@ -7836,7 +7837,8 @@
       const payload = { a: ids[0], action: "constrain", kind };
       if (ids[1]) payload.b = ids[1];
       if (["distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle"].includes(kind)) {
-        payload.expression = document.getElementById("sketch-dimension-value").value;
+        if (kind === "distance" && document.getElementById("sketch-dimension-driven").checked) payload.driven = true;
+        else payload.expression = document.getElementById("sketch-dimension-value").value;
       }
       if (kind === "tangent") {
         const types = ids.slice(0, 2).map((id) => current && current.sketch && ((current.sketch.circles && id in current.sketch.circles) || (current.sketch.arcs && id in current.sketch.arcs)) ? "circle"

@@ -3605,7 +3605,7 @@ class Session:
             kind = data.get("kind")
             allowed = (
                 "a", "b", "line", "value", "expression", "id", "mode", "line_side",
-                "endpoint", "other_endpoint", "target",
+                "endpoint", "other_endpoint", "target", "driven",
             )
             extra = {key: data[key] for key in allowed if key in data and data[key] is not None}
             skmod.add_constraint(sk, kind, **extra)
@@ -3620,7 +3620,7 @@ class Session:
             cid = str(data.get("id") or "")
             updates = {key: data[key] for key in (
                 "kind", "a", "b", "line", "value", "expression", "mode", "line_side",
-                "endpoint", "other_endpoint"
+                "endpoint", "other_endpoint", "driven"
             ) if key in data}
             skmod.update_constraint(sk, cid, updates)
             return commit(skmod.solve(sk))
