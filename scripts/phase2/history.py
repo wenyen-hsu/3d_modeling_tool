@@ -303,6 +303,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
         "depth",
         "origin", "direction", "extent", "target_point", "target_normal",
         "placement_offset",
+        "sketch_id", "sketch_entity_ids", "drill_tip_angle",
         "style",
         "depth_mode",
         "counterbore_diameter",
@@ -1430,6 +1431,23 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "hole":
         if body is None:
             raise HistoryReplayError("hole needs a part")
+        if p.get("sketch_id") is not None:
+            if p.get("style", "simple") == "tapped":
+                raise HistoryReplayError("sketch circle placement does not support tapped hole callouts")
+            sketch = resolved.get("projection_context", {}).get("sketches", {}).get(p["sketch_id"])
+            ids = p.get("sketch_entity_ids")
+            if (sketch is None or not isinstance(ids, list) or not ids
+                    or any(not isinstance(ident, str) or ident not in sketch["circles"] for ident in ids)
+                    or len(set(ids)) != len(ids)):
+                raise HistoryReplayError("hole placement requires selected sketch circles")
+            for ident in ids:
+                circle = sketch["circles"][ident]
+                params = {key: value for key, value in p.items() if key not in ("sketch_id", "sketch_entity_ids")}
+                params["origin"] = safe.plane_point_uv(sketch["plane"], *sketch["points"][circle["center"]])
+                params["direction"] = [-value for value in sketch["plane"]["normal"]]
+                child = HistoryNode(node.id, "hole", params)
+                body, pre_fillet = run_node(safe, child, {}, body, pre_fillet, works, bodies=bodies)
+            return body, pre_fillet
         origin = p.get("origin", [10.0, 10.0, 0.0])
         direction = p.get("direction", [0.0, 0.0, 1.0])
         if resolved.get("point"):
@@ -1471,6 +1489,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
                 thread_mode=p.get("thread_mode", "cosmetic"),
                 thread_hand=p.get("thread_hand", "right"),
                 thread_length=p.get("thread_length"),
+                drill_tip_angle=p.get("drill_tip_angle"),
                 thread_radial=resolved.get("surface", {}).get("x_axis"),
             ),
             pre_fillet,
