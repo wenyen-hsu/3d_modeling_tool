@@ -28,5 +28,6 @@
   "scripts/phase6/history_adapter.py",
   "scripts/phase6/sheet_metal.py",
   "scripts/phase7/exchange.py",
-  "scripts/phase7/insert.py"
+  "scripts/phase7/insert.py",
+  "scripts/phase7/catalog.py"
 ]

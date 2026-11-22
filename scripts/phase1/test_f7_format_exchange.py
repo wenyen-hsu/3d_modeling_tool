@@ -13,8 +13,14 @@ import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 import ezdxf
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
 from ezdxf.acis.api import load, mesh_from_body
 from ezdxf.acis.sat import parse_header
 
@@ -106,6 +112,180 @@ class F7FormatExchangeTests(unittest.TestCase):
         status, source = self.request("/api/document/save", {})
         self.assertEqual(status, 200, source)
         self.assertEqual(source, viewer.SESSION.document_backup_path.read_bytes())
+
+    def api(self, path, data):
+        status, raw = self.request(path, data)
+        payload = json.loads(raw)
+        self.assertEqual(status, 200, payload.get("error"))
+        return payload
+
+    def catalog_reject(self, data, message):
+        session = viewer.SESSION
+        before = session.document_signature()
+        self.assertTrue({"geometry", "topology", "parameters", "hierarchy", "selection"} <= before.keys())
+        saved = digest(session.document_backup_path.read_bytes())
+        components = set(session.components)
+        status, raw = self.request("/api/assembly", data)
+        self.assertEqual(status, 400, raw)
+        self.assertIn(message, json.loads(raw)["error"])
+        self.assertEqual(session.document_signature(), before)
+        self.assertEqual(set(session.components), components)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved)
+
+    def assert_catalog_provenance(self):
+        provenance = json.loads((FIXTURES / "PROVENANCE-F7.json").read_bytes())
+        root = Path(viewer.__file__).resolve().parents[2]
+        for registered in viewer._catalog.REGISTRY.values():
+            path = registered["path"]
+            recorded = provenance["catalogs"][str(path.relative_to(root))]
+            self.assertEqual(digest(path.read_bytes()), registered["sha256"])
+            self.assertEqual(registered["sha256"], recorded["sha256"])
+            self.assertEqual(registered["version"], recorded["version"])
+
+    def assert_catalog_roundtrip(self):
+        document, _ = viewer.SESSION._document_bytes()
+        restored = viewer.Session()
+        restored.load_document(document)
+        self.assertEqual(restored.components, viewer.SESSION.components)
+        self.assertEqual(restored.assembly.definition(), viewer.SESSION.assembly.definition())
+        for ident, body in viewer.SESSION.component_bodies.items():
+            self.assertEqual(restored.component_bodies[ident].bounding_box(), body.bounding_box())
+
+    def test_cmd_f7_insert_fastener_iso4017_m6x20(self):
+        self.assert_catalog_provenance()
+        catalog = json.loads(viewer._catalog.REGISTRY["iso4017-dimensions"]["path"].read_bytes())
+        self.assertIn("not a supplier catalog", catalog["label"])
+        dimensions = catalog["entries"]["ISO-4017-M6x20"]["dimensions"]
+        self.assertEqual({key: row["value"] for key, row in dimensions.items()},
+                         {"d": 6, "P": 1, "s": 10, "k": 4, "e_min": 11.05, "l": 20})
+        for dimension in dimensions.values():
+            self.assertIn(catalog["source_url"], dimension["citation"])
+            self.assertIn("ISO 4017:2022 Table 1", dimension["citation"])
+        self.api("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 30, "width": 30, "height": 25,
+        }})
+        self.api("/api/session/apply", {"op": "hole", "args": {
+            "origin": [5, 5, 25], "direction": [0, 0, -1], "diameter": 6.4, "depth": 25,
+        }})
+        session = viewer.SESSION
+        deleted_hole = session.dag.order[-1]
+        session.dag.delete_feature(deleted_hole)
+        self.assertNotIn(deleted_hole, session.dag.nodes)
+        top = next(row for row in session.dag.mesh["face_surfaces"] if row.get("normal", [0, 0, 0])[2] == 1)
+        self.api("/api/session/select", {"kind": "face", "id": top["id"], "point": [15, 10, 25]})
+        self.api("/api/session/apply", {"op": "hole", "args": {
+            "diameter": 6.4, "depth": 25,
+        }})
+        hole_id = session.dag.order[-1]
+        self.assertEqual(session.dag.nodes[hole_id].query["kind"], "planar_face")
+        self.api("/api/session/select", {"kind": None, "id": None})
+        self.api("/api/session/apply", {"op": "hole", "args": {
+            "origin": [0, 24, 12], "direction": [1, 0, 0], "diameter": 6.4, "depth": 30,
+        }})
+        side_hole = session.dag.order[-1]
+        self.api("/api/session/select", {"kind": "face", "id": 0})
+        self.api("/api/assembly", {"action": "capture_component", "id": "HOST"})
+        host = session.component_bodies["HOST"]
+        self.assertIsNotNone(session.dag.selection)
+        data = {"action": "insert_catalog_component", "catalog_id": "iso4017-dimensions",
+                "version": "2022.1", "source": "standard-dimension table",
+                "entry_id": "ISO-4017-M6x20", "id": "SCREW", "host_component": "HOST", "hole_id": hole_id}
+        self.api("/api/assembly", data)
+        self.assertIs(session.component_bodies["HOST"], host)
+        screw = session.component_bodies["SCREW"]
+        self.assertTrue(screw.native_exact)
+        cylinders, horizontal_planes, vertical_planes = [], [], []
+        explorer = TopExp_Explorer(screw.raw, TopAbs_FACE)
+        while explorer.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(explorer.Current()))
+            if surface.GetType() == GeomAbs_Cylinder:
+                cylinders.append(surface)
+            elif surface.GetType() == GeomAbs_Plane:
+                plane = surface.Plane()
+                if abs(plane.Axis().Direction().Z()) == 1:
+                    horizontal_planes.append(plane.Location().Z())
+                else:
+                    vertical_planes.append(plane)
+            explorer.Next()
+        cylinder, = cylinders
+        self.assertEqual(cylinder.Cylinder().Radius(), 3)
+        self.assertEqual(list(cylinder.Cylinder().Axis().Direction().Coord()), [0, 0, -1])
+        self.assertEqual(list(cylinder.Cylinder().Axis().Location().Coord()), [15, 10, 25])
+        self.assertEqual(cylinder.LastVParameter() - cylinder.FirstVParameter(), 20)
+        self.assertCountEqual(horizontal_planes, [5, 25, 29])
+        low, high = screw.bounding_box()
+        self.assertEqual((low[2], high[2], high[2] - low[2]), (5, 29, 24))
+        self.assertEqual(len(vertical_planes), 6)
+        for plane in vertical_planes:
+            self.assertAlmostEqual(2 * plane.Distance(cylinder.Cylinder().Axis().Location()), 10, places=10)
+        flats = [plane.Location().Y() for plane in vertical_planes if abs(plane.Axis().Direction().Y()) == 1]
+        self.assertEqual(max(flats) - min(flats), 10)
+        joint, = [row for row in session.assembly.definition()["joints"] if row["child"] == "SCREW"]
+        self.assertEqual((joint["parent"], joint["kind"], joint["origin"]), ("HOST", "fixed", [0, 0, 0]))
+        self.api("/api/assembly", {**data, "id": "SIDE_SCREW", "hole_id": side_hole})
+        side = session.component_bodies["SIDE_SCREW"]
+        low, high = side.bounding_box()
+        self.assertEqual((low[0], high[0]), (-4, 20))
+        self.assertEqual(session.components["SCREW"]["external"]["catalog"]["entry_id"], "ISO-4017-M6x20")
+        self.assert_catalog_roundtrip()
+        self.save()
+        self.catalog_reject({**data, "id": "BAD", "hole_id": deleted_hole}, "host hole reference")
+        self.catalog_reject({**data, "id": "BAD", "hole_id": ""}, "host hole id")
+        self.catalog_reject({**data, "id": "BAD", "entry_id": "missing"}, "source unavailable")
+        self.assertIs(session.component_bodies["HOST"], host)
+
+    def test_cmd_f7_manufacturer_supplier_components_mock(self):
+        self.assert_catalog_provenance()
+        self.api("/api/session/apply", {"op": "box", "args": {"length": 10, "width": 10, "height": 10}})
+        self.api("/api/session/select", {"kind": "face", "id": 0})
+        self.api("/api/assembly", {"action": "capture_component", "id": "HOST"})
+        data = {"action": "insert_catalog_component", "catalog_id": "local-mock-parts", "version": "1",
+                "source": "local mock", "entry_id": "SUP-PLATE-001", "id": "MOCK", "origin": [40, 0, 0]}
+        self.api("/api/assembly", data)
+        session = viewer.SESSION
+        mock = session.component_bodies["MOCK"]
+        low, high = mock.bounding_box()
+        self.assertEqual([high[i] - low[i] for i in range(3)], [30, 20, 3])
+        self.assertTrue(mock.native_exact)
+        component = session.components["MOCK"]
+        self.assertIn("local mock", component["name"])
+        link = component["external"]
+        self.assertEqual(link["catalog"], {"catalog_id": "local-mock-parts", "version": "1", "source": "local mock",
+                                         "entry_id": "SUP-PLATE-001", "catalog_sha256": viewer._catalog.REGISTRY["local-mock-parts"]["sha256"]})
+        self.assertEqual(len(link["source_id"]), 32)
+        self.assertFalse(link["linked"])
+        joint, = session.assembly.definition()["joints"]
+        self.assertEqual((joint["child"], joint["parent"], joint["origin"]), ("MOCK", "HOST", [40, 0, 0]))
+        fixture = (FIXTURES / "mock-SUP-PLATE-001.igs").read_bytes()
+        catalog_path = viewer._catalog.REGISTRY["local-mock-parts"]["path"]
+        catalog = json.loads(catalog_path.read_bytes())
+        self.assertEqual(digest(fixture), catalog["entries"]["SUP-PLATE-001"]["fixture_sha256"])
+        self.assert_catalog_roundtrip()
+        self.assertIsNotNone(session.dag.selection)
+        self.save()
+        for changed in ({"version": "wrong"}, {"source": "untraceable supplier"},
+                        {"entry_id": "missing"}, {"catalog_id": ""}):
+            self.catalog_reject({**data, "id": "BAD", **changed}, "source unavailable")
+        self.catalog_reject({**data, "id": ""}, "component id")
+        self.catalog_reject(data, "already exists")
+        original_payload = viewer.Session.payload
+
+        def fail_insert_payload(candidate):
+            if "BAD" in candidate.components:
+                raise ValueError("injected catalog payload failure")
+            return original_payload(candidate)
+
+        with patch.object(viewer.Session, "payload", fail_insert_payload):
+            self.catalog_reject({**data, "id": "BAD"}, "injected catalog payload failure")
+        with tempfile.TemporaryDirectory() as directory:
+            corrupted = Path(directory) / "mock-supplier.json"
+            registered = viewer._catalog.REGISTRY["local-mock-parts"]
+            for raw in (b"{", catalog_path.read_bytes().replace(b'"version": "1"', b'"version": "2"')):
+                corrupted.write_bytes(raw)
+                with patch.dict(viewer._catalog.REGISTRY, {"local-mock-parts": {**registered, "path": corrupted}}):
+                    self.catalog_reject({**data, "id": "BAD"}, "source unavailable")
+            with patch.object(viewer._catalog, "FIXTURES", Path(directory)):
+                self.catalog_reject({**data, "id": "BAD"}, "source unavailable")
 
     @requires_dwg
     def test_cmd_f7_format_open_autocad_dwg(self):

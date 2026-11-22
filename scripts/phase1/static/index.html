@@ -1243,6 +1243,15 @@
         </div>
         <div id="link-result" class="readout" role="status"></div>
         <ul id="link-components"></ul>
+        <p class="hint" data-i18n="workbench.exchange_catalog_hint">Local dimension samples and mock geometry only; no external supplier item is claimed.</p>
+        <label><span data-i18n="workbench.exchange_catalog">Local catalog entry</span> <select id="catalog-entry">
+          <option value="ISO-4017-M6x20" data-i18n="workbench.exchange_fastener_sample">ISO-4017-M6x20 — standard-dimension sample (not supplier content)</option>
+          <option value="SUP-PLATE-001" data-i18n="workbench.exchange_mock_plate">SUP-PLATE-001 — local mock plate</option>
+        </select></label>
+        <label><span data-i18n="workbench.exchange_catalog_host">Host component ID (fastener)</span> <input id="catalog-host" /></label>
+        <label><span data-i18n="workbench.exchange_catalog_hole">Host hole feature ID (fastener)</span> <input id="catalog-hole" /></label>
+        <button id="catalog-insert" type="button" data-i18n="workbench.exchange_catalog_insert">Insert local catalog component</button>
+        <div id="catalog-result" class="readout" role="status"></div>
       </section>
       <section class="workbench-panel" aria-labelledby="fastener-stack-heading">
         <h2 id="fastener-stack-heading" data-i18n="workbench.fastener_stack">Fastener Stack Analysis</h2>
