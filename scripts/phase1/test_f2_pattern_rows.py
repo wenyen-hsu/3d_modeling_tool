@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+from OCP.GProp import GProp_GProps
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import viewer
+from viewer import HistoryReplayError, Session
+from test_f2_thread_rows import brep_sha
+
+safe = viewer._hist._load_safe()
+_original_load_safe = viewer._hist._load_safe
+_original_prefer_usd = safe._prefer_usd
+_original_usd_available = safe.usd_brep_available
+
+
+def setUpModule():
+    if not safe.occt_available():
+        raise RuntimeError("pattern rows require native OCCT")
+    safe._prefer_usd = lambda: False
+    safe.usd_brep_available = lambda: False
+    viewer._hist._load_safe = lambda: safe
+
+
+def tearDownModule():
+    viewer._hist._load_safe = _original_load_safe
+    safe._prefer_usd = _original_prefer_usd
+    safe.usd_brep_available = _original_usd_available
+
+
+def fx_f2_patterns(session, recipe):
+    if recipe == "wedge":
+        session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})
+        session.apply("planar_cut", {"point": [0, 0, 10], "normal": [.1, 0, -1]})
+        support = session.dag.body.copy()
+        session.apply("hole", {"origin": [0, 0, 10], "direction": [0, 0, -1],
+            "diameter": 2, "extent": "to_object", "target_point": [0, 0, 0], "target_normal": [0, 0, 1]})
+        return support, session.dag.order[-1]
+    origin = {"rectangular": [0, 0, 0], "circular": [10, -5, 0], "mirror": [2, 0, 0]}[recipe]
+    session.apply("box", {"origin": origin, "length": 10, "width": 10, "height": 10})
+    return session.dag.body.copy(), session.dag.active_body_id
+
+
+def mass(shape):
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, props)
+    return props.Mass()
+
+
+class PatternRowTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.session = Session(document_backup_path=Path(self.directory.name) / "saved.json")
+
+    def assert_rejected_unchanged(self, session, command):
+        session.save_document_to_backup()
+        before = session.document_signature()
+        digest = lambda data: hashlib.sha256(data).hexdigest()
+        saved_sha = digest(session.document_backup_path.read_bytes())
+        doc_sha = digest(session._document_bytes()[1])
+        geometry = {ident: (brep_sha(body), body.volume()) for ident, body in session.dag.bodies.items()}
+        with self.assertRaises((HistoryReplayError, ValueError, safe.KernelAssertError)) as caught:
+            command()
+        self.assertEqual(session.document_signature(), before)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
+        self.assertEqual(digest(session._document_bytes()[1]), doc_sha)
+        self.assertEqual({ident: (brep_sha(body), body.volume()) for ident, body in session.dag.bodies.items()}, geometry)
+        return str(caught.exception)
+
+    def vector(self, actual, expected):
+        self.assertEqual(len(actual), len(expected))
+        for value, target in zip(actual, expected):
+            self.assertAlmostEqual(value, target, places=6)
+
+    def bodies(self, count, volume):
+        self.assertEqual(len(self.session.dag.bodies), count)
+        self.assertAlmostEqual(sum(body.volume() for body in self.session.dag.bodies.values()), volume, places=6)
+        for body in self.session.dag.bodies.values():
+            self.assertEqual(body.backend, "occt")
+            self.assertTrue(BRepCheck_Analyzer(body.raw).IsValid())
+
+    def report(self, invariant, error):
+        print(f"ROW {self._testMethodDoc} invariant: {invariant} ; invalid rejected: {error}")
+
+    def test_cmd_so_cmdp_so_solid_create_modify_pattern_pattern_and_mirror_rectangular_pattern(self):
+        """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-PATTERN-AND-MIRROR-RECTANGULAR-PATTERN"""
+        source, ident = fx_f2_patterns(self.session, "rectangular")
+        args = {"count_u": 3, "count_v": 1, "spacing_u": 20, "spacing_v": 0,
+                "dir_u": [1, 0, 0], "dir_v": [0, 1, 0], "result_mode": "separate"}
+        error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
+            "pattern_rect", {**args, "count_u": 1.5}))
+        self.bodies(1, 1000)
+        self.session.apply("pattern_rect", args)
+        self.bodies(3, 3000)
+        boxes = sorted(body.bounding_box(True) for body in self.session.dag.bodies.values())
+        for (low, high), x in zip(boxes, (0, 20, 40)):
+            self.vector(low, (x, 0, 0))
+            self.vector(high, (x + 10, 10, 10))
+            self.vector([b - a for a, b in zip(low, high)], (10, 10, 10))
+        self.assertEqual(brep_sha(self.session.dag.bodies[ident]), brep_sha(source))
+        self.report("translations x=0/20/40; 3 separate 10mm cubes; volume3000; source retained", error)
+
+    def test_cmd_so_cmdp_so_solid_create_modify_pattern_pattern_and_mirror_circular_pattern(self):
+        """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-PATTERN-AND-MIRROR-CIRCULAR-PATTERN"""
+        source, ident = fx_f2_patterns(self.session, "circular")
+        args = {"count": 4, "angle_deg": 360, "axis_origin": [0, 0, 0],
+                "axis_dir": [0, 0, 1], "result_mode": "separate"}
+        error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
+            "pattern_circ", {**args, "axis_dir": [0, 0, 0]}))
+        self.bodies(1, 1000)
+        self.session.apply("pattern_circ", args)
+        self.bodies(4, 4000)
+        measured = []
+        for body in self.session.dag.bodies.values():
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(body.raw, props)
+            center = props.CentreOfMass().Coord()
+            angle = math.degrees(math.atan2(center[1], center[0])) % 360
+            if abs(angle - 360) < 1e-6:
+                angle = 0
+            measured.append((angle, center, body.bounding_box(True)))
+        expected = [(15, 0, 5), (0, 15, 5), (-15, 0, 5), (0, -15, 5)]
+        for (angle, center, (low, high)), degrees, target in zip(sorted(measured), (0, 90, 180, 270), expected):
+            self.assertAlmostEqual(angle, degrees, places=6)
+            self.vector(center, target)
+            self.vector(low, [v - 5 for v in target])
+            self.vector(high, [v + 5 for v in target])
+        self.assertEqual(brep_sha(self.session.dag.bodies[ident]), brep_sha(source))
+        self.report("4 bodies/volume4000; centers (15,0,5)/(0,15,5)/(-15,0,5)/(0,-15,5), angles0/90/180/270; zero direction rejected", error)
+
+    def test_cmd_so_cmdp_so_solid_create_modify_pattern_pattern_and_mirror_mirror(self):
+        """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-PATTERN-AND-MIRROR-MIRROR"""
+        source, ident = fx_f2_patterns(self.session, "mirror")
+        args = {"point": [0, 0, 0], "normal": [1, 0, 0], "result_mode": "separate", "keep_original": True}
+        error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
+            "mirror", {**args, "normal": [0, 0, 0]}))
+        self.bodies(1, 1000)
+        self.session.apply("mirror", args)
+        self.bodies(2, 2000)
+        reflected, = [body for body_id, body in self.session.dag.bodies.items() if body_id != ident]
+        low, high = reflected.bounding_box(True)
+        self.vector(low, (-12, 0, 0))
+        self.vector(high, (-2, 10, 10))
+        source_low, source_high = self.session.dag.bodies[ident].bounding_box(True)
+        self.vector(source_low, (2, 0, 0))
+        self.vector(source_high, (12, 10, 10))
+        self.assertGreater(source_low[0], high[0])
+        self.assertAlmostEqual(source_low[0], -high[0], places=6)
+        self.assertAlmostEqual(source_high[0], -low[0], places=6)
+        self.assertAlmostEqual((source_low[0] + source_high[0]) / 2, -(low[0] + high[0]) / 2, places=6)
+        self.assertEqual(brep_sha(self.session.dag.bodies[ident]), brep_sha(source))
+        self.report("mirror x=-12..-2, same y/z; two disjoint bodies/volume2000; equal near/far/center plane distances; source unchanged", error)
+
+    def assert_depths(self, support, expected):
+        body = self.session.dag.body
+        self.assertEqual(body.backend, "occt")
+        self.assertEqual(len(self.session.dag.bodies), 1)
+        self.assertTrue(BRepCheck_Analyzer(body.raw).IsValid())
+        cut = BRepAlgoAPI_Cut(support.copy().raw, body.copy().raw)
+        self.assertTrue(cut.IsDone())
+        depths = []
+        for x in (0, 20, 40):
+            probe = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 0, -1), gp_Dir(0, 0, 1)), 1.5, 20).Shape()
+            common = BRepAlgoAPI_Common(cut.Shape(), probe)
+            self.assertTrue(common.IsDone())
+            depths.append(mass(common.Shape()) / math.pi)
+        for actual, target in zip(depths, expected):
+            self.assertAlmostEqual(actual, target, places=6)
+        self.assertAlmostEqual(support.volume() - body.volume(), sum(expected) * math.pi, places=6)
+
+    def test_cmd_so_cmdp_so_solid_create_modify_pattern_pattern_and_mirror_pattern_compute_optimized_identical_adjust(self):
+        """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-PATTERN-AND-MIRROR-PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST"""
+        support, seed = fx_f2_patterns(self.session, "wedge")
+        self.assertAlmostEqual(support.volume(), 6000, places=6)
+        seed_node = self.session.dag.nodes[seed]
+        self.assertEqual(seed_node.params["extent"], "to_object")
+        self.vector(seed_node.params["origin"], (0, 0, 10))
+        self.session.apply("pattern_feature", {"seed_hole_id": seed, "count": 3, "spacing": 20,
+            "direction": [1, 0, 0], "compute": "adjust"})
+        node_id = self.session.dag.order[-1]
+        self.assert_depths(support, (10, 12, 14))
+        error = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "unknown"}))
+        self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "adjust")
+        self.assert_depths(support, (10, 12, 14))
+        optimized = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "optimized"}))
+        self.assertRegex(optimized.lower(), r"optimized.*unsupported")
+        self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "adjust")
+        self.assert_depths(support, (10, 12, 14))
+        self.session.edit(node_id, {"compute": "identical"})
+        self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "identical")
+        self.assert_depths(support, (10, 10, 10))
+        error_identical = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "unknown"}))
+        self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "identical")
+        self.assert_depths(support, (10, 10, 10))
+        self.report(f"adjust depths10/12/14; identical10/10/10; prior mode/geometry retained; {optimized}", f"{error} / {error_identical}")
+
+
+if __name__ == "__main__":
+    unittest.main()
