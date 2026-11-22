@@ -31,7 +31,7 @@ cd "$WORK/libredwg-$VERSION"
   --disable-bindings --disable-docs --disable-shared --enable-static --without-mimalloc
 make -j2
 make install
-for name in dwg2dxf dxf2dwg; do
+for name in dwgread dwg2dxf dxf2dwg; do
   test -x "$PREFIX/bin/$name"
   if otool -L "$PREFIX/bin/$name" | tail -n +2 | awk '{print $1}' | \
       /usr/bin/grep -Ev '^(/usr/lib/|/System/Library/)' ; then

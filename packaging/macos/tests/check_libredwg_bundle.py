@@ -33,7 +33,7 @@ def check_bundle(app: Path) -> None:
         minimum = str(plistlib.load(stream)["LSMinimumSystemVersion"])
     backend = resources / "Backend"
     internal = backend / "_internal" if (backend / "_internal").is_dir() else backend
-    for name in ("dwg2dxf", "dxf2dwg"):
+    for name in ("dwgread", "dwg2dxf", "dxf2dwg"):
         binary = internal / "libredwg/bin" / name
         architecture = subprocess.run(["file", "-b", str(binary)], check=True, capture_output=True, text=True).stdout
         if "arm64" not in architecture or "Mach-O" not in architecture:

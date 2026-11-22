@@ -341,6 +341,7 @@ class F7FormatExchangeTests(unittest.TestCase):
         self.assertEqual(digest(source), FIXTURE_SHA256)
         status, raw = self.open_dwg(source)
         self.assertEqual(status, 200, raw)
+        expected_sketch = json.loads(raw)["sketch"]
         self.save()
         before = self.snapshot()
         with tempfile.TemporaryDirectory() as directory:
@@ -355,6 +356,11 @@ class F7FormatExchangeTests(unittest.TestCase):
                 ("LINE", "LINE", ((0, 0, 0), (20, 0, 0))),
             ]))
             self.assertEqual(self.snapshot(), before)
+            reopened = viewer.Session(Path(directory) / "reopen-backup.json").open_exchange(
+                target.name, target.read_bytes()
+            )
+            self.assertEqual(reopened["document"]["units"], "mm")
+            self.assertEqual(json.loads(json.dumps(reopened["sketch"])), expected_sketch)
             original_hash = digest(target.read_bytes())
             listing = sorted(Path(directory).iterdir())
             Path(directory).chmod(0o555)
@@ -616,12 +622,59 @@ class F7FormatExchangeTests(unittest.TestCase):
 
 
 class DwgConversionValidationTests(unittest.TestCase):
+    def drawing_json(self):
+        return {"HEADER": {"INSUNITS": 4}, "OBJECTS": [
+            {"object": "LAYER", "handle": [0, 1, 1], "name": "LINE"},
+            {"entity": "LINE", "layer": [5, 1, 1, 1], "entmode": 2,
+             "start": [0, 0, 0], "end": [20, 0, 0]},
+        ]}
+
+    def test_libredwg_json_exact_geometry_and_layer_handles(self):
+        drawing = self.drawing_json()
+        drawing["OBJECTS"].extend([
+            {"object": "LAYER", "handle": [0, 1, 2], "name": "CIRCLE"},
+            {"entity": "CIRCLE", "layer": [5, 1, 2, 2], "entmode": 2,
+             "center": [5, 5, 0], "radius": 2},
+            {"entity": "BLOCK"}, {"entity": "ENDBLK"},
+        ])
+        document = viewer._exchange._libredwg_json_document(json.dumps(drawing).encode())
+        self.assertEqual(viewer._exchange._drawing_signature(document), (4, [
+            ("CIRCLE", "CIRCLE", ((5, 5, 0), 2)),
+            ("LINE", "LINE", ((0, 0, 0), (20, 0, 0))),
+        ]))
+
+    def test_libredwg_json_rejects_invalid_schema_geometry_units_and_unsupported_entities(self):
+        for change in ("units", "missing_units", "empty", "unsupported", "layer", "handle", "duplicate_layer",
+                       "nan", "coordinate", "z", "zero_line", "radius", "thickness", "extrusion", "paper"):
+            drawing = self.drawing_json()
+            entity = drawing["OBJECTS"][1]
+            if change == "units": drawing["HEADER"]["INSUNITS"] = 1
+            elif change == "missing_units": drawing["HEADER"].clear()
+            elif change == "empty": drawing["OBJECTS"] = []
+            elif change == "unsupported": entity["entity"] = "ARC"
+            elif change == "layer": entity["layer"][-1] = 99
+            elif change == "handle": entity["layer"] = [5, 1, 1]
+            elif change == "duplicate_layer": drawing["OBJECTS"].append(dict(drawing["OBJECTS"][0]))
+            elif change == "nan": entity["end"][0] = float("nan")
+            elif change == "coordinate": entity["end"] = [20, 0]
+            elif change == "z": entity["end"][2] = 1
+            elif change == "zero_line": entity["end"] = entity["start"]
+            elif change == "radius": entity.update(entity="CIRCLE", center=[0, 0, 0], radius=-1)
+            elif change == "thickness": entity["thickness"] = 1
+            elif change == "extrusion": entity["extrusion"] = [0, 1, 0]
+            elif change == "paper": entity["entmode"] = 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                viewer._exchange._libredwg_json_document(json.dumps(drawing).encode())
+        for malformed in (b"not JSON", b"{}", b"null", b'{"HEADER":{},"HEADER":{},"OBJECTS":[]}'):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                viewer._exchange._libredwg_json_document(malformed)
+
     def test_libredwg_rejects_failed_missing_empty_and_unparseable_outputs(self):
         exchange = viewer._exchange
-        failures = [subprocess.TimeoutExpired("dwg2dxf", 10), subprocess.CalledProcessError(1, "dwg2dxf")]
+        failures = [subprocess.TimeoutExpired("dwgread", 10), subprocess.CalledProcessError(1, "dwgread")]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("dwg2dxf", "dxf2dwg"):
+            for name in ("dwgread", "dxf2dwg"):
                 (root / name).touch(mode=0o755)
             with patch.dict(os.environ, {"CAD_WORKBENCH_LIBREDWG": directory, "CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
                 for failure in failures:
@@ -647,30 +700,28 @@ class DwgConversionValidationTests(unittest.TestCase):
         document.write(source)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("dwg2dxf", "dxf2dwg"):
+            for name in ("dwgread", "dxf2dwg"):
                 (root / name).touch(mode=0o755)
             target = root / "old.dwg"
             target.write_bytes(b"original")
             for change in ("magic", "units", "layer", "geometry", "count", "type"):
-                changed = ezdxf.read(io.StringIO(source.getvalue()))
-                line = next(iter(changed.modelspace()))
+                changed = self.drawing_json()
+                line = changed["OBJECTS"][1]
                 if change == "units":
-                    changed.header["$INSUNITS"] = 1
+                    changed["HEADER"]["INSUNITS"] = 1
                 elif change == "layer":
-                    line.dxf.layer = "0"
+                    changed["OBJECTS"][0]["name"] = "0"
                 elif change == "geometry":
-                    line.dxf.end = (20.000000000000004, 0, 0)
+                    line["end"] = [20.000000000000004, 0, 0]
                 elif change == "count":
-                    changed.modelspace().delete_entity(line)
+                    changed["OBJECTS"].pop()
                 elif change == "type":
-                    changed.modelspace().add_point((1, 2))
-                reread = io.StringIO()
-                changed.write(reread)
+                    line["entity"] = "POINT"
                 def convert(args, **kwargs):
                     if Path(args[0]).name == "dxf2dwg":
                         output = b"invalid" if change == "magic" else b"AC1015test"
                     else:
-                        output = reread.getvalue().encode()
+                        output = json.dumps(changed).encode()
                     Path(args[2]).write_bytes(output)
                     return subprocess.CompletedProcess(args, 0, b"", b"")
                 def export(session, path):

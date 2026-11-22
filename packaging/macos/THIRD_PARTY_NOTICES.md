@@ -119,8 +119,8 @@ LibreDWG is licensed under GNU GPL version 3 or, at your option, any later versi
 `ThirdPartyLicenses/LibreDWG/COPYING`; individual copyright notices are retained
 in the accompanying source archive.
 
-`dwg2dxf` and `dxf2dwg` are separate executables invoked via subprocess using
-ordinary DWG/DXF files. LibreDWG is not linked into the application. Its GPL
+`dwgread`, `dwg2dxf` and `dxf2dwg` are separate executables invoked via subprocess using
+ordinary DWG/DXF and JSON files. LibreDWG is not linked into the application. Its GPL
 rights are not restricted by any application terms.
 
 Corresponding Source accompanies every app in `Contents/Resources/third_party_source/`:

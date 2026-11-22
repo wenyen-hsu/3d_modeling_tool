@@ -42,6 +42,7 @@ for asset in \
   "$INTERNAL_DIR/vendor/three/LICENSE" \
   "$INTERNAL_DIR/cmeel.prefix/lib/libpinocchio_default.dylib" \
   "$INTERNAL_DIR/cmeel.prefix/bin/assimp" \
+  "$INTERNAL_DIR/libredwg/bin/dwgread" \
   "$INTERNAL_DIR/libredwg/bin/dwg2dxf" \
   "$INTERNAL_DIR/libredwg/bin/dxf2dwg" \
   "$COPY_APP/Contents/Resources/third_party_source/libredwg-0.14.tar.xz" \

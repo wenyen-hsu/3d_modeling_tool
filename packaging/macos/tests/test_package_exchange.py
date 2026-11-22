@@ -169,6 +169,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn("build-libredwg.sh", (PACKAGE / "build.sh").read_text())
         self.assertIn("third_party_source", (PACKAGE / "build.sh").read_text())
         self.assertIn('"libredwg/bin"', (PACKAGE / "ModelingBackend.spec").read_text())
+        for filename in ("ModelingBackend.spec", "build-libredwg.sh", "validate_bundle.sh", "tests/check_libredwg_bundle.py"):
+            self.assertIn("dwgread", (PACKAGE / filename).read_text())
         self.assertIn("--check-dwg", (PACKAGE / "validate_bundle.sh").read_text())
         self.assertIn("GNU GENERAL PUBLIC LICENSE", (PACKAGE / "licenses/LibreDWG/COPYING").read_text())
         self.assertIn("LibreDWG", (PACKAGE / "THIRD_PARTY_NOTICES.md").read_text())

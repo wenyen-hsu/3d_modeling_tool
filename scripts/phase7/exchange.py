@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import json
 import math
 import os
 import re
@@ -92,12 +93,82 @@ def _drawing_signature(document):
     return document.header.get("$INSUNITS", 0), sorted(entities)
 
 
+def _libredwg_json_document(source):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result and key not in {"_subclass", "type"}:
+                raise ValueError("LibreDWG JSON repeats a key")
+            result[key] = value
+        return result
+
+    def number(value):
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("LibreDWG JSON requires finite geometry")
+        return value
+
+    def point(value):
+        if not isinstance(value, list) or len(value) != 3:
+            raise ValueError("LibreDWG JSON requires 3D coordinates")
+        return tuple(number(coordinate) for coordinate in value)
+
+    def handle(value, reference=False):
+        if (not isinstance(value, list) or len(value) != (4 if reference else 3)
+                or any(type(part) is not int or part < 0 for part in value)
+                or value[-1] == 0):
+            raise ValueError("LibreDWG JSON has an invalid layer handle")
+        return value[-1]
+
+    try:
+        drawing = json.loads(source, object_pairs_hook=pairs, parse_constant=number)
+        units = drawing["HEADER"]["INSUNITS"]
+        objects = drawing["OBJECTS"]
+        if type(units) is not int or units != 4 or not isinstance(objects, list):
+            raise ValueError("LibreDWG JSON requires explicit millimetre insertion units and objects")
+        layers = {}
+        for item in objects:
+            if item.get("object") == "LAYER":
+                key, name = handle(item["handle"]), item["name"]
+                if key in layers or not isinstance(name, str) or not name:
+                    raise ValueError("LibreDWG JSON has invalid layers")
+                layers[key] = name
+        document = ezdxf.new("R2000")
+        document.header["$INSUNITS"] = units
+        for item in objects:
+            kind = item.get("entity")
+            if kind is None or kind in {"BLOCK", "ENDBLK"}:
+                continue
+            if kind not in {"LINE", "CIRCLE"}:
+                raise ValueError("DWG supports only LINE and CIRCLE model-space entities")
+            if (item.get("entmode") != 2 or number(item.get("thickness", 0)) != 0
+                    or point(item.get("extrusion", [0, 0, 1])) != (0, 0, 1)):
+                raise ValueError("DWG requires flat XY model-space entities")
+            layer = layers[handle(item["layer"], reference=True)]
+            if layer not in document.layers:
+                document.layers.new(layer)
+            if kind == "LINE":
+                start, end = point(item["start"]), point(item["end"])
+                if start[2] != 0 or end[2] != 0 or start == end:
+                    raise ValueError("DWG requires nonzero flat XY lines")
+                document.modelspace().add_line(start, end, dxfattribs={"layer": layer})
+            else:
+                center, radius = point(item["center"]), number(item["radius"])
+                if center[2] != 0 or radius <= 0:
+                    raise ValueError("DWG requires flat XY circles with positive radii")
+                document.modelspace().add_circle(center, radius, dxfattribs={"layer": layer})
+        if not len(document.modelspace()) or len(document.modelspace()) > 100:
+            raise ValueError("DWG requires between 1 and 100 supported entities")
+        return document
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"LibreDWG produced invalid drawing JSON: {exc}") from exc
+
+
 def _convert_libredwg(source, output_format):
     directory = os.environ.get("CAD_WORKBENCH_LIBREDWG", "")
     if not directory or not Path(directory).is_absolute():
         raise ValueError("DWG exchange requires an absolute CAD_WORKBENCH_LIBREDWG directory")
     binaries = Path(directory)
-    for name in ("dwg2dxf", "dxf2dwg"):
+    for name in ("dwgread", "dxf2dwg"):
         if not (binaries / name).is_file() or not os.access(binaries / name, os.X_OK):
             raise ValueError(f"CAD_WORKBENCH_LIBREDWG is missing executable {name}")
     with tempfile.TemporaryDirectory(prefix="cad-libredwg-") as directory:
@@ -107,11 +178,14 @@ def _convert_libredwg(source, output_format):
             incoming, outgoing = root / ("in." + extension), root / ("out." + output_extension)
             incoming.write_bytes(content)
             try:
+                command = [str(binaries / tool), "-o", str(outgoing)]
+                if tool == "dwgread":
+                    command.extend(["-O", "JSON"])
                 completed = subprocess.run(
-                    [str(binaries / tool), "-o", str(outgoing), str(incoming)],
+                    [*command, str(incoming)],
                     cwd=root, check=True, timeout=10, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
-                if tool == "dwg2dxf" and b"ERROR" in completed.stderr:
+                if tool == "dwgread" and b"ERROR" in completed.stderr:
                     raise ValueError("LibreDWG could not read the drawing without errors")
                 if not 0 < outgoing.stat().st_size <= 16 * 1024 * 1024:
                     raise ValueError("LibreDWG conversion exceeds the exchange size limit")
@@ -120,14 +194,15 @@ def _convert_libredwg(source, output_format):
                 raise ValueError("LibreDWG could not convert the drawing") from exc
 
         if output_format == "DXF":
-            result = convert(source, "dwg", "dwg2dxf", "dxf")
-            _dxf_document(result)
-            return result
+            document = _libredwg_json_document(convert(source, "dwg", "dwgread", "json"))
+            stream = io.StringIO()
+            document.write(stream)
+            return stream.getvalue().encode("utf-8")
         original = _dxf_document(source)
         result = convert(source, "dxf", "dxf2dwg", "dwg")
         if not re.fullmatch(rb"AC10[0-9]{2}", result[:6]):
             raise ValueError("LibreDWG did not produce a DWG header")
-        reread = _dxf_document(convert(result, "dwg", "dwg2dxf", "dxf"))
+        reread = _libredwg_json_document(convert(result, "dwg", "dwgread", "json"))
         if _drawing_signature(original) != _drawing_signature(reread):
             raise ValueError("LibreDWG round-trip changed drawing units, entities, layers or exact geometry")
         return result
