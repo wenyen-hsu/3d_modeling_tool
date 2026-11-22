@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -31,6 +32,7 @@ SHEET = ("surface_patch", sq(0, 0, 10, 10))
 WALL_X = ("surface_patch", {"edges": [[[0, 0, 0], [0, 10, 0]], [[0, 10, 0], [0, 10, 10]], [[0, 10, 10], [0, 0, 10]], [[0, 0, 10], [0, 0, 0]]]})
 WALL_Y = ("surface_patch", {"edges": [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 0, 10]], [[10, 0, 10], [0, 0, 10]], [[0, 0, 10], [0, 0, 0]]]})
 QUAD = ("surface_quadratic_patch", {})
+PLANE = ("surface_quadratic_patch", {"a": 0})
 G2 = ("surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"})
 BOX = ("box", {"length": 10, "width": 10, "height": 10})
 STITCHED = [SHEET, ("surface_patch", sq(10, 0, 20, 10)),
@@ -68,14 +70,21 @@ CASES = {
     "test_scale": ([SHEET], "op", "surface_scale", {"factor": 2}, {"factor": 0}),
     "test_split_face_body": ([SHEET, ("box", {"length": 10, "width": 10, "height": 10, "new_body": True})], "op", "surface_split",
                              {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [5, 0, 0]}, {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [15, 0, 0]}),
-    "test_continuity_g0": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g0"}, {"source_body_ids": ["$0"], "continuity": "g0", "angle_deg": 0}),
-    "test_continuity_g1": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.04}, {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.02}),
+    "test_continuity_g0": ([PLANE], "op", "surface_continuity_patch",
+                           {"source_body_ids": ["$0"], "continuity": "g0", "length": math.hypot(10, 1),
+                            "angle_deg": math.degrees(math.atan(0.1))},
+                           {"source_body_ids": ["$deleted"], "continuity": "g0"}),
+    "test_continuity_g1": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.04}, {"source_body_ids": ["$deleted"], "continuity": "g1"}),
     "test_continuity_g2": ([QUAD, G2], "analysis", "surface_continuity", {"body_id": "$0", "other_body_id": "$1"}, {"body_id": "$0", "other_body_id": "deleted-face-body"}),
     "test_interior_rails_points": ([], "op", "surface_patch_interior", {"points": [[5, 5, 2], [5, 2.5, 1]]}, {"points": [[15, 5, 2], [5, 2.5, 1]]}),
     "test_zebra_curvature_map_isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra", {"body_id": "$1", "face_id": 0, "mode": "zebra"}, {"body_id": "$1", "face_id": 99, "mode": "zebra"}),
     "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["$1"], "face_id": 98}),
 }
 EXTRA_CASES = {
+    "test_continuity_g2": {
+        "create": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"},
+                   {"source_body_ids": ["$deleted"], "continuity": "g2"}),
+    },
     "test_fillet_chamfer": {
         "chamfer": ([WALL_X, WALL_Y], "op", "surface_chamfer",
                     {"source_body_ids": ["$0", "$1"], "distance": 2},
@@ -86,6 +95,11 @@ EXTRA_CASES = {
                  {"mode": "face", "plane_origin": [15, 0, 0]}),
     },
     "test_unstitch_solid_or_surface": {"sheet": CASES["test_unstitch"]},
+    "test_stitch_tolerance": {
+        "low": (CASES["test_stitch_tolerance"][0], "op", "surface_stitch",
+                {"source_body_ids": ["$0", "$1"], "tolerance": 0.001},
+                {"source_body_ids": ["$0", "$1"], "tolerance": 0.0001}),
+    },
     "test_validate_model": {
         "gap": (GAP_MODEL, "analysis", "surface_validate", {"body_ids": ["$6"], "face_id": 3},
                 {"body_ids": ["$6"], "face_id": 98}),
@@ -197,6 +211,13 @@ def main():
                             if step_op == "box":
                                 extra["$top"] = face_where(ids[-1], 2, 10)
                                 extra["$y10"] = face_where(ids[-1], 1, 10)
+                        if params.get("source_body_ids") == ["$deleted"]:
+                            code, created = api("/api/session/apply", {"op": "surface_quadratic_patch", "args": {}})
+                            assert code == 200 and created.get("ok"), created.get("error")
+                            extra["$deleted"] = deleted = created["active_body_id"]
+                            code, result = api("/api/session/apply", {"op": "delete_feature", "args": {"feature_id": deleted}})
+                            assert code == 200 and result.get("ok"), result.get("error")
+                            assert deleted not in {body["id"] for body in result["bodies"]}
                         if ids:
                             api("/api/session/active-body", {"body_id": ids[-1]})
                         page.reload(wait_until="networkidle")
@@ -218,6 +239,15 @@ def main():
                             ok = changed and not failed_text
                         else:
                             ok = not changed and not failed_text and "{" in text
+                            if ok and op == "surface_validate":
+                                report = json.loads(page.locator("#native-analysis-results").inner_text())
+                                if suffix == "gap":
+                                    gaps = report["gaps"]
+                                    ok = len(gaps) == 1 and math.isclose(gaps[0]["distance_mm"], .02, abs_tol=1e-6) \
+                                        and "F4.E2" in (gaps[0]["edge_a_ref"], gaps[0]["edge_b_ref"])
+                                else:
+                                    ok = (report["face_count"], report["free_edge_count"]) == (5, 4)
+                                ok = ok and report["auto_repair"] is False
                         results.append({"row": row, "id": name, "case": case, "op": op, "params": subst(params, ids, extra), "pass": ok,
                                         "document_changed": changed, "backup_bytes_unchanged": files_before == files_after,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
