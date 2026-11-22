@@ -616,9 +616,13 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INSERT_EDGE(api):
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SUBDIVIDE(api):
     form = quad_patch(api)
-    # Zero-area cages cannot enter a document: the creation validator rejects them
-    # before Subdivide is reachable. This invalid recipe is therefore not covered
-    # as a subdivision operation; exercise the ingress guard without claiming it is.
+    # Collapse edits also reject before a zero-area cage can reach Subdivide.
+    # Keep the ingress guard distinct from subdivision rejection coverage.
+    reject_modify(api, form, "edit_form", vertex_ids=[2, 3], translate=[0, -10, 0],
+                  error="face: degenerate polygon")
+    reject_modify(api, form, "flatten", vertex_ids=[0, 1, 2, 3],
+                  plane={"origin": [0, 0, 0], "normal": [0, 1, 0]}, error="face: degenerate polygon")
+    reject_modify(api, form, "straighten", vertex_ids=[0, 2, 3, 1], error="face: degenerate polygon")
     assert_rejected(api, "form_from_quad_mesh", {"vertices": [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]],
                                                "faces": [[0, 1, 2, 3]]}, error="face: degenerate polygon")
     reject_modify(api, form, "subdivide", face_ids=["F99"], error="face selection: index out of range")
