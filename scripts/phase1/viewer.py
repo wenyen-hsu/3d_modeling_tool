@@ -1363,6 +1363,8 @@ class Session:
                 query = query_from_selection(self.dag.selection, self.dag.mesh)
                 if op == "plane_offset" and query is not None and not extra.get("reference_mode"):
                     extra["reference_mode"] = "face"
+        if op == "axis_edge" and "index" not in extra and query is not None and query.get("kind") != "edge":
+            raise HistoryReplayError("axis through edge requires an edge selection")
         if op in ("contour", "sketch"):
             frame = extra.get("plane")
             if frame is None:

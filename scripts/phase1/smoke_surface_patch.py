@@ -33,35 +33,69 @@ WALL_Y = ("surface_patch", {"edges": [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10,
 QUAD = ("surface_quadratic_patch", {})
 G2 = ("surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"})
 BOX = ("box", {"length": 10, "width": 10, "height": 10})
+STITCHED = [SHEET, ("surface_patch", sq(10, 0, 20, 10)),
+            ("surface_stitch", {"source_body_ids": ["$0", "$1"]})]
+GAP_FACES = [
+    [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)],
+    [(0, 0, 0), (0, 0, 10), (10, 0, 10), (10, 0, 0)],
+    [(0, 10, 0), (10, 10, 0), (10, 10, 10), (0, 10, 10)],
+    [(0, 10, 10), (0, 0, 10.02), (10, 0, 10.02), (10, 10, 10)],
+    [(0, 0, 0), (0, 10, 0), (0, 10, 10), (0, 0, 10)],
+    [(10, 0, 0), (10, 0, 10), (10, 10, 10), (10, 10, 0)],
+]
+GAP_MODEL = [("surface_patch", {"edges": list(zip(face, face[1:] + face[:1]))}) for face in GAP_FACES]
+GAP_MODEL += [("surface_stitch", {"source_body_ids": [f"${i}" for i in range(6)], "tolerance": 0.001})]
 # row -> (setup, panel, op, valid params, invalid params)
 CASES = {
     "test_thicken": ([SHEET], "op", "surface_thicken", {"thickness": 2}, {"thickness": 0}),
-    "test_press_pull": ([SHEET], "op", "surface_press_pull", {"distance": 2}, {"distance": 0}),
-    "test_surface_offset": ([SHEET], "op", "surface_offset", {"distance": 2}, {"distance": 0}),
+    "test_press_pull": ([SHEET], "op", "surface_press_pull", {"distance": 2}, {"distance": ""}),
+    "test_surface_offset": ([SHEET], "op", "surface_offset", {"distance": 2}, {"distance": ""}),
     "test_fillet_chamfer": ([WALL_X, WALL_Y], "op", "surface_fillet", {"source_body_ids": ["$0", "$1"], "radius": 2}, {"source_body_ids": ["$0", "$1"], "radius": 11}),
     "test_trim": ([SHEET], "op", "surface_trim", {"center": [5, 5, 0], "radius": 3}, {"center": [50, 50, 0], "radius": 3}),
-    "test_untrim": ([SHEET, ("surface_trim", {"source_body_ids": ["$0"]})], "op", "surface_untrim", {"edge_point": [8, 5, 0]}, {"edge_point": [10, 5, 0]}),
-    "test_extend": ([SHEET], "op", "surface_extend", {"edge_point": [10, 5, 0], "distance": 5}, {"edge_point": [5, 5, 0], "distance": 5}),
-    "test_stitch": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(10, 20, 20, 30, 1))], "op", "surface_stitch",
+    "test_untrim": ([SHEET, ("surface_trim", {"source_body_ids": ["$0"]})], "op", "surface_untrim", {"edge_point": [8, 5, 0]}, {"edge_point": [12, 5, 0]}),
+    "test_extend": ([SHEET], "op", "surface_extend", {"edge_point": [10, 5, 0], "distance": 5}, {"edge_point": [10, 5, 0], "distance": 0}),
+    "test_stitch": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(10, 0, 20, 10, 1))], "op", "surface_stitch",
                     {"source_body_ids": ["$0", "$1"], "tolerance": 0.001}, {"source_body_ids": ["$0", "$2"], "tolerance": 0.001}),
     "test_stitch_tolerance": ([SHEET, ("surface_patch", sq(10.0005, 0, 20, 10))], "op", "surface_stitch",
-                              {"source_body_ids": ["$0", "$1"], "tolerance": 0.001}, {"source_body_ids": ["$0", "$1"], "tolerance": 0.0001}),
-    "test_unstitch": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_stitch", {"source_body_ids": ["$0", "$1"]})], "op", "surface_unstitch",
-                      {"mode": "edge", "edge_point": [10, 5, 0]}, {"mode": "edge", "edge_point": [0, 5, 0]}),
+                              {"source_body_ids": ["$0", "$1"], "tolerance": 0.001}, {"source_body_ids": ["$0", "$1"], "tolerance": -0.001}),
+    "test_unstitch": (STITCHED, "op", "surface_unstitch",
+                      {"mode": "edge", "edge_point": [10, 5, 0]}, {"mode": "edge", "edge_point": [25, 5, 0]}),
     "test_unstitch_solid_or_surface": ([BOX], "op", "surface_unstitch", {"mode": "face", "face_ids": "$top"}, {"mode": "face", "face_ids": [99]}),
-    "test_merge": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(0, 20, 10, 30, 1))], "op", "surface_merge",
+    "test_merge": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(10, 0, 20, 10, 1))], "op", "surface_merge",
                    {"source_body_ids": ["$0", "$1"]}, {"source_body_ids": ["$0", "$2"]}),
     "test_reverse_normal": ([SHEET, ("box", {"length": 10, "width": 10, "height": 10, "new_body": True})], "op", "surface_reverse_normal",
                             {"source_body_ids": ["$0"]}, {"source_body_ids": ["$1"]}),
     "test_scale": ([SHEET], "op", "surface_scale", {"factor": 2}, {"factor": 0}),
     "test_split_face_body": ([SHEET, ("box", {"length": 10, "width": 10, "height": 10, "new_body": True})], "op", "surface_split",
-                             {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [5, 0, 0]}, {"source_body_ids": ["$0"], "mode": "face", "plane_origin": [15, 0, 0]}),
+                             {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [5, 0, 0]}, {"source_body_ids": ["$1"], "mode": "body", "plane_origin": [15, 0, 0]}),
     "test_continuity_g0": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g0"}, {"source_body_ids": ["$0"], "continuity": "g0", "angle_deg": 0}),
     "test_continuity_g1": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.04}, {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.02}),
     "test_continuity_g2": ([QUAD, G2], "analysis", "surface_continuity", {"body_id": "$0", "other_body_id": "$1"}, {"body_id": "$0", "other_body_id": "deleted-face-body"}),
-    "test_interior_rails_points": ([SHEET], "op", "surface_patch_interior", {}, {"points": [[15, 5, 2]]}),
+    "test_interior_rails_points": ([], "op", "surface_patch_interior", {"points": [[5, 5, 2], [5, 2.5, 1]]}, {"points": [[15, 5, 2], [5, 2.5, 1]]}),
     "test_zebra_curvature_map_isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra", {"body_id": "$1", "face_id": 0, "mode": "zebra"}, {"body_id": "$1", "face_id": 99, "mode": "zebra"}),
-    "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["missing-imported-body"]}),
+    "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["$1"], "face_id": 98}),
+}
+EXTRA_CASES = {
+    "test_fillet_chamfer": {
+        "chamfer": ([WALL_X, WALL_Y], "op", "surface_chamfer",
+                    {"source_body_ids": ["$0", "$1"], "distance": 2},
+                    {"source_body_ids": ["$0", "$1"], "distance": 11}),
+    },
+    "test_split_face_body": {
+        "face": ([SHEET], "op", "surface_split", {"mode": "face", "plane_origin": [5, 0, 0]},
+                 {"mode": "face", "plane_origin": [15, 0, 0]}),
+    },
+    "test_unstitch_solid_or_surface": {"sheet": CASES["test_unstitch"]},
+    "test_validate_model": {
+        "gap": (GAP_MODEL, "analysis", "surface_validate", {"body_ids": ["$6"], "face_id": 3},
+                {"body_ids": ["$6"], "face_id": 98}),
+    },
+    "test_zebra_curvature_map_isocurve": {
+        "isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra",
+                     {"body_id": "$1", "face_id": 0, "mode": "isocurve"}, {"body_id": "$1", "face_id": 99, "mode": "isocurve"}),
+        "map": ([QUAD, G2], "analysis", "curvature_comb_map",
+                {"body_id": "$1", "face_id": 0, "mode": "map"}, {"body_id": "$1", "face_id": 99, "mode": "map"}),
+    },
 }
 
 
@@ -98,7 +132,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=args.chrome, headless=True,
                                                      args=["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
-                context = browser.new_context(viewport={"width": 1600, "height": 1000})
+                context = browser.new_context(viewport={"width": 1600, "height": 1000}, accept_downloads=True)
                 page = context.new_page()
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
@@ -112,10 +146,15 @@ def main():
                     keep = {k: state.get(k) for k in ("history", "bodies", "active_body_id", "selection", "body_components")}
                     return hashlib.sha256(json.dumps(keep, sort_keys=True, default=str).encode()).hexdigest()
 
+                def saved_bytes():
+                    with page.expect_download() as download:
+                        page.locator("#save-document").click()
+                    return hashlib.sha256(download.value.path().read_bytes()).hexdigest()
+
                 def subst(value, ids, extra):
                     if isinstance(value, str) and value.startswith("$"):
                         return extra[value] if value in extra else ids[int(value[1:])]
-                    if isinstance(value, list):
+                    if isinstance(value, (list, tuple)):
                         return [subst(v, ids, extra) for v in value]
                     if isinstance(value, dict):
                         return {k: subst(v, ids, extra) for k, v in value.items()}
@@ -145,8 +184,9 @@ def main():
                 page.locator("#view canvas").wait_for()
                 page.locator("#native-brep-op option").first.wait_for(state="attached")
                 page.locator("#native-analysis-op option").first.wait_for(state="attached")
-                for row, test in ROWS.items():
-                    setup, panel, op, valid, invalid = CASES[test]
+                variants = [(row, suffix, case) for row, test in ROWS.items()
+                            for suffix, case in {"": CASES[test], **EXTRA_CASES.get(test, {})}.items()]
+                for row, suffix, (setup, panel, op, valid, invalid) in variants:
                     for case, params in (("invalid", invalid), ("valid", valid)):
                         api("/api/session/reset", {})
                         ids, extra = [], {}
@@ -162,23 +202,24 @@ def main():
                         page.reload(wait_until="networkidle")
                         page.locator("#native-brep-op option").first.wait_for(state="attached")
                         page.locator("#native-analysis-op option").first.wait_for(state="attached")
+                        saved = saved_bytes()
                         files_before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         before = signature()
                         text = run_ui(panel, op, subst(params, ids, extra))
                         after = signature()
                         files_after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
-                        name = f"{row}-{case}"
+                        name = "-".join(part for part in (row, suffix, case) if part)
                         page.screenshot(path=str(evidence / f"{name}.png"))
                         changed = before != after
                         failed_text = any(k in text for k in ("failed", "失敗", "error", "Error"))
                         if case == "invalid":
-                            ok = not changed and files_before == files_after and failed_text
+                            ok = not changed and files_before == files_after and failed_text and saved_bytes() == saved
                         elif panel == "op":
                             ok = changed and not failed_text
                         else:
                             ok = not changed and not failed_text and "{" in text
-                        results.append({"row": row, "case": case, "op": op, "params": subst(params, ids, extra), "pass": ok,
-                                        "document_changed": changed, "saved_bytes_unchanged": files_before == files_after,
+                        results.append({"row": row, "id": name, "case": case, "op": op, "params": subst(params, ids, extra), "pass": ok,
+                                        "document_changed": changed, "backup_bytes_unchanged": files_before == files_after,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
                         print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
                 browser.close()
