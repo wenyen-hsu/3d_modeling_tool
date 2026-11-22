@@ -7,6 +7,8 @@ All operations return independent, deterministic JSON-serializable definitions.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 
 
@@ -599,9 +601,28 @@ def form_edit(cage):
     return c
 
 
+def element_ids(c):
+    """Topology-qualified IDs survive coordinate edits and reject stale topology."""
+    version = hashlib.sha256(json.dumps(c["faces"]).encode()).hexdigest()[:16]
+    return {
+        "vertex": {f"v{version}:{i}": i for i in range(len(c["vertices"]))},
+        "surface": {f"s{version}:{i}": i for i in range(len(c["vertices"]))},
+        "face": {f"F{version}:{i}": i for i in range(len(c["faces"]))},
+        "edge": {f"E{version}:{i}": list(e) for i, e in enumerate(sorted(_edges(c["faces"])))},
+    }
+
+
 def _ids(c, ids, kind="vertex", minimum=1):
     n = len(c["vertices"] if kind == "vertex" else c["faces"])
     _fail(isinstance(ids, (list, tuple)) and len(ids) >= minimum, f"{kind} selection: requires at least {minimum}")
+    named = element_ids(c)[kind]
+    named.update({f"{'v' if kind == 'vertex' else 'F'}{i}": i for i in range(n)})
+    if kind == "face":
+        z = max(p[2] for p in c["vertices"])
+        tops = [i for i, f in enumerate(c["faces"]) if all(abs(c["vertices"][v][2]-z) < 1e-9 for v in f)]
+        if len(tops) == 1:
+            named["F_TOP"] = tops[0]
+    ids = [named.get(i, -1) if isinstance(i, str) else i for i in ids]
     _fail(all(type(i) is int and 0 <= i < n for i in ids), f"{kind} selection: index out of range")
     _fail(len(set(ids)) == len(ids), f"{kind} selection: duplicate indices")
     return list(ids)
@@ -610,7 +631,7 @@ def _ids(c, ids, kind="vertex", minimum=1):
 def _selected(c, p):
     ids = set(_ids(c, p["vertex_ids"]) if p.get("vertex_ids") else [])
     for fi in p.get("face_ids", []):
-        _ids(c, [fi], "face")
+        fi = _ids(c, [fi], "face")[0]
         ids.update(c["faces"][fi])
     for edge in p.get("edges", []):
         ids.update(_edge(c, edge))
@@ -618,6 +639,10 @@ def _selected(c, p):
 
 
 def _edge(c, edge):
+    if isinstance(edge, str):
+        named = element_ids(c)["edge"]
+        named.update({f"E{i}": list(e) for i, e in enumerate(sorted(_edges(c["faces"])))})
+        edge = named.get(edge)
     _fail(isinstance(edge, (list, tuple)) and len(edge) == 2 and all(type(i) is int for i in edge) and tuple(sorted(edge)) in _edges(c["faces"]), "edge: not found")
     return tuple(sorted(edge))
 
@@ -756,6 +781,17 @@ def _weld(c, groups):
         raise TSplineError(f"weld: would break manifoldness: {exc}") from exc
 
 
+def _fit_selected(c, ids, target, iterations=100):
+    for _ in range(iterations):
+        current = limit_positions(c, 1)
+        if max(_norm(_sub(q, current[i])) for i, q in zip(ids, target)) <= 1e-9:
+            return
+        _move(c, {i: _add(c["vertices"][i], _sub(q, current[i])) for i, q in zip(ids, target)})
+    current = limit_positions(c, 1)
+    _fail(max(_norm(_sub(q, current[i])) for i, q in zip(ids, target)) <= 1e-6,
+          "surface fit: constraints did not converge")
+
+
 def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None, report=None, **params):
     """Apply a command atomically. B-rep access is injected, never imported.
 
@@ -767,6 +803,17 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
     _fail(not c["finished"], "finish form: reopen with Edit Form")
     _fail(report is None or isinstance(report, dict), "report: expected dictionary")
     p, vs = params, c["vertices"]
+    if command in ("insert_edge", "insert_point") and "mode" in p:
+        _fail(p["mode"] in ("exact", "simple"), "insert: mode must be exact or simple")
+        if p["mode"] == "exact":
+            edge = _edge(c, p.get("edge"))
+            _fail(p.get("t", .5) == .5, "exact insert: midpoint required")
+            if command == "insert_point":
+                opposite = _edge(c, p.get("opposite_edge"))
+                _fail(any(len(f) == 4 and set(edge) | set(opposite) == set(f) and not set(edge) & set(opposite)
+                          for f in c["faces"]), "exact insert: opposite edges required")
+            _fail(not c["frozen"], "frozen vertex cannot move")
+            return validate(_step(c)[0])
     if command == "edit_form":
         ids = _selected(c, p)
         tr, pivot = _vec(p.get("translate", [0, 0, 0])), _vec(p.get("pivot", [0, 0, 0]))
@@ -825,7 +872,12 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         c["faces"] = faces
         c["creases"] = [s for a, b in c["creases"] for s in ([[a, mids[a, b]], [b, mids[a, b]]] if (a, b) in mids else [[a, b]])]
     elif command == "bevel_edge":
+        _fail(p.get("edge_count", 2) == 2, "bevel: edge_count must be 2")
+        if "position" in p:
+            _fail(isinstance(p["position"], (int, float)) and math.isfinite(p["position"]), "bevel position: must be finite")
         width = p.get("width", .1)
+        if "position" in p:
+            width = p["position"]
         _fail(isinstance(width, (int, float)) and 0 < width < .5, "width: must be in (0,0.5)")
         _fail(bool(p.get("edges")), "edges: selection required")
         for edge in p["edges"]:
@@ -871,6 +923,7 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         _fail(len(a) == len(b), "boundary: chain lengths must match")
         _fail(not set(a) & set(b), "boundary: chains must be disjoint")
         if command == "merge_edge":
+            _move(c, {i: c["vertices"][j][:] for i, j in zip(a, b)})
             c = _weld(c, [[i, j] for i, j in zip(a, b)])
         else:
             n = _integer(p.get("segments", 1), 1, 32, "segments")
@@ -891,7 +944,7 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
                     k = (j+1)%len(a)
                     c["faces"].append([x[k], x[j], y[j], y[k]])
     elif command == "cylindrify":
-        ids = _ids(c, p.get("vertex_ids"), minimum=3)
+        ids = _selected(c, p) if "face_ids" in p else _ids(c, p.get("vertex_ids"), minimum=3)
         o, axis = _vec(p.get("axis_origin", [0, 0, 0])), _unit(p.get("axis_dir", [0, 0, 1]))
         radial = {i: _sub(_sub(vs[i], o), _mul(axis, _dot(_sub(vs[i], o), axis))) for i in ids}
         _fail(all(_norm(r) > 1e-12 for r in radial.values()), "cylindrify: vertex lies on axis")
@@ -908,8 +961,12 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         updates = dict(zip(ids, targets))
         for j in sorted(set().union(*(neighbours[i] for i in ids))-set(ids)):
             updates[j] = _add(vs[j], _mul(_avg([delta[i] for i in ids if j in neighbours[i]]), falloff))
+        fixed = _ids(c, p["fixed_vertex_ids"]) if p.get("fixed_vertex_ids") else []
+        _fail(all(i not in updates or _norm(_sub(updates[i], vs[i])) <= 1e-9 for i in fixed),
+              "edit_by_curve: fixed boundary conflicts with curve")
         _move(c, updates)
     elif command == "erase_fill":
+        _fail(p.get("mode", "fill_star") == "fill_star", "erase_fill: mode must be fill_star")
         ids = set(_ids(c, p.get("face_ids"), "face"))
         fs = [f for i, f in enumerate(c["faces"]) if i in ids]
         es = _edges(fs)
@@ -926,10 +983,11 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         c["faces"] = [f for i, f in enumerate(c["faces"]) if i not in ids]+[loop]
     elif command == "fill_hole":
         mode = p.get("mode", "single")
-        _fail(mode in ("single", "quad_fan"), "fill_hole: mode must be single or quad_fan")
-        loop = _boundary_loop(c, p.get("boundary_vertex"))
+        _fail(mode in ("single", "quad_fan", "fill_star"), "fill_hole: mode must be single or quad_fan")
+        vertex = _edge(c, p["boundary_edge"])[0] if "boundary_edge" in p else p.get("boundary_vertex")
+        loop = _boundary_loop(c, vertex)
         loop.reverse()
-        if mode == "single":
+        if mode in ("single", "fill_star"):
             c["faces"].append(loop)
         else:
             _fail(len(loop) % 2 == 0 and len(loop) >= 4, "fill_hole: quad_fan needs even boundary")
@@ -963,23 +1021,44 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         _move(c, {i: _sub(vs[i], _mul(normal, _dot(_sub(vs[i], o), normal))) for i in ids})
     elif command == "interpolate":
         iterations = _integer(p.get("iterations", 5), 1, 100, "iterations")
+        mode = p.get("mode", "surface_to_control")
+        _fail(mode in ("control_to_surface", "surface_to_control"), "interpolate: unknown mode")
+        ids = _ids(c, p["vertex_ids"]) if "vertex_ids" in p else list(range(len(vs)))
+        if "surface_point_ids" in p:
+            surface = element_ids(c)["surface"]
+            _fail(isinstance(p["surface_point_ids"], list) and bool(p["surface_point_ids"]) and
+                  all(isinstance(i, str) and i in surface for i in p["surface_point_ids"]),
+                  "interpolate: missing surface point id")
+            ids = [surface[i] for i in p["surface_point_ids"]]
         target = copy.deepcopy(vs)
+        if mode == "control_to_surface":
+            limit = limit_positions(c, 1)
+            _move(c, {i: limit[i] for i in ids})
+            return _compact(c)
         for _ in range(iterations):
             limit = limit_positions(c, 1)
-            _move(c, {i: _add(vs[i], _sub(target[i], limit[i])) for i in range(len(vs))})
+            _move(c, {i: _add(vs[i], _sub(target[i], limit[i])) for i in ids})
         c["interpolation_residual"] = max(_norm(_sub(a, b)) for a, b in zip(target, limit_positions(c, 1)))
     elif command == "match":
+        _fail(type(p.get("associative", False)) is bool, "match: associative must be boolean")
         ids = _boundary_chain(c, p.get("vertex_ids"))
         _fail(callable(edge_sampler), "match: edge sampler required")
-        points = _call("match", edge_sampler, p.get("body_id"), p.get("edge_id"), len(ids))
+        points = p["target_points"] if p.get("associative") is False and "target_points" in p else _call(
+            "match", edge_sampler, p.get("body_id"), p.get("edge_id"), len(ids))
         _fail(isinstance(points, (list, tuple)) and len(points) == len(ids), "match: sampler count mismatch")
         _move(c, dict(zip(ids, points)))
     elif command == "pull":
         ids = _ids(c, p.get("vertex_ids"))
         _fail(callable(projector), "pull: surface projector required")
-        points = _call("pull", projector, p.get("body_id"), [vs[i] for i in ids])
+        pull_type = p.get("pull_type", "control_points")
+        _fail(pull_type in ("control_points", "surface_points"), "pull: unknown pull_type")
+        source = limit_positions(c, 1) if pull_type == "surface_points" else vs
+        points = _call("pull", projector, p.get("body_id"), [source[i] for i in ids])
         _fail(isinstance(points, (list, tuple)) and len(points) == len(ids), "pull: projector count mismatch")
-        _move(c, dict(zip(ids, points)))
+        if pull_type == "surface_points":
+            _fit_selected(c, ids, points)
+        else:
+            _move(c, dict(zip(ids, points)))
     elif command == "slide_edge":
         t = p.get("t", 0)
         _fail(isinstance(t, (int, float)) and -1 < t < 1, "t: must be in (-1,1)")
@@ -995,7 +1074,7 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
     elif command == "smooth":
         ids = _ids(c, p.get("vertex_ids"))
         iterations = _integer(p.get("iterations", 1), 1, 100, "iterations")
-        factor = p.get("factor", .5)
+        factor = p.get("smoothing_rate", p.get("factor", .5))
         _fail(isinstance(factor, (int, float)) and 0 < factor <= 1, "factor: must be in (0,1]")
         neighbours = _topology(c)[2]
         for _ in range(iterations):
@@ -1005,6 +1084,7 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         o, d = vs[ids[0]], _unit(_sub(vs[ids[-1]], vs[ids[0]]))
         _move(c, {i: _add(o, _mul(d, _dot(_sub(vs[i], o), d))) for i in ids})
     elif command == "thicken":
+        _fail(type(p.get("preserve_boundary", False)) is bool, "thicken: preserve_boundary must be boolean")
         thickness = p.get("thickness", 0)
         _fail(isinstance(thickness, (int, float)) and math.isfinite(thickness) and thickness != 0, "thickness: must be finite and nonzero")
         edges = _edges(c["faces"])
@@ -1021,6 +1101,16 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         c["faces"] = [f[::-1] for f in original]+[[i+n for i in f] for f in original]
         c["faces"] += [[a, b, b+n, a+n] for uses in edges.values() if len(uses) == 1 for _, a, b in uses]
         c["creases"] += [[a+n, b+n] for a, b in c["creases"]]
+        if p.get("preserve_boundary", False):
+            boundary = [e for e, uses in edges.items() if len(uses) == 1]
+            c["creases"] += [list(e) for e in boundary]+[[a+n, b+n] for a, b in boundary]
+            neighbours = {}
+            for a, b in boundary:
+                neighbours.setdefault(a, []).append(b)
+                neighbours.setdefault(b, []).append(a)
+            c["creases"] += [[v, v+n] for v, adjacent in neighbours.items()
+                             if len(adjacent) == 2 and _norm(_cross(_sub(vs[adjacent[0]], vs[v]),
+                                                                  _sub(vs[adjacent[1]], vs[v]))) > 1e-12]
         if thickness < 0:
             c["faces"] = [f[::-1] for f in c["faces"]]
     elif command == "unweld":
@@ -1070,8 +1160,26 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
                     c["faces"][fi] = [new if i == v else i for i in c["faces"][fi]]
         c["creases"] = [list(e) for e in _edges(c["faces"]) if tuple(sorted((source[e[0]], source[e[1]]))) in original_creases]
     elif command == "weld":
-        ids = _ids(c, p.get("vertex_ids"), minimum=2)
         tolerance = _positive(p.get("tolerance", 1e-6), "tolerance")
+        if p.get("selection_mode") == "window":
+            _fail(p.get("weld_mode") in ("average", "first"), "weld: unknown weld mode")
+            window = p.get("window", {})
+            lo, hi = _vec(window.get("min")), _vec(window.get("max"))
+            _fail(all(a <= b for a, b in zip(lo, hi)), "weld: invalid window")
+            ids = [i for i, v in enumerate(vs) if all(a <= x <= b for a, x, b in zip(lo, v, hi))]
+            groups = []
+            for i in ids:
+                group = next((g for g in groups if all(_norm(_sub(vs[i], vs[j])) <= tolerance for j in g)), None)
+                if group is None:
+                    groups.append([i])
+                else:
+                    group.append(i)
+            groups = [g for g in groups if len(g) > 1]
+            _fail(bool(groups), "weld: no vertices within tolerance")
+            if p["weld_mode"] == "first":
+                _move(c, {i: vs[g[0]][:] for g in groups for i in g})
+            return _weld(c, groups)
+        ids = _ids(c, p.get("vertex_ids"), minimum=2)
         _fail(max(_norm(_sub(vs[a], vs[b])) for a in ids for b in ids) <= tolerance, "weld: vertices exceed tolerance")
         c = _weld(c, [ids])
     else:

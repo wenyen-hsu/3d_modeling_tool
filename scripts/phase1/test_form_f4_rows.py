@@ -526,6 +526,450 @@ def test_CMD_SU_FINISH_FORM(api):
     assert finished["stats"]["bbox"][1][2] == pytest.approx(12, abs=1e-9)
 
 
+def reject_modify(api, form, command, *, error, **params):
+    assert_rejected(api, "form_modify", {"form_id": form["id"], "command": command, **params}, error=error)
+
+
+def counts(form):
+    return len(form["cage"]["vertices"]), len(edges(form["cage"])), len(form["cage"]["faces"])
+
+
+def element(form, kind, value):
+    return next(key for key, item in form["elements"][kind].items() if item == value)
+
+
+def quad_patch(api):
+    return create(api, "form_plane", length=10, width=10, divisions=[1, 1])
+
+
+def guide_curve():
+    return [[0, 0, 0], [5, 0, 2], [10, 0, 0]]
+
+
+def mesh_body_M0(api):
+    raw = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+    status, payload = api("/api/mesh/import?filename=M0.obj&units=mm", raw)
+    assert status == 200, payload
+    return payload["imported_mesh_id"]
+
+
+def native_plane(api, z=2, y=0):
+    corners = [[0, y, z], [10, y, z], [10, y+10, z], [0, y+10, z]]
+    segments = [[a, b] for a, b in zip(corners, corners[1:]+corners[:1])]
+    status, payload = api("/api/session/apply", {"op": "surface_patch", "args": {"edges": segments}})
+    assert status == 200, payload
+    return payload["active_body_id"], segments
+
+
+def deleted_target(api):
+    body_id, _ = native_plane(api)
+    status, payload = api("/api/session/apply", {"op": "delete_feature", "args": {"feature_id": body_id}})
+    assert status == 200, payload
+    return body_id
+
+
+def assert_planar_same(before, after):
+    assert_bbox(bbox(points(before)), bbox(points(after)))
+    for form in (before, after):
+        assert all(abs(p[2]) < 1e-6 and -1e-6 <= p[0] <= 10+1e-6 and
+                   -1e-6 <= p[1] <= 10+1e-6 for p in points(form))
+    # Dyadic refinement retains every old evaluated sample on this planar patch.
+    assert max(min(math.dist(p, q) for q in points(after)) for p in points(before)) <= 1e-6
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_EDIT_FORM(api):
+    form = closed_cube(api)
+    reject_modify(api, form, "edit_form", face_ids=["F99"], translate=[0, 0, 2],
+                  error="face selection: index out of range")
+    edited = modify(api, form, "edit_form", face_ids=["F_TOP"], translate=[0, 0, 2])
+    assert counts(edited) == counts(form) == (8, 12, 6)
+    top = [p for p in edited["cage"]["vertices"] if p[2] == 12]
+    assert len(top) == 4 and sum(p[2] for p in top)/4 == 12
+    assert edited["elements"] == form["elements"]
+    topology(edited, closed=True, loops=0)
+    assert edited["stats"]["limit_volume"] > form["stats"]["limit_volume"] > 0
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_EDIT_BY_CURVE(api):
+    form = open_patch(api)
+    fixed = [0, 2, 3, 5, 6, 8]
+    params = {"vertex_ids": [0, 1, 2], "fixed_vertex_ids": fixed, "falloff": 0}
+    reject_modify(api, form, "edit_by_curve", **params, curve=[[x+20, y, z] for x, y, z in guide_curve()],
+                  error="edit_by_curve: fixed boundary conflicts with curve")
+    edited = modify(api, form, "edit_by_curve", **params, curve=guide_curve())
+    assert counts(edited) == counts(form)
+    for i, p in zip(params["vertex_ids"], guide_curve()):
+        assert math.dist(edited["cage"]["vertices"][i], p) <= 1e-6
+    assert all(edited["cage"]["vertices"][i] == form["cage"]["vertices"][i] for i in fixed)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INSERT_EDGE(api):
+    form = quad_patch(api)
+    reject_modify(api, form, "insert_edge", edge="E99", mode="exact", t=.5, error="edge: not found")
+    reject_modify(api, form, "insert_edge", edge=[0, 1], mode="exact", t=0,
+                  error="exact insert: midpoint required")
+    edited = modify(api, form, "insert_edge", edge=element(form, "edge", [0, 1]), mode="exact", t=.5)
+    assert len(edges(edited["cage"])) > len(edges(form["cage"]))
+    assert [5, 0, 0] in edited["cage"]["vertices"]
+    assert_planar_same(form, edited)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SUBDIVIDE(api):
+    form = quad_patch(api)
+    # Zero-area cages cannot enter a document: the creation validator rejects them
+    # before Subdivide is reachable. This invalid recipe is therefore not covered
+    # as a subdivision operation; exercise the ingress guard without claiming it is.
+    assert_rejected(api, "form_from_quad_mesh", {"vertices": [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]],
+                                               "faces": [[0, 1, 2, 3]]}, error="face: degenerate polygon")
+    reject_modify(api, form, "subdivide", face_ids=["F99"], error="face selection: index out of range")
+    edited = modify(api, form, "subdivide", face_ids=[element(form, "face", 0)])
+    assert counts(edited) == (9, 12, 4)
+    assert len(topology(edited, closed=False, loops=1)) == 8
+    for face in edited["cage"]["faces"]:
+        ps = [edited["cage"]["vertices"][i] for i in face]
+        assert abs(sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(ps, ps[1:]+ps[:1])))/2 == 25
+    assert all(p in edited["cage"]["vertices"] for p in form["cage"]["vertices"])
+    assert_bbox(bbox(edited["cage"]["vertices"]), [[0, 0, 0], [10, 10, 0]])
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INSERT_POINT(api):
+    form = quad_patch(api)
+    reject_modify(api, form, "insert_point", edge="E99", opposite_edge=[2, 3], mode="exact", error="edge: not found")
+    reject_modify(api, form, "insert_point", edge=[0, 1], opposite_edge=[1, 3], mode="exact",
+                  error="exact insert: opposite edges required")
+    edited = modify(api, form, "insert_point", edge=[0, 1], opposite_edge=[2, 3], t=.5, mode="exact")
+    assert len(edges(edited["cage"])) > len(edges(form["cage"]))
+    assert [5, 0, 0] in edited["cage"]["vertices"] and [5, 10, 0] in edited["cage"]["vertices"]
+    assert any(edited["cage"]["vertices"][a][0] == edited["cage"]["vertices"][b][0] == 5
+               for a, b in edges(edited["cage"]))
+    assert_planar_same(form, edited)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_MERGE_EDGE(api):
+    removed = quad_patch(api)
+    status, payload = api("/api/session/apply", {"op": "delete_feature", "args": {"feature_id": removed["id"]}})
+    assert status == 200, payload
+    first = quad_patch(api)
+    second = create(api, "form_plane", origin=[10.01, 0, 0], length=10, width=10)
+    params = {"chain_a": [1, 3], "chain_b": [0, 2]}
+    reject_modify(api, first, "merge_edge", **params, form_id_b=removed["id"],
+                  error=f"form_modify references missing form id {removed['id']!r}")
+    edited = modify(api, first, "merge_edge", **params, form_id_b=second["id"])
+    assert len(edited["cage"]["faces"]) == 2
+    assert [10.01, 0, 0] in edited["cage"]["vertices"] and [10.01, 10, 0] in edited["cage"]["vertices"]
+    common = [e for e, uses in edges(edited["cage"]).items() if len(uses) == 2]
+    assert len(common) == 1
+    assert all(edited["cage"]["vertices"][i][0] == 10.01 for i in common[0])
+    topology(edited, closed=False, loops=1)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_BRIDGE(api):
+    first = create(api, "form_face", points=[[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]])
+    second = create(api, "form_face", points=[[0, 0, 10], [0, 10, 10], [10, 10, 10], [10, 0, 10]])
+    modify(api, second, "edit_form", vertex_ids=[0], translate=[0, 0, 20])
+    reject_modify(api, first, "bridge", form_id_b=second["id"], loop_a=[0, 1, 2, 3], loop_b=[1, 2, 3, 0],
+                  error="bridge: incompatible chain orientation")
+    assert api("/api/session/undo", {})[0] == 200
+    edited = modify(api, first, "bridge", form_id_b=second["id"], loop_a=[0, 1, 2, 3], loop_b=[0, 3, 2, 1])
+    assert counts(edited) == (8, 12, 6)
+    assert len(edited["cage"]["faces"])-2 == 4
+    topology(edited, closed=True, loops=0)
+    for face in edited["cage"]["faces"][2:]:
+        assert sorted(edited["cage"]["vertices"][i][2] for i in face) == [0, 0, 10, 10]
+        assert len({tuple(edited["cage"]["vertices"][i][:2]) for i in face}) == 2
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_FILL_HOLE(api):
+    cube = closed_cube(api)
+    top = next(i for i, f in enumerate(cube["cage"]["faces"]) if all(cube["cage"]["vertices"][v][2] == 10 for v in f))
+    opened = create(api, "form_from_quad_mesh", vertices=cube["cage"]["vertices"],
+                    faces=[f for i, f in enumerate(cube["cage"]["faces"]) if i != top])
+    stale = next(iter(cube["elements"]["edge"]))
+    reject_modify(api, opened, "fill_hole", boundary_edge=stale, mode="fill_star", error="edge: not found")
+    boundary = topology(opened, closed=False, loops=1)
+    assert len(boundary) == 4
+    edited = modify(api, opened, "fill_hole", boundary_edge=element(opened, "edge", list(boundary[0])), mode="fill_star")
+    topology(edited, closed=True, loops=0)
+    assert len(edited["cage"]["faces"]) == 6
+    assert edited["cage"]["vertices"] == opened["cage"]["vertices"]
+    assert edited["stats"]["limit_volume"] > 0
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_ERASE_AND_FILL(api):
+    form = open_patch(api)
+    ids = [element(form, "face", i) for i in (0, 1)]
+    edited = modify(api, form, "erase_fill", face_ids=ids, mode="fill_star")
+    reject_modify(api, edited, "erase_fill", face_ids=ids, mode="fill_star", error="face selection: index out of range")
+    topology(edited, closed=False, loops=1)
+    assert_bbox(bbox(points(edited)), bbox(points(form)))
+    assert edited["stats"]["limit_area"] == pytest.approx(100, abs=1e-9)
+    assert all(p[2] == 0 for p in points(edited))
+    assert all(p in edited["cage"]["vertices"] for p in form["cage"]["vertices"] if p[0] in (0, 10) or p[1] in (0, 10))
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_WELD_VERTICES(api):
+    pts = [[0, 0, 0], [5, 0, 0], [5.01, 0, 0], [5.1, 0, 0], [10, 0, 0],
+           [10, 10, 0], [5.01, 10, 0], [5, 10, 0], [0, 10, 0]]
+    status, payload = api("/api/session/apply", {"op": "surface_patch", "args": {
+        "edges": [[a, b] for a, b in zip(pts, pts[1:]+pts[:1])]}})
+    assert status == 200, payload
+    form = create(api, "form_from_brep_face", body_id=payload["active_body_id"], face_id=0, nu=3, nv=3)
+    params = {"selection_mode": "window", "weld_mode": "average",
+              "window": {"min": [4.8, -.1, -.1], "max": [5.2, .1, .1]}}
+    reject_modify(api, form, "weld", **params, tolerance=-.02, error="tolerance: must be positive")
+    reject_modify(api, form, "weld", **params, tolerance=.001, error="weld: no vertices within tolerance")
+    edited = modify(api, form, "weld", **params, tolerance=.02)
+    assert len(edited["cage"]["vertices"]) == len(form["cage"]["vertices"])-1
+    assert any(math.dist(p, [5.005, 0, 0]) < 1e-9 for p in edited["cage"]["vertices"])
+    for p in ([5.1, 0, 0], [5, 10, 0], [5.01, 10, 0]):
+        assert p in edited["cage"]["vertices"]
+    assert len(edited["cage"]["faces"]) == len(form["cage"]["faces"]) == 1
+    topology(edited, closed=False, loops=1)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_UNWELD_EDGES(api):
+    form = create(api, "form_plane", length=10, width=10, divisions=[2, 1])
+    reject_modify(api, form, "unweld", edges=[element(form, "edge", [0, 1])], error="unweld: requires interior edges")
+    edited = modify(api, form, "unweld", edges=[element(form, "edge", [1, 4])])
+    assert len(edited["cage"]["faces"]) == 2
+    assert all(len(uses) == 1 for uses in edges(edited["cage"]).values())
+    assert counts(edited) == (8, 8, 2)
+    for p in ([5, 0, 0], [5, 10, 0]):
+        assert edited["cage"]["vertices"].count(p) == 2
+    topology(edited, closed=False, loops=2)
+
+
+def mesh_normals(form):
+    ps = points(form)
+    ids = form["mesh"]["indices"]
+    result = []
+    for a, b, c in zip(ids[::3], ids[1::3], ids[2::3]):
+        u, v = [[ps[j][k]-ps[a][k] for k in range(3)] for j in (b, c)]
+        n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]]
+        length = math.sqrt(sum(x*x for x in n))
+        if length > 1e-12:
+            result.append([x/length for x in n])
+    return result
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_CREASE_UNCREASE(api):
+    form = closed_cube(api)
+    reject_modify(api, form, "crease", edges=["E99"], error="edge: not found")
+    stale_source = closed_cube(api)
+    deleted_edge = element(stale_source, "edge", [0, 1])
+    stale_source = modify(api, stale_source, "insert_point", edge=[0, 1], t=.5)
+    reject_modify(api, stale_source, "crease", edges=[deleted_edge], error="edge: not found")
+    selected = list(form["elements"]["edge"])
+    sharp = modify(api, form, "crease", edges=selected)
+    assert counts(sharp) == counts(form)
+    normals = mesh_normals(sharp)
+    assert all(max(abs(x) for x in n) == pytest.approx(1, abs=1e-9) for n in normals)
+    assert any(max(abs(x) for x in n) < .95 for n in mesh_normals(form))
+    document = api("/api/document/save", {})[1]
+    status, payload = api("/api/document/open", {"document": document})
+    assert status == 200, payload
+    assert mesh_normals(active(payload)) == normals
+    restored = modify(api, sharp, "uncrease", edges=selected)
+    assert restored["mesh"] == form["mesh"]
+    assert restored["cage"] == form["cage"]
+    reject_modify(api, restored, "uncrease", edges=["E99"], error="edge: not found")
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_BEVEL_EDGE(api):
+    form = closed_cube(api)
+    edge = element(form, "edge", [0, 1])
+    reject_modify(api, form, "bevel_edge", edges=[edge], position=float("nan"), edge_count=2,
+                  error="bevel position: must be finite")
+    reject_modify(api, form, "bevel_edge", edges=["E99"], position=.1, edge_count=2, error="edge: not found")
+    edited = modify(api, form, "bevel_edge", edges=[edge], position=.1, edge_count=2)
+    assert len(edges(edited["cage"])) > len(edges(form["cage"]))
+    assert [0, 1] not in [list(e) for e in edges(edited["cage"])]
+    topology(edited, closed=True, loops=0)
+    # The bevel strip has two longitudinal neighbours of the replaced edge.
+    old = form["cage"]["vertices"]
+    new = edited["cage"]["vertices"]
+    strips = [f for f in edited["cage"]["faces"] if len(f) == 4 and all(new[v] not in old for v in f)]
+    assert len(strips) == 1
+    direction = [old[1][k]-old[0][k] for k in range(3)]
+    assert sum(abs(sum((new[b][k]-new[a][k])*direction[k] for k in range(3)))/10 > 9
+               for a, b in zip(strips[0], strips[0][1:]+strips[0][:1])) == 2
+    assert mesh_normals(edited) != mesh_normals(form)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SLIDE_EDGE(api):
+    form = create(api, "form_plane", length=10, width=10, divisions=[2, 1])
+    reject_modify(api, form, "slide_edge", edge=[1, 4], t=1.2, error="t: must be in (-1,1)")
+    edited = modify(api, form, "slide_edge", edge=[1, 4], t=.2)
+    assert counts(edited) == counts(form)
+    assert edited["cage"]["vertices"][1] == [6, 0, 0]
+    assert edited["cage"]["vertices"][4] == [6, 10, 0]
+    for i in (0, 2, 3, 5):
+        assert edited["cage"]["vertices"][i] == form["cage"]["vertices"][i]
+    areas = []
+    for face in edited["cage"]["faces"]:
+        ps = [edited["cage"]["vertices"][i] for i in face]
+        areas.append(abs(sum(a[0]*b[1]-a[1]*b[0] for a, b in zip(ps, ps[1:]+ps[:1])))/2)
+    assert areas == [60, 40]
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SMOOTH(api):
+    form = open_patch(api)
+    form = modify(api, form, "edit_form", vertex_ids=["v4"], translate=[0, 0, 1])
+    reject_modify(api, form, "smooth", vertex_ids=["v4", "v4"], smoothing_rate=.3,
+                  error="vertex selection: duplicate indices")
+    results = [modify(api, create(api, "form_from_quad_mesh", vertices=form["cage"]["vertices"], faces=form["cage"]["faces"]),
+                      "smooth", vertex_ids=["v4"], smoothing_rate=rate) for rate in (.2, .6)]
+    assert 0 < results[1]["cage"]["vertices"][4][2] < results[0]["cage"]["vertices"][4][2] < 1
+    for edited in results:
+        assert counts(edited) == counts(form)
+        assert all(edited["cage"]["vertices"][i] == p for i, p in enumerate(form["cage"]["vertices"]) if i != 4)
+        assert sum(p[2]**2 for p in points(edited)) < sum(p[2]**2 for p in points(form))
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_CYLINDRIFY(api):
+    form = create(api, "form_cylinder", radius=5, height=10, sides=16, height_divisions=2, caps=False)
+    vertices = form["cage"]["vertices"]
+    for i, p in enumerate(vertices):
+        if i >= 16:
+            scale = 1.12 if i % 2 else .88
+            p[0] *= scale
+            p[1] *= scale
+    form = create(api, "form_from_quad_mesh", vertices=vertices, faces=form["cage"]["faces"])
+    reject_modify(api, form, "cylindrify", face_ids=["F99"], error="face selection: index out of range")
+    M0 = mesh_body_M0(api)
+    reject_modify(api, form, "cylindrify", face_ids=[f"{M0}:F0"], error="face selection: index out of range")
+    edited = modify(api, form, "cylindrify", face_ids=[element(form, "face", i) for i in range(16, 32)])
+    assert edited["cage"]["vertices"][:16] == vertices[:16]
+    assert counts(edited) == counts(form)
+    def scatter(current):
+        radii = [math.hypot(p[0], p[1]) for p in points(current) if p[2] > 5]
+        mean = sum(radii)/len(radii)
+        return sum((r-mean)**2 for r in radii)/len(radii)
+    assert scatter(edited) < scatter(form)
+    assert all(4 < math.hypot(p[0], p[1]) < 6 for p in points(edited))
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_PULL(api):
+    removed = deleted_target(api)
+    target, _ = native_plane(api, z=2)
+    for mode in ("control_points", "surface_points"):
+        form = open_patch(api)
+        form = modify(api, form, "edit_form", vertex_ids=[4], translate=[0, 0, .7])
+        reject_modify(api, form, "pull", body_id=removed, vertex_ids=[4], pull_type=mode,
+                      error=f"form_modify references missing body id {removed!r}")
+        edited = modify(api, form, "pull", body_id=target, vertex_ids=[4], pull_type=mode)
+        coords = edited["cage"]["vertices"] if mode == "control_points" else edited["surface_points"]
+        assert coords[4][2] == pytest.approx(2, abs=1e-6)
+        assert coords[4][:2] == pytest.approx([5, 5], abs=1e-9)
+        assert all(edited["cage"]["vertices"][i] == p for i, p in enumerate(form["cage"]["vertices"]) if i != 4)
+        assert counts(edited) == counts(form)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_FLATTEN(api):
+    form = create(api, "form_plane", length=10, width=10, divisions=[3, 2])
+    chosen = [0, 1, 4, 5]
+    form = modify(api, form, "edit_form", vertex_ids=chosen+[11], translate=[0, 0, 1])
+    reject_modify(api, form, "flatten", vertex_ids=[f"v{i}" for i in chosen],
+                  plane={"origin": [0, 0, 0], "normal": [0, 0, 0]}, error="direction: must be nonzero")
+    edited = modify(api, form, "flatten", vertex_ids=[f"v{i}" for i in chosen],
+                    plane={"origin": [0, 0, 0], "normal": [0, 0, 1]})
+    assert max(abs(edited["cage"]["vertices"][i][2]) for i in chosen) == 0
+    assert edited["cage"]["vertices"][11][2] == 1
+    assert all(p[:2] == q[:2] for p, q in zip(form["cage"]["vertices"], edited["cage"]["vertices"]))
+    assert counts(edited) == counts(form)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_STRAIGHTEN(api):
+    form = create(api, "form_plane", length=10, width=10, divisions=[3, 1])
+    form = modify(api, form, "edit_form", vertex_ids=[1, 2], translate=[0, 0, 1])
+    bad = create(api, "form_from_quad_mesh", vertices=form["cage"]["vertices"], faces=form["cage"]["faces"])
+    bad = modify(api, bad, "edit_form", vertex_ids=[3], translate=[-10, 0, 0])
+    reject_modify(api, bad, "straighten", vertex_ids=["v0", "v1", "v2", "v3"], error="direction: must be nonzero")
+    outputs = []
+    for order in ([0, 1, 2, 3], [3, 2, 1, 0]):
+        source = create(api, "form_from_quad_mesh", vertices=form["cage"]["vertices"], faces=form["cage"]["faces"])
+        outputs.append(modify(api, source, "straighten", vertex_ids=[f"v{i}" for i in order]))
+    for p, q in zip(outputs[0]["cage"]["vertices"], outputs[1]["cage"]["vertices"]):
+        assert p == pytest.approx(q, abs=1e-9, rel=0)
+    assert outputs[0]["cage"]["faces"] == outputs[1]["cage"]["faces"]
+    assert all(outputs[0]["cage"]["vertices"][i][1:] == [0, 0] for i in range(4))
+    assert outputs[0]["cage"]["vertices"][0] == [0, 0, 0] and outputs[0]["cage"]["vertices"][3] == [10, 0, 0]
+    assert counts(outputs[0]) == counts(form)
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_MATCH(api):
+    removed = deleted_target(api)
+    target, segments = native_plane(api, z=0, y=12)
+    form = open_patch(api)
+    top = [6, 7, 8]
+    reject_modify(api, form, "match", vertex_ids=top, body_id=removed, edge_id=0, associative=True,
+                  error=f"form_modify references missing body id {removed!r}")
+    matched = modify(api, form, "match", vertex_ids=top, body_id=target, edge_id=0, associative=True)
+    assert all(matched["cage"]["vertices"][i] == [5*j, 12, 0] for j, i in enumerate(top))
+    independent = open_patch(api)
+    independent = modify(api, independent, "match", vertex_ids=top, body_id=target, edge_id=0, associative=False)
+    shifted = [[[x, y, z+1] for x, y, z in edge] for edge in segments]
+    status, payload = api("/api/session/edit", {"id": target, "params": {"edges": shifted}})
+    assert status == 200, payload
+    updated = next(f for f in payload["forms"] if f["id"] == form["id"])
+    assert all(updated["cage"]["vertices"][i] == [5*j, 12, 1] for j, i in enumerate(top))
+    assert updated["cage"]["vertices"][:3] == form["cage"]["vertices"][:3]
+    assert counts(updated) == counts(form)
+    assert next(f for f in payload["forms"] if f["id"] == independent["id"])["cage"] == independent["cage"]
+    for i, j in zip(top, top[1:]):
+        a, b = [updated["cage"]["vertices"][k] for k in (i, j)]
+        assert [b[k]-a[k] for k in (1, 2)] == [0, 0]
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INTERPOLATE(api):
+    form = closed_cube(api)
+    for mode in ("control_to_surface", "surface_to_control"):
+        source = create(api, "form_from_quad_mesh", vertices=form["cage"]["vertices"], faces=form["cage"]["faces"])
+        retired_id = next(iter(source["elements"]["surface"]))
+        refined = modify(api, source, "subdivide", face_ids=[0])
+        reject_modify(api, refined, "interpolate", surface_point_ids=[retired_id], mode=mode,
+                      error="interpolate: missing surface point id")
+        source = create(api, "form_from_quad_mesh", vertices=form["cage"]["vertices"], faces=form["cage"]["faces"])
+        before = api("/api/session")[1]
+        selected = [0, 1]
+        surface_ids = [element(source, "surface", i) for i in selected]
+        edited = modify(api, source, "interpolate", surface_point_ids=surface_ids, mode=mode, iterations=100)
+        actual = edited["cage"]["vertices"] if mode == "control_to_surface" else edited["surface_points"]
+        target = source["surface_points"] if mode == "control_to_surface" else source["cage"]["vertices"]
+        assert max(math.dist(actual[i], target[i]) for i in selected) <= 1e-6
+        assert all(p == source["cage"]["vertices"][i] for i, p in enumerate(edited["cage"]["vertices"]) if i not in selected)
+        assert counts(edited) == counts(source)
+        assert [n for n in api("/api/session")[1]["history"] if n["op"] == "sketch"] == [n for n in before["history"] if n["op"] == "sketch"]
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_THICKEN(api):
+    form = quad_patch(api)
+    assert form["stats"]["limit_volume"] is None
+    reject_modify(api, form, "thicken", thickness=0, error="thickness: must be finite and nonzero")
+    edited = modify(api, form, "thicken", thickness=2, preserve_boundary=True)
+    topology(edited, closed=True, loops=0)
+    assert_bbox(edited["stats"]["bbox"], [[0, 0, 0], [10, 10, 2]])
+    assert edited["stats"]["limit_volume"] == pytest.approx(200, abs=1e-6)
+    zs = [p[2] for p in points(edited)]
+    assert max(zs)-min(zs) == pytest.approx(2, abs=1e-9)
+    assert edited["cage"]["vertices"][:4] == form["cage"]["vertices"]
+
+
+def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_FREEZE_UNFREEZE(api):
+    form = create(api, "form_plane", length=10, width=10, divisions=[2, 1])
+    common = next(e for e, uses in edges(form["cage"]).items() if len(uses) == 2)
+    # E3 is a fixture alias for this shared edge; use its exposed stable ID.
+    E3 = element(form, "edge", list(common))
+    reject_modify(api, form, "freeze", edges=["E99"], error="edge: not found")
+    frozen = modify(api, form, "freeze", edges=[E3])
+    reject_modify(api, frozen, "edit_form", vertex_ids=list(common), translate=[1, 0, 0], error="frozen vertex cannot move")
+    assert frozen["cage"]["vertices"] == form["cage"]["vertices"]
+    unfrozen = modify(api, frozen, "unfreeze", edges=[E3])
+    moved = modify(api, unfrozen, "edit_form", vertex_ids=list(common), translate=[1, 0, 0])
+    assert counts(moved) == counts(frozen) == counts(form)
+    assert all(math.dist(moved["cage"]["vertices"][i], form["cage"]["vertices"][i]) == 1 for i in common)
+
+
 ROW_TESTS = {
     name.removeprefix("test_").replace("_", "-"): name
     for name, value in list(globals().items())

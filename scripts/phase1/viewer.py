@@ -3261,6 +3261,14 @@ class Session:
                 source_id, local_id = point_id.rsplit(":", 1)
                 points.append(world_point(source_id, local_id))
             params["points"] = points
+        if op == "form_modify" and params.get("command") == "match" and params.get("associative") is False:
+            form_id, body_id = params.get("form_id"), params.get("body_id")
+            if form_id not in self.dag.forms:
+                raise ValueError(f"form_modify references missing form id {form_id!r}")
+            if body_id not in self.dag.bodies:
+                raise ValueError(f"form_modify references missing body id {body_id!r}")
+            ids = _hist._form._boundary_chain(self.dag.forms[form_id], params.get("vertex_ids"))
+            params["target_points"] = self.dag.safe.edge_polyline(self.dag.bodies[body_id], params.get("edge_id"), len(ids))
         return params
 
     def _form_action(self, data: dict) -> dict:
@@ -3349,6 +3357,8 @@ class Session:
                 "id": fid,
                 "name": self.dag.nodes[fid].params.get("name") or self.dag.nodes[fid].op,
                 "cage": copy.deepcopy(cage),
+                "elements": _hist._form.element_ids(cage),
+                "surface_points": _hist._form.limit_positions(cage, 1),
                 "mesh": copy.deepcopy(self.dag.form_meshes[fid]),
                 "stats": _hist._form.stats(cage),
                 "finished": cage["finished"],
