@@ -77,6 +77,26 @@ def key_for(dag, *, portable: bool = False) -> str | None:
         return None
 
 
+def _tuple_paths(value, path=()):
+    if isinstance(value, tuple):
+        yield path
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _tuple_paths(item, (*path, key))
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            yield from _tuple_paths(item, (*path, index))
+
+
+def _restore_types(value, tuple_paths, path=()):
+    if isinstance(value, dict):
+        return {key: _restore_types(item, tuple_paths, (*path, key)) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        items = [_restore_types(item, tuple_paths, (*path, index)) for index, item in enumerate(value)]
+        return tuple(items) if isinstance(value, tuple) or path in tuple_paths else items
+    return value
+
+
 def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
     if not isinstance(state, dict) or not isinstance(state.get("bodies"), dict) or len(state["bodies"]) > 256 or not set(state["bodies"]).issubset(dag.nodes):
         return False
@@ -103,6 +123,7 @@ def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
     if canonical_active not in bodies:
         return False
     active = dag.active_body_id if dag.active_body_id in bodies else canonical_active
+    works = _restore_types(state["works"], {tuple(path) for path in state.get("work_tuple_paths", [])})
     snapshot = dag._snapshot()
     snapshot.update({
         "nodes": dag.nodes, "order": dag.order, "next_id": dag._next_id,
@@ -110,16 +131,17 @@ def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
         "body_ops": state["body_ops"],
         "active_body_id": active, "scene_bbox": state["scene_bbox"],
         "replay_active_body_id": canonical_active,
-        "plane": state["works"]["plane"], "axis": state["works"]["axis"], "point": state["works"]["point"],
+        "plane": works["plane"], "axis": works["axis"], "point": works["point"],
         "mesh": meshes[active], "selection": None,
         "pre_fillet": pre_fillets.get(active), "pre_fillets": pre_fillets,
-        "works": state["works"], "last_error": None,
+        "works": works, "last_error": None,
     })
     dag._restore(snapshot)
     return True
 
 
 def _state_for(dag) -> dict:
+    works = {name: getattr(dag.works, name) for name in ("planes", "axes", "points", "systems", "sketch3d", "plane", "axis", "point")}
     return {
         "bodies": {bid: base64.b64encode(dag.safe.encode_native_solid(body)).decode("ascii") for bid, body in dag.bodies.items()},
         "native_exact": {bid: body.native_exact for bid, body in dag.bodies.items()},
@@ -129,7 +151,8 @@ def _state_for(dag) -> dict:
         "body_meshes": dag.body_meshes, "active_body_id": dag.active_body_id,
         "replay_active_body_id": getattr(dag, "_replay_active_body_id", dag.active_body_id),
         "scene_bbox": dag.scene_bbox,
-        "works": {name: getattr(dag.works, name) for name in ("planes", "axes", "points", "systems", "sketch3d", "plane", "axis", "point")},
+        "works": works,
+        "work_tuple_paths": list(_tuple_paths(works)),
     }
 
 

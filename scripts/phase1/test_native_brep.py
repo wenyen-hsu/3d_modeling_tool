@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import sys
 import tempfile
 import threading
@@ -99,7 +100,13 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         raw = self.session.save_document_to_backup()
         expected = self.signature()
         reopened = Session(document_backup_path=Path(self.directory.name) / "reopened.json")
-        reopened.load_document(json.loads(raw))
+        document = json.loads(raw)
+        with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
+            payload = reopened.load_document(document)
+        if document.get("replay_artifact"):
+            self.assertEqual(payload["geometry_verification"]["status"], "unverified")
+            reopened.wait_for_geometry_verification()
+            payload = reopened.payload()
         reopened.replay()
         actual = self.signature(reopened)
         self.assertEqual(actual["components"], expected["components"])

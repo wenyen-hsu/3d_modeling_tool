@@ -71,7 +71,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
                     "face_frames", "edge_frames"):
             self.assertEqual(after[key], prior[key], key)
         self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), baseline_hash)
-        self.assertEqual(self.session._document_bytes()[1], before)
+        self.assertEqual(self.session._document_bytes(include_replay=True)[1], before)
 
     def test_fx_param_timeline_model_parameters(self):
         self.rectangle(10, 10)

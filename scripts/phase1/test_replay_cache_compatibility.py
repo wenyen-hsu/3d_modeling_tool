@@ -43,10 +43,63 @@ class ReplayCompatibilityTests(unittest.TestCase):
         self.assertTrue(cached.dag.body.native_exact)
         self.assertEqual(cached.dag.body_ops, source.dag.body_ops)
         self.assertEqual(cached.dag.body.kind, "solid")
-        self.assertEqual(json.loads(json.dumps(cached.dag.works.as_dict())), json.loads(json.dumps(source.dag.works.as_dict())))
+        self.assertEqual(cached.dag.works.as_dict(), source.dag.works.as_dict())
         self.assertEqual(cached.payload()["body_components"], source.payload()["body_components"])
         self.assertEqual(cached.payload()["physical"], source.payload()["physical"])
         self.assertEqual(cached.save_document(), document)
+
+    def test_cached_and_uncached_work_frames_and_sketch_types_match(self):
+        def typed(value):
+            if isinstance(value, dict):
+                return type(value), [(typed(key), typed(item)) for key, item in value.items()]
+            if isinstance(value, (list, tuple)):
+                return type(value), [typed(item) for item in value]
+            return type(value), value
+
+        for patterned in (False, True):
+            with self.subTest(patterned=patterned):
+                source = self.session()
+                source.apply("box", {})
+                sketch = viewer._hist._sketch.empty_sketch()
+                viewer._hist._sketch.add_circle(sketch, [10, 0], 1, "seed")
+                source.apply("sketch", sketch)
+                if patterned:
+                    source.sketch_action("pattern_circ", {"params": {"entities": ["seed"], "count": 4}})
+                document = source.save_document()
+                uncached = self.session()
+                with patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
+                    uncached.load_document(document)
+                self.session().load_document(document)
+                cached = self.session()
+                with patch.object(viewer._hist, "run_node", side_effect=AssertionError("cache miss")):
+                    cached.load_document(document)
+                self.assertEqual(typed(cached.dag.works.as_dict()), typed(uncached.dag.works.as_dict()))
+                self.assertEqual(typed(cached.dag.current_sketch()), typed(uncached.dag.current_sketch()))
+                self.assertIsInstance(cached.dag.current_sketch()["plane"]["origin"], tuple)
+                state = viewer._hist._replay_cache._state_for(uncached.dag)
+                restored = self.session()
+                restored.dag.load_definitions(document["history"], validate_only=True)
+                self.assertTrue(viewer._hist._replay_cache._restore_state(restored.dag, json.loads(json.dumps(state)), portable=True))
+                self.assertEqual(typed(restored.dag.works.as_dict()), typed(uncached.dag.works.as_dict()))
+                self.assertEqual(typed(restored.dag.current_sketch()), typed(uncached.dag.current_sketch()))
+
+    def test_invalid_work_type_metadata_falls_back_to_history(self):
+        source = self.session()
+        source.apply("box", {})
+        document = source.save_document()
+        cache = viewer._hist._replay_cache
+        graph = viewer.HistoryDAG()
+        graph.load_definitions(document["history"], validate_only=True)
+        state = cache._state_for(source.dag)
+        state["work_tuple_paths"] = [[[0]]]
+        with patch.object(cache, "_state_for", return_value=state):
+            cache.store(source.dag, cache.key_for(graph))
+        restored = self.session()
+        with patch.object(viewer._hist, "run_node", wraps=viewer._hist.run_node) as run:
+            restored.load_document(document)
+        self.assertTrue(run.called)
+        self.assertEqual(restored.dag.works.as_dict(), source.dag.works.as_dict())
+        self.assertEqual(restored.save_document(), document)
 
     def test_empty_and_extended_histories_use_authoritative_replay(self):
         empty = self.session()

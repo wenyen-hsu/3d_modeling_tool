@@ -117,7 +117,7 @@ test("sketch pattern buttons recompute availability after opening or creating a 
     const select = { value: "", replaceChildren() {}, appendChild() {} };
     const exchangeBusy = [];
     const context = {
-      current: initial, workbenchBusy: false, busyButtonStates: new Map(), backupAvailable: false,
+      current: initial, workbenchBusy: false, geometryVerificationPending: false, busyButtonStates: new Map(), backupAvailable: false,
       documentRecoveryButton: {}, documentFileInput: field, sketchPatternPanel: { hidden: true },
       stepFileInput: field, stepExportScope: field, stepExportButton: field,
       document: {
