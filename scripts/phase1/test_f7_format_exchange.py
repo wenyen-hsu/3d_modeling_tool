@@ -1,9 +1,10 @@
-"""DWG ledger acceptance with an independent LibreDWG reader."""
+"""Format ledger acceptance with independent mesh and drawing readers."""
 
 import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,10 +26,12 @@ def digest(source):
     return hashlib.sha256(source).hexdigest()
 
 
-@unittest.skipUnless(
+requires_dwg = unittest.skipUnless(
     os.environ.get("CAD_WORKBENCH_ODAFC") and os.environ.get("LIBREDWG_DWGREAD"),
     "DWG acceptance requires CAD_WORKBENCH_ODAFC and LIBREDWG_DWGREAD absolute executable paths",
 )
+
+
 class F7FormatExchangeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -100,6 +103,7 @@ class F7FormatExchangeTests(unittest.TestCase):
         self.assertEqual(status, 200, source)
         self.assertEqual(source, viewer.SESSION.document_backup_path.read_bytes())
 
+    @requires_dwg
     def test_cmd_f7_format_open_autocad_dwg(self):
         source = (FIXTURES / "autocad_dwg-open.dwg").read_bytes()
         self.assertEqual(digest(source), FIXTURE_SHA256)
@@ -132,6 +136,7 @@ class F7FormatExchangeTests(unittest.TestCase):
                 self.assertEqual(json.loads(raw)["code"], "invalid_exchange")
                 self.assertEqual(self.snapshot(), before)
 
+    @requires_dwg
     def test_cmd_f7_format_export_autocad_dwg(self):
         source = (FIXTURES / "autocad_dwg-open.dwg").read_bytes()
         self.assertEqual(digest(source), FIXTURE_SHA256)
@@ -159,6 +164,101 @@ class F7FormatExchangeTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
             finally:
                 Path(directory).chmod(0o755)
+
+    @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_ASSIMP"),
+                         "FBX acceptance requires CAD_WORKBENCH_ASSIMP executable path")
+    def test_cmd_f7_format_export_fbx(self):
+        empty = viewer.SESSION.save_document()
+        empty["history"] = []
+        empty["undo_redo"] = {"version": 1, "undo": [], "redo": []}
+        empty["integrity"]["digest"] = viewer._document_content_digest(empty)
+        self.assertEqual(self.request("/api/document/import", empty)[0], 200)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "empty.fbx"
+            status, raw = self.request("/api/export", {"format": "fbx", "path": str(target)})
+            self.assertEqual(status, 400, raw)
+            self.assertEqual(json.loads(raw)["code"], "export_failed")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        status, raw = self.request("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 10, "width": 10, "height": 10,
+        }})
+        self.assertEqual(status, 200, raw)
+        bbox = json.loads(raw)["bbox"]
+        self.assertEqual(bbox["min"], [0, 0, 0])
+        self.assertEqual(bbox["max"], [10, 10, 10])
+        self.save()
+        before = self.snapshot()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "cube.fbx"
+            output = root / "cube.json"
+            status, raw = self.request("/api/export", {"format": "fbx", "path": str(target)})
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)["format"], "fbx")
+            source = target.read_bytes()
+            self.assertRegex(source.decode("ascii"), r"FBXVersion:\s*7400\b")
+            units = re.findall(r'P:\s*"UnitScaleFactor"[^\n]*,\s*([0-9.eE+-]+)', source.decode("ascii"))
+            self.assertEqual(units, ["0.1"])
+            scale_mm = float(units[0]) * 10
+            reader = os.environ["CAD_WORKBENCH_ASSIMP"]
+            result = subprocess.run(
+                [reader, "export", str(target), str(output), "-fassjson"],
+                capture_output=True, timeout=10,
+                env=viewer.SESSION.dag.safe._assimp_environment(reader),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            scene = json.loads(output.read_bytes())
+            identity = [1 if i % 5 == 0 else 0 for i in range(16)]
+            root_node = scene["rootnode"]
+            self.assertEqual(root_node["transformation"], identity)
+            self.assertFalse(root_node.get("meshes"))
+            self.assertEqual(len(root_node["children"]), 1)
+            node, = root_node["children"]
+            self.assertEqual(node["transformation"], identity)
+            self.assertFalse(node.get("children"))
+            self.assertEqual(node["meshes"], [0])
+            self.assertEqual(len(scene["meshes"]), 1)
+            mesh, = scene["meshes"]
+            vertices = [tuple(v * scale_mm for v in mesh["vertices"][i:i + 3])
+                        for i in range(0, len(mesh["vertices"]), 3)]
+            faces = mesh["faces"]
+            counts = f"raw Assimp vertices={len(vertices)}, faces={len(faces)}"
+            unique = set(vertices)
+            self.assertEqual(len(unique), 8, counts)
+            self.assertEqual(unique, {(x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)}, counts)
+            self.assertEqual(len(faces), 12, counts)
+            determinants = []
+            for face in faces:
+                self.assertEqual(len(face), 3, counts)
+                self.assertTrue(all(0 <= i < len(vertices) for i in face), counts)
+                a, b, c = [vertices[i] for i in face]
+                u, v = [[p[i] - a[i] for i in range(3)] for p in (b, c)]
+                normal = (u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2], u[0]*v[1] - u[1]*v[0])
+                self.assertGreater(sum(normal[i] * (a[i] - 5) for i in range(3)), 0, counts)
+                determinants.append(a[0]*(b[1]*c[2] - b[2]*c[1])
+                                    + a[1]*(b[2]*c[0] - b[0]*c[2])
+                                    + a[2]*(b[0]*c[1] - b[1]*c[0]))
+            self.assertEqual(math.fsum(determinants) / 6, 1000, counts)
+            self.assertEqual(self.snapshot(), before)
+            old_hash = digest(source)
+            listing = sorted(root.iterdir())
+            root.chmod(0o555)
+            try:
+                status, raw = self.request("/api/export", {"format": "fbx", "path": str(target)})
+                self.assertEqual(status, 400, raw)
+                self.assertEqual(json.loads(raw)["code"], "export_failed")
+                self.assertEqual(digest(target.read_bytes()), old_hash)
+                self.assertEqual(sorted(root.iterdir()), listing)
+                self.assertEqual(self.snapshot(), before)
+            finally:
+                root.chmod(0o755)
+            status, raw = self.request("/api/exchange/open?filename=cube.fbx", source,
+                                       "application/octet-stream")
+            self.assertEqual(status, 200, raw)
+            reopened = json.loads(raw)
+            self.assertEqual(reopened["document"]["units"], "mm")
+            self.assertEqual(reopened["bbox"]["min"], [0, 0, 0])
+            self.assertEqual(reopened["bbox"]["max"], [10, 10, 10])
 
 
 if __name__ == "__main__":

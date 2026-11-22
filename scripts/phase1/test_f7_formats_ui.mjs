@@ -6,16 +6,18 @@ import vm from "node:vm";
 const index = fs.readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
 const source = fs.readFileSync(new URL("./static/exchange-ui.js", import.meta.url), "utf8");
 
-test("DWG is selectable for export and accepted/routed by Open", () => {
+test("DWG and FBX are selectable for export; DWG is accepted/routed by Open", () => {
   const select = index.match(/<select id="export-format"[^>]*>([\s\S]*?)<\/select>/)[1];
   assert.match(select, /<option value="dwg">DWG<\/option>/);
+  assert.match(select, /<option value="fbx">FBX<\/option>/);
   const picker = index.match(/<input id="open-document"[^>]*>/)[0];
   assert.match(picker, /accept="[^"]*\.dwg(?:,|")/);
   const routing = index.match(/const isExchange = (\/.*?\/i)\.test\(file.name\);/)[1];
   assert.equal(vm.runInNewContext(`${routing}.test("original.DWG")`), true);
 });
 
-test("choosing DWG posts format dwg to the export API", async () => {
+for (const format of ["dwg", "fbx"]) {
+test(`choosing ${format.toUpperCase()} posts format ${format} to the export API`, async () => {
   const elements = new Map();
   const get = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -40,8 +42,9 @@ test("choosing DWG posts format dwg to the export API", async () => {
     },
     show() {}, translate: (key) => key, isBusy: () => false, setBusy() {},
   });
-  get("export-format").value = "dwg";
-  get("export-path").value = "/saved.dwg";
+  get("export-format").value = format;
+  get("export-path").value = `/saved.${format}`;
   await get("export-submit").listeners.click();
-  assert.deepEqual(requests, [{ path: "/api/export", data: { format: "dwg", path: "/saved.dwg", sketch: "" } }]);
+  assert.deepEqual(requests, [{ path: "/api/export", data: { format, path: `/saved.${format}`, sketch: "" } }]);
 });
+}

@@ -6273,7 +6273,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("sketch id is required for sketch-dxf")
                     result = _exchange.export_sketch_dxf(SESSION, path, sketch)
                     result["format"] = "sketch-dxf"
-                elif format in {"stl", "obj", "3mf", "iges", "usdz"}:
+                elif format in {"stl", "obj", "3mf", "iges", "usdz", "fbx"}:
                     result = _exchange.export_body(SESSION, path, format)
                 else:
                     raise ValueError("unsupported export format")

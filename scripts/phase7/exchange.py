@@ -118,7 +118,7 @@ def _zip(entries, aligned=False):
 def export_body(session, path, format):
     """Export only the active body, without changing live BRep triangulation."""
     format = format.lower()
-    if format not in {"stl", "obj", "3mf", "iges", "usdz"}:
+    if format not in {"stl", "obj", "3mf", "iges", "usdz", "fbx"}:
         raise ValueError("unsupported body export format")
     with session.lock:
         if format == "iges":
@@ -136,7 +136,28 @@ def export_body(session, path, format):
                 content = temporary.read_bytes()
             return _write(path, content, format, unit="MM", write_mode=1)
         points, triangles = _mesh(session)
-        if format == "stl":
+        if format == "fbx":
+            vertices = ",".join(str(value) for point in points for value in point)
+            indices = ",".join(str(value) for a, b, c in triangles for value in (a, b, -c - 1))
+            content = (
+                '; FBX 7.4.0 project file\n'
+                'FBXHeaderExtension: {\n    FBXHeaderVersion: 1003\n    FBXVersion: 7400\n}\n'
+                'GlobalSettings: {\n    Version: 1000\n    Properties70: {\n'
+                '        P: "UnitScaleFactor", "double", "Number", "", 0.1\n'
+                '    }\n}\n'
+                'Objects: {\n    Geometry: 1, "Geometry::Body", "Mesh" {\n'
+                f'        Vertices: *{len(points) * 3} {{\n            a: {vertices}\n        }}\n'
+                f'        PolygonVertexIndex: *{len(triangles) * 3} {{\n            a: {indices}\n        }}\n'
+                '        GeometryVersion: 124\n    }\n'
+                '    Model: 2, "Model::Body", "Mesh" {\n        Version: 232\n'
+                '        Properties70: {\n'
+                '            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0\n'
+                '            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 0\n'
+                '            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1, 1, 1\n'
+                '        }\n    }\n}\n'
+                'Connections: {\n    C: "OO", 2, 0\n    C: "OO", 1, 2\n}\n'
+            ).encode("ascii")
+        elif format == "stl":
             content = bytearray(b"CAD Workbench".ljust(80, b"\0") + struct.pack("<I", len(triangles)))
             for triangle in triangles:
                 a, b, c = [points[i] for i in triangle]
