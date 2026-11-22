@@ -90,6 +90,44 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
                     self.assertIs(part.native_exact, expected)
                     self.assertIs(part.copy().native_exact, expected)
 
+    def test_surface_operand_provenance_survives_save_reopen(self):
+        source = (Path(__file__).parent / "fixtures/legal-import/obj-open.obj").read_bytes()
+        for exact in (True, False):
+            with self.subTest(exact=exact):
+                session = viewer.Session(document_backup_path=Path(self.temporary.name) / f"surface-{exact}.json")
+                session.dag.load_definitions([])
+                if exact:
+                    session.apply("box", {})
+                else:
+                    session.open_exchange("mesh.obj", source)
+                self.assertIs(session.dag.body.native_exact, exact)
+                session.apply("surface_unstitch", {"mode": "face", "face_ids": [0], "keep_sources": False})
+                self.assertTrue(all(body.native_exact is exact for body in session.dag.bodies.values()))
+                session.apply("surface_thicken", {"thickness": 2})
+                self.assertEqual(session.dag.body.kind, "solid")
+                self.assertIs(session.dag.body.native_exact, exact)
+                reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / f"surface-reopened-{exact}.json")
+                reopened.load_document(json.loads(session.save_document_to_backup()))
+                self.assertEqual(reopened.dag.body.kind, "solid")
+                self.assertTrue(all(body.native_exact is exact for body in reopened.dag.bodies.values()))
+                self.assertAlmostEqual(reopened.dag.body.volume(), session.dag.body.volume())
+
+    def test_parametric_surface_exactness_ignores_unrelated_mesh(self):
+        self.session.apply("surface_quadratic_patch", {})
+        self.assertTrue(self.session.dag.body.native_exact)
+        safe = self.session.dag.safe
+        source = (Path(__file__).parent / "fixtures/legal-import/obj-open.obj").read_bytes()
+        mesh = safe.import_exchange_solid("obj", source)
+        result = safe.native_surface_op("surface_scale", {"source_body_ids": ["exact"], "factor": 2}, {
+            "exact": self.session.dag.body, "unrelated_mesh": mesh,
+        })
+        self.assertTrue(result[0].native_exact)
+        self.session.apply("surface_scale", {"factor": 2})
+        reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / "patch-reopened.json")
+        reopened.load_document(json.loads(self.session.save_document_to_backup()))
+        self.assertEqual(reopened.dag.body.kind, "sheet")
+        self.assertTrue(all(body.native_exact for body in reopened.dag.bodies.values()))
+
     def test_legacy_native_history_fields_have_typed_defaults(self):
         for op, field, value in (("box", "length", 17), ("cylinder", "radius", 7), ("revolve", "outer", 7)):
             with self.subTest(op=op):

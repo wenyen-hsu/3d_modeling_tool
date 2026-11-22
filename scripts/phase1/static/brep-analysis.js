@@ -50,6 +50,7 @@
           const option = element("option"); option.value = value; input.append(option); labels.push({ node: option, key: value, op: name === "mode" ? picker.value : null });
         }
         else if (input.tagName === "INPUT") input.type = spec.type === "boolean" ? "checkbox" : ["number", "integer"].includes(spec.type) ? "number" : "text";
+        if (input.type === "number") input.step = spec.type === "integer" ? "1" : "any";
         input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
         input.checked = spec.default === true;
         label.append(text, input); fields.append(label);

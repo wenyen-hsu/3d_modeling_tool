@@ -5,6 +5,7 @@
   "scripts/phase0/mesh_import.py",
   "scripts/phase0/mesh_operations.py",
   "scripts/phase0/safe.py",
+  "scripts/phase0/surface_modify.py",
   "scripts/phase1/selection_filters.py",
   "scripts/phase1/selection_fixture.py",
   "scripts/phase1/viewer.py",
