@@ -199,6 +199,10 @@ def native_modify(op: str, params: dict, body: "Solid", resolved=None, bodies=No
             edges = _occt_vertical_edges(source.raw)
     sources = {ident: item.copy() for ident, item in (bodies or {}).items() if item.backend == "occt"}
     raw = _brep_features().modify(op, params, source.raw, edges, sources)
+    references = [sources.get(params.get(name))
+                  for name, spec in _brep_features().SCHEMAS[op]["params"].items()
+                  if spec.get("reference") == "body"]
+    exact = body.native_exact and all(item.native_exact for item in references if item is not None)
     results = raw if isinstance(raw, list) else [raw]
     solids = []
     for shape in results:
@@ -207,7 +211,7 @@ def native_modify(op: str, params: dict, body: "Solid", resolved=None, bodies=No
             solids.append(Sheet("occt", shape))
             continue
         _brep_features().validate_shape(shape)
-        solid = Solid("occt", shape, native_exact=body.native_exact)
+        solid = Solid("occt", shape, native_exact=exact)
         assert_solid(solid, label=op)
         solids.append(solid)
     if op in ("split_body", "silhouette_split"):

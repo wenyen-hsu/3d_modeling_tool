@@ -71,6 +71,25 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
                     self.assertIs(result.copy().native_exact, expected)
                     self.assertTrue(result.is_manifold_solid())
 
+    def test_silhouette_preserves_referenced_mesh_provenance(self):
+        safe = self.session.dag.safe
+        source = (Path(__file__).parent / "fixtures/legal-import/obj-open.obj").read_bytes()
+        mesh = safe.import_exchange_solid("obj", source)
+        exact = safe.native_feature("box", {"length": 10, "width": 10, "height": 10})
+        host = safe.native_feature("box", {"origin": [-10, -10, -10], "length": 40, "width": 40, "height": 40})
+        self.assertFalse(mesh.native_exact)
+        for reference, expected in ((mesh, False), (exact, True)):
+            with self.subTest(exact=expected):
+                parts = safe.native_modify("silhouette_split", {
+                    "source_body_id": "source", "view_direction": [0, 0, 1],
+                }, host, bodies={"source": reference, "unrelated_mesh": mesh})
+                self.assertEqual(len(parts), 2)
+                self.assertAlmostEqual(sum(part.volume() for part in parts), 64000)
+                self.assertTrue(host.native_exact)
+                for part in parts:
+                    self.assertIs(part.native_exact, expected)
+                    self.assertIs(part.copy().native_exact, expected)
+
     def test_legacy_native_history_fields_have_typed_defaults(self):
         for op, field, value in (("box", "length", 17), ("cylinder", "radius", 7), ("revolve", "outer", 7)):
             with self.subTest(op=op):

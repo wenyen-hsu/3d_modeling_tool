@@ -729,7 +729,7 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
             self.roundtrip()
         source = self.create("box")
         def unsupported_support():
-            with self.assertRaisesRegex(HistoryReplayError, "cylindrical support face, not an arbitrary support surface"):
+            with self.assertRaisesRegex(HistoryReplayError, "circular boundary contract"):
                 self.session.apply("native_loft", {"mode": "g2", "support_body_id": source, "support_face_id": 0})
             return {"ok": False}
         self.rejected(unsupported_support)
@@ -786,6 +786,70 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.assertTrue(self.session.payload()["indices"])
         self.session.select("face", 0, self.session.dag.active_body_id)
         self.assertEqual(self.session.dag.selection["kind"], "face")
+
+    def test_advanced_native_silhouette_sphere_torus_bspline(self):
+        for kind,direction in (("sphere",[0,0,1]),("sphere",[1,0,0]),("torus",[0,0,1]),("bspline",[0,0,1])):
+            if kind=="sphere":source=self.create("sphere",radius=5);expected=[500*math.pi,8000-500*math.pi]
+            elif kind=="torus":source=self.create("torus",major_radius=5,minor_radius=2);expected=[180*math.pi,800*math.pi,8000-980*math.pi]
+            else:
+                support=self.create("cylinder",origin=[0,0,-5],radius=3,height=5)
+                source=self.create("native_loft",mode="g2",support_body_id=support,support_face_id=0,sections=[{"id":"a","z":0,"radius":3},{"id":"b","z":5,"radius":5}])
+                expected=[500*math.pi,8000-500*math.pi]
+            host=self.create("box",origin=[-10,-10,-10],length=20,width=20,height=20,new_body=True)
+            params={"source_body_id":source,"body_id":host,"view_direction":direction}
+            self.rejected(lambda:self.session.apply("silhouette_split",{**params,"view_direction":[0,0,0]}))
+            self.rejected(lambda:self.session.apply("silhouette_split",{**params,"source_body_id":"STALE"}))
+            result=self.session.apply("silhouette_split",params);self.assertTrue(result["ok"])
+            volumes=sorted(body.volume() for ident,body in self.session.dag.bodies.items() if ident!=source)
+            self.assertEqual(len(volumes),len(expected))
+            for actual,want in zip(volumes,sorted(expected)):self.close(actual,want)
+            self.roundtrip()
+
+    def test_advanced_nonplanar_parting_draft(self):
+        self.create("box")
+        points=[[0,0,3],[10,0,4],[10,10,7],[0,10,5],[0,0,3]]
+        self.rejected(lambda:self.session.apply("draft_parting_line",{"parting_points":points[:-1]}))
+        self.create("draft_parting_line",parting_points=points,angle_deg=5)
+        measured=[]
+        for raw in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE):
+            s=BRepAdaptor_Surface(TopoDS.Face_s(raw))
+            if s.GetType()==GeomAbs_Plane:
+                angle=math.degrees(math.asin(abs(s.Plane().Axis().Direction().Z())))
+                if angle<45:measured.append(angle)
+        self.assertEqual(len(measured),8)
+        for angle in measured:self.close(angle,5)
+        self.assertGreater(self.session.dag.body.volume(),1000)
+        self.roundtrip()
+
+    def test_advanced_loft_non_cylindrical_continuity(self):
+        from OCP.BRepLProp import BRepLProp_SLProps
+
+        for kind,mode in ((kind,mode) for kind in ("cone","sphere") for mode in ("g1","g2")):
+            if kind == "cone":
+                source = self.create("native_loft", sections=[{"id":"a","z":-10,"radius":3},{"id":"b","z":0,"radius":5}])
+            else:
+                source = self.create("sphere",radius=5)
+                tool = self.create("box",origin=[-6,-6,-6],length=12,width=12,height=6,new_body=True)
+                self.create("combine",operation="intersection",target_body_id=source,tool_body_ids=[tool],keep_tools=False)
+            support = BRepAdaptor_Surface(TopoDS.Face_s(self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE)[0]))
+            params = {"mode":mode,"support_body_id":source,"support_face_id":0,"sections":[{"id":"a","z":0,"radius":5},{"id":"b","z":10,"radius":8}]}
+            self.rejected(lambda: self.session.apply("native_loft", {**params,"support_face_id":99}))
+            self.create("native_loft",**params)
+            side = next(TopoDS.Face_s(f) for f in self.session.dag.safe._brep_features().subshapes(self.session.dag.body.raw,TopAbs_FACE) if BRepAdaptor_Surface(TopoDS.Face_s(f)).GetType()!=GeomAbs_Plane)
+            surface = BRepAdaptor_Surface(side)
+            for fraction in (.03,.17,.41,.68,.91):
+                u = surface.FirstUParameter()+fraction*(surface.LastUParameter()-surface.FirstUParameter())
+                point = surface.Value(u,surface.FirstVParameter())
+                su = math.atan2(point.Y(),point.X())
+                if su < support.FirstUParameter():su += 2*math.pi
+                a=BRepLProp_SLProps(surface,u,surface.FirstVParameter(),2,1e-9)
+                b=BRepLProp_SLProps(support,su,support.LastVParameter(),2,1e-9)
+                self.assertLess(point.Distance(support.Value(su,support.LastVParameter())),1e-6)
+                self.assertLess(a.Normal().Angle(b.Normal()),1e-4)
+                deviation=max(abs(x-y) for x,y in zip(sorted((a.MinCurvature(),a.MaxCurvature())),sorted((b.MinCurvature(),b.MaxCurvature()))))
+                if mode=="g2":self.assertLess(deviation,1e-5)
+                else:self.assertGreater(deviation,1e-4)
+            self.roundtrip()
 
     def test_widen_loft_polygon_and_oblique_circles(self):
         self.create("box")
@@ -1225,6 +1289,29 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"face_id": 99}))
         self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"mode": "unknown"}))
         self.sheet_metrics(100*math.pi, 20*math.pi, 2)
+
+    def test_advanced_ray_visibility_and_refined_uv_radius(self):
+        sphere=self.create("sphere",radius=5)
+        params={"body_id":sphere,"face_id":0,"mode":"visibility","tool_diameter":0,"uv_samples":4,"direction":[0,0,-1]}
+        result=self.inspect_readonly("accessibility_minimum_radius",**params)
+        self.assertEqual(result["sample_count"],16);self.assertEqual(result["blocked_count"],8);self.close(result["visible_fraction"],.5)
+        self.create("box",origin=[-10,-10,6],length=20,width=20,height=2,new_body=True)
+        blocked=self.inspect_readonly("accessibility_minimum_radius",**params)
+        self.assertEqual(blocked["blocked_count"],16);self.assertFalse(blocked["certified"])
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"direction":[0,0,0]}))
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"tool_diameter":2}))
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{**params,"uv_samples":0}))
+        radius=self.inspect_readonly("accessibility_minimum_radius",mode="minimum_radius",body_id=sphere,face_id=0)
+        self.close(radius["minimum_radius_mm"],5);self.assertTrue(radius["certified"])
+        support=self.create("cylinder",origin=[0,0,-5],radius=5,height=5)
+        self.create("native_loft",mode="g2",support_body_id=support,support_face_id=0,sections=[{"id":"a","z":0,"radius":5},{"id":"b","z":5,"radius":8}])
+        result=self.inspect_readonly("accessibility_minimum_radius",mode="minimum_radius",face_id=0)
+        coefficient=3/5**3;critical=(45*coefficient**2)**(-.25)
+        expected=(6/5)**1.5/(6*coefficient*critical)
+        self.close(result["minimum_radius_mm"],expected);self.close(result["witness"]["point"][2],critical)
+        self.assertFalse(result["certified"]);self.assertGreater(result["sample_count"],24**2)
+        self.rejected(lambda:self.session.analyze("accessibility_minimum_radius",{"mode":"minimum_radius","refinement_steps":33}))
+        self.roundtrip()
 
     def test_accessibility_minimum_radius(self):
         a = self.create("box", length=2)

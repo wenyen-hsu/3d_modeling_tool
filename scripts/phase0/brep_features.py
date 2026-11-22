@@ -120,7 +120,7 @@ PATH_SCHEMAS = {
         "rails": field("json", [], "Rails", "導軌"),
         "centerline": field("json", [[0, 0, 0], [0, 0, 5], [0, 0, 10]], "Centerline", "中心線"),
         "section_ids": field("json", [], "Section references (empty: all)", "截面參照（空白：全部）"),
-        "support_body_id": field("string", "", "G1/G2 adjacent cylindrical body", "G1/G2 相鄰圓柱本體", reference="body"),
+        "support_body_id": field("string", "", "G1/G2 adjacent revolution surface", "G1/G2 相鄰旋轉曲面", reference="body"),
         "support_face_id": FACE,
         "loop_radius": field("number", 10, "Closed centerline radius", "閉合中心線半徑", **POSITIVE),
         "new_body": field("boolean", False, "Keep existing bodies", "保留既有本體"),
@@ -167,8 +167,8 @@ PATH_CHOICES = {
     "arc": ("Arc", "圓弧"), "line": ("Line", "直線"), "polyline": ("3D polyline", "三維折線"), "profile": ("Profile", "輪廓"),
     "solid": ("Solid body", "實體本體"), "none": ("None", "無"), "rail": ("Guide rail", "導軌"),
     "surface": ("Guide surface", "導引面"), "g0": ("G0 · positional", "G0・位置連續"),
-    "g1": ("G1 · tangent to cylinder", "G1・與圓柱相切"),
-    "g2": ("G2 · curvature matched to cylinder", "G2・與圓柱曲率連續"),
+    "g1": ("G1 · support tangent", "G1・與支撐面相切"),
+    "g2": ("G2 · support curvature", "G2・與支撐面曲率連續"),
     "rails": ("Two rails", "雙導軌"), "centerline": ("Centerline", "中心線"),
     "closed": ("Periodic closed loft", "週期閉合放樣"),
 }
@@ -226,6 +226,11 @@ SCHEMAS["replace_face"]["params"].update({
     "replacement_face_id": FACE,
     "replacement_keep_point": field("json", [], "Interior witness (empty: mass center)", "內部保留點（空白：質心）"),
 })
+SCHEMAS["draft_parting_line"]["params"]["parting_points"] = field("json", [], "Closed 3D parting polyline (empty: plane)", "閉合三維分模折線（空白：平面）")
+SCHEMAS["silhouette_split"]["params"].update({
+    "source_body_id": field("string", "", "Native silhouette source (empty: cylinder)", "原生輪廓來源（空白：圓柱）", reference="body"),
+    "view_direction": field("vector3", [0,0,1], "Orthographic view direction", "正交視線方向"),
+})
 
 
 def schemas():
@@ -250,6 +255,99 @@ for _op, _en, _zh, _params in [
 
 def analysis_schemas():
     return copy.deepcopy(ANALYSIS_SCHEMAS)
+
+
+ANALYSIS_SCHEMAS["accessibility_minimum_radius"]["params"].update({
+    "mode": field("enum", "accessibility", "Mode", "模式", enum=["accessibility", "visibility", "minimum_radius"], enum_labels={"accessibility":{"en":"Planar channel / finite diameter","zh-TW":"平面通道／有限直徑"},"visibility":{"en":"Point-tool ray visibility","zh-TW":"點工具射線可見性"},"minimum_radius":{"en":"Native UV minimum radius","zh-TW":"原生 UV 最小半徑"}}),
+    "tool_diameter": field("number", 12, "Tool diameter (visibility requires 0)", "工具直徑（射線可見性須為 0）", minimum=0),
+    "uv_samples": field("integer", 24, "UV grid per axis (3–64)", "每軸 UV 網格（3–64）", minimum=3, maximum=64),
+    "refinement_steps": field("integer", 20, "Curvature refinement (0–32)", "曲率細化（0–32）", minimum=0, maximum=32),
+})
+
+
+def surface_uv_domain(face):
+    from OCP.BRepTools import BRepTools
+    bounds=BRepTools.UVBounds_s(face)
+    if not all(math.isfinite(value) for value in bounds):raise ValueError("analysis requires finite trimmed UV bounds")
+    return bounds
+
+
+def native_visibility(shape, bodies, p):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
+    from OCP.gp import gp_Dir, gp_Lin, gp_Pnt2d
+
+    if p["tool_diameter"]!=0:raise ValueError("visibility is a point-tool ray analysis: set tool_diameter=0; finite cutter envelopes are not certified")
+    if not 3<=p["uv_samples"]<=64:raise ValueError("UV samples must be between 3 and 64")
+    vector_value=vector(p["direction"],"tool direction")
+    if math.dist(vector_value,[0,0,0])<1e-12:raise ValueError("tool direction must be nonzero")
+    direction=gp_Dir(*[-value for value in vector_value])
+    face=face_by_id(shape,p["face_id"]);surface=BRepAdaptor_Surface(face);u0,u1,v0,v1=surface_uv_domain(face)
+    ranges=[body.bounding_box() for body in bodies.values()]
+    length=math.dist([min(pair[0][axis] for pair in ranges) for axis in range(3)],[max(pair[1][axis] for pair in ranges) for axis in range(3)])+1
+    epsilon=max(1e-7,length*1e-8)
+    intersector=IntCurvesFace_ShapeIntersector();intersector.Load(compound([body.raw for body in bodies.values()]),epsilon)
+    samples=[];lines=[];count=p["uv_samples"]
+    for i in range(count):
+        for j in range(count):
+            u=u0+(u1-u0)*(i+.5)/count;v=v0+(v1-v0)*(j+.5)/count
+            if BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),epsilon).State() not in (TopAbs_IN,TopAbs_ON):continue
+            prop=BRepLProp_SLProps(surface,u,v,1,epsilon)
+            if not prop.IsNormalDefined():continue
+            normal=prop.Normal()
+            facing=normal.Dot(direction)*(-1 if face.Orientation()==TopAbs_REVERSED else 1)>1e-8
+            point=surface.Value(u,v)
+            intersector.Perform(gp_Lin(point,direction),epsilon,length)
+            if not intersector.IsDone():raise ValueError("native ray intersection failed")
+            hit=min((intersector.WParameter(k) for k in range(1,intersector.NbPnt()+1)),default=None)
+            blocked=not facing or hit is not None
+            xyz=[point.X(),point.Y(),point.Z()]
+            samples.append({"point":xyz,"uv":[u,v],"back_facing":not facing,"blocked":blocked,"first_hit_mm":hit})
+            ray_length=hit if hit is not None else min(length,5)
+            lines.append([xyz,[xyz[k]+direction.Coord(k+1)*ray_length for k in range(3)]])
+    if not samples:raise ValueError("selected face has no regular interior UV samples")
+    blocked=sum(sample["blocked"] for sample in samples)
+    return {"mode":"visibility","body_id":p["body_id"],"face_id":p["face_id"],"tool_diameter_mm":0,"accessible":blocked==0,"visible_fraction":1-blocked/len(samples),"sample_count":len(samples),"blocked_count":blocked,"ray_samples":samples,"polylines":lines,"certified":False,"scope":"Native sampled point rays along -direction against every document body; no finite cutter envelope or between-sample guarantee."}
+
+
+def native_minimum_radius(shape,p):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.GeomAbs import GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Cylinder
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+    from OCP.gp import gp_Pnt2d
+
+    count=p["uv_samples"];steps=p["refinement_steps"]
+    if not 3<=count<=64 or not 0<=steps<=32:raise ValueError("UV samples must be 3–64 and refinement steps 0–32")
+    face=face_by_id(shape,p["face_id"]);surface=BRepAdaptor_Surface(face);u0,u1,v0,v1=surface_uv_domain(face)
+    evaluated=0
+    def sample(u,v):
+        nonlocal evaluated
+        if BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-8).State() not in (TopAbs_IN,TopAbs_ON):return None
+        prop=BRepLProp_SLProps(surface,u,v,2,1e-9);evaluated+=1
+        if not prop.IsCurvatureDefined():return None
+        value=max(abs(prop.MaxCurvature()),abs(prop.MinCurvature()))
+        if not math.isfinite(value) or value<=1e-12:return None
+        return (value,u,v)
+    grid=[item for i in range(count+1) for j in range(count+1) if (item:=sample(u0+(u1-u0)*i/count,v0+(v1-v0)*j/count)) is not None]
+    if not grid:raise ValueError("minimum radius requires nonzero regular surface curvature")
+    best=max(grid)
+    for seed in sorted(grid,reverse=True)[:8]:
+        candidate=seed;du=(u1-u0)/count;dv=(v1-v0)/count
+        for _ in range(steps):
+            neighbors=[item for a in (-1,0,1) for b in (-1,0,1) if (item:=sample(max(u0,min(u1,candidate[1]+a*du)),max(v0,min(v1,candidate[2]+b*dv)))) is not None]
+            refined=max(neighbors,default=candidate)
+            if refined[0]>candidate[0]:candidate=refined
+            du/=2;dv/=2
+        best=max(best,candidate)
+    point=surface.Value(best[1],best[2]);prop=BRepLProp_SLProps(surface,best[1],best[2],2,1e-9);normal=prop.Normal()
+    radius=1/best[0];xyz=[point.X(),point.Y(),point.Z()]
+    certified=surface.GetType() in (GeomAbs_Plane,GeomAbs_Sphere,GeomAbs_Cylinder)
+    return {"mode":"minimum_radius","body_id":p["body_id"],"face_id":p["face_id"],"minimum_radius_mm":radius,"maximum_abs_principal_curvature_per_mm":best[0],"witness":{"uv":[best[1],best[2]],"point":xyz},"sample_count":evaluated,"uv_samples_per_axis":count,"refinement_steps":steps,"method":"native BRepLProp D2 UV grid + multistart coordinate refinement","certified":certified,"certification_scope":"Constant analytic principal curvature on a trimmed sphere/cylinder." if certified else "Numerically refined estimate only: arbitrary spline extrema and singularities are not globally certified.","polylines":[[xyz,[xyz[k]+normal.Coord(k+1)*radius for k in range(3)]]]}
 
 
 def analysis(op, params, bodies, meshes, mass_properties):
@@ -394,6 +492,8 @@ def analysis(op, params, bodies, meshes, mass_properties):
             raise ValueError("channel wall patches must overlap laterally")
         return {**result, "mode": p["mode"], "clearance_mm": gap, "tool_diameter_mm": diameter, "accessible": gap >= diameter-1e-9, "clearance_points": [xyz(distance.PointOnShape1(1)), xyz(distance.PointOnShape2(1))]}
     target = body(p["body_id"])
+    if op == "accessibility_minimum_radius":
+        return {**result,**(native_visibility(target.raw,bodies,p) if p["mode"]=="visibility" else native_minimum_radius(target.raw,p))}
     if op == "section_analysis":
         normal = unit(p["normal"], "section normal")
         origin = vector(p["origin"], "section origin")
@@ -452,7 +552,7 @@ def analysis(op, params, bodies, meshes, mass_properties):
     face_ids = range(len(subshapes(target.raw, TopAbs_FACE))) if op == "draft_analysis" else [p["face_id"]]
     direction = unit(p["direction"], "pull direction") if op == "draft_analysis" else None
     view = unit(p["view_direction"], "view direction") if op == "environment_map_isocurve_zebra" else None
-    maps, radii, polylines = [], [], []
+    maps, polylines = [], []
     for ident in face_ids:
         face = face_by_id(target.raw, ident)
         surface = BRep_Tool.Surface_s(face)
@@ -475,8 +575,6 @@ def analysis(op, params, bodies, meshes, mass_properties):
                     raise ValueError("surface curvature is undefined")
                 curvature = max(abs(prop.MaxCurvature()), abs(prop.MinCurvature()))
                 values.append(curvature)
-                if curvature > 1e-12:
-                    radii.append(1/curvature)
         if not values:
             raise ValueError("analysis target has no surface samples")
         item = {"face_id": ident, "vertex_indices": vertex_ids, "values": values}
@@ -504,10 +602,6 @@ def analysis(op, params, bodies, meshes, mass_properties):
                             segment = []
                     if len(segment) > 1:
                         polylines.append(segment)
-    if op == "accessibility_minimum_radius":
-        if not radii:
-            raise ValueError("minimum radius requires nonzero surface curvature")
-        return {**result, "mode": "minimum_radius", "body_id": p["body_id"], "minimum_radius_mm": min(radii), "scalar_maps": maps}
     return {**result, "mode": p.get("mode", "draft"), "body_id": p["body_id"], "scalar_maps": maps, "polylines": polylines}
 
 
@@ -1074,19 +1168,33 @@ def constrained_circular_loft(p, bodies, heights, radii):
     from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal, TColStd_Array2OfReal
     from OCP.TopAbs import TopAbs_SHELL
     from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt, gp_Vec
 
     if len(heights) != 2 or not p["support_body_id"]:
         raise ValueError("G1/G2 loft requires two circular sections and an adjacent cylindrical support face")
     support = BRepAdaptor_Surface(face_by_id(native_body(bodies, p["support_body_id"]), p["support_face_id"]))
-    if support.GetType() != GeomAbs_Cylinder:
-        raise ValueError("G1/G2 loft currently requires a cylindrical support face, not an arbitrary support surface")
-    cylinder = support.Cylinder()
-    axis, origin = cylinder.Axis().Direction(), cylinder.Location()
-    top = support.Value(support.FirstUParameter(), support.LastVParameter())
-    if (axis.Z() < 1-1e-9 or math.hypot(origin.X(), origin.Y()) > 1e-7
-            or abs(cylinder.Radius()-radii[0]) > 1e-7 or abs(top.Z()-heights[0]) > 1e-7):
-        raise ValueError("support must end at the first coaxial section with matching radius and +Z tangent")
+    from OCP.GeomAbs import GeomAbs_Plane
+    if support.GetType() == GeomAbs_Plane:
+        raise ValueError("planar face cannot satisfy the circular boundary contract")
+    derivatives = []
+    for index in range(33):
+        u = support.FirstUParameter()+(support.LastUParameter()-support.FirstUParameter())*index/32
+        point = gp_Pnt()
+        du,dv,duu,dvv,duv = (gp_Vec() for _ in range(5))
+        support.D2(u,support.LastVParameter(),point,du,dv,duu,dvv,duv)
+        radius = math.hypot(point.X(),point.Y())
+        if abs(radius-radii[0]) > 1e-7 or abs(point.Z()-heights[0]) > 1e-7 or abs(dv.Z()) < 1e-9 or radius < 1e-9:
+            raise ValueError("support must end at the first coaxial circular section with nonzero axial tangent")
+        radial = gp_Vec(point.X()/radius,point.Y()/radius,0)
+        tangent = gp_Vec(-radial.Y(),radial.X(),0)
+        if abs(dv.Dot(tangent)) > 1e-7 or abs(du.Z()) > 1e-7:
+            raise ValueError("support requires a revolution-surface meridian parameterization")
+        slope = dv.Dot(radial)/dv.Z()
+        second = (dvv.Dot(radial)*dv.Z()-dv.Dot(radial)*dvv.Z())/dv.Z()**3
+        derivatives.append((slope,second))
+    slope,second = derivatives[0]
+    if any(abs(a-slope)>1e-7 or abs(b-second)>1e-7 for a,b in derivatives):
+        raise ValueError("support boundary derivatives must be rotationally invariant")
     profiler = GeomFill_Profiler()
     for radius, z in zip(radii, heights):
         circle = Geom_Circle(gp_Circ(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), radius))
@@ -1100,7 +1208,14 @@ def constrained_circular_loft(p, bodies, heights, radii):
     for i in range(1, profiler.NbPoles()+1):
         for j in range(degree+1):
             pole = last.Pole(i) if j == degree else first.Pole(i)
-            poles.SetValue(i, j+1, gp_Pnt(pole.X(), pole.Y(), heights[0] + (heights[1]-heights[0])*j/degree))
+            height = heights[1]-heights[0]
+            radius = radii[1] if j == degree else radii[0]+j*height*slope/degree
+            if degree == 3 and j == 2:
+                radius += height*height*second/6
+            if radius <= 0:
+                raise ValueError("constrained loft produces a nonpositive control radius")
+            factor = radius/(radii[1] if j == degree else radii[0])
+            poles.SetValue(i, j+1, gp_Pnt(pole.X()*factor, pole.Y()*factor, heights[0] + height*j/degree))
             weights.SetValue(i, j+1, first.Weight(i))
     uknots = TColStd_Array1OfReal(1, first.NbKnots())
     umults = TColStd_Array1OfInteger(1, first.NbKnots())
@@ -1313,7 +1428,7 @@ def modify(op, p, shape, edges=(), bodies=None):
     if op == "draft_parting_line":
         return parting_draft(p, shape)
     if op == "silhouette_split":
-        return silhouette_parts(p, shape)
+        return native_silhouette_parts(p,shape,bodies or {}) if p.get("source_body_id") else silhouette_parts(p, shape)
     if op == "replace_face":
         if p.get("replacement_body_id"):
             return replace_target_face(p, shape, bodies or {})
@@ -1676,11 +1791,63 @@ def open_remove_faces(p, shape):
     return sewing.SewedShape()
 
 
+def polyline_parting_draft(p, shape):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+    from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopTools import TopTools_ListOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt, gp_Vec
+
+    points = [vector(point,"parting point") for point in p["parting_points"]]
+    if len(points)<4 or math.dist(points[0],points[-1])>1e-8:
+        raise ValueError("parting polyline must be explicitly closed")
+    segments = [list(pair) for pair in zip(points,points[1:])]
+    patch = filling_patch({"edges":segments,"boundary_curve_ids":[]}, {})
+    args,tools=TopTools_ListOfShape(),TopTools_ListOfShape()
+    args.Append(shape);tools.Append(patch)
+    split=BRepAlgoAPI_Splitter();split.SetArguments(args);split.SetTools(tools);split.Build()
+    halves=subshapes(split.Shape(),TopAbs_SOLID)
+    if not split.IsDone() or len(halves)!=2:
+        raise ValueError("parting loop must separate two solid cells")
+    axis=gp_Vec(gp_Dir(*vector(p["plane_normal"],"pull direction")))
+    drafted=[]
+    for half in halves:
+        builder=BRepOffsetAPI_DraftAngle(half)
+        count=0
+        for raw in subshapes(half, TopAbs_FACE):
+            face=TopoDS.Face_s(raw);surface=BRepAdaptor_Surface(face)
+            if surface.GetType()!=GeomAbs_Plane:continue
+            plane=surface.Plane();normal=gp_Vec(plane.Axis().Direction())
+            if abs(normal.Dot(axis))>1e-7:continue
+            matching=[(a,b) for a,b in segments if plane.Distance(gp_Pnt(*a))<1e-7 and plane.Distance(gp_Pnt(*b))<1e-7]
+            if len(matching)!=1:raise ValueError("each planar side requires one unambiguous parting segment")
+            a,b=matching[0];edge=gp_Vec(gp_Pnt(*a),gp_Pnt(*b))
+            neutral=edge.Crossed(normal)
+            if abs(neutral.Dot(axis))<1e-9:raise ValueError("parting segment cannot be parallel to pull direction")
+            props=GProp_GProps();BRepGProp.SurfaceProperties_s(face,props)
+            sign=1 if gp_Vec(gp_Pnt(*a),props.CentreOfMass()).Dot(neutral)/neutral.Dot(axis)>0 else -1
+            builder.Add(face,gp_Dir(axis.Multiplied(sign)),-math.radians(p["angle_deg"]),gp_Pln(gp_Pnt(*a),gp_Dir(neutral)))
+            if not builder.AddDone():raise ValueError("OCCT rejected per-face nonplanar parting draft")
+            count+=1
+        if count!=len(segments):raise ValueError("nonplanar parting currently requires planar prismatic side faces")
+        builder.Build()
+        if not builder.IsDone():raise ValueError("OCCT failed to rebuild the parting-drafted cell")
+        validate_shape(builder.Shape());drafted.append(builder.Shape())
+    return boolean(drafted[0],drafted[1],"union")
+
+
 def parting_draft(p, shape):
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
     from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 
+    if p.get("parting_points"):
+        return polyline_parting_draft(p,shape)
     halves = modify("split_body", p, shape)
     if len(halves) != 2:
         raise ValueError("parting line must intersect the drafted side faces")
@@ -1696,6 +1863,71 @@ def parting_draft(p, shape):
     unify = ShapeUpgrade_UnifySameDomain(result)
     unify.Build()
     return unify.Shape()
+
+
+def native_silhouette_parts(p, shape, bodies):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.Bnd import Bnd_Box
+    from OCP.GeomAbs import GeomAbs_Torus
+    from OCP.HLRAlgo import HLRAlgo_Projector
+    from OCP.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopTools import TopTools_HSequenceOfShape
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    source=native_body(bodies,p["source_body_id"])
+    direction=gp_Dir(*vector(p["view_direction"],"view direction"))
+    frame=gp_Ax2(gp_Pnt(0,0,0),direction)
+    algorithm=HLRBRep_Algo();algorithm.Add(source);algorithm.Projector(HLRAlgo_Projector(frame));algorithm.Update();algorithm.Hide()
+    extractor=HLRBRep_HLRToShape(algorithm)
+    edges=TopTools_HSequenceOfShape();wires=TopTools_HSequenceOfShape()
+    for contour in (extractor.OutLineVCompound(),extractor.VCompound()):
+        if not contour.IsNull():
+            for edge in subshapes(contour,TopAbs_EDGE):edges.Append(edge)
+    faces=subshapes(source,TopAbs_FACE)
+    if len(faces)==1:
+        surface=BRepAdaptor_Surface(TopoDS.Face_s(faces[0]))
+        if surface.GetType()==GeomAbs_Torus and abs(surface.Torus().Axis().Direction().Dot(direction))>1-1e-9:
+            torus=surface.Torus()
+            local=gp_Trsf();local.SetTransformation(gp_Ax3(frame))
+            center=torus.Location().Transformed(local)
+            edges.Clear()
+            for radius in (torus.MajorRadius()+torus.MinorRadius(),torus.MajorRadius()-torus.MinorRadius()):
+                for edge in subshapes(circle_wire(radius,(center.X(),center.Y(),0)),TopAbs_EDGE):edges.Append(edge)
+    if not edges.Length():raise ValueError("HLR produced no visible native silhouette edges")
+    ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges,1e-7,False,wires)
+    region=None
+    for i in range(1,wires.Length()+1):
+        wire=TopoDS.Wire_s(wires.Value(i))
+        if not wire.Closed():raise ValueError("visible silhouette must form closed unambiguous wires")
+        face=BRepBuilderAPI_MakeFace(wire,True)
+        if not face.IsDone():raise ValueError("silhouette projection is not planar")
+        if not BRepLib.BuildCurves3d_s(face.Face()):raise ValueError("silhouette pcurves could not be lifted to native 3D curves")
+        if region is None:region=face.Face()
+        else:
+            left=BRepAlgoAPI_Cut(region,face.Face()).Shape()
+            right=BRepAlgoAPI_Cut(face.Face(),region).Shape()
+            region=BRepAlgoAPI_Fuse(left,right).Shape()
+    if region is None:raise ValueError("empty silhouette region")
+    bounds=Bnd_Box();BRepBndLib.AddOptimal_s(shape,bounds,False,False);values=bounds.Get()
+    projected=[gp_Vec(x,y,z).Dot(gp_Vec(direction)) for x in (values[0],values[3]) for y in (values[1],values[4]) for z in (values[2],values[5])]
+    start=min(projected)-1;length=max(projected)-start+1
+    transform=gp_Trsf();transform.SetDisplacement(gp_Ax3(),gp_Ax3(frame))
+    world=BRepBuilderAPI_Transform(region,transform,True).Shape()
+    transform.SetTranslation(gp_Vec(direction).Multiplied(start))
+    world=BRepBuilderAPI_Transform(world,transform,True).Shape()
+    curtain=BRepPrimAPI_MakePrism(world,gp_Vec(direction).Multiplied(length)).Shape()
+    inside=boolean(shape,curtain,"intersection");outside=boolean(shape,curtain,"difference")
+    if not subshapes(inside,TopAbs_SOLID) or not subshapes(outside,TopAbs_SOLID):
+        raise ValueError("silhouette must separate the target solid")
+    return subshapes(inside,TopAbs_SOLID)+subshapes(outside,TopAbs_SOLID)
 
 
 def silhouette_parts(p, shape):
