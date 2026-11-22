@@ -1103,6 +1103,9 @@
         <form id="hole-form" novalidate>
           <label><span data-i18n="workbench.hole_diameter">Diameter (mm)</span><input id="hole-diameter" type="number" step="any" value="4" /></label>
           <label><span data-i18n="workbench.hole_depth">Depth (mm)</span><input id="hole-depth" type="number" step="any" value="10" /></label>
+          <label><span data-i18n="workbench.hole_drill_tip_angle">Drill tip angle (degrees, optional)</span><input id="hole-drill-tip-angle" type="number" step="any" /></label>
+          <label><span data-i18n="workbench.hole_sketch_id">Sketch ID (optional, replaces face placement)</span><input id="hole-sketch-id" type="text" /></label>
+          <label><span data-i18n="workbench.hole_sketch_entities">Circle IDs (comma separated)</span><input id="hole-sketch-entities" type="text" /></label>
           <div class="field-row">
             <label><span data-i18n="workbench.hole_offset_u">Placement U (mm)</span><input id="hole-offset-u" type="number" step="any" value="0" /></label>
             <label><span data-i18n="workbench.hole_offset_v">Placement V (mm)</span><input id="hole-offset-v" type="number" step="any" value="0" /></label>
@@ -4896,6 +4899,9 @@
 
     function holeFormValues() {
       return {
+        drill_tip_angle: document.getElementById("hole-drill-tip-angle").value,
+        sketch_id: document.getElementById("hole-sketch-id").value,
+        sketch_entity_ids: document.getElementById("hole-sketch-entities").value,
         diameter: document.getElementById("hole-diameter").value,
         depth: document.getElementById("hole-depth").value,
         placement_offset: [document.getElementById("hole-offset-u").value, document.getElementById("hole-offset-v").value],
@@ -4972,6 +4978,7 @@
       const kind = selection && selection.surface && selection.surface.kind;
       if (assemblyDisplayed) setText(holeFaceReadout, "workbench.feature_assembly_unsupported");
       else if (featureSelectionInFlight) setText(holeFaceReadout, "workbench.press_pull_selecting_face");
+      else if (holeFormValues().sketch_id?.trim()) setText(holeFaceReadout, "workbench.hole_sketch_entities");
       else if (!selection || selection.kind !== "face") setText(holeFaceReadout, "workbench.feature_pick_planar");
       else if (kind !== "plane") setText(holeFaceReadout, "workbench.hole_requires_planar_face");
       else if (selection.body_id !== current.active_body_id || !holeThreadTools.finiteVector3(selection.point)) {
@@ -7114,6 +7121,7 @@
     threadForm.addEventListener("submit", (event) => { event.preventDefault(); void applyPendingFeature("thread"); });
     [
       "hole-diameter", "hole-depth", "hole-offset-u", "hole-offset-v", "hole-style", "hole-depth-mode",
+      "hole-drill-tip-angle", "hole-sketch-id", "hole-sketch-entities",
       "hole-counterbore-diameter", "hole-counterbore-depth", "hole-countersink-diameter", "hole-countersink-angle",
       "hole-thread-standard", "hole-thread-designation", "hole-thread-pitch", "hole-thread-fit", "hole-thread-mode",
       "hole-thread-hand", "hole-thread-length",
