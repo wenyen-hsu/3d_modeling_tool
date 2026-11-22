@@ -4128,6 +4128,7 @@ def hole(
     thread_mode: str = "cosmetic",
     thread_hand: str = "right",
     thread_length: float | None = None,
+    drill_tip_angle: float | None = None,
     thread_radial: Sequence[float] | None = None,
     start_clearance: float = 0.01,
     end_clearance: float = 0.0,
@@ -4156,6 +4157,20 @@ def hole(
     cutter = _oriented_cylinder(start, direction_u, diameter / 2.0, through + start_clearance + end_clearance)
     combine = boolean_union if _tool_only else boolean_difference
     out = cutter if _tool_only else boolean_difference(body, cutter)
+
+    if drill_tip_angle is not None:
+        angle = _finite_positive(drill_tip_angle, "drill tip angle")
+        if angle >= 180 or depth_mode != "blind":
+            raise KernelAssertError("drill tip requires a blind hole and an angle below 180 degrees")
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        tip_origin = tuple(origin[i] + through * direction_u[i] for i in range(3))
+        tip_depth = diameter / 2 / math.tan(math.radians(angle / 2))
+        tip = BRepPrimAPI_MakeCone(
+            gp_Ax2(gp_Pnt(*tip_origin), gp_Dir(*direction_u)), diameter / 2, 0, tip_depth
+        ).Shape()
+        out = combine(out, Solid("occt", tip, native_exact=True))
 
     if style == "counterbore":
         cb_diameter = _finite_positive(counterbore_diameter, "counterbore diameter")
