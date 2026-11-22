@@ -14,6 +14,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import ezdxf
+from ezdxf.acis.api import load, mesh_from_body
+from ezdxf.acis.sat import parse_header
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
 
@@ -259,6 +263,114 @@ class F7FormatExchangeTests(unittest.TestCase):
             self.assertEqual(reopened["document"]["units"], "mm")
             self.assertEqual(reopened["bbox"]["min"], [0, 0, 0])
             self.assertEqual(reopened["bbox"]["max"], [10, 10, 10])
+
+    def test_cmd_f7_format_export_sat(self):
+        print(f"READER ezdxf={ezdxf.__version__}", flush=True)
+        empty = viewer.SESSION.save_document()
+        empty["history"] = []
+        empty["undo_redo"] = {"version": 1, "undo": [], "redo": []}
+        empty["integrity"]["digest"] = viewer._document_content_digest(empty)
+        self.assertEqual(self.request("/api/document/import", empty)[0], 200)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "empty.sat"
+            status, raw = self.request("/api/export", {"format": "sat", "path": str(target)})
+            self.assertEqual(status, 400, raw)
+            self.assertEqual(json.loads(raw)["code"], "export_failed")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        status, raw = self.request("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 10, "width": 10, "height": 10,
+        }})
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["bbox"]["min"], [0, 0, 0])
+        self.assertEqual(json.loads(raw)["bbox"]["max"], [10, 10, 10])
+        self.save()
+        before = self.snapshot()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "cube.sat"
+            status, raw = self.request("/api/export", {"format": "sat", "path": str(target)})
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)["format"], "sat")
+            source = target.read_bytes()
+            lines = source.decode("ascii").splitlines()
+            header, _ = parse_header(lines)
+            self.assertEqual(header.version, 700)
+            self.assertEqual(header.units_in_mm, 1)
+            bodies = load(lines)
+            self.assertEqual(len(bodies), 1)
+            body, = bodies
+            self.assertEqual(len(body.lumps()), 1)
+            lump, = body.lumps()
+            self.assertEqual(len(lump.shells()), 1)
+            shell, = lump.shells()
+            self.assertTrue(shell.subshell.is_none and shell.wire.is_none)
+            faces = list(shell.faces())
+            self.assertEqual(len(faces), 6)
+            edges, vertices = {}, {}
+            for face in faces:
+                self.assertEqual(face.surface.type, "plane-surface")
+                self.assertEqual(len(face.loops()), 1)
+                loop, = face.loops()
+                self.assertEqual(len(loop.coedges()), 4)
+                for coedge in loop.coedges():
+                    edge = coedge.edge
+                    self.assertEqual(edge.curve.type, "straight-curve")
+                    self.assertIs(coedge.partner_coedge.partner_coedge, coedge)
+                    edges[id(edge)] = edge
+                    for vertex in (edge.start_vertex, edge.end_vertex):
+                        vertices[id(vertex)] = tuple(vertex.point.location)
+            self.assertEqual(len(edges), 12)
+            self.assertEqual(len(vertices), 8)
+            corners = {(x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)}
+            self.assertEqual(set(vertices.values()), corners)
+            meshes = list(mesh_from_body(body))
+            self.assertEqual(len(meshes), 1)
+            mesh, = meshes
+            self.assertEqual(len(mesh.faces), 6)
+            self.assertEqual(set(map(tuple, mesh.vertices)), corners)
+            self.assertEqual([min(v[i] for v in mesh.vertices) for i in range(3)], [0, 0, 0])
+            self.assertEqual([max(v[i] for v in mesh.vertices) for i in range(3)], [10, 10, 10])
+            determinants = []
+            for face in mesh.faces:
+                self.assertEqual(len(face), 4)
+                a = mesh.vertices[face[0]]
+                for index in range(1, len(face) - 1):
+                    b, c = [mesh.vertices[face[i]] for i in (index, index + 1)]
+                    determinants.append(a.dot(b.cross(c)))
+            self.assertEqual(math.fsum(determinants) / 6, 1000)
+            self.assertEqual(self.snapshot(), before)
+            old_hash = digest(source)
+            listing = sorted(root.iterdir())
+            root.chmod(0o555)
+            try:
+                status, raw = self.request("/api/export", {"format": "sat", "path": str(target)})
+                self.assertEqual(status, 400, raw)
+                self.assertEqual(json.loads(raw)["code"], "export_failed")
+                self.assertEqual(digest(target.read_bytes()), old_hash)
+                self.assertEqual(sorted(root.iterdir()), listing)
+                self.assertEqual(self.snapshot(), before)
+            finally:
+                root.chmod(0o755)
+            status, raw = self.request("/api/exchange/open?filename=cube.sat", source,
+                                       "application/octet-stream")
+            self.assertEqual(status, 200, raw)
+            reopened = json.loads(raw)
+            self.assertEqual(reopened["document"]["units"], "mm")
+            self.assertEqual(reopened["bbox"]["min"], [0, 0, 0])
+            self.assertEqual(reopened["bbox"]["max"], [10, 10, 10])
+            self.assertTrue(reopened["bodies"][0]["native_exact"])
+            self.assertAlmostEqual(reopened["volume"], 1000, places=6)
+            self.assertEqual(self.request("/api/session/apply", {"op": "cylinder"})[0], 200)
+            self.save()
+            before = self.snapshot()
+            rejected = root / "cylinder.sat"
+            status, raw = self.request("/api/export", {"format": "sat", "path": str(rejected)})
+            self.assertEqual(status, 400, raw)
+            self.assertEqual(json.loads(raw)["code"], "export_failed")
+            self.assertIn("planar faces with straight edges", json.loads(raw)["error"])
+            self.assertFalse(rejected.exists())
+            self.assertEqual(sorted(root.iterdir()), listing)
+            self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":
