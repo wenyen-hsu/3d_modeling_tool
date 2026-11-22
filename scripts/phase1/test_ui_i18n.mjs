@@ -73,6 +73,17 @@ test("narrow workbench panels reserve usable fields and wrapping labels", () => 
   assert.match(css, /"PingFang TC", "Heiti TC", "Noto Sans CJK TC", "Microsoft JhengHei", ui-sans-serif/);
 });
 
+test("independent-body dimensions stack above usable inputs and sidebar checkboxes do not overflow", () => {
+  const css = indexSource.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.workbench-panel \.body-fields\s*\{\s*grid-template-columns: repeat\(auto-fit, minmax\(60px, 1fr\)\)/);
+  assert.match(css, /\.body-fields label\s*\{\s*display: grid; grid-template-columns: minmax\(0, 1fr\); gap: 3px/);
+  assert.match(css, /\.workbench-panel input, \.workbench-panel select\s*\{\s*box-sizing: border-box/);
+  assert.match(css, /\.workbench-panel input\[type=checkbox\]\s*\{\s*width: auto; justify-self: start/);
+  for (const id of ["box-body-fields", "cylinder-body-fields"]) {
+    assert.match(indexSource, new RegExp(`id="${id}" class="field-row body-fields"`));
+  }
+});
+
 test("construction commands and parameter dialogs resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];

@@ -229,7 +229,7 @@
     #sk3d-list li { font-size: 11px; word-break: break-word; }
     #sk3d-status.error { color: #c62828; border-color: #c62828; }
     .workbench-panel input, .workbench-panel select {
-      min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
+      box-sizing: border-box; min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
     }
     .workbench-panel button, .component-row button {
@@ -240,6 +240,7 @@
     .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; min-width: 0; }
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
+    .workbench-panel input[type=checkbox] { width: auto; justify-self: start; }
     .workbench-panel[aria-labelledby="external-component-heading"] label,
     #hole-form label, #sheet-metal-panel label { grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
     .workbench-panel[aria-labelledby="external-component-heading"] input,
@@ -292,7 +293,8 @@
     .body-tools label { display: flex; grid-template-columns: none; align-items: center; gap: 5px; }
     .body-tools input, .keep-tools input { width: auto; }
     .keep-tools { display: flex !important; grid-template-columns: none !important; gap: 6px !important; }
-    .body-fields label { display: grid; grid-template-columns: minmax(24px, 30%) minmax(0, 1fr); }
+    .workbench-panel .body-fields { grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); }
+    .body-fields label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
     #profile-panel label { grid-template-columns: minmax(0, 1fr); }
     #box-body-fields[hidden], #cylinder-body-fields[hidden] { display: none; }
     .component-row { border-top: 1px solid var(--hair); padding-top: 5px; display: grid; gap: 4px; }
