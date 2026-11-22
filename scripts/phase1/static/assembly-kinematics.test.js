@@ -51,6 +51,15 @@ function harness(response = payload()) {
   return { root, document, ui, panel, requests, shown, previews, delays, get, field, choose, submit: () => get("kin-form").emit("submit"), busy: () => busy };
 }
 
+test("kinematics completion status remains completed after locale changes", async () => {
+  const h = harness();
+  await h.panel.execute({action:"kin_measure_dof"});
+  for (const locale of ["zh-TW","en"]) {
+    h.ui.setLocale(locale); h.panel.translate();
+    assert.equal(h.get("kin-status").textContent,api.messages[locale].done);
+  }
+});
+
 test("every kinematics operation is reachable through labeled typed forms and POST", async () => {
   const h = harness();
   for (const action of Object.keys(api.schemas)) {

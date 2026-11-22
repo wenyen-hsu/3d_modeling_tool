@@ -22,7 +22,7 @@
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-      font: 11px/1.35 "Segoe UI", "IBM Plex Sans", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+      font: 11px/1.35 "Segoe UI", "IBM Plex Sans", "Helvetica Neue", "PingFang TC", "Heiti TC", "Noto Sans CJK TC", "Microsoft JhengHei", ui-sans-serif, system-ui, sans-serif;
       letter-spacing: 0.01em; overflow: hidden; }
     #app {
       display: grid;
@@ -240,6 +240,13 @@
     .workbench-panel .field-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; min-width: 0; }
     .workbench-panel .field-row input { width: 100%; }
     .workbench-panel .field-row > * { min-width: 0; }
+    .workbench-panel[aria-labelledby="external-component-heading"] label,
+    #hole-form label, #sheet-metal-panel label { grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+    .workbench-panel[aria-labelledby="external-component-heading"] input,
+    #hole-form input, #sheet-metal-panel input, #sheet-metal-panel select { box-sizing: border-box; }
+    .workbench-panel[aria-labelledby="external-component-heading"] .field-row:has(button) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .workbench-panel[aria-labelledby="external-component-heading"] button { white-space: normal; overflow-wrap: anywhere; }
+    #hole-form .field-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .workbench-panel [data-pattern-vector] label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     #sketch-pattern-form label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     #solid-pattern-form > label, [data-pattern-fields="pattern_feature"] > label, [data-pattern-fields="pattern_construction"] > label, [data-pattern-fields="pattern_path"] > label { grid-template-columns: minmax(0, 1fr); gap: 2px; }
@@ -1721,6 +1728,11 @@
     function setMeshImportStatus(key, params = {}) {
       meshImportStatus = localized(key, params);
       renderMeshImportStatus();
+    }
+
+    function meshImportReason(message) {
+      return message === "supported mesh formats are STL, OBJ, and 3MF"
+        ? localized("workbench.mesh_supported_formats") : message;
     }
 
     function renderInterferenceResult() {
@@ -6225,7 +6237,7 @@
           triangles: body.triangle_count,
         });
       } catch (err) {
-        setMeshImportStatus("workbench.mesh_import_failed", { reason: err.message });
+        setMeshImportStatus("workbench.mesh_import_failed", { reason: meshImportReason(err.message) });
       } finally {
         setWorkbenchBusy(false);
         document.getElementById("mesh-file-input").value = "";
@@ -6899,7 +6911,7 @@
     function smText(key) { return workbenchUI.t("sheetmetal." + key); }
 
     function smFailure(error) {
-      document.getElementById("sm-error").textContent = workbenchUI.t("sheetmetal.rejected", { error });
+      setText(document.getElementById("sm-error"), "sheetmetal.rejected", { error });
       setStatus("sheetmetal.rejected", { error });
     }
 
@@ -7022,7 +7034,7 @@
 
     async function smSubmit(form, edit = false) {
       if (workbenchBusy) return;
-      document.getElementById("sm-error").textContent = "";
+      setText(document.getElementById("sm-error"), "");
       try {
         const args = SheetMetal.buildArgs(form.dataset.smOp, smFormValues(form));
         let result;
@@ -7033,7 +7045,7 @@
           result = await editNode(id, args);
         } else result = await apply(form.dataset.smOp, args);
         if (!result) smFailure(document.getElementById("status-text").textContent);
-        else document.getElementById("sm-error").textContent = smText("success");
+        else setText(document.getElementById("sm-error"), "sheetmetal.success");
       } catch (error) { smFailure(error.message); }
     }
 

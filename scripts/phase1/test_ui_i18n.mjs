@@ -20,6 +20,59 @@ const indexSource = readFileSync(
   "utf8"
 );
 
+test("mesh import reasons translate recursively and preserve unknown diagnostics", () => {
+  const {ui, elements} = loadWorkbench();
+  const status = element("DIV");
+  elements.push(status);
+  const context = vm.createContext({workbenchUI:ui});
+  vm.runInContext([declaration(indexSource, "function localized(key, params = {}) {"),
+    declaration(indexSource, "function meshImportReason(message) {"),
+    declaration(indexSource, "function setText(element, key, params = {}) {")].join("\n"), context);
+  context.setText(status,"workbench.mesh_import_failed",{
+    reason:context.meshImportReason("supported mesh formats are STL, OBJ, and 3MF"),
+  });
+  for (const locale of ["en","zh-TW","en"]) {
+    ui.setLocale(locale);
+    assert.equal(status.textContent,ui.t("workbench.mesh_import_failed",{reason:{$message:"workbench.mesh_supported_formats"}}));
+    if (locale === "zh-TW") assert.doesNotMatch(status.textContent,/supported mesh formats/);
+  }
+  for (const reason of ["", "Unexpected facet 42", undefined]) assert.equal(context.meshImportReason(reason),reason);
+});
+
+test("sheet-metal completion, failure and cleared status follow locale changes", async () => {
+  const {ui, elements} = loadWorkbench();
+  const sheet = require("./static/sheet-metal.js");
+  ui.registerMessages("sheetmetal",sheet.messages);
+  const status = element("P");
+  elements.push(status);
+  const context = vm.createContext({workbenchUI:ui, workbenchBusy:false,
+    document:{getElementById:()=>status}, SheetMetal:{buildArgs:()=>({})},
+    smFormValues:()=>({}), apply:async()=>({ok:true}), setStatus() {}});
+  vm.runInContext([declaration(indexSource,"function setText(element, key, params = {}) {"),
+    declaration(indexSource,"function smFailure(error) {"),
+    declaration(indexSource,"async function smSubmit(form, edit = false) {")].join("\n"),context);
+  await context.smSubmit({dataset:{smOp:"sm_rule"}});
+  for (const locale of ["zh-TW","en"]) {
+    ui.setLocale(locale);
+    assert.equal(status.textContent,ui.t("sheetmetal.success"));
+  }
+  context.smFailure("diagnostic");
+  ui.setLocale("zh-TW");
+  assert.equal(status.textContent,ui.t("sheetmetal.rejected",{error:"diagnostic"}));
+  context.setText(status,"");
+  ui.setLocale("en");
+  assert.equal(status.textContent,"");
+});
+
+test("narrow workbench panels reserve usable fields and wrapping labels", () => {
+  const css = indexSource.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /external-component-heading"\]\s+label,[\s\S]*?#hole-form label, #sheet-metal-panel label\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(css, /#hole-form \.field-row\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(css, /external-component-heading"\]\s+button\s*\{\s*white-space: normal; overflow-wrap: anywhere/);
+  assert.match(css, /#hole-form input, #sheet-metal-panel input, #sheet-metal-panel select\s*\{\s*box-sizing: border-box/);
+  assert.match(css, /"PingFang TC", "Heiti TC", "Noto Sans CJK TC", "Microsoft JhengHei", ui-sans-serif/);
+});
+
 test("construction commands and parameter dialogs resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];

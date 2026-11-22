@@ -165,6 +165,10 @@
     const submit = element("button", "apply", form); submit.type = "submit";
     const error = element("div"); error.id = "kin-error"; error.className = "readout error"; error.setAttribute("role", "alert");
     const status = element("div", "ready"); status.id = "kin-status"; status.setAttribute("role", "status");
+    function setStatus(key) {
+      status.dataset.kinLabel = key;
+      status.textContent = t(key);
+    }
     element("h3", "dof"); const dof = element("pre"); dof.id = "kin-dof";
     element("h3", "matrix"); const matrices = element("div"); matrices.id = "kin-matrices";
     const details = element("details"); element("summary", "state", details); const hierarchy = element("pre", null, details); hierarchy.id = "kin-state";
@@ -256,7 +260,7 @@
     }
     async function execute(body, animate = false, frameMs = 350) {
       if (isBusy()) return;
-      setBusy(true); error.textContent = ""; status.textContent = t("running");
+      setBusy(true); error.textContent = ""; setStatus("running");
       let result;
       try {
         result = await post("/api/assembly", body);
@@ -265,11 +269,11 @@
           finally { preview(result.kinematics); }
         }
         show(result); update(result, body.action === "kin_measure_dof" ? result.result : null);
-        status.textContent = t("done");
+        setStatus("done");
         return result;
       } catch (failure) {
         error.textContent = failure.payload?.error || (messages.en[failure.message] ? t(failure.message) : failure.message);
-        status.textContent = t("ready");
+        setStatus("ready");
         if (result && animate) { show(result); update(result); }
       } finally { setBusy(false); }
     }
