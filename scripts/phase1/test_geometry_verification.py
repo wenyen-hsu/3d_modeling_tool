@@ -69,6 +69,31 @@ class GeometryVerificationTests(unittest.TestCase):
         self.assertAlmostEqual(target.dag.body.volume(), replay.body.volume(), places=9)
         self.assertEqual(target.geometry_verification_status()["notice_key"], "geometry_replaced")
 
+    def test_spawn_worker_replays_matching_mismatched_and_invalid_history(self):
+        source, _ = self.cylinder()
+        definitions = viewer._history_definitions(source.dag)
+        state = viewer._hist._replay_cache._state_for(source.dag)
+        verification = viewer._geometry_verification
+        with patch.object(verification, "_pool", None):
+            try:
+                result = verification.submit(definitions, state, source.dag.active_body_id).result(timeout=60)
+                self.assertEqual(verification._pool._mp_context.get_start_method(), "spawn")
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["matches"])
+                mismatch = copy.deepcopy(state)
+                mismatch["body_meshes"] = {}
+                result = verification.submit(definitions, mismatch, source.dag.active_body_id).result(timeout=60)
+                self.assertTrue(result["ok"])
+                self.assertFalse(result["matches"])
+                invalid = copy.deepcopy(definitions)
+                invalid[0]["params"]["radius"] = -3
+                result = verification.submit(invalid, state, source.dag.active_body_id).result(timeout=60)
+                self.assertFalse(result["ok"])
+                self.assertTrue(result["error"])
+            finally:
+                if verification._pool is not None:
+                    verification._pool.shutdown(wait=True)
+
     def test_different_history_embed_with_valid_hashes_replays_safely(self):
         expected, document = self.cylinder()
         _, donor = self.cylinder(5)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import runpy
 import stat
 import sys
 import tempfile
@@ -19,6 +20,37 @@ from backend import _render_root_html, _write_ready_file, offline_import_map, re
 
 
 class BackendPackagingTests(unittest.TestCase):
+    def test_frozen_child_dispatch_precedes_argparse_and_server_imports(self) -> None:
+        arguments = [
+            ["--multiprocessing-fork", "tracker_fd=13", "pipe_handle=21"],
+            ["-B", "-S", "-I", "-c", "from multiprocessing.resource_tracker import main;main(12)"],
+        ]
+        original_import = __import__
+
+        def guarded_import(name, *args, **kwargs):
+            self.assertNotIn(name, ("argparse", "http.server", "platform", "zipfile"))
+            return original_import(name, *args, **kwargs)
+
+        for argv in arguments:
+            with self.subTest(argv=argv):
+                with mock.patch.object(sys, "argv", [backend.__file__, *argv]), \
+                     mock.patch.object(backend.multiprocessing, "freeze_support", side_effect=SystemExit(0)) as support, \
+                     mock.patch("builtins.__import__", side_effect=guarded_import):
+                    with self.assertRaises(SystemExit) as exited:
+                        runpy.run_path(backend.__file__, run_name="__main__")
+                self.assertEqual(exited.exception.code, 0)
+                support.assert_called_once_with()
+
+    def test_normal_entrypoint_continues_to_help_after_freeze_support(self) -> None:
+        with mock.patch.object(sys, "argv", [backend.__file__, "--help"]), \
+             mock.patch.object(backend.multiprocessing, "freeze_support") as support, \
+             redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as exited:
+                runpy.run_path(backend.__file__, run_name="__main__")
+        self.assertEqual(exited.exception.code, 0)
+        support.assert_called_once_with()
+        self.assertIn("--ready-file", output.getvalue())
+
     def test_import_map_uses_only_bundled_three_assets(self) -> None:
         html = (
             '"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", '
