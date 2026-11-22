@@ -268,7 +268,11 @@ class ConstructionTests(unittest.TestCase):
         self.session.apply("delete_feature", {"feature_id": deleted})
         self.assertNotIn(deleted, self.session.dag.bodies)
         self.reject(lambda: self.session.select("vertex", ident, deleted))
-        self.session.apply("delete_feature", {"feature_id": self.session.dag.active_body_id})
+        self.session.reset()
+        seed = self.session.dag.active_body_id
+        self.session.select("vertex", ident, seed)
+        self.session.apply("delete_feature", {"feature_id": seed})
+        self.assertFalse(self.session.dag.bodies)
         self.reject(lambda: self.apply("point_vertex", index=ident))
 
     def test_point_through_two_edges(self):

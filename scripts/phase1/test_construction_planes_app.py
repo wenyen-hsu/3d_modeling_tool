@@ -531,6 +531,84 @@ def _fixture_provenance(path: Path) -> dict[str, str]:
             "source": "UI Save + download"}
 
 
+def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    o, x, y, z = [0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]
+    up = [0, 0, 1]
+    normal, angle, invalid, deleted_ref = None, None, None, None
+    if method == "plane_offset":
+        source = api.setup_post("/api/session/apply", {
+            "op": method, "args": {"plane_ref": "world-xy", "distance": 0},
+        })
+        deleted_ref = source["plane"]["ref"]
+        api.setup_post("/api/session/apply", {
+            "op": "delete_feature", "args": {"feature_id": source["history"][-1]["id"]},
+        })
+        fields = {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 5}
+        points, normal = [[0, 0, 5]], up
+    elif method == "plane_angle":
+        fields = {"plane_ref": "world-xy", "axis_mode": "endpoints", "axis_a": o, "axis_b": x, "angle_deg": 30}
+        points, angle, invalid = [o, x], 30, {"axis_b": o}
+    elif method == "plane_tangent":
+        _setup_cylinder(api)
+        fields = {"point": [5, 0, 5]}
+        points, normal, invalid = [[5, 0, 5]], [1, 0, 0], {"point": [6, 0, 5]}
+    elif method == "plane_midplane":
+        upper = api.setup_post("/api/session/apply", {
+            "op": "plane_offset", "args": {"plane_ref": "world-xy", "distance": 10},
+        })["plane"]["ref"]
+        fields = {"plane_a_ref": "world-xy", "plane_b_ref": upper}
+        points, normal, invalid = [[0, 0, 5], [10, 0, 5], [0, 10, 5]], up, {"plane_b_ref": "world-yz"}
+    elif method == "plane_perpendicular":
+        fields = {"reference_mode": "plane", "plane_ref": "world-xy", "direction_u": 1, "direction_v": 0, "u": 0, "v": 0}
+        points, invalid = [o, x, z], {"direction_u": 0}
+    elif method == "plane_two_edges":
+        fields = {"edge_a_mode": "points", "edge_a_start": o, "edge_a_end": x,
+                  "edge_b_mode": "points", "edge_b_start": o, "edge_b_end": y}
+        points, invalid = [o, x, y], {"edge_b_start": z, "edge_b_end": [0, 10, 10]}
+    elif method == "plane_points":
+        fields = {"a": o, "b": x, "c": y}
+        points, invalid = [o, x, y], {"c": [5, 0, 0]}
+    elif method == "plane_along_path":
+        fields = {"path_mode": "segment", "start": o, "end": x, "extent_mode": "distance", "distance": 5}
+        points, normal, invalid = [[5, 0, 0]], [1, 0, 0], {"end": o}
+    else:
+        raise ValueError(method)
+    page.reload(wait_until="domcontentloaded")
+    _create_plane_ui(page, method, fields)
+    state = api.get("/api/session")
+    assert state["history"][-1]["op"] == method
+    plane = state["plane"]
+    assert_frame(plane)
+    for point in points:
+        assert abs(_dot(_vsub(point, plane["origin"]), plane["normal"])) <= 1e-6
+    if normal is not None:
+        assert math.dist(plane["normal"], normal) <= 1e-6
+    if angle is not None:
+        assert abs(math.degrees(math.acos(_dot(plane["normal"], up))) - angle) <= 1e-6
+    if method == "plane_along_path":
+        assert math.dist(plane["origin"], [5, 0, 0]) <= 1e-6
+    if method == "plane_perpendicular":
+        assert abs(_dot(plane["normal"], up)) <= 1e-6
+
+    before_bytes = _save_download(page, output_dir, f"{method}-before-invalid").read_bytes()
+    before = api.strict_snapshot()
+    _open_plane_panel(page, method)
+    if deleted_ref is not None:
+        choices = _loc(page, '[data-plane-field="plane_ref"] option').evaluate_all("options => options.map(o => o.value)")
+        assert deleted_ref not in choices
+    else:
+        _fill_fields(page, fields | invalid)
+        with page.expect_response(lambda response: response.url.endswith("/api/session/apply")) as result:
+            _loc(page, "#construction-plane-create").click()
+        response = result.value
+        assert not response.ok or response.json().get("ok") is False
+    _loc(page, "#construction-plane-cancel").click()
+    assert api.strict_snapshot() == before
+    assert _save_download(page, output_dir, f"{method}-after-invalid").read_bytes() == before_bytes
+    return {"operation": method, "plane": plane, "deleted_ref_not_offered": deleted_ref is not None}
+
+
 def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[str, Any]:
     def apply_fixture(feature, **args):
         return api.setup_post("/api/session/apply", {"op": feature, "args": args})
@@ -1342,6 +1420,9 @@ def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str,
 
 
 def _assertion_names(case_id: str) -> list[str]:
+    if case_id.startswith("ledger-plane-"):
+        return ["specified numeric fixture creates expected plane via UI", "invalid input rejected or stale choice unavailable",
+                "session, document and UI-saved bytes unchanged"]
     if case_id.startswith("construction-"):
         return ["UI prompt creates expected work feature", "invalid UI operation rejects",
                 "session, document and UI-saved bytes unchanged"]
@@ -1429,7 +1510,8 @@ def main(argv: list[str] | None = None) -> int:
         ] + [{"id": "persistence-nonlatest-body", "status": "not_run", "evidence": []}]
           + [{"id": f"picked-{method}", "status": "not_run", "evidence": []} for method in PICKED_METHODS]
           + [{"id": f"path-{case}", "status": "not_run", "evidence": []} for case in PATH_CASES]
-          + [{"id": f"construction-{op}", "status": "not_run", "evidence": []} for op in CONSTRUCTION_PROMPT_OPS],
+          + [{"id": f"construction-{op}", "status": "not_run", "evidence": []} for op in CONSTRUCTION_PROMPT_OPS]
+          + [{"id": f"ledger-plane-{method}", "status": "not_run", "evidence": []} for method in METHODS],
         "limitations": [
             "Legacy safety selections use HTTP. Curved face and picked-reference cases use real canvas clicks targeted from read-only mesh snapshots.",
             "External app revision is not verifiable from current public API and is recorded only if supplied.",
@@ -1477,6 +1559,8 @@ def main(argv: list[str] | None = None) -> int:
                     + [(f"path-{case}", lambda case=case: _run_path_case(page, api, case, output_dir)) for case in PATH_CASES]
                     + [(f"construction-{op}", lambda op=op: _run_construction_prompt_case(page, api, op, output_dir))
                        for op in CONSTRUCTION_PROMPT_OPS]
+                    + [(f"ledger-plane-{method}", lambda method=method: _run_ledger_plane_case(page, api, method, output_dir))
+                       for method in METHODS]
                 )
                 for case_id, action in all_cases:
                     result = next(row for row in report["cases"] if row["id"] == case_id)
