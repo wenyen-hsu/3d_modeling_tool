@@ -71,19 +71,22 @@ const CONSTRAINTS = [
     "curvature", "S1 S2", { endpoint: "end", other: "start" }, (s) => assert.ok(s.constraints.some((c) => c.kind === "curvature")), { kind: "curvature", ids: "S1 NOPE", endpoint: "end", other: "start" }],
 ];
 
+// Viewport clicks: [row suffix, enabled kind, click target, expected selection, invalid click target, entity the filter must not return].
+// `hit` = a pixel whose product hit list resolves to that entity; `raw` = a pixel where that entity is rendered and visible
+// (or its anchor xyz when the filter hides it); `timeline` = the history row.
 const SELECTION = [
-  ["BODIES", "body", "body", "BODY_A", "body_face", "face_top"],
-  ["BODY_EDGES", "body_edge", "body_edge", "edge_e1", "sketch_curve", "S1"],
-  ["BODY_FACES", "body_face", "body_face", "face_top", "work_geometry", "planes:W1"],
-  ["BODY_VERTICES", "body_vertex", "body_vertex", "vertex_v1", "body", "BODY_A"],
-  ["DIMENSIONS", "dimension", "dimension", "DIM_D1", "sketch_curve", "S1"],
-  ["FEATURES", "feature", "feature", "FEATURE_EXTRUDE_1", "body_face", "face_top"],
-  ["SKETCH_CURVES", "sketch_curve", "sketch_curve", "S1", "body", "BODY_A"],
-  ["SKETCH_GEOMETRY_CONSTRAINT", "sketch_constraint", "sketch_constraint", "CONSTRAINT_COINCIDENT_1", "sketch_point", "P1"],
-  ["SKETCH_POINTS", "sketch_point", "sketch_point", "P1", "sketch_constraint", "CONSTRAINT_COINCIDENT_1"],
-  ["SKETCH_PROFILES", "sketch_profile", "sketch_profile", "profile_p1", "sketch_profile", "S1"],
-  ["TEXT_SELECTION", "text", "text", "TEXT_T1", "text", "DIM_D1"],
-  ["WORK_GEOMETRY", "work_geometry", "work_geometry", "planes:W1", "body_face", "face_top"],
+  ["BODIES", "body", { hit: ["body", "BODY_A"], via: ["body_face", "face_top"] }, ["body", "BODY_A"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
+  ["BODY_EDGES", "body_edge", { hit: ["body_edge", "edge_e1"] }, ["body_edge", "edge_e1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
+  ["BODY_FACES", "body_face", { hit: ["body_face", "face_top"] }, ["body_face", "face_top"], { raw: ["work_geometry", "planes:W1"] }, ["work_geometry", "planes:W1"]],
+  ["BODY_VERTICES", "body_vertex", { hit: ["body_vertex", "vertex_v1"] }, ["body_vertex", "vertex_v1"], { raw: ["body", "BODY_A"] }, ["body", "BODY_A"]],
+  ["DIMENSIONS", "dimension", { hit: ["dimension", "DIM_D1"] }, ["dimension", "DIM_D1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
+  ["FEATURES", "feature", { timeline: "FEATURE_EXTRUDE_1" }, ["feature", "FEATURE_EXTRUDE_1"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
+  ["SKETCH_CURVES", "sketch_curve", { hit: ["sketch_curve", "S1"], near: "DIM_D1" }, ["sketch_curve", "S1"], { raw: ["body", "BODY_A"] }, ["body", "BODY_A"]],
+  ["SKETCH_GEOMETRY_CONSTRAINT", "sketch_constraint", { hit: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"], { raw: ["sketch_point", "P1"] }, ["sketch_point", "P1"]],
+  ["SKETCH_POINTS", "sketch_point", { hit: ["sketch_point", "P1"] }, ["sketch_point", "P1"], { raw: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"]],
+  ["SKETCH_PROFILES", "sketch_profile", { hit: ["sketch_profile", "profile_p1"] }, ["sketch_profile", "profile_p1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
+  ["TEXT_SELECTION", "text", { hit: ["text", "TEXT_T1"] }, ["text", "TEXT_T1"], { raw: ["dimension", "DIM_D1"] }, ["dimension", "DIM_D1"]],
+  ["WORK_GEOMETRY", "work_geometry", { hit: ["work_geometry", "planes:W1"] }, ["work_geometry", "planes:W1"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
 ];
 
 const TOL = 1e-6;
@@ -234,34 +237,237 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     const filters = (await (await page.request.get(base + "/api/selection/filters")).json());
     assert.deepEqual(filters.enabled_kinds, [kind]);
   }
-  const pickInPage = (payload) => page.evaluate(async (body) => {
-    const r = await fetch("/api/selection/pick", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    return { status: r.status, body: await r.json().catch(() => ({})) };
-  }, payload);
+  // Real viewport picking: the camera and scene are read from the running Three.js renderer, a target's world
+  // geometry is projected to a canvas pixel, and page.mouse clicks that pixel so the product's own pointer handler
+  // raycasts and sends the pick.
+  async function hookThree() {
+    await page.evaluate(async () => {
+      const THREE = await import("three");
+      if (!window.__f1Hooked) {
+        window.__f1Hooked = true;
+        const lookAt = THREE.Object3D.prototype.lookAt;
+        THREE.Object3D.prototype.lookAt = function (...args) { if (this.isPerspectiveCamera) window.__f1Camera = this; return lookAt.apply(this, args); };
+        const update = THREE.Object3D.prototype.updateMatrixWorld;
+        THREE.Object3D.prototype.updateMatrixWorld = function (...args) { if (this.isScene) window.__f1Scene = this; return update.apply(this, args); };
+      }
+    });
+    await page.waitForFunction(() => window.__f1Camera && window.__f1Scene);
+    await settle();
+  }
+  const settle = () => page.waitForFunction(() => new Promise((done) => {
+    const c = window.__f1Camera, key = () => c.matrixWorld.elements.map((v) => v.toFixed(6)).join();
+    const first = key(); let frames = 0;
+    const step = () => (++frames < 8 ? requestAnimationFrame(step) : done(key() === first)); requestAnimationFrame(step);
+  }), null, { polling: 100 });
+  const LOCATE = async ({ spec, ids, xyz }) => {
+    const THREE = await import("three");
+    const logic = await import("/static/selection_filters.js");
+    const state = await (await fetch("/api/selection/filters")).json();
+    const camera = window.__f1Camera, scene = window.__f1Scene, canvas = document.querySelector("#view canvas");
+    const rect = canvas.getBoundingClientRect(), raycaster = new THREE.Raycaster();
+    scene.updateMatrixWorld(); camera.updateMatrixWorld();
+    const id = (v) => ids[v] ?? v;
+    const identities = (hit) => {
+      const d = hit.object.userData, out = [];
+      if (d.bodyId && hit.object.isMesh && d.bodyMesh) {
+        out.push(["body", d.bodyId]);
+        const face = d.bodyMesh.tri_face_ids?.[hit.faceIndex];
+        if (face !== undefined) out.push(["body_face", `${d.bodyId}:body_face:${face}`]);
+      } else if (d.bodyId && d.edgeId !== undefined) out.push(["body_edge", `${d.bodyId}:body_edge:${d.edgeId}`]);
+      if (d.sketchId) out.push([d.sketchKind === "point" ? "sketch_point" : "sketch_curve", d.sketchId]);
+      else if (d.selectionKind) out.push([d.selectionKind, d.selectionId]);
+      return out;
+    };
+    const productHit = (hit) => {  // the same mapping index.html viewportSelectionHits() applies
+      const d = hit.object.userData;
+      if (d.bodyId && hit.object.isMesh && d.bodyMesh) {
+        const bodyKind = state.enabled_kinds.includes("body"), face = d.bodyMesh.tri_face_ids[hit.faceIndex];
+        return { kind: bodyKind ? "body" : "body_face", id: bodyKind ? d.bodyId : `${d.bodyId}:body_face:${face}`, distance: hit.distance, occludes: true };
+      }
+      if (d.bodyId && d.edgeId !== undefined) return { kind: "body_edge", id: `${d.bodyId}:body_edge:${d.edgeId}`, distance: hit.distance, occludes: false };
+      if (d.sketchId) return { kind: d.sketchKind === "point" ? "sketch_point" : "sketch_curve", id: d.sketchId, distance: hit.distance, occludes: false };
+      if (d.selectionKind) return { kind: d.selectionKind, id: d.selectionId, distance: hit.distance, occludes: false };
+      return null;
+    };
+    const castAt = (px, py) => {
+      raycaster.setFromCamera(new THREE.Vector2((px - rect.left) / rect.width * 2 - 1, -((py - rect.top) / rect.height) * 2 + 1), camera);
+      return raycaster.intersectObjects(scene.children, true).filter((h) => h.object.visible && identities(h).length);
+    };
+    const toPixel = (v) => { const p = v.clone().project(camera); return [rect.left + (p.x + 1) * rect.width / 2, rect.top + (1 - p.y) * rect.height / 2, p.z]; };
+    const matches = (h, [kind, ident]) => identities(h).some(([k, i]) => k === kind && i === id(ident));
+    const objectsFor = (target) => { const found = []; scene.traverse((o) => { if (o.visible && o.geometry && identities({ object: o, faceIndex: 0 }).length) found.push(o); }); return found.filter((o) => {
+      const [kind, ident] = target, full = id(ident), d = o.userData;
+      if (kind === "body_face") return d.bodyId && o.isMesh && full.startsWith(d.bodyId + ":");
+      if (kind === "body") return d.bodyId === full && o.isMesh;
+      return identities({ object: o, faceIndex: 0 }).some(([k, i]) => k === kind && i === full);
+    }); };
+    const samples = (o, target) => {
+      const pos = o.geometry.attributes.position, idx = o.geometry.index, pts = [], world = (i) => new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const local = target && target[0] === "body_face" ? id(target[1]).split(":").pop() : null;
+      if (o.isMesh && !o.isSprite && pos) {
+        const count = idx ? idx.count / 3 : pos.count / 3;
+        for (let t = 0; t < count; t++) {
+          if (local !== null && String(o.userData.bodyMesh?.tri_face_ids?.[t]) !== local) continue;
+          const v = [0, 1, 2].map((k) => world(idx ? idx.getX(3 * t + k) : 3 * t + k));
+          for (const w of [[1 / 3, 1 / 3, 1 / 3], [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6]]) pts.push(v[0].clone().multiplyScalar(w[0]).addScaledVector(v[1], w[1]).addScaledVector(v[2], w[2]));
+        }
+      } else if (o.isLine && pos) {
+        const step = o.isLineSegments ? 2 : 1;
+        for (let i = 0; i + 1 < pos.count; i += step) for (const t of [0.2, 0.35, 0.5, 0.65, 0.8]) pts.push(world(i).lerp(world(i + 1), t));
+      }
+      pts.push(new THREE.Vector3().setFromMatrixPosition(o.matrixWorld));
+      return pts;
+    };
+    const offsets = [[0, 0]]; for (const r of [2, 4, 7, 11]) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) offsets.push([dx * r, dy * r]);
+    const usable = (px, py) => px > rect.left + 20 && px < rect.right - 20 && py > rect.top + 20 && py < rect.bottom - 20 && document.elementFromPoint(px, py) === canvas;
+    const firstOccluder = (hits, except) => hits.find((h) => h.object.isMesh && !h.object.isSprite && h.object.userData.bodyId && !except(h));
+    let seeds = [], test;
+    if (spec.empty) {
+      for (let y = rect.top + 40; y < rect.bottom - 40; y += 40) for (let x = rect.left + 40; x < rect.right - 40; x += 40) seeds.push([x, y]);
+      test = (hits) => hits.length === 0;
+    } else if (spec.through) {
+      objectsFor(["body", spec.through[1]]).forEach((o) => samples(o).forEach((v) => seeds.push(toPixel(v))));
+      test = (hits) => {
+        const bodies = hits.filter((h) => h.object.isMesh && h.object.userData.bodyId).map((h) => h.object.userData.bodyId);
+        const chosen = logic.resolveHits(hits.map(productHit).filter(Boolean), state);
+        return bodies[0] === spec.through[0] && bodies.includes(spec.through[1]) && chosen?.kind === "body" && chosen.id === spec.through[1];
+      };
+    } else if (spec.hit) {
+      objectsFor(spec.via || spec.hit).forEach((o) => samples(o, spec.via || spec.hit).forEach((v) => seeds.push(toPixel(v))));
+      if (spec.near && xyz[spec.near]) { const [nx, ny] = toPixel(new THREE.Vector3(...xyz[spec.near])); seeds.sort((a, b) => Math.hypot(a[0] - nx, a[1] - ny) - Math.hypot(b[0] - nx, b[1] - ny)); }
+      test = (hits) => {
+        if (spec.via && !hits.some((h) => matches(h, spec.via))) return false;
+        const ordered = hits.map(productHit).filter(Boolean).sort((a, b) => a.distance - b.distance);
+        const chosen = logic.resolveHits(ordered, state);
+        if (!chosen || chosen.kind !== spec.hit[0] || chosen.id !== id(spec.hit[1])) return false;
+        const barrier = ordered.find((h) => h.occludes && h !== chosen);
+        const rival = ordered.find((h) => h !== chosen && state.enabled_kinds.includes(h.kind) && h.id !== chosen.id);
+        // an exact tie is coincident geometry (P1 on P2), ordered the same way the product orders it
+        const ambiguous = rival && Math.abs(rival.distance - chosen.distance) > 1e-9 && rival.distance <= chosen.distance + 1e-3;
+        return (!barrier || chosen.occludes || chosen.distance < barrier.distance - 1e-3) && !ambiguous;
+      };
+    } else if (spec.raw) {
+      const objects = objectsFor(spec.raw);
+      if (objects.length) {
+        objects.forEach((o) => samples(o, spec.raw).forEach((v) => seeds.push(toPixel(v))));
+        test = (hits) => {
+          const mine = hits.find((h) => matches(h, spec.raw));
+          if (!mine) return false;
+          const front = firstOccluder(hits, (h) => matches(h, spec.raw));
+          return !front || mine.distance <= front.distance + 1e-3;
+        };
+      } else {  // the filter hides this entity's marker: click its catalog anchor
+        const anchor = new THREE.Vector3(...xyz[id(spec.raw[1])]), range = anchor.distanceTo(camera.position);
+        const pixel = range * 2 * Math.tan(camera.fov * Math.PI / 360) / rect.height;
+        seeds.push(toPixel(anchor)); spec = { ...spec, anchor: anchor.toArray() };
+        // visible when no body face is nearer than the hidden marker's own radius (glyph 0.24, label half-height 0.31)
+        test = (hits) => { const front = hits.find((h) => h.object.isMesh && h.object.userData.bodyId); return (!front || front.distance >= range - 0.2) && raycaster.ray.distanceToPoint(anchor) < 1.5 * pixel; };
+        offsets.splice(1, offsets.length, [1, 0], [-1, 0], [0, 1], [0, -1]);
+      }
+    }
+    for (const [sx, sy, sz] of seeds) {
+      if (sz !== undefined && (sz < -1 || sz > 1)) continue;
+      for (const [dx, dy] of offsets) {
+        const px = Math.round(sx + dx), py = Math.round(sy + dy);
+        if (!usable(px, py)) continue;
+        // sub-pixel jitter keeps the pick off grazing rays where float noise could flip the product's own raycast
+        if (![[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]].every(([jx, jy]) => test(castAt(px + jx, py + jy)))) continue;
+        const hits = castAt(px, py);
+        if (test(hits, px, py)) return { x: px, y: py, anchor: spec.anchor || null,
+          hits: hits.slice(0, 6).map((h) => identities(h).map((p) => p.join("=")).join("|") + "@" + h.distance.toFixed(3)) };
+      }
+    }
+    return null;
+  };
+  async function locate(spec, fx) {
+    const xyz = fx.xyz || {};
+    // orbit in steps over the full polar range (below the sketch plane included), then around it
+    const drags = [[0, 0], ...Array(6).fill([0, 200]), [0, -1200], ...Array(6).fill([0, -200]), ...Array(4).fill([300, 0])];
+    for (const [dx, dy] of drags) {
+      if (dx || dy) {
+        const start = await page.evaluate(LOCATE, { spec: { empty: true }, ids: fx, xyz });
+        assert.ok(start, "no empty viewport pixel to start an orbit drag");
+        await page.mouse.move(start.x, start.y); await page.mouse.down();
+        await page.mouse.move(start.x + dx, start.y + dy, { steps: 12 }); await page.mouse.up();
+        await settle();
+      }
+      const at = await page.evaluate(LOCATE, { spec, ids: fx, xyz });
+      if (at) return at;
+    }
+    throw new Error("no visible viewport pixel for " + JSON.stringify(spec));
+  }
+  async function clickViewport(spec, fx) {
+    const at = await locate(spec, fx);
+    const response = page.waitForResponse((r) => r.url().endsWith("/api/selection/pick") && r.request().method() === "POST");
+    await page.mouse.click(at.x, at.y);
+    const r = await response;
+    const body = await r.json().catch(() => ({}));
+    console.log("F1-VIEWPORT-CLICK " + JSON.stringify({ spec, x: at.x, y: at.y, anchor: at.anchor, hits: at.hits, request: r.request().postDataJSON(), status: r.status(), selection: body.selection ? [body.selection.kind, body.selection.id] : null, error: body.error || null }));
+    return { status: r.status(), body };
+  }
+  async function clickTimeline(node) {
+    const row = page.locator(`#history li[data-id="${node}"]`);
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    const response = page.waitForResponse((r) => r.url().endsWith("/api/selection/pick") && r.request().method() === "POST");
+    await page.mouse.click(box.x + 12, box.y + box.height / 2);
+    const r = await response;
+    return { status: r.status(), body: await r.json().catch(() => ({})) };
+  }
+  // The invalid click must not return the forbidden entity: the pick is rejected, or the filter resolves the
+  // same pixel to an entity of the enabled kind. Either way the document and saved bytes are unchanged.
+  async function filteredOut(drive, kind, forbidden, row) {
+    const before = await state(true);
+    const r = await drive();
+    const selection = r.body.selection;
+    const rejected = r.status >= 400 || r.body.ok === false;
+    assert.ok(rejected || (selection && selection.kind === kind && !(selection.kind === forbidden[0] && selection.id === forbidden[1])),
+      "invalid click returned " + JSON.stringify(r).slice(0, 300));
+    if (!rejected) assert.notEqual(selection.kind, forbidden[0], "filter returned the forbidden kind");
+    console.log("F1-INVALID-OUTCOME " + JSON.stringify({ row, outcome: rejected ? "rejected" : "type-filtered", status: r.status, error: r.body.error || null, selection: selection ? [selection.kind, selection.id] : null }));
+    const after = await state(false);
+    assert.deepEqual(after.signature, before.signature);
+    assert.equal(after.saved, before.saved);
+  }
   const fixtureIds = "viewer.SESSION = selection_fixture(BACKUP)\nimport selection_filters as filters\n"
     + "mesh = viewer.SESSION.dag.body_meshes['BODY_A']\ntop = next(f for f in mesh['face_frames'] if f['normal'][2] > 0.99)\n"
     + "vertex = next(v for v in filters.body_vertices(mesh) if v['xyz'] == [0, 0, 0])\n"
     + "out.update(face_top=f\"BODY_A:body_face:{top['id']}\", edge_e1=f\"BODY_A:body_edge:{mesh['edge_frames'][0]['id']}\", "
-    + "vertex_v1=f\"BODY_A:{vertex['id']}\", profile_p1=viewer.SESSION.payload()['sketch']['profiles'][0]['id'])\n";
-  for (const [suffix, kind, pickKind, pickId, badKind, badId] of SELECTION) {
+    + "vertex_v1=f\"BODY_A:{vertex['id']}\", profile_p1=viewer.SESSION.payload()['sketch']['profiles'][0]['id'])\n"
+    + "out['xyz'] = {i: e['xyz'] for group in filters._catalog(viewer.SESSION).values() for i, e in group.items() if isinstance(e.get('xyz'), list)}\n";
+  for (const [suffix, kind, target, expected, invalid, forbidden] of SELECTION) {
     await t.test(SEL + suffix, async () => {
       const fx = await setup(fixtureIds);
       const id = (v) => fx[v] ?? v;
+      await hookThree();
       await enableKind(kind);
-      const hit = await pickInPage({ kind: pickKind, id: id(pickId) });
+      const before = await state(false);
+      const hit = target.timeline ? await clickTimeline(target.timeline) : await clickViewport(target, fx);
       assert.equal(hit.status, 200, JSON.stringify(hit));
-      assert.deepEqual([hit.body.selection.kind, hit.body.selection.id], [pickKind, id(pickId)]);
-      await rejectsUnchanged(() => pickInPage({ kind: badKind, id: id(badId) }));
+      assert.deepEqual([hit.body.selection.kind, hit.body.selection.id], [expected[0], id(expected[1])]);
+      const entity = hit.body.selection;
+      if (suffix === "BODY_FACES") assert.equal(entity.owner, "BODY_A");
+      if (suffix === "BODY_VERTICES") assert.deepEqual(entity.xyz, [0, 0, 0]);
+      if (suffix === "SKETCH_POINTS") assert.deepEqual(entity.xyz.map((v) => Math.round(v * 1e9) / 1e9), [2, 3, 0]);
+      if (suffix === "DIMENSIONS") assert.equal(entity.value, 10);
+      if (suffix === "TEXT_SELECTION") assert.ok(JSON.stringify(entity).includes("\"A1\""), JSON.stringify(entity));
+      const after = await state(false);
+      assert.deepEqual(after.signature, before.signature, "selection changed geometry, topology or solve state");
+      await filteredOut(() => clickViewport(invalid, fx), kind, [forbidden[0], id(forbidden[1])], suffix);
     });
   }
   await t.test(SEL + "SELECT_THROUGH", async () => {
-    await setup(fixtureIds);
+    const fx = await setup(fixtureIds);
+    await hookThree();
     await enableKind("body", true);
-    const hit = await pickInPage({ ray: { origin: [45, 5, 30], direction: [0, 0, -1] } });
+    const before = await state(false);
+    const hit = await clickViewport({ through: ["B_FRONT", "B_BACK"] }, fx);
     assert.equal(hit.status, 200, JSON.stringify(hit));
-    assert.ok(hit.body.selection.id, JSON.stringify(hit.body));
-    await rejectsUnchanged(() => pickInPage({ ray: { origin: [100, 100, 30], direction: [0, 0, -1] } }));
+    assert.deepEqual([hit.body.selection.kind, hit.body.selection.id], ["body", "B_BACK"]);
+    assert.deepEqual((await state(false)).signature, before.signature);
+    await rejectsUnchanged(() => clickViewport({ empty: true }, fx));
   });
+
 
   await t.test("CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_SOLID_MODIFY_COMBINE_JOIN_CUT_INTERSECT", async () => {
     for (const [operation, volume] of [["union", 1500], ["difference", 500], ["intersection", 500]]) {
