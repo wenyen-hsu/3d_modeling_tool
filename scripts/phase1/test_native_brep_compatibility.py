@@ -128,6 +128,26 @@ class NativeBrepCompatibilityTests(unittest.TestCase):
         self.assertEqual(reopened.dag.body.kind, "sheet")
         self.assertTrue(all(body.native_exact for body in reopened.dag.bodies.values()))
 
+    def test_form_conversion_preserves_body_metadata_and_mesh_provenance(self):
+        for op in ("form_box", "form_from_quad_mesh"):
+            with self.subTest(op=op):
+                self.session.dag.load_definitions([])
+                self.session.apply("box", {})
+                original = self.session.dag.active_body_id
+                cage = viewer._hist._form.form_box()
+                params = {key: cage[key] for key in ("vertices", "faces")} if op == "form_from_quad_mesh" else {}
+                self.session.form_action({"action": "apply", "op": op, "params": params})
+                self.session.form_action({"action": "apply", "op": "form_to_brep", "params": {"form_id": self.session.dag.active_form_id}})
+                converted = self.session.dag.active_body_id
+                self.assertTrue(self.session.dag.bodies[original].native_exact)
+                self.assertFalse(self.session.dag.bodies[converted].native_exact)
+                self.assertEqual(self.session.dag.body_ops[converted], "form_to_brep")
+                reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / f"{op}-reopened.json")
+                reopened.load_document(json.loads(self.session.save_document_to_backup()))
+                self.assertTrue(reopened.dag.bodies[original].native_exact)
+                self.assertFalse(reopened.dag.bodies[converted].native_exact)
+                self.assertAlmostEqual(reopened.dag.bodies[converted].volume(), self.session.dag.body.volume())
+
     def test_legacy_native_history_fields_have_typed_defaults(self):
         for op, field, value in (("box", "length", 17), ("cylinder", "radius", 7), ("revolve", "outer", 7)):
             with self.subTest(op=op):

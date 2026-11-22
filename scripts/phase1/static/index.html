@@ -170,6 +170,15 @@
     #sketch-tool-progress { color: var(--muted); margin: 5px 0; }
     #sketch-tool-error { color: var(--warn); }
     #sketch-tool-panel[hidden] { display: none; }
+    #form-toolbar select { max-width: 140px; background: var(--btn); color: var(--text); border: 1px solid var(--hair); border-radius: 3px; padding: 4px; }
+    #form-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    #form-panel label { grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 6px; }
+    #form-panel input, #form-panel textarea, #form-panel select { width: 100%; box-sizing: border-box; }
+    #form-panel textarea { resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--hair); font: 11px monospace; }
+    #form-panel .form-filter { display: flex; align-items: center; gap: 6px; }
+    #form-panel .form-filter input { width: auto; }
+    #form-status { overflow-wrap: anywhere; }
+    #form-status.error { color: #ff9292; }
     #logpane {
       background: var(--panel);
       border-right: 1px solid var(--line);
@@ -421,6 +430,7 @@
       <label class="locale-label"><span data-i18n="workbench.language_label">Language / 語言</span><select id="workbench-locale" data-i18n-aria-label="workbench.language_label" aria-label="Language / 語言"><option value="en">English</option><option value="zh-TW">繁體中文</option></select></label>
     </header>
     <nav id="toolbar">
+      <div class="tg" id="form-toolbar"></div>
       <div class="tg">
         <div class="tg-name"><span data-i18n="selectionFilters.selection">Selection</span></div>
         <div class="tg-tools"><button type="button" popovertarget="selection-filters-menu"><svg><use href="#i-point"/></svg><span data-i18n="selectionFilters.title">Selection Filters</span></button></div>
@@ -639,6 +649,7 @@
         <div id="filtered-selection-error" role="alert"></div>
       </section>
       <section id="kinematics-panel" class="workbench-panel" aria-label="Assembly kinematics" data-i18n-aria-label="kinematics.title"></section>
+      <section id="form-panel" class="workbench-panel" aria-label="Form" data-i18n-aria-label="form.title"></section>
       <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
         <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
         <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
@@ -1353,6 +1364,7 @@
   <script src="/static/assembly-kinematics.js"></script>
   <script src="/static/brep-features.js" defer></script>
   <script src="/static/brep-analysis.js" defer></script>
+  <script src="/static/form.js"></script>
   <!-- workbench-modules -->
   <script type="module">
     import * as THREE from "three";
@@ -2176,6 +2188,9 @@
       isBusy: () => workbenchBusy, setBusy: setWorkbenchBusy,
     });
 
+    const formUI = window.FormTools.mount({ THREE, scene, post, show,
+      getBusy: () => workbenchBusy, setBusy: setWorkbenchBusy, ui: workbenchUI });
+
     function resize() {
       const w = view.clientWidth, h = view.clientHeight;
       camera.aspect = w / Math.max(h, 1);
@@ -2994,6 +3009,7 @@
       renderSolidPatternActiveBody(mesh);
       renderMeshBodies(mesh);
       renderMeshTools(mesh);
+      formUI.render(mesh);
       renderDocumentStatus(mesh.document_status);
       clearPartGroup();
       partGroup = new THREE.Group();
@@ -3103,7 +3119,7 @@
           max: box.max.map((value, i) => Math.max(value, ...referencePoints.map((p) => p[i]))),
         };
       }
-      fit(box);
+      fit(formUI.bounds(box, mesh.forms));
       renderSelectionReadout(mesh);
       renderThreadCallout(mesh);
       const pl = mesh.plane;
@@ -7512,6 +7528,7 @@
     canvas.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       pointerDown = { clientX: ev.clientX, clientY: ev.clientY, id: null, pointerId: ev.pointerId, button: ev.button };
+      if (formUI.filterEnabled()) return;
       if (workbenchBusy || pressPullPending || holePending || threadPending || pressPullSelectionInFlight || pressPullOperationInFlight || featureSelectionInFlight || featureOperationInFlight) return;
       if (filterBusy || !filterState.enabled_kinds.includes("sketch_point")) return;
       if (!sketchGroup) return;
@@ -7544,6 +7561,14 @@
       pointerDown = null;
       if (workbenchBusy || pressPullSelectionInFlight || pressPullOperationInFlight || featureSelectionInFlight || featureOperationInFlight) return;
       if (filterBusy) return;
+      if (!dragged) {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const solidDistance = raycaster.intersectObjects(bodyFaceMeshes, false)[0]?.distance ?? Infinity;
+        if (await formUI.pick(raycaster, solidDistance)) return;
+      }
       if (pressPullPending || holePending || threadPending) {
         if (dragged) return;
         if (!faceMesh || !current) {
