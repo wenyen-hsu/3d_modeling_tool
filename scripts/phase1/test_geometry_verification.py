@@ -103,6 +103,28 @@ class GeometryVerificationTests(unittest.TestCase):
         self.assert_final(target, expected)
         self.assertEqual(target.geometry_verification_status()["notice_key"], "geometry_replayed")
 
+    def test_direct_base_feature_save_opens_through_spawn_replay(self):
+        source = viewer.Session()
+        source.apply("box", {"length": 4, "width": 4, "height": 4, "origin": [12, 0, 0]})
+        source.change_modeling_mode("direct")
+        source.change_modeling_mode("create_base_feature", source.dag.active_body_id)
+        self.assertEqual([node["op"] for node in source.payload()["history"]], ["base_feature"])
+        document = source.save_document(include_replay=True)
+        verification = viewer._geometry_verification
+        with patch.object(verification, "_pool", None), patch.dict(os.environ, {"CADWORKBENCH_REPLAY_CACHE": "0"}):
+            try:
+                target = viewer.Session()
+                self.assertEqual(target.load_document(document)["geometry_verification"]["status"], "unverified")
+                self.assert_final(target, source)
+                self.assertEqual(verification._pool._mp_context.get_start_method(), "spawn")
+                self.assertAlmostEqual(target.dag.body.volume(), 64, places=9)
+                self.assertEqual(target.dag.modeling_mode, "parametric")
+                self.assertTrue(target.geometry_verification_status()["replaced"])
+                self.assertEqual(target.set_document_name("Base Feature reopened")["document"]["name"], "Base Feature reopened")
+            finally:
+                if verification._pool is not None:
+                    verification._pool.shutdown(wait=True)
+
     def test_failed_history_replay_rejects_atomically_and_restores_previous_document(self):
         _, document = self.cylinder()
         document["history"][0]["params"]["radius"] = -3

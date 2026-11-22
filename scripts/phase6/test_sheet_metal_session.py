@@ -2,16 +2,26 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from http.server import ThreadingHTTPServer
 import math
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.request import urlopen
+
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+from OCP.IFSelect import IFSelect_RetDone
+from OCP.STEPControl import STEPControl_Reader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase1"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sheet_metal as sm
+import viewer
 from viewer import HistoryReplayError, Session, _document_content_digest, _hist
 
 
@@ -194,6 +204,41 @@ class SheetMetalSessionTests(unittest.TestCase):
                 self.session.undo()
                 self.session.undo()
                 self.assertEqual(self.session.payload()["sheet_metal"], before)
+
+    def test_three_bend_step_exports_have_independent_readback_volume(self):
+        body_id = self.three_corner()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(viewer, "SESSION", self.session):
+                for mode in sm.CORNER_MODES:
+                    with self.subTest(mode=mode):
+                        self.apply("sm_corner_relief", body_id=body_id, bends=["b0", "b1", "b2"], shape=mode, size=2)
+                        body = self.session.dag.body
+                        for scope in ("active", "all"):
+                            expected = body.volume() if scope == "active" else sum(solid.volume() for solid in self.session.dag.bodies.values())
+                            with urlopen(f"http://127.0.0.1:{server.server_port}/api/step/export?scope={scope}", timeout=30) as response:
+                                self.assertEqual(response.status, 200)
+                                self.assertEqual(response.headers["Content-Type"], "application/step")
+                                path = Path(self.home.name) / f"{mode}-{scope}.step"
+                                path.write_bytes(response.read())
+                            reader = STEPControl_Reader()
+                            self.assertEqual(reader.ReadFile(str(path)), IFSelect_RetDone)
+                            self.assertGreater(reader.TransferRoots(), 0)
+                            shape = reader.OneShape()
+                            self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                            properties = GProp_GProps()
+                            BRepGProp.VolumeProperties_s(shape, properties)
+                            self.near(properties.Mass(), expected)
+                            print(f"SHEET_METAL_STEP_READBACK mode={mode} scope={scope} expected={expected:.9f} actual={properties.Mass():.9f}", flush=True)
+                        self.assertIsInstance(body, self.session.dag.safe.Solid)
+                        self.assertEqual(body.native_exact, self.session.dag.sheet_metal["sheets"][body_id].solid.native_exact)
+                        self.session.undo()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_three_bend_invalid_modes_are_atomic(self):
         body = self.three_corner(parallel=True)

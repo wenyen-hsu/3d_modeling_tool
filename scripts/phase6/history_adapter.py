@@ -165,7 +165,8 @@ def replay(op, params, node_id, state, bodies, safe):
         elif op == "sm_corner_relief":
             model = sm.sm_corner_relief(model, **p)
     state["sheets"][body_id] = model
-    bodies[body_id] = model.solid
+    solid = model.solid
+    bodies[body_id] = safe.Solid(solid.backend, solid.raw, native_exact=solid.native_exact)
     return body_id
 
 
