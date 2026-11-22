@@ -2796,8 +2796,10 @@ class Session:
         if not 1 <= len(name) <= 120 or not 0 < len(source) <= candidate.safe.MAX_EXCHANGE_BYTES:
             raise DocumentError("invalid_exchange", "invalid exchange filename or size")
         try:
-            if suffix == "dxf":
-                candidate.add("sketch", _dxf_sketch(source))
+            if suffix in {"dxf", "dwg"}:
+                candidate.add("sketch", _dxf_sketch(
+                    _exchange.convert_dwg(source, "DXF") if suffix == "dwg" else source
+                ))
             elif suffix in candidate.safe.EXCHANGE_SOLID_FORMATS:
                 candidate.add("import_solid", {
                     "format": suffix, "source": base64.b64encode(source).decode("ascii"),
@@ -6263,6 +6265,8 @@ class Handler(BaseHTTPRequestHandler):
                 format = data.get("format")
                 if format == "dxf":
                     result = _exchange.export_design_dxf(SESSION, path)
+                elif format == "dwg":
+                    result = _exchange.export_design_dwg(SESSION, path)
                 elif format == "sketch-dxf":
                     sketch = data.get("sketch")
                     if not isinstance(sketch, str) or not sketch:

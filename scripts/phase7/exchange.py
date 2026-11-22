@@ -6,7 +6,9 @@ import hashlib
 import importlib.util
 import io
 import math
+import os
 import struct
+import subprocess
 import tempfile
 import zipfile
 from importlib.metadata import version
@@ -26,6 +28,47 @@ def _atomic_writer():
 
 
 atomic_write_bytes = _atomic_writer()
+
+
+def convert_dwg(source: bytes, output_format: str) -> bytes:
+    converter = os.environ.get("CAD_WORKBENCH_ODAFC")
+    if not converter or not Path(converter).is_absolute():
+        raise ValueError("DWG exchange requires an absolute CAD_WORKBENCH_ODAFC executable path")
+    if output_format not in {"DWG", "DXF"}:
+        raise ValueError("unsupported ODA output format")
+    input_format = "DXF" if output_format == "DWG" else "DWG"
+    with tempfile.TemporaryDirectory(prefix="cad-dwg-") as directory:
+        root = Path(directory)
+        incoming, outgoing = root / "input", root / "output"
+        incoming.mkdir()
+        outgoing.mkdir()
+        (incoming / f"drawing.{input_format.lower()}").write_bytes(source)
+        environment = dict(os.environ)
+        environment["LD_LIBRARY_PATH"] = str(Path(converter).parent) + (
+            os.pathsep + environment["LD_LIBRARY_PATH"] if environment.get("LD_LIBRARY_PATH") else ""
+        )
+        environment.setdefault("QT_QPA_PLATFORM", "xcb")
+        try:
+            subprocess.run(
+                [converter, str(incoming), str(outgoing), "ACAD2018", output_format,
+                 "0", "0", f"*.{input_format}"],
+                cwd=root, env=environment, check=True, timeout=10,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            result = outgoing / f"drawing.{output_format.lower()}"
+            if not 0 < result.stat().st_size <= 16 * 1024 * 1024:
+                raise ValueError("ODA conversion exceeds the exchange size limit")
+            return result.read_bytes()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("ODA File Converter could not convert the drawing") from exc
+
+
+def export_design_dwg(session, path):
+    with tempfile.TemporaryDirectory(prefix="cad-dwg-export-") as directory:
+        dxf = Path(directory) / "drawing.dxf"
+        export_design_dxf(session, dxf)
+        content = convert_dwg(dxf.read_bytes(), "DWG")
+    return _write(path, content, "dwg", unit="mm")
 
 
 def _write(path, content, format, **details):
@@ -154,17 +197,19 @@ def _export_dxf(session, path, sketch_id=None):
         def pair(code, value):
             rows.extend((str(code), str(value)))
         for _, sk in sketches:
-            for line in sk.get("lines", {}).values():
+            for entity_id, line in sk.get("lines", {}).items():
                 ends = line["points"] if isinstance(line, dict) else line
-                layer = line.get("layer", "0") if isinstance(line, dict) else "0"
+                layer = sk.get("source_layers", {}).get(
+                    entity_id, line.get("layer", "0") if isinstance(line, dict) else "0"
+                )
                 a, b = [sk["points"][pid] for pid in ends]
                 pair(0, "LINE")
                 pair(8, layer)
                 for code, value in zip((10, 20, 30, 11, 21, 31), (*a, 0, *b, 0)):
                     pair(code, value)
-            for circle in sk.get("circles", {}).values():
+            for entity_id, circle in sk.get("circles", {}).items():
                 pair(0, "CIRCLE")
-                pair(8, circle.get("layer", "0"))
+                pair(8, sk.get("source_layers", {}).get(entity_id, circle.get("layer", "0")))
                 center = sk["points"][circle["center"]]
                 for code, value in zip((10, 20, 30, 40), (*center, 0, circle["r"])):
                     pair(code, value)
