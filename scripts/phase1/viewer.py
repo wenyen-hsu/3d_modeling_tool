@@ -990,7 +990,7 @@ class Session:
 
     @property
     def log(self) -> list[dict]:
-        return self.dag.to_list()
+        return self.dag.timeline()
 
     @property
     def mesh(self):
@@ -1047,7 +1047,7 @@ class Session:
             "geometry_verification": dict(self._geometry_verification),
             "checksum": state.get("checksum"),
             "name": self.document_name,
-            "feature_count": len(self.dag.order),
+            "feature_count": 0 if self.dag.modeling_mode == "direct" else len(self.dag.order),
         }
 
     def _set_document_integrity_state(
@@ -1059,7 +1059,7 @@ class Session:
             "checksum": checksum,
         }
 
-    def _run_modeling_command(self, operation, *, record_history: bool = True, require_saveable: bool = False):
+    def _run_modeling_command(self, operation, *, record_history: bool = True, require_saveable: bool = False, discard_undo: bool = False):
         if self._modeling_command_depth:
             return operation()
         snapshot = {
@@ -1092,7 +1092,10 @@ class Session:
             definitions = _history_definitions(self.dag)
             if record_history and definitions != snapshot["definitions"]:
                 self._sync_native_components()
-                self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
+                if discard_undo:
+                    self.undo_stack.clear()
+                else:
+                    self.undo_stack.append(copy.deepcopy(snapshot["definitions"]))
                 self.redo_stack.clear()
                 self._trim_undo_redo_stacks()
                 if require_saveable:
@@ -1211,6 +1214,37 @@ class Session:
             "distance_mm": distance_mm,
         })
 
+    @_session_locked
+    def change_modeling_mode(self, action: str, body_id: str | None = None) -> dict:
+        if self.assembly is not None:
+            raise HistoryReplayError("modeling modes are unavailable while an assembly is displayed")
+        if action not in ("direct", "parametric", "create_base_feature"):
+            raise HistoryReplayError("unknown modeling mode action")
+        if action != "create_base_feature":
+            if body_id is not None:
+                raise HistoryReplayError("body_id is only accepted when creating a Base Feature")
+            if action == self.dag.modeling_mode:
+                return self.payload()
+        elif (
+            self.dag.modeling_mode != "direct"
+            or type(body_id) is not str
+            or body_id != self.dag.active_body_id
+            or body_id not in self.dag.bodies
+        ):
+            raise HistoryReplayError("creating a Base Feature requires a selected direct-model body")
+        return self._run_modeling_command(
+            lambda: self._change_modeling_mode(action), discard_undo=action == "direct"
+        )
+
+    def _change_modeling_mode(self, action: str) -> dict:
+        self.dag.rebuild()
+        if not self.dag.bodies:
+            raise HistoryReplayError("modeling mode changes require at least one solid body")
+        self.dag.freeze_geometry("direct_model" if action == "direct" else "base_feature")
+        self._surface_measurement = None
+        self._measurement_cache = {}
+        return self.payload()
+
     def _apply(self, op: str, extra: dict | None = None) -> dict:
         if op in _hist.MESH_PROCESSING_OPS:
             raise HistoryReplayError("use mesh_operation for mesh-processing commands")
@@ -1220,6 +1254,8 @@ class Session:
             if extra is not None and type(extra) is not dict:
                 raise HistoryReplayError("sheet-metal args must be an object")
         extra = dict(extra or {})
+        if self.dag.checkpoint is not None and "body_id" in extra and extra["body_id"] != self.dag.active_body_id:
+            raise HistoryReplayError("operation must reference the active body")
         native_assembly = any(node.params.get("output_mode") == "new_component" for node in self.dag.nodes.values())
         if op == "combine" and self.assembly is not None and not native_assembly:
             raise HistoryReplayError("combine is unavailable while an assembly is displayed")
@@ -1306,6 +1342,15 @@ class Session:
                     raise HistoryReplayError("stale face reference")
                 selection = {"kind": "face", "id": ident}
             query = _press_pull_face_query(self.dag.mesh, selection, query)
+            if self.dag.checkpoint is not None:
+                resolved = _hist.resolve_query(self.dag.mesh, query)
+                near, normal = query["near"], query["normal"]
+                if (
+                    math.dist(near, resolved["point"]) > 1e-6
+                    or sum(a * b for a, b in zip(normal, resolved["normal"]))
+                    / math.hypot(*normal) < 1 - 1e-6
+                ):
+                    raise HistoryReplayError("press_pull requires a current face query")
         elif query is None and op in (
             "fillet", "chamfer", "planar_cut", "plane_offset", "plane_tangent",
             "plane_perpendicular", "axis_edge",
@@ -1375,7 +1420,9 @@ class Session:
         return self.payload()
 
     @_session_locked
-    def select(self, kind: str | None, ident: int | str | None, body_id: object = None, point=None) -> dict:
+    def select(self, kind: str | None, ident: int | str | None, body_id: object = None, point=None, topology_revision=None) -> dict:
+        if self.dag.checkpoint is not None and topology_revision is None and isinstance(point, str):
+            topology_revision, point = point, None
         if kind == "mesh_body" and ident is not None:
             if body_id is not None:
                 raise ValueError("mesh body selection does not accept a solid body_id")
@@ -1385,6 +1432,10 @@ class Session:
                 raise ValueError(str(exc)) from exc
             return self.payload()
         if kind in ("face", "edge", "vertex") and ident is not None:
+            if self.dag.checkpoint is not None and (
+                topology_revision != self.dag.topology_revision or body_id is None
+            ):
+                raise ValueError("pick a current face or edge on the active body")
             if self.assembly is not None:
                 raise ValueError("face, edge and vertex selections are unavailable while an assembly is displayed")
             if body_id is not None and (type(body_id) is not str or body_id != self.dag.active_body_id):
@@ -2651,10 +2702,11 @@ class Session:
                 "checksum": None,
                 "code": "backup_missing" if exc.code == "backup_missing" else "backup_corrupt",
             }
+        history = document["history"]
         return {
             "available": True,
             "name": document.get("name"),
-            "feature_count": len(document.get("history") or []),
+            "feature_count": 0 if history and history[0]["op"] == "direct_model" else len(history),
             "checksum": digest,
         }
 
@@ -3030,7 +3082,7 @@ class Session:
     @_session_locked
     def mcp_snapshot(self) -> dict:
         mesh = self.dag.mesh or _hist.empty_mesh()
-        history = self.dag.to_list()
+        history = self.dag.timeline()
         for node in history:
             if node["op"] == "mesh_insert":
                 params = node["params"]
@@ -3096,6 +3148,7 @@ class Session:
             },
             "model": {
                 "has_solid": self.dag.body is not None,
+                "modeling_mode": self.dag.modeling_mode,
                 "backend": mesh.get("backend", "none"),
                 "faces": mesh.get("faces", 0),
                 "manifold": mesh.get("manifold", False),
@@ -3166,8 +3219,7 @@ class Session:
         mesh["bodies"] = [
             {
                 "id": body_id,
-                "op": self.dag.nodes[body_id.split(":result:")[0]].op
-                    if body_id.split(":result:")[0] in self.dag.nodes else self.dag.body_ops[body_id],
+                "op": self.dag.body_operation(body_id),
                 "native_exact": bool(self.dag.bodies[body_id].native_exact),
                 "kind": body_mesh.get("kind", "solid"),
                 "mesh": copy.deepcopy(body_mesh),
@@ -3230,8 +3282,8 @@ class Session:
             for fid, cage in self.dag.forms.items()
         ]
         mesh["active_form_id"] = self.dag.active_form_id
-        mesh["op"] = self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
-        history_payload = self.dag.to_list()
+        mesh["op"] = "solid_body" if self.dag.modeling_mode == "direct" else self.dag.nodes[self.dag.order[-1]].op if self.dag.order else "empty"
+        history_payload = self.dag.timeline()
         for node in history_payload:
             if node["op"] == "mesh_insert":
                 params = node["params"]
@@ -3253,6 +3305,8 @@ class Session:
                 _hist._sketch.solve(sk)
                 row["profile_summary"] = self.dag.safe.sketch_region_summary(sk)
         mesh["configuration_aspects"] = copy.deepcopy(self.dag.configuration_aspects())
+        mesh["modeling_mode"] = self.dag.modeling_mode
+        mesh["topology_revision"] = self.dag.topology_revision
         mesh["plane"] = dict(self.dag.plane)
         mesh["axis"] = dict(self.dag.axis)
         mesh["point"] = dict(self.dag.point)
@@ -3457,6 +3511,8 @@ class Session:
             return self.fail_payload(exc)
 
     def _sketch_action(self, action: str, data: dict) -> dict:
+        if self.dag.modeling_mode == "direct":
+            raise HistoryReplayError("sketch editing requires Parametric Modeling Mode")
         skmod = _hist._sketch
         legacy_sketch_pattern = action in ("pattern_rect", "pattern_circ", "update_pattern") or (action == "mirror" and "params" in data)
         if legacy_sketch_pattern or action in ("arc", "update_arc"):
@@ -6081,9 +6137,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(
                     200,
                     SESSION.select(
-                        data.get("kind"), data.get("id"), data.get("body_id"), data.get("point")
+                        data.get("kind"), data.get("id"), data.get("body_id"), data.get("point"), data.get("topology_revision")
                     ),
                 )
+                return
+            if parsed.path == "/api/session/modeling-mode":
+                if type(data) is not dict or set(data) - {"action", "body_id"}:
+                    raise ValueError("invalid modeling mode request")
+                self._json(200, SESSION.change_modeling_mode(data.get("action"), data.get("body_id")))
                 return
             if parsed.path == "/api/session/active-body":
                 self._json(200, SESSION.select_body(data.get("body_id")))

@@ -821,7 +821,7 @@ test("Combine target and tool labels render localized body text across locale sw
   }
 });
 test("sketch panel text markers use the translator's span contract", () => {
-  const panelStart = indexSource.indexOf('<section class="workbench-panel"');
+  const panelStart = indexSource.indexOf('<section class="workbench-panel" aria-labelledby="sketch-constraints-heading"');
   const panelEnd = indexSource.indexOf("</section>", panelStart);
   assert.ok(panelStart >= 0 && panelEnd > panelStart);
   const panel = indexSource.slice(panelStart, panelEnd);
@@ -832,6 +832,24 @@ test("sketch panel text markers use the translator's span contract", () => {
   }
   assert.ok(markers.some(([, , key]) => key === "workbench.sketch_selection_hint"));
   assert.ok(markers.some(([, , key]) => key === "workbench.sketch_entity_ids"));
+});
+test("current modeling mode can retranslate without another model operation", () => {
+  const workbench = loadWorkbench();
+  const tag = indexSource.match(/<([a-z]+) id="modeling-mode-current"/i)?.[1];
+  assert.ok(tag, "mode readout is rendered");
+  const readout = element(tag, { "data-i18n": "workbench.parametric_mode" });
+  for (const [key, expected] of [
+    ["parametric_mode", "參數化建模模式"],
+    ["direct_mode", "直接建模模式"],
+  ]) {
+    workbench.ui.setLocale("en");
+    readout.setAttribute("data-i18n", `workbench.${key}`);
+    workbench.ui.applyTranslations(readout);
+    assert.match(readout.textContent, /Modeling Mode/);
+    workbench.ui.setLocale("zh-TW");
+    workbench.ui.applyTranslations(readout);
+    assert.equal(readout.textContent, expected);
+  }
 });
 test("sketch sidebar status interpolates the translated state and DOF", () => {
   const { ui } = loadWorkbench();

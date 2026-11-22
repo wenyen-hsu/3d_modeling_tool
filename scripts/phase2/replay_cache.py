@@ -23,7 +23,7 @@ MAX_EMBED_DECODED_BYTES = 32 * 1024 * 1024
 CACHE_OPS = frozenset({
     "box", "cylinder", "revolve", "sketch", "sketch_extrude", "sketch_revolve",
     "fillet", "chamfer", "shell", "draft", "mirror", "translate", "union",
-    "difference", "intersection", "hole", "thread",
+    "difference", "intersection", "hole", "thread", "direct_model", "base_feature",
 })
 
 
@@ -67,6 +67,8 @@ def key_for(dag, *, portable: bool = False) -> str | None:
             return None
         if any(dag.nodes[nid].op not in CACHE_OPS for nid in dag.order):
             return None
+        if any(dag.nodes[nid].params.get("mesh_bodies") for nid in dag.order):
+            return None
         definitions = [
             {"id": node.id, "op": node.op, "params": node.params, "query": node.query, "parents": node.parents}
             for node in (dag.nodes[nid] for nid in dag.order)
@@ -98,7 +100,10 @@ def _restore_types(value, tuple_paths, path=()):
 
 
 def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
-    if not isinstance(state, dict) or not isinstance(state.get("bodies"), dict) or len(state["bodies"]) > 256 or not set(state["bodies"]).issubset(dag.nodes):
+    body_ids = set(dag.nodes)
+    if dag.checkpoint is not None:
+        body_ids.update(row["id"] for row in dag.checkpoint.params["bodies"])
+    if not isinstance(state, dict) or not isinstance(state.get("bodies"), dict) or len(state["bodies"]) > 256 or not set(state["bodies"]).issubset(body_ids):
         return False
     bodies = {bid: dag.safe.decode_native_solid(base64.b64decode(value, validate=True)) for bid, value in state["bodies"].items()}
     pre_fillets = {bid: dag.safe.decode_native_solid(base64.b64decode(value, validate=True)) if value else None for bid, value in state["pre_fillets"].items()}
@@ -133,6 +138,7 @@ def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
         "replay_active_body_id": canonical_active,
         "plane": works["plane"], "axis": works["axis"], "point": works["point"],
         "mesh": meshes[active], "selection": None,
+        "topology_revision": os.urandom(16).hex() if dag.checkpoint is not None else None,
         "pre_fillet": pre_fillets.get(active), "pre_fillets": pre_fillets,
         "works": works, "last_error": None,
     })

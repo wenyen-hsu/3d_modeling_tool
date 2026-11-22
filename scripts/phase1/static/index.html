@@ -220,6 +220,7 @@
     .workbench-panel > * { min-width: 0; max-width: 100%; }
     .workbench-panel[hidden] { display: none; }
     .workbench-panel h2, .selection-panel h2 { font-size: 10px; margin: 0; text-transform: uppercase; color: var(--muted); }
+    [data-parametric-only][hidden], [data-direct-only][hidden] { display: none !important; }
     .workbench-panel label { display: grid; grid-template-columns: minmax(92px, 40%) minmax(0, 1fr); align-items: center; gap: 5px; color: var(--muted); }
     .workbench-panel [data-sketch-field][hidden] { display: none; }
     .workbench-panel [data-plane-condition][hidden] { display: none; }
@@ -447,7 +448,7 @@
         <div class="tg-name"><span data-i18n="sheetmetal.title">Sheet Metal / 鈑金</span></div>
         <div class="tg-tools"><button id="open-sheet-metal" data-testid="open-sheet-metal" type="button"><svg><use href="#i-plane"/></svg><span data-i18n="sheetmetal.title">Sheet Metal / 鈑金</span></button></div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.sketch_group">Sketch</span></div>
         <div class="tg-tools">
           <button data-op="sketch" data-i18n-title="workbench.new_sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span data-i18n="workbench.sketch">Sketch</span></button>
@@ -578,10 +579,10 @@
           <button data-op="pattern_feature" data-i18n-title="workbench.feature_pattern" title="Feature pattern"><svg><use href="#i-cut"/></svg><span data-i18n="workbench.feature_pattern">Feature pattern</span></button>
           <button data-op="pattern_construction" data-i18n-title="workbench.construction_pattern" title="Construction geometry pattern"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_pattern">Construction pattern</span></button>
           <button data-op="unfillet_recognized" data-i18n-title="workbench.unfillet_recognized" title="Unfillet (recognized)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.unfillet">Unfillet</span></button>
-          <button data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
+          <button data-parametric-only data-op="unfillet_replay" data-i18n-title="workbench.unfillet_replay" title="Unfillet (replay copy)"><svg><use href="#i-unfillet"/></svg><span data-i18n="workbench.replay_unfillet">Replay UF</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.planes_group">Planes</span></div>
         <div class="tg-tools">
           <button id="construction-plane-open-panel" type="button" data-i18n-title="workbench.construction_plane" title="Construction plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.construction_plane">Construction plane</span></button>
@@ -591,7 +592,7 @@
           <button data-op="plane_mid" data-i18n-title="workbench.legacy_point_midplane" title="Legacy point-bisector plane"><svg><use href="#i-plane"/></svg><span data-i18n="workbench.legacy_point_midplane">Point bisector</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.axes_group">Axes</span></div>
         <div class="tg-tools">
           <button data-op="axis_x" data-i18n-title="workbench.world_x" title="World X"><svg><use href="#i-axis"/></svg><span>X</span></button>
@@ -604,7 +605,7 @@
           <button data-op="axis_analytic"><span data-i18n="construction.axis_analytic">Axis through cylinder / cone / torus</span></button>
         </div>
       </div>
-      <div class="tg">
+      <div class="tg" data-parametric-only>
         <div class="tg-name"><span data-i18n="workbench.points_group">Points</span></div>
         <div class="tg-tools">
           <button data-op="point_origin" data-i18n-title="workbench.origin" title="Origin"><svg><use href="#i-point"/></svg><span data-i18n="workbench.origin">Origin</span></button>
@@ -662,7 +663,15 @@
       </section>
       <section id="kinematics-panel" class="workbench-panel" aria-label="Assembly kinematics" data-i18n-aria-label="kinematics.title"></section>
       <section id="form-panel" class="workbench-panel" aria-label="Form" data-i18n-aria-label="form.title"></section>
-      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading">
+      <section class="workbench-panel" aria-labelledby="modeling-mode-heading">
+        <h2 id="modeling-mode-heading"><span data-i18n="workbench.modeling_mode">Modeling mode</span></h2>
+        <div class="hint" aria-live="polite"><span id="modeling-mode-current"></span></div>
+        <button type="button" data-modeling-mode="direct" data-parametric-only disabled><span data-i18n="workbench.change_to_direct">Change to Direct Modeling Mode</span></button>
+        <button type="button" data-modeling-mode="parametric" data-direct-only hidden disabled><span data-i18n="workbench.change_to_parametric">Change to Parametric Modeling Mode</span></button>
+        <button type="button" data-modeling-mode="create_base_feature" data-direct-only hidden disabled><span data-i18n="workbench.create_base_feature">Create Base Feature</span></button>
+        <p class="hint" data-direct-only hidden><span data-i18n="workbench.direct_mode_note">Edit solid bodies without recording features. Create Base Feature starts a timeline with the active body selected.</span></p>
+      </section>
+      <section class="workbench-panel" aria-labelledby="sketch-constraints-heading" data-parametric-only>
         <h2 id="sketch-constraints-heading"><span data-i18n="workbench.sketch_constraints">Sketch constraints and dimensions</span></h2>
         <p class="hint"><span data-i18n="workbench.sketch_selection_hint">Pick entities in the viewport or enter IDs (comma-separated) for unambiguous selection.</span></p>
         <div id="sketch-constraint-summary" class="hint" aria-live="polite"></div>
@@ -1361,10 +1370,10 @@
       <div id="help-panel-host"></div>
       <div id="assistant-panel-host"></div>
       <header class="tree-head">
-        <h1><span data-i18n="workbench.timeline">時間軸</span></h1>
+        <h1><span data-i18n="workbench.timeline" data-parametric-only>時間軸</span><span data-i18n="workbench.modeling_edits" data-direct-only hidden>Modeling edits</span></h1>
         <button id="undo" type="button" data-i18n-title="workbench.undo" title="Undo" disabled><span data-i18n="workbench.undo">Undo</span></button>
         <button id="redo" type="button" data-i18n-title="workbench.redo" title="Redo" disabled><span data-i18n="workbench.redo">Redo</span></button>
-        <button id="replay"><span data-i18n="workbench.compute_all">Compute All</span></button>
+        <button id="replay" data-parametric-only><span data-i18n="workbench.compute_all">Compute All</span></button>
         <button id="reset"><span data-i18n="workbench.reset">Reset</span></button>
       </header>
       <div class="tree-meta">
@@ -1373,7 +1382,7 @@
         <ul id="construction-features"></ul>
       </div>
       <div id="thread-annotation" class="readout" aria-live="polite" hidden></div>
-      <p class="hint tree-note"><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
+      <p class="hint tree-note" data-parametric-only><span data-i18n="workbench.timeline_note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</span></p>
       <details id="parameters-panel">
         <summary data-i18n="workbench.parameters">Parameters</summary>
         <h2 data-i18n="workbench.configurations">Configurations</h2>
@@ -1473,7 +1482,7 @@
           <button id="sketch-text-apply" type="button" data-i18n="workbench.parameter_apply">Apply</button>
         </div>
       </details>
-      <ol id="history"></ol>
+      <ol id="history" data-parametric-only></ol>
     </section>
     <div id="view">
       <div id="sketch-text-overlay" aria-hidden="true"></div>
@@ -1858,6 +1867,7 @@
     const stepExportScope = document.getElementById("export-step-scope");
     const stepExportButton = document.getElementById("export-step");
     function updateHistoryButtons(mesh = current) {
+      updateModelingModeControls();
       const availability = (mesh && mesh.undo_redo) || {};
       WorkbenchHistory.updateButtons(
         document.getElementById("undo"),
@@ -1907,6 +1917,7 @@
     }
 
     const operationMessages = {
+      base_feature: "workbench.base_feature", solid_body: "workbench.solid_body",
       mesh_insert: "workbench.insert_mesh",
       sketch: "workbench.sketch", sketch3d: "workbench.sk3d_title", sketch_extrude: "workbench.extrude_sketch",
       insert_svg: "workbench.exchange_insert_svg", insert_dxf: "workbench.exchange_insert_dxf",
@@ -3313,6 +3324,7 @@
       renderHistory(mesh.history || mesh.log || []);
       renderLinkAndStackPanels(mesh);
       updateHistoryButtons(mesh);
+      updateModelingModeControls();
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
@@ -5188,6 +5200,7 @@
         const selected = await post("/api/session/select", {
           ...pick,
           body_id: current && current.active_body_id,
+          topology_revision: current && current.topology_revision,
         });
         updateSelectionOnly(selected);
         return selected;
@@ -5336,6 +5349,37 @@
           backupAvailable = false;
           documentRecoveryButton.disabled = workbenchBusy || !backupAvailable;
         }
+      }
+    }
+
+    function updateModelingModeControls() {
+      const direct = current?.modeling_mode === "direct";
+      setText(
+        document.getElementById("modeling-mode-current"),
+        direct ? "workbench.direct_mode" : "workbench.parametric_mode"
+      );
+      document.querySelectorAll("[data-parametric-only]").forEach((el) => { el.hidden = direct; });
+      document.querySelectorAll("[data-direct-only]").forEach((el) => { el.hidden = !direct; });
+      document.querySelectorAll("[data-modeling-mode]").forEach((button) => {
+        button.disabled = workbenchBusy || geometryVerificationPending || !current?.active_body_id || !!current.assembly;
+      });
+    }
+
+    async function changeModelingMode(action) {
+      if (workbenchBusy || geometryVerificationPending || !current || current.assembly) return;
+      if (action === "direct" && !window.confirm(workbenchUI.t("workbench.confirm_direct_mode"))) return;
+      const bodyId = current.active_body_id;
+      cancelPressPull(false);
+      setWorkbenchBusy(true);
+      try {
+        show(await post("/api/session/modeling-mode", {
+          action,
+          ...(action === "create_base_feature" ? { body_id: bodyId } : {}),
+        }));
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
       }
     }
 
@@ -6845,6 +6889,9 @@
       if (reference) apply("plane_select", { plane_ref: reference });
     });
     renderConstructionPlaneFields(constructionPlaneDefaults(constructionPlaneMethod.value));
+    document.querySelectorAll("[data-modeling-mode]").forEach((button) => {
+      button.addEventListener("click", () => changeModelingMode(button.dataset.modelingMode));
+    });
     document.getElementById("open-combine-panel").addEventListener("click", () => {
       document.getElementById("body-panel").scrollIntoView({ behavior: "smooth", block: "start" });
       document.getElementById("combine-target").focus();

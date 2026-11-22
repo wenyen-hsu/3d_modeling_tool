@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import threading
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -55,6 +56,8 @@ MAX_THREAD_LENGTH = 500.0
 EXCHANGE_SOLID_FORMATS = frozenset({"igs", "iges", "ige", "stl", "obj", "3dm", "sat", "fbx"})
 MAX_EXCHANGE_BYTES = 2 * 1024 * 1024
 MAX_EXCHANGE_TRIANGLES = 4096
+_MAX_FROZEN_BREP_BYTES = 2 * 1024 * 1024
+_FROZEN_BREP_HEADER = "\nCASCADE Topology V3, (c) Open Cascade\n"
 
 
 class RefusedProductApi(RuntimeError):
@@ -889,6 +892,48 @@ def export_step_bytes(bodies: Sequence[Solid]) -> bytes:
             raise StepExportError(f"STEP export failed: {exc}") from exc
 
 
+def freeze_solid(body: Solid) -> str:
+    """Capture a retained native solid without its tessellation or feature recipe."""
+    if body.backend != "occt":
+        raise KernelAssertError("modeling modes require retained native OCCT geometry")
+    validate_native_solid(body)
+    from OCP.BRepTools import BRepTools
+    from OCP.TopTools import TopTools_FormatVersion
+
+    stream = BytesIO()
+    BRepTools.Write_s(
+        body.raw, stream, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_3
+    )
+    if stream.tell() > _MAX_FROZEN_BREP_BYTES:
+        raise KernelAssertError("solid snapshot exceeds 2 MiB")
+    return stream.getvalue().decode("ascii")
+
+
+def thaw_solid(snapshot: str, *, native_exact: bool = True) -> Solid:
+    if (
+        type(snapshot) is not str
+        or len(snapshot) > _MAX_FROZEN_BREP_BYTES
+        or not snapshot.startswith(_FROZEN_BREP_HEADER)
+        or not snapshot.isascii()
+        or "\x00" in snapshot
+    ):
+        raise KernelAssertError("invalid native solid snapshot")
+    _require_occt()
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS_Shape
+
+    raw = TopoDS_Shape()
+    BRepTools.Read_s(raw, BytesIO(snapshot.encode("ascii")), BRep_Builder())
+    if raw.IsNull() or not TopExp_Explorer(raw, TopAbs_SOLID).More():
+        raise KernelAssertError("native snapshot does not contain a solid")
+    body = Solid("occt", raw, native_exact=native_exact)
+    validate_native_solid(body)
+    if not all(math.isfinite(n) for corner in body.bounding_box(True) for n in corner):
+        raise KernelAssertError("native snapshot does not have finite bounds")
+    return body
 def transform_native_solid(body: Solid, world_pose) -> Solid:
     """Transform a copy of a native OCCT solid by a validated rigid pose."""
     validate_native_solid(body)
