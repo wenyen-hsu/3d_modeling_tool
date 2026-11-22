@@ -84,6 +84,15 @@ test("independent-body dimensions stack above usable inputs and sidebar checkbox
   }
 });
 
+test("sidebar pickers stack to show selected text and empty-list placeholders at full panel width", () => {
+  const css = indexSource.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.workbench-panel label:has\(> select\)\s*\{\s*grid-template-columns: minmax\(0, 1fr\); gap: 3px; min-width: 0/);
+  assert.match(indexSource, /<section id="mesh-tools-panel" class="workbench-panel"/);
+  assert.match(indexSource, /<label><span[^>]*>Command<\/span><select id="mesh-command"/);
+  assert.match(indexSource, /input\.multiple = field\.type === "tools" \|\| field\.type === "groups"/);
+  assert.match(indexSource, /label\.appendChild\(input\);\s*fields\.appendChild\(label\)/);
+});
+
 test("construction commands and parameter dialogs resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];
