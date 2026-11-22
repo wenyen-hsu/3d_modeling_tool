@@ -3324,7 +3324,6 @@
       renderHistory(mesh.history || mesh.log || []);
       renderLinkAndStackPanels(mesh);
       updateHistoryButtons(mesh);
-      updateModelingModeControls();
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });

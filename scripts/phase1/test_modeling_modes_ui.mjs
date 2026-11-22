@@ -67,3 +67,19 @@ test("failed mode requests release busy state and surface the original failure",
   assert.equal(surfaced,failure);
   assert.equal(context.workbenchBusy,false);
 });
+
+test("shared history refresh updates mode controls without a duplicate scene dependency", () => {
+  const {context,buttons} = harness();
+  let historyUpdates = 0;
+  context.WorkbenchHistory = {updateButtons() {historyUpdates++;}};
+  vm.runInContext(source.match(/    function updateHistoryButtons\([^]*?\n    \}/)[0], context);
+  for (const pending of [true,false]) {
+    context.geometryVerificationPending = pending;
+    context.updateHistoryButtons();
+    assert(buttons.every(button => button.disabled === pending));
+  }
+  assert.equal(historyUpdates,2);
+  const show = source.match(/    function show\(mesh\)[^]*?\n    \}/)[0];
+  assert.match(show,/updateHistoryButtons\(mesh\)/);
+  assert.doesNotMatch(show,/updateModelingModeControls\(/);
+});
