@@ -162,7 +162,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     with self.subTest(layout=layout, inherited=inherited), mock.patch.dict(os.environ, inherited, clear=True), mock.patch.object(safe.sys, "platform", "darwin"):
                         environment = safe._assimp_environment(reader)
                         for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
-                            self.assertEqual(environment[key].split(os.pathsep)[0], str(prefix / "lib"))
+                            self.assertEqual(Path(environment[key].split(os.pathsep)[0]).resolve(), (prefix / "lib").resolve())
                             if key in inherited:
                                 self.assertEqual(environment[key].split(os.pathsep)[1:], [inherited[key]])
                         self.assertEqual(dict(os.environ), inherited)
@@ -181,8 +181,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 with self.assertRaisesRegex(ValueError, "Assimp could not read"):
                     list(safe._fbx_triangles(fixture, fixture.read_bytes()))
             environment = run.call_args.kwargs["env"]
-            self.assertEqual(environment["DYLD_LIBRARY_PATH"], str(prefix / "lib"))
-            self.assertEqual(environment["DYLD_FALLBACK_LIBRARY_PATH"], str(prefix / "lib"))
+            self.assertEqual(Path(environment["DYLD_LIBRARY_PATH"]).resolve(), (prefix / "lib").resolve())
+            self.assertEqual(Path(environment["DYLD_FALLBACK_LIBRARY_PATH"]).resolve(), (prefix / "lib").resolve())
 
     def test_assimp_venv_wrapper_discovers_cmeel_libraries(self):
         safe = self.viewer.SESSION.dag.safe
@@ -196,11 +196,17 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(safe.sys, "platform", "darwin"), mock.patch.object(safe.sys, "prefix", str(prefix)), mock.patch.object(safe.importlib.util, "find_spec", return_value=spec):
                 environment = safe._assimp_environment(reader)
                 for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
-                    self.assertEqual(environment[key].split(os.pathsep)[0], str(libraries))
+                    self.assertEqual(Path(environment[key].split(os.pathsep)[0]).resolve(), libraries.resolve())
                 self.assertEqual(dict(os.environ), {})
             for missing in (None, mock.Mock(origin=None)):
                 with mock.patch.object(safe.sys, "platform", "darwin"), mock.patch.object(safe.sys, "prefix", str(prefix)), mock.patch.object(safe.importlib.util, "find_spec", return_value=missing):
-                    self.assertEqual(safe._assimp_environment(reader), dict(os.environ, DYLD_LIBRARY_PATH=str(prefix / "lib") + (os.pathsep + os.environ["DYLD_LIBRARY_PATH"] if os.environ.get("DYLD_LIBRARY_PATH") else ""), DYLD_FALLBACK_LIBRARY_PATH=str(prefix / "lib") + (os.pathsep + os.environ["DYLD_FALLBACK_LIBRARY_PATH"] if os.environ.get("DYLD_FALLBACK_LIBRARY_PATH") else "")))
+                    environment = safe._assimp_environment(reader)
+                    expected = dict(os.environ)
+                    for key in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+                        expected[key] = str(prefix / "lib") + (os.pathsep + expected[key] if expected.get(key) else "")
+                        environment[key] = [os.path.realpath(path) for path in environment[key].split(os.pathsep)]
+                        expected[key] = [os.path.realpath(path) for path in expected[key].split(os.pathsep)]
+                    self.assertEqual(environment, expected)
 
 
 class MacMinimumTests(unittest.TestCase):
