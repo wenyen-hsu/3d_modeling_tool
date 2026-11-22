@@ -17,10 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase0"))
 import sheet_metal_kernel as kernel
 
 
-THREE_BEND_REASON = (
-    "3-bend corner relief requires flange-on-flange and three mutually perpendicular "
-    "bends meeting at one vertex; this flat tree only creates edge flanges on base-face edges"
-)
+CORNER_MODES = ("no_replacement", "intersection", "full_round", "round_with_radius")
 
 
 def strict(value, required, optional=()):
@@ -95,7 +92,8 @@ def default_rule():
             "thickness": 1.5, "bend_radius": 2.0, "k_factor": 0.42, "min_gap": 0.5,
             "unfold": {"method": "k_factor"},
             "bend_relief": {"shape": "straight", "width": 2.0, "depth": 3.0, "remnant": 0.0},
-            "corner_relief_2": {"shape": "round", "size": 2.0}}
+            "corner_relief_2": {"shape": "round", "size": 2.0},
+            "corner_relief_3": {"shape": "intersection", "size": 2.0}}
 
 
 def validate_tables(tables):
@@ -118,7 +116,7 @@ def validate_tables(tables):
 
 
 def validate_rule(rule, tables=None):
-    strict(rule, set(default_rule()))
+    strict(rule, set(default_rule()) - {"corner_relief_3"}, {"corner_relief_3"})
     for name in ("name", "description", "material"):
         if type(rule[name]) is not str or (name == "name" and not rule[name].strip()):
             raise ValueError(f"invalid rule {name}")
@@ -141,6 +139,12 @@ def validate_rule(rule, tables=None):
     if corner["shape"] not in ("round", "square"):
         raise ValueError("invalid corner relief shape")
     number(corner["size"], "size", positive=True)
+    if "corner_relief_3" in rule:
+        corner = rule["corner_relief_3"]
+        strict(corner, {"shape", "size"})
+        if corner["shape"] not in CORNER_MODES:
+            raise ValueError("invalid 3-bend corner relief shape")
+        number(corner["size"], "size", positive=True)
     method = rule["unfold"]
     if type(method) is not dict:
         raise ValueError("invalid unfold method")
@@ -210,6 +214,7 @@ class SheetModel:
     id: str = "sheet1"
     frame: list = field(default_factory=lambda: np.eye(4).tolist())
     flat_patterns: dict = field(default_factory=dict)
+    corner_reliefs: list = field(default_factory=list)
 
     @property
     def rule_name(self):
@@ -218,6 +223,8 @@ class SheetModel:
     def source_definition(self):
         result = asdict(self)
         result.pop("flat_patterns")
+        if not result["corner_reliefs"]:
+            result.pop("corner_reliefs")
         return result
 
     @property
@@ -294,6 +301,17 @@ def validate_model(model):
                 number(cut["round_end"]["radius"], "radius", positive=True)
         if cut["kind"] not in ("relief", "corner_relief", "rip"):
             raise ValueError("invalid cut kind")
+    for relief in model.corner_reliefs:
+        strict(relief, {"bends", "shape", "size", "cut_area"})
+        if (type(relief["bends"]) is not list or len(relief["bends"]) != 3
+                or any(type(b) is not str for b in relief["bends"])
+                or len(set(relief["bends"])) != 3
+                or not set(relief["bends"]) <= {b["id"] for b in model.bends}):
+            raise ValueError("3-bend corner relief needs three distinct known bends")
+        if relief["shape"] not in CORNER_MODES:
+            raise ValueError("invalid 3-bend corner relief shape")
+        number(relief["size"], "size", positive=True)
+        number(relief["cut_area"], "cut_area", minimum=0)
     frame = np.asarray(model.frame, dtype=float)
     if frame.shape != (4, 4) or not np.isfinite(frame).all() or not np.allclose(frame[3], [0, 0, 0, 1]) or not np.allclose(frame[:3, :3].T @ frame[:3, :3], np.eye(3)) or not math.isclose(np.linalg.det(frame[:3, :3]), 1):
         raise ValueError("sheet placement must be a rigid transform")
@@ -356,16 +374,18 @@ def append_bend(model, parent, child_polygon, line, angle, override):
     return bend
 
 
-def sm_edge_flange(model, edge, angle, height, *, height_datum="tangent", offsets=None, override=None):
+def sm_edge_flange(model, edge, angle, height, *, face="f0", height_datum="tangent", offsets=None, override=None):
     require_sheet(model)
-    angle_value(angle)
+    angle_value(angle, signed=True)
     number(height, "height", positive=True)
     if height_datum != "tangent":
         raise ValueError("only tangent height datum is supported")
-    base = model.faces[0]
+    base = next((item for item in model.faces if item["id"] == face), None)
+    if base is None:
+        raise ValueError("unknown flange face")
     points = base["polygon"]
     if type(edge) is not int or not 0 <= edge < len(points):
-        raise ValueError("invalid base edge")
+        raise ValueError("invalid face edge")
     offsets = {"start": 0, "end": 0} if offsets is None else offsets
     strict(offsets, {"start", "end"})
     for value in offsets.values():
@@ -374,13 +394,24 @@ def sm_edge_flange(model, edge, angle, height, *, height_datum="tangent", offset
     length = float(np.linalg.norm(q - p))
     if length <= model.thickness or length - sum(offsets.values()) <= model.thickness:
         raise ValueError("edge is too short to support flange")
+    winding = sum(cross(a, b) for a, b in zip(points, points[1:] + points[:1]))
+    if winding < 0:
+        p, q = q, p
+        offsets = {"start": offsets["end"], "end": offsets["start"]}
     u = (q - p) / length
     v = np.array([u[1], -u[0]])
     p = p + u * offsets["start"]
     length -= sum(offsets.values())
     for existing in model.bends:
-        if all(abs(cross(np.array(a) - p, u)) < 1e-8 for a in existing["line"]):
-            raise ValueError("base edge already has a bend")
+        line = np.array(existing["line"])
+        if existing["child"] == face:
+            direction = line[1] - line[0]
+            normal = np.array([direction[1], -direction[0]]) / np.linalg.norm(direction)
+            attached = line + normal * existing["allowance"]
+            if all(abs(cross(a - p, u)) < 1e-8 for a in attached):
+                raise ValueError("cannot flange on the face's attached parent-bend edge")
+        if existing["parent"] == face and all(abs(cross(a - p, u)) < 1e-8 for a in line):
+            raise ValueError("face edge already has a bend")
     _, _, ba = bend_values(model.rule, angle, override, model.tables)
     result = copy.deepcopy(model)
     append_bend(result, base["id"], rectangle(p + v * ba, u, v, length, height),
@@ -539,10 +570,79 @@ def sm_rip(model, start, end, gap=None):
     return result
 
 
-def sm_corner_relief(model, bends, *, shape="round", size=None):
+def three_bend_corner(model, bends):
+    if (type(bends) is not list or len(bends) != 3 or any(type(b) is not str for b in bends)
+            or len(set(bends)) != 3 or not set(bends) <= {b["id"] for b in model.bends}):
+        raise ValueError("3-bend corner relief needs three distinct known bends")
+    selected = [next(b for b in model.bends if b["id"] == bid) for bid in bends]
+    frames = kernel.face_frames(model, folded=True)
+    lines = [np.array([(frames[b["parent"]] @ [*p, 0, 1])[:3] for p in b["line"]]) for b in selected]
+    directions = [(line[1] - line[0]) / np.linalg.norm(line[1] - line[0]) for line in lines]
+    for i in range(3):
+        for j in range(i + 1, 3):
+            if abs(directions[i] @ directions[j]) >= 1e-6:
+                raise ValueError(f'degenerate 3-bend corner: bend {bends[i]} direction is collinear/parallel with bend {bends[j]}')
+    tolerance = max(b["allowance"] for b in selected) + 1e-6
+    candidates = [(frames[f["id"]] @ [*p, z, 1])[:3]
+                  for f in model.faces for p in f["polygon"] for z in (0, model.thickness)]
+    common = next((p for p in candidates if all(min(np.linalg.norm(line - p, axis=1)) <= tolerance for line in lines)), None)
+    if common is None:
+        raise ValueError("bend lines do not meet at one corner")
+    endpoints = [int(np.argmin(np.linalg.norm(line - common, axis=1))) for line in lines]
+    return selected, endpoints
+
+
+def three_bend_relief(model, bends, shape, size):
+    """Intersection cuts the root-bend-aligned rectangle enclosing the corner strips.
+
+    Each strip extends max allowance from its corner-side bend endpoint.
+    Full round uses a circle at the root-side corner with radius=max allowance.
+    Round cuts retain the kernel's conservative full-strip removal through bends.
+    """
+    selected, endpoints = three_bend_corner(model, bends)
+    defaults = model.rule.get("corner_relief_3", {"shape": "intersection", "size": 2.0})
+    shape = defaults["shape"] if shape is None else shape
+    if shape not in CORNER_MODES:
+        raise ValueError("invalid 3-bend corner relief shape")
+    size = defaults["size"] if size is None else size
+    number(size, "size", positive=True)
+    result = copy.deepcopy(model)
+    radius = max(b["allowance"] for b in selected)
+    before = kernel.build(model, flat=True)["solid"].volume()
+    root = min(range(3), key=lambda i: next(j for j, b in enumerate(model.bends) if b["id"] == selected[i]["id"]))
+    center = np.array(selected[root]["line"][endpoints[root]])
+    if shape in ("full_round", "round_with_radius"):
+        result.cuts.append({"kind": "corner_relief", "shape": "round", "center": center.tolist(),
+                            "radius": radius if shape == "full_round" else size})
+    elif shape == "intersection":
+        points = []
+        for bend, end in zip(selected, endpoints):
+            p, u, v, length = kernel.bend_basis(bend)
+            start = 0 if end == 0 else max(0, length - radius)
+            points.extend(np.array(rectangle(p[:2] + u[:2] * start, u[:2], v[:2],
+                                             min(length, radius), bend["allowance"])))
+        _, u, v, _ = kernel.bend_basis(selected[root])
+        basis = np.array([u[:2], v[:2]])
+        aligned = np.array(points) @ basis.T
+        low, high = aligned.min(axis=0), aligned.max(axis=0)
+        result.cuts.append({"kind": "corner_relief", "polygon": rectangle(low @ basis, u[:2], v[:2],
+                                                                         high[0] - low[0], high[1] - low[1])})
+    after = kernel.build(result, flat=True)["solid"].volume()
+    built = kernel.build(result)
+    children = [b["child"] for b in selected]
+    for i in range(3):
+        for j in range(i + 1, 3):
+            if kernel.distance(built["pieces"][children[i]], built["pieces"][children[j]]) <= 1e-8:
+                raise ValueError("3-bend corner relief leaves contacting flange faces")
+    result.corner_reliefs.append({"bends": list(bends), "shape": shape, "size": size,
+                                  "cut_area": max(0, (before - after) / model.thickness)})
+    return validate_model(result)
+
+
+def sm_corner_relief(model, bends, *, shape=None, size=None):
     require_sheet(model)
     if len(bends) == 3:
-        raise ValueError(THREE_BEND_REASON)
+        return three_bend_relief(model, bends, shape, size)
     if len(bends) != 2 or bends[0] == bends[1]:
         raise ValueError("corner relief needs two distinct bends")
     selected = [next((b for b in model.bends if b["id"] == bid), None) for bid in bends]
@@ -556,6 +656,7 @@ def sm_corner_relief(model, bends, *, shape="round", size=None):
     if abs(cross(d1, d2)) < 1e-8:
         raise ValueError("corner bends must not be collinear")
     size = model.rule["corner_relief_2"]["size"] if size is None else size
+    shape = "round" if shape is None else shape
     number(size, "size", positive=True)
     center = np.array(common[0])
     if shape == "round":

@@ -184,14 +184,20 @@ def bend_intervals(bend, cuts):
     return intervals
 
 
-def build(model, flat=False):
-    """Return retained native solids, independently measurable pieces and clearances."""
-    t = model.thickness
+def face_frames(model, flat=False, folded=False):
     frames = {model.faces[0]["id"]: np.asarray(model.frame, dtype=float)}
     for bend in model.bends:
         if bend["parent"] not in frames or bend["child"] in frames:
             raise ValueError("bend graph must be an ordered rooted tree")
-        frames[bend["child"]] = frames[bend["parent"]] @ child_transform(bend, t, flat)
+        definition = dict(bend, state="folded") if folded else bend
+        frames[bend["child"]] = frames[bend["parent"]] @ child_transform(definition, model.thickness, flat)
+    return frames
+
+
+def build(model, flat=False):
+    """Return retained native solids, independently measurable pieces and clearances."""
+    t = model.thickness
+    frames = face_frames(model, flat)
     tools = [cut_shape(cut, t) for cut in model.cuts]
     pieces = {}
     for face in model.faces:

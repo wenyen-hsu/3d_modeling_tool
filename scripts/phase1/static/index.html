@@ -1241,7 +1241,7 @@
           <option value="sm_unfold" data-i18n-option="sheetmetal.sm_unfold">Unfold bend</option>
           <option value="sm_refold" data-i18n-option="sheetmetal.sm_refold">Refold bend</option>
           <option value="sm_rip" data-i18n-option="sheetmetal.sm_rip">Rip</option>
-          <option value="sm_corner_relief" data-i18n-option="sheetmetal.sm_corner_relief">2-bend corner relief</option>
+          <option value="sm_corner_relief" data-i18n-option="sheetmetal.sm_corner_relief">Corner relief</option>
           <option value="sm_flat_pattern" data-i18n-option="sheetmetal.sm_flat_pattern">Create flat pattern</option>
           <option value="sm_update_flat_pattern" data-i18n-option="sheetmetal.sm_update_flat_pattern">Update flat pattern</option>
           <option value="sm_delete_flat_pattern" data-i18n-option="sheetmetal.sm_delete_flat_pattern">Delete flat pattern</option>
@@ -1263,6 +1263,9 @@
           <label for="sm-rule-remnant"><span data-i18n="sheetmetal.sm_rule.remnant">Remnant (mm)</span><input id="sm-rule-remnant" data-testid="sm-rule-remnant" data-sm-field="remnant" type="number" step="any" value="0" /></label>
           <label for="sm-rule-corner_shape"><span data-i18n="sheetmetal.sm_rule.corner_shape">Corner relief shape</span><select id="sm-rule-corner_shape" data-testid="sm-rule-corner_shape" data-sm-field="corner_shape"><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="square" data-i18n-option="sheetmetal.square">square</option></select></label>
           <label for="sm-rule-corner_size"><span data-i18n="sheetmetal.sm_rule.corner_size">Corner size (mm)</span><input id="sm-rule-corner_size" data-testid="sm-rule-corner_size" data-sm-field="corner_size" type="number" step="any" value="2" /></label>
+          <label for="sm-rule-corner3_shape"><span data-i18n="sheetmetal.sm_rule.corner3_shape">3-bend relief mode</span><select id="sm-rule-corner3_shape" data-testid="sm-rule-corner3_shape" data-sm-field="corner3_shape"><option value="no_replacement" data-i18n-option="sheetmetal.no_replacement">No replacement</option><option value="intersection" data-i18n-option="sheetmetal.intersection" selected>Intersection</option><option value="full_round" data-i18n-option="sheetmetal.full_round">Full round</option><option value="round_with_radius" data-i18n-option="sheetmetal.round_with_radius">Round with radius</option></select></label>
+          <label for="sm-rule-corner3_size"><span data-i18n="sheetmetal.sm_rule.corner3_size">3-bend radius (mm)</span><input id="sm-rule-corner3_size" data-testid="sm-rule-corner3_size" data-sm-field="corner3_size" type="number" step="any" value="2" /></label>
+          <p id="sm-rule-corner3-hint" data-testid="sm-rule-corner3-hint" class="hint"><span data-i18n="sheetmetal.corner3_hint">Intersection trims the bend-aligned rectangle enclosing the allowance-long corner zones. Full round radius: maximum bend allowance. Round with radius: size.</span></p>
           <button id="sm-rule-apply" data-testid="sm-rule-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <form id="sm-base_flange-form" data-sm-op="sm_base_flange" hidden>
@@ -1275,7 +1278,8 @@
         </form>
         <form id="sm-edge_flange-form" data-sm-op="sm_edge_flange" hidden>
           <label for="sm-edge_flange-body_id"><span data-i18n="sheetmetal.sm_edge_flange.body_id">Body</span><select id="sm-edge_flange-body_id" data-testid="sm-edge_flange-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
-          <label for="sm-edge_flange-edge"><span data-i18n="sheetmetal.sm_edge_flange.edge">Base edge index</span><input id="sm-edge_flange-edge" data-testid="sm-edge_flange-edge" data-sm-field="edge" type="number" step="any" value="0" /></label>
+          <label for="sm-edge_flange-face"><span data-i18n="sheetmetal.sm_edge_flange.face">Parent face</span><select id="sm-edge_flange-face" data-testid="sm-edge_flange-face" data-sm-field="face" data-sm-source="faces"></select></label>
+          <label for="sm-edge_flange-edge"><span data-i18n="sheetmetal.sm_edge_flange.edge">Face edge index</span><input id="sm-edge_flange-edge" data-testid="sm-edge_flange-edge" data-sm-field="edge" type="number" step="any" value="0" /></label>
           <label for="sm-edge_flange-angle"><span data-i18n="sheetmetal.sm_edge_flange.angle">Angle (°)</span><input id="sm-edge_flange-angle" data-testid="sm-edge_flange-angle" data-sm-field="angle" type="number" step="any" value="90" /></label>
           <label for="sm-edge_flange-height"><span data-i18n="sheetmetal.sm_edge_flange.height">Tangent height (mm)</span><input id="sm-edge_flange-height" data-testid="sm-edge_flange-height" data-sm-field="height" type="number" step="any" value="20" /></label>
           <label for="sm-edge_flange-start"><span data-i18n="sheetmetal.sm_edge_flange.start">Start inset (mm)</span><input id="sm-edge_flange-start" data-testid="sm-edge_flange-start" data-sm-field="start" type="number" step="any" value="0" /></label>
@@ -1324,10 +1328,14 @@
         </form>
         <form id="sm-corner_relief-form" data-sm-op="sm_corner_relief" hidden>
           <label for="sm-corner_relief-body_id"><span data-i18n="sheetmetal.sm_corner_relief.body_id">Body</span><select id="sm-corner_relief-body_id" data-testid="sm-corner_relief-body_id" data-sm-field="body_id" data-sm-source="sheets"></select></label>
+          <label for="sm-corner_relief-bend_count"><span data-i18n="sheetmetal.sm_corner_relief.bend_count">Bend count</span><select id="sm-corner_relief-bend_count" data-testid="sm-corner_relief-bend_count" data-sm-field="bend_count"><option value="2">2</option><option value="3">3</option></select></label>
           <label for="sm-corner_relief-bend1"><span data-i18n="sheetmetal.sm_corner_relief.bend1">Bend 1</span><select id="sm-corner_relief-bend1" data-testid="sm-corner_relief-bend1" data-sm-field="bend1" data-sm-source="bends"></select></label>
           <label for="sm-corner_relief-bend2"><span data-i18n="sheetmetal.sm_corner_relief.bend2">Bend 2</span><select id="sm-corner_relief-bend2" data-testid="sm-corner_relief-bend2" data-sm-field="bend2" data-sm-source="bends"></select></label>
+          <label for="sm-corner_relief-bend3" hidden><span data-i18n="sheetmetal.sm_corner_relief.bend3">Bend 3</span><select id="sm-corner_relief-bend3" data-testid="sm-corner_relief-bend3" data-sm-field="bend3" data-sm-source="bends"></select></label>
+          <label for="sm-corner_relief-mode3" hidden><span data-i18n="sheetmetal.sm_corner_relief.mode3">3-bend relief mode</span><select id="sm-corner_relief-mode3" data-testid="sm-corner_relief-mode3" data-sm-field="mode3"><option value="no_replacement" data-i18n-option="sheetmetal.no_replacement">No replacement</option><option value="intersection" data-i18n-option="sheetmetal.intersection" selected>Intersection</option><option value="full_round" data-i18n-option="sheetmetal.full_round">Full round</option><option value="round_with_radius" data-i18n-option="sheetmetal.round_with_radius">Round with radius</option></select></label>
           <label for="sm-corner_relief-shape"><span data-i18n="sheetmetal.sm_corner_relief.shape">Shape</span><select id="sm-corner_relief-shape" data-testid="sm-corner_relief-shape" data-sm-field="shape"><option value="round" data-i18n-option="sheetmetal.round">round</option><option value="square" data-i18n-option="sheetmetal.square">square</option></select></label>
           <label for="sm-corner_relief-size"><span data-i18n="sheetmetal.sm_corner_relief.size">Size / radius (mm)</span><input id="sm-corner_relief-size" data-testid="sm-corner_relief-size" data-sm-field="size" type="number" step="any" value="2" /></label>
+          <p id="sm-corner_relief-mode-hint" data-testid="sm-corner_relief-mode-hint" class="hint" hidden><span data-i18n="sheetmetal.corner3_hint">Intersection trims the bend-aligned rectangle enclosing the allowance-long corner zones. Full round radius: maximum bend allowance. Round with radius: size.</span></p>
           <button id="sm-corner_relief-apply" data-testid="sm-corner_relief-apply" type="submit"><span data-i18n="sheetmetal.apply">Apply</span></button>
         </form>
         <form id="sm-flat_pattern-form" data-sm-op="sm_flat_pattern" hidden>
@@ -1344,8 +1352,7 @@
         </form>
         <label for="sm-edit-node"><span data-i18n="sheetmetal.edit_node">History node to edit</span><select id="sm-edit-node" data-testid="sm-edit-node"></select></label>
         <div class="field-row"><button id="sm-load-node" data-testid="sm-load-node" type="button"><span data-i18n="sheetmetal.load">Load node</span></button><button id="sm-save-edit" data-testid="sm-save-edit" type="button"><span data-i18n="sheetmetal.edit">Save edit</span></button></div>
-        <button id="sm-three-bend" data-testid="sm-three-bend" type="button" disabled aria-describedby="sm-three-bend-reason"><span data-i18n="sheetmetal.three">3-bend corner relief (unsupported)</span></button>
-        <p id="sm-three-bend-reason" data-testid="sm-three-bend-reason" class="hint"><span data-i18n="sheetmetal.reason">3-bend corner relief is out of scope: needs flange-on-flange / three mutually-perpendicular bends meeting at one vertex; this model creates edge flanges only on base-face edges.</span></p>
+        <button id="sm-three-bend" data-testid="sm-three-bend" type="button"><span data-i18n="sheetmetal.three">3-bend corner relief</span></button>
         <p id="sm-error" data-testid="sm-error" role="alert" aria-live="assertive"></p>
         <h2><span data-i18n="sheetmetal.readouts">Measured sheets &amp; flat patterns</span></h2>
         <p id="sm-overlay-legend" data-testid="sm-overlay-legend"><span data-i18n="sheetmetal.overlay">Amber: frozen flat patterns (not selectable)</span></p>
@@ -6824,6 +6831,14 @@
       document.querySelectorAll("#sheet-metal-panel form").forEach(form => {
         form.hidden = form.dataset.smOp !== op;
       });
+      smCornerFields();
+    }
+
+    function smCornerFields() {
+      const three = document.getElementById("sm-corner_relief-bend_count").value === "3";
+      for (const field of ["bend3", "mode3"]) document.querySelector('label[for="sm-corner_relief-' + field + '"]').hidden = !three;
+      document.querySelector('label[for="sm-corner_relief-shape"]').hidden = three;
+      document.getElementById("sm-corner_relief-mode-hint").hidden = !three;
     }
 
     function smOptions(select, values, fallback = "", labels = {}) {
@@ -6841,7 +6856,11 @@
       const body = form.querySelector('[data-sm-field="body_id"]')?.value;
       const sheet = current?.sheet_metal?.sheets.find(item => item.id === body);
       form.querySelectorAll('[data-sm-source="bends"]').forEach(select => {
-        smOptions(select, (sheet?.bends || []).map(bend => bend.id), select.dataset.smField === "bend2" ? "b1" : "b0");
+        const fallback = { bend2: "b1", bend3: "b2" }[select.dataset.smField] || "b0";
+        smOptions(select, (sheet?.bends || []).map(bend => bend.id), fallback);
+      });
+      form.querySelectorAll('[data-sm-source="faces"]').forEach(select => {
+        smOptions(select, SheetMetal.faceChoices(current?.sheet_metal, body), "f0");
       });
     }
 
@@ -6849,7 +6868,7 @@
       const state = mesh.sheet_metal || { rules: {}, sheets: [], flat_patterns: [] };
       document.querySelectorAll("#sheet-metal-panel [data-sm-source]").forEach(select => {
         const source = select.dataset.smSource;
-        if (source === "bends") return;
+        if (source === "bends" || source === "faces") return;
         if (source === "delete-targets") {
           const targets = SheetMetal.deleteTargets(mesh, smText);
           smOptions(select, targets.map(item => item.id), state.flat_patterns[0]?.id || mesh.active_body_id,
@@ -6948,6 +6967,13 @@
       document.getElementById("sm-command").focus({ preventScroll: true });
     });
     document.getElementById("sm-command").addEventListener("change", smChooseCommand);
+    document.getElementById("sm-corner_relief-bend_count").addEventListener("change", smCornerFields);
+    document.getElementById("sm-three-bend").addEventListener("click", () => {
+      document.getElementById("sm-command").value = "sm_corner_relief";
+      document.getElementById("sm-corner_relief-bend_count").value = "3";
+      smChooseCommand();
+      document.getElementById("sm-corner_relief-form").scrollIntoView({ block: "start" });
+    });
     document.querySelectorAll("#sheet-metal-panel form").forEach(form => {
       form.addEventListener("submit", event => { event.preventDefault(); smSubmit(form); });
       form.querySelector('[data-sm-field="body_id"]')?.addEventListener("change", () => smRefreshBends(form));
@@ -6964,6 +6990,7 @@
       form.querySelectorAll("[data-sm-field]").forEach(field => {
         if (values[field.dataset.smField] !== undefined) field.value = values[field.dataset.smField];
       });
+      smCornerFields();
       form.scrollIntoView({ block: "start" });
     });
     document.getElementById("sm-save-edit").addEventListener("click", () => {

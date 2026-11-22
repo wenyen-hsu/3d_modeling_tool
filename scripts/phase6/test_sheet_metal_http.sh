@@ -60,11 +60,16 @@ def pattern(payload):
 
 def rejected(op, **args):
     before = request("/api/document")[1]
+    session_before = json.loads(request("/api/session")[1])
     checksum = hashlib.sha256(backup.read_bytes()).hexdigest()
     status, raw = request("/api/session/apply", {"op": op, "args": args})
     assert status == 400 and json.loads(raw)["ok"] is False, (status, raw)
     assert request("/api/document")[1] == before
     assert hashlib.sha256(backup.read_bytes()).hexdigest() == checksum
+    session_after = json.loads(request("/api/session")[1])
+    for key in ("history", "selection", "active_body_id"):
+        assert session_after[key] == session_before[key]
+    return json.loads(raw)
 
 
 for attempt in range(200):
@@ -140,4 +145,64 @@ deleted = apply("sm_delete_flat_pattern", flat_id=flat)
 assert not deleted["sheet_metal"]["flat_patterns"]
 assert body in [item["id"] for item in deleted["bodies"]]
 print("PASS HTTP rejects untraceable update and wrong-type deletion atomically; flat deletion retains the formed body")
+
+rule["corner_relief_3"] = {"shape": "intersection", "size": 2}
+apply("sm_rule", rule=rule)
+created = apply("sm_base_flange", rule="Fixture", profile=[[0, 0], [100, 0], [100, 50], [0, 50]])
+body = created["active_body_id"]
+apply("sm_edge_flange", body_id=body, edge=0, angle=90, height=20)
+apply("sm_edge_flange", body_id=body, edge=3, angle=90, height=20)
+post("/api/document/save", {})
+for face, edge, angle, message in (("missing", 0, 90, "unknown flange face"),
+                                  ("f1", 2, 90, "attached parent-bend edge"),
+                                  ("f1", 3, 90, "self-intersecting")):
+    error = rejected("sm_edge_flange", body_id=body, face=face, edge=edge, angle=angle, height=20)
+    assert message in error["error"], error
+created = apply("sm_edge_flange", body_id=body, face="f1", edge=3, angle=-90, height=20)
+sheet = next(s for s in created["sheet_metal"]["sheets"] if s["id"] == body)
+assert sheet["face_ids"] == ["f0", "f1", "f2", "f3"]
+assert sheet["bends"][-1]["parent"] == "f1"
+post("/api/document/save", {})
+assert "already has a bend" in rejected("sm_edge_flange", body_id=body, face="f1", edge=3, angle=-90, height=20)["error"]
+assert "invalid 3-bend" in rejected("sm_corner_relief", body_id=body, bends=["b0", "b1", "b2"], shape="unknown")["error"]
+print("PASS HTTP flange-on-flange selects parent face; unknown, attached, duplicate and colliding edges reject atomically")
+
+modes = ("no_replacement", "intersection", "full_round", "round_with_radius")
+for mode in modes:
+    rejected("sm_corner_relief", body_id=body, bends=["b0", "b1", "b2"], shape=mode, size=0)
+    relieved = apply("sm_corner_relief", body_id=body, bends=["b0", "b1", "b2"], shape=mode, size=2)
+    sheet = next(s for s in relieved["sheet_metal"]["sheets"] if s["id"] == body)
+    metrics = sheet["measurements"]
+    assert metrics["folded_valid"] and metrics["flat_valid"]
+    assert (metrics["relief_cut_area"] == 0) == (mode == "no_replacement")
+    assert len(metrics["corner_clearances"]) == 3 and all(g > 0 for g in metrics["corner_clearances"].values())
+    post("/api/session/undo", {})
+    redone = post("/api/session/redo", {})
+    assert redone["sheet_metal"] == relieved["sheet_metal"]
+    flattened = apply("sm_flat_pattern", body_id=body)
+    assert flattened["sheet_metal"]["flat_patterns"][-1]["area"] > 0
+    document = json.loads(request("/api/document")[1])
+    opened = post("/api/document/open", {"document": document})
+    assert opened["sheet_metal"] == flattened["sheet_metal"]
+    post("/api/session/undo", {})
+    post("/api/session/undo", {})
+    print(f"PASS HTTP 3-bend {mode}: flat/folded valid, area={metrics['relief_cut_area']:.9f}, gaps={metrics['corner_clearances']}; undo/redo, save/open and flat pattern")
+
+post("/api/session/undo", {})
+apply("sm_edge_flange", body_id=body, edge=2, angle=90, height=20)
+post("/api/document/save", {})
+for mode in modes:
+    error = rejected("sm_corner_relief", body_id=body, bends=["b0", "b1", "b2"], shape=mode, size=2)
+    assert "degenerate 3-bend corner: bend b0 direction is collinear/parallel with bend b2" in error["error"], error
+print("PASS HTTP all 3-bend modes reject folded parallel axes without changing document, backup SHA, selection or history")
+
+created = apply("sm_base_flange", rule="Fixture", profile=[[0, 0], [100, 0], [100, 50], [0, 50]])
+body = created["active_body_id"]
+apply("sm_edge_flange", body_id=body, edge=0, angle=90, height=20)
+created = apply("sm_edge_flange", body_id=body, face="f1", edge=3, angle=-90, height=20, offsets={"start": 5, "end": 5})
+sheet = next(s for s in created["sheet_metal"]["sheets"] if s["id"] == body)
+assert sheet["bends"][-1]["parent"] == "f1"
+assert any(abs(length - 2) < 1e-6 for length in sheet["measurements"]["edge_lengths"])
+assert any(abs(length - 3) < 1e-6 for length in sheet["measurements"]["edge_lengths"])
+print("PASS HTTP flange-on-flange offsets retain measured 2x3 bend-relief notches")
 PY
