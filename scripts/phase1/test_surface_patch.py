@@ -494,7 +494,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertEqual(gap["gap_count"], 1)
         self.close(gap["gaps"][0]["distance_mm"], 0.02)
         self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": ["missing"]}))
-        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 99}))
+        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 98}))
         self.roundtrip()
 
         self.setUp()
@@ -515,7 +515,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.close(witness["distance_mm"], 0.02)
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 3})["gaps"], out["gaps"])
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 0})["gaps"], [])
-        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [flawed], "face_id": 99}))
+        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [flawed], "face_id": 98}))
         self.roundtrip()
 
     def test_surface_offset(self):
