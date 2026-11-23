@@ -1,7 +1,9 @@
 """Native OCCT acceptance for the 曲面片體／Patch rows (one valid + one invalid case each)."""
 
+import hashlib
 import json
 import math
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -11,6 +13,7 @@ from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import GeomAbs_Cylinder
 from OCP.TopAbs import TopAbs_WIRE
+from OCP.gp import gp_Pnt, gp_Vec
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "phase2"), str(HERE.parent / "phase0")]
@@ -45,12 +48,14 @@ ROWS = {
 def square(x0, y0, x1, y1, z=0):
     return [[[x0, y0, z], [x1, y0, z]], [[x1, y0, z], [x1, y1, z]], [[x1, y1, z], [x0, y1, z]], [[x0, y1, z], [x0, y0, z]]]
 
+# The crossed rulings have parallel U/V derivatives at the parametric midpoint.
+DEGENERATE_RULED = {"points": [[0, 0, 0], [10, 0, 0]], "second_points": [[10, 10, 0], [0, 10, 0]]}
+
 
 class SurfacePatchRowTests(unittest.TestCase):
     setUp = base.NativeBrepAcceptanceTests.setUp
     close = base.NativeBrepAcceptanceTests.close
     signature = base.NativeBrepAcceptanceTests.signature
-    rejected = base.NativeBrepAcceptanceTests.rejected
     roundtrip = base.NativeBrepAcceptanceTests.roundtrip
 
     def op(self, op, **params):
@@ -84,7 +89,28 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(self.signature(), before)
         self.assertEqual(self.backup.read_bytes(), saved)
+        self.assertEqual(hashlib.sha256(self.backup.read_bytes()).digest(), hashlib.sha256(saved).digest())
         return out
+
+    def rejected(self, operation, message=None):
+        saved = None
+
+        def checked():
+            nonlocal saved
+            saved = self.backup.read_bytes()
+            try:
+                result = operation()
+            except (base.HistoryReplayError, ValueError) as exc:
+                if message is not None:
+                    self.assertRegex(str(exc), message)
+                raise
+            if message is not None:
+                self.assertRegex(result.get("error", ""), message)
+            return result
+
+        base.NativeBrepAcceptanceTests.rejected(self, checked)
+        self.assertEqual(self.backup.read_bytes(), saved)
+        self.assertEqual(self.session._document_bytes(include_replay=True)[1], saved)
 
     def native_shape(self, ident, kind="sheet"):
         body = self.session.dag.bodies[ident]
@@ -109,11 +135,15 @@ class SurfacePatchRowTests(unittest.TestCase):
         faces = [f for f in self.session.dag.body_meshes[solid]["face_frames"] if abs(f["normal"][2]) > .999]
         self.assertEqual(len(faces), 2)
         self.close(abs(faces[0]["centroid"][2] - faces[1]["centroid"][2]), 2)
+        sm = self.session.dag.safe._brep_features().surface_modify
+        caps = [face for face in sm._faces(body.raw) if abs(sm.face_normal(face)[2]) > .999]
+        self.assertEqual(len(caps), 2)
+        self.close(sm._dist(*caps), 2)
         self.assertEqual(self.report(solid)["free_edge_count"], 0)
         self.assertIn(source, self.session.dag.bodies)
         self.assertEqual(self.session.dag.nodes[solid].params["source_body_ids"], [source])
         self.session.select_body(source)
-        self.rejected(lambda: self.session.apply("surface_thicken", {"thickness": 0}))
+        self.rejected(lambda: self.session.apply("surface_thicken", {"thickness": 0}), "thicken thickness must be nonzero")
         self.roundtrip()
 
     def test_press_pull(self):
@@ -126,8 +156,8 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("surface_press_pull", {"distance": 0}))
         self.native_shape(ident)
         self.close(self.props(ident)["free_boundary_length_mm"], 40)
-        self.rejected(lambda: self.session.apply("surface_press_pull", {"distance": None}))
-        self.rejected(lambda: self.session.apply("surface_press_pull", {"distance": float("inf")}))
+        self.rejected(lambda: self.session.apply("surface_press_pull", {"distance": None}), "distance must be finite")
+        self.rejected(lambda: self.session.apply("surface_press_pull", {"distance": float("inf")}), "distance must be finite")
         self.roundtrip()
 
     def test_fillet_chamfer(self):
@@ -135,7 +165,10 @@ class SurfacePatchRowTests(unittest.TestCase):
             self.setUp()
             a = self.op("surface_patch", edges=[[[0, 0, 0], [0, 10, 0]], [[0, 10, 0], [0, 10, 10]], [[0, 10, 10], [0, 0, 10]], [[0, 0, 10], [0, 0, 0]]])
             b = self.op("surface_patch", edges=[[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 0, 10]], [[10, 0, 10], [0, 0, 10]], [[0, 0, 10], [0, 0, 0]]])
-            self.rejected(lambda: self.session.apply(op, {"source_body_ids": [a, b], "edge_point": [0, 0, 5], size: 11}))
+            self.rejected(
+                lambda: self.session.apply(op, {"source_body_ids": [a, b], "edge_point": [0, 0, 5], size: 11}),
+                f"{op.removeprefix('surface_')} size 11 mm needs 11 mm setback but adjacent surface width is 10 mm",
+            )
             ident = self.op(op, source_body_ids=[a, b], edge_point=[0, 0, 5], **{size: 2})
             faces = self.report(ident)["faces"]
             self.assertEqual(len(faces), 3)
@@ -145,6 +178,7 @@ class SurfacePatchRowTests(unittest.TestCase):
             surfaces = [BRepAdaptor_Surface(f) for f in self.native_faces(ident)]
             cylinders = [s for s in surfaces if s.GetType() == GeomAbs_Cylinder]
             self.assertEqual(len(cylinders), int(op == "surface_fillet"))
+            self.assertEqual(self.session.dag.bodies[ident].volume(), 0)
             if cylinders:
                 c = cylinders[0]
                 self.close(c.Cylinder().Radius(), 2)
@@ -153,7 +187,8 @@ class SurfacePatchRowTests(unittest.TestCase):
 
     def test_trim(self):
         self.sheet()
-        self.rejected(lambda: self.session.apply("surface_trim", {"center": [50, 50, 0], "radius": 3}))
+        self.rejected(lambda: self.session.apply("surface_trim", {"center": [50, 50, 0], "radius": 3}),
+                      "trim tool does not cut the surface; nothing to trim")
         ident = self.op("surface_trim", center=[5, 5, 0], radius=3)
         self.close(self.props(ident)["area_mm2"], 100 - 9 * math.pi)
         self.assertEqual(self.report(ident)["faces"][0]["loops"], 2)
@@ -173,7 +208,8 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.sheet()
         self.op("surface_trim", center=[5, 5, 0], radius=3)
         self.rejected(lambda: self.session.apply("surface_untrim", {"edge_point": [10, 5, 0]}))
-        self.rejected(lambda: self.session.apply("surface_untrim", {"edge_point": [12, 5, 0]}))
+        self.rejected(lambda: self.session.apply("surface_untrim", {"edge_point": [12, 5, 0]}),
+                      "selected point is not on an inner trim loop of the surface")
         ident = self.op("surface_untrim", edge_point=[8, 5, 0])
         self.close(self.props(ident)["area_mm2"], 100)
         self.assertEqual(self.report(ident)["faces"][0]["loops"], 1)
@@ -184,7 +220,7 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_extend(self):
         self.sheet()
         self.rejected(lambda: self.session.apply("surface_extend", {"edge_point": [5, 5, 0], "distance": 5}))
-        self.rejected(lambda: self.session.apply("surface_extend", {"edge_point": [10, 5, 0], "distance": 0}))
+        self.rejected(lambda: self.session.apply("surface_extend", {"edge_point": [10, 5, 0], "distance": 0}), "invalid distance")
         ident = self.op("surface_extend", edge_point=[10, 5, 0], distance=5)
         self.bbox([0, 0, 0], [15, 10, 0], ident)
         self.close(self.props(ident)["area_mm2"], 150)
@@ -198,7 +234,8 @@ class SurfacePatchRowTests(unittest.TestCase):
         c = self.sheet(10, 20, 20, 30, z=1)
         self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, c], "tolerance": 0.001}))
         shifted = self.sheet(10, 0, 20, 10, z=1)
-        self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, shifted], "tolerance": 0.001}))
+        self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, shifted], "tolerance": 0.001}),
+                      "joined no edges; 2 surface bodies stay separate with 8 free edges")
         ident = self.op("surface_stitch", source_body_ids=[a, b], tolerance=0.001)
         props = self.props(ident)
         self.close(props["area_mm2"], 200)
@@ -218,8 +255,10 @@ class SurfacePatchRowTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "tolerance 0.0001 mm joined no edges; 2 surface bodies stay separate with 8 free edges"):
             self.session.apply("surface_stitch", {"source_body_ids": [a, b], "tolerance": 0.0001})
         self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, b], "tolerance": 0.0001}))
-        for tolerance in (-0.001, float("inf")):
-            self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, b], "tolerance": tolerance}))
+        self.assertEqual(set(self.kinds()), {a, b})
+        self.assertEqual(self.report(a, b)["free_edge_count"], 8)
+        for tolerance, error in ((-0.001, "invalid tolerance"), (float("inf"), "tolerance must be finite")):
+            self.rejected(lambda: self.session.apply("surface_stitch", {"source_body_ids": [a, b], "tolerance": tolerance}), error)
         ident = self.op("surface_stitch", source_body_ids=[a, b], tolerance=0.001)
         self.assertEqual(len(self.session.dag.bodies), 1)
         self.assertEqual(self.report(ident)["free_edge_count"], 6)
@@ -236,8 +275,10 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.close(self.props(joined)["free_boundary_length_mm"], 60)
         self.assertEqual(self.report(joined)["face_count"], 2)
         self.assertEqual(len(self.session.dag.bodies), 1)
-        self.rejected(lambda: self.session.apply("surface_unstitch", {"edge_point": [0, 5, 0]}))
-        self.rejected(lambda: self.session.apply("surface_unstitch", {"edge_point": [25, 5, 0]}))
+        self.rejected(lambda: self.session.apply("surface_unstitch", {"edge_point": [0, 5, 0]}),
+                      "no stitched seam within 0.001 mm of the selected point")
+        self.rejected(lambda: self.session.apply("surface_unstitch", {"edge_point": [25, 5, 0]}),
+                      "no stitched seam within 0.001 mm of the selected point")
         self.op("surface_unstitch", edge_point=[10, 5, 0])
         self.assertEqual(sorted(self.kinds()), [f"{joined[:-1]}{int(joined[1:]) + 1}:result:0".replace("n", "n", 1), f"n{int(joined[1:]) + 1}:result:1"])
         total = sum(self.props(i)["free_boundary_length_mm"] for i in self.session.dag.bodies)
@@ -250,7 +291,8 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_unstitch_solid_or_surface(self):
         box = self.op("box", length=10, width=10, height=10)
         top = base.NativeBrepAcceptanceTests.face_at(self, box, 10)
-        self.rejected(lambda: self.session.apply("surface_unstitch", {"mode": "face", "face_ids": [99]}))
+        self.rejected(lambda: self.session.apply("surface_unstitch", {"mode": "face", "face_ids": [99]}),
+                      "unstitch face selection references a missing face")
         self.op("surface_unstitch", mode="face", face_ids=[top])
         areas = sorted(self.props(i)["area_mm2"] for i in self.session.dag.bodies)
         for a, b in zip(areas, [100, 500]):
@@ -269,7 +311,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         c = self.sheet(0, 20, 10, 30, z=1)
         self.rejected(lambda: self.session.apply("surface_merge", {"source_body_ids": [a, c]}))
         shifted = self.sheet(10, 0, 20, 10, z=1)
-        self.rejected(lambda: self.session.apply("surface_merge", {"source_body_ids": [a, shifted]}))
+        self.rejected(lambda: self.session.apply("surface_merge", {"source_body_ids": [a, shifted]}), "merge faces are not coplanar")
         self.assertEqual(self.report(a, b)["face_count"], 2)
         ident = self.op("surface_merge", source_body_ids=[a, b])
         self.assertEqual(self.report(ident)["face_count"], 1)
@@ -279,13 +321,18 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.roundtrip()
 
     def test_reverse_normal(self):
-        self.sheet()
+        source = self.sheet()
+        sm = self.session.dag.safe._brep_features().surface_modify
+        def boundary(body_id):
+            return {frozenset(sm._edge_ends(edge)) for edge in sm._edges(self.native_shape(body_id))}
+        before = boundary(source)
         self.assertEqual(self.report()["faces"][0]["normal"], [0, 0, 1])
         ident = self.op("surface_reverse_normal")
         self.assertEqual([round(x, 12) + 0 for x in self.report(ident)["faces"][0]["normal"]], [0, 0, -1])
         self.close(self.props(ident)["area_mm2"], 100)
         self.bbox([0, 0, 0], [10, 10, 0], ident)
         self.close(self.props(ident)["free_boundary_length_mm"], 40)
+        self.assertEqual(boundary(ident), before)
         self.native_shape(ident)
         self.op("cylinder", new_body=True)
         self.op("project_to_surface", target_body_id=self.session.dag.active_body_id, face_id=0)
@@ -308,9 +355,24 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertEqual(self.signature(), before)
         self.assertEqual(self.backup.read_bytes(), saved)
 
+    def test_reverse_normal_rejects_undefined_sheet_normal(self):
+        good = self.sheet(20, 0, 30, 10)
+        bad = self.op("ruled_surface", **DEGENERATE_RULED)
+        face, = self.native_faces(bad)
+        surface = BRepAdaptor_Surface(face)
+        u = (surface.FirstUParameter() + surface.LastUParameter()) / 2
+        v = (surface.FirstVParameter() + surface.LastVParameter()) / 2
+        p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
+        surface.D1(u, v, p, du, dv)
+        self.close(du.Crossed(dv).Magnitude(), 0)
+        good_normal = self.report(good)["faces"][0]["normal"]
+        self.rejected(lambda: self.session.apply("surface_reverse_normal", {"source_body_ids": [bad]}),
+                      re.escape("surface normal is undefined (degenerate surface)"))
+        self.assertEqual(self.report(good)["faces"][0]["normal"], good_normal)
+
     def test_scale(self):
         self.sheet()
-        self.rejected(lambda: self.session.apply("surface_scale", {"factor": 0}))
+        self.rejected(lambda: self.session.apply("surface_scale", {"factor": 0}), "invalid factor")
         ident = self.op("surface_scale", factor=2, origin=[0, 0, 0])
         self.bbox([0, 0, 0], [20, 20, 0], ident)
         self.close(self.props(ident)["area_mm2"], 400)
@@ -322,7 +384,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("surface_split", {"plane_origin": [15, 0, 0]}))
         self.rejected(lambda: self.session.apply("surface_split", {
             "source_body_ids": [source], "mode": "face", "plane_origin": [15, 0, 0], "plane_normal": [1, 0, 0],
-        }))
+        }), "split plane does not intersect the surface")
         ident = self.op("surface_split", mode="face", plane_origin=[5, 0, 0], plane_normal=[1, 0, 0])
         self.assertEqual(self.report(ident)["face_count"], 2)
         self.close(self.props(ident)["area_mm2"], 100)
@@ -331,7 +393,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         box = self.op("box", length=10, width=10, height=10, new_body=True)
         self.rejected(lambda: self.session.apply("surface_split", {
             "source_body_ids": [box], "mode": "body", "plane_origin": [15, 0, 0], "plane_normal": [1, 0, 0],
-        }))
+        }), "split plane does not intersect the body")
         self.op("surface_split", source_body_ids=[box], mode="body", plane_origin=[5, 0, 0], plane_normal=[1, 0, 0])
         solids = [b for b in self.session.dag.bodies.values() if b.kind == "solid"]
         self.assertEqual(len(solids), 2)
@@ -375,7 +437,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertNotIn(deleted, self.session.dag.bodies)
         self.rejected(lambda: self.session.apply("surface_continuity_patch", {
             "source_body_ids": [deleted], "edge_point": [0, 5, 0], "continuity": mode,
-        }))
+        }), f"surface_continuity_patch references missing body id '{deleted}'")
 
     def test_continuity_g0(self):
         a, b, out = self.continuity_pair("g0")
@@ -392,6 +454,12 @@ class SurfacePatchRowTests(unittest.TestCase):
                        continuity="g0", angle_deg=math.degrees(angle), length=10 / math.cos(angle))
         self.assert_seam_derivatives(plane, join, angle, 0, curvature_a=0)
         self.bbox([0, 0, 0], [10, 10, 1], join)
+        gapped = self.op("surface_quadratic_patch", a=0, u_range=[0.0005, 10])
+        failed = self.read_only("surface_continuity", {"body_id": plane, "other_body_id": gapped})
+        self.close(failed["max"]["position_gap_mm"], 0.0005)
+        self.assertGreater(failed["max"]["position_gap_mm"], failed["limits"]["position_gap_mm"])
+        self.assertEqual(failed["achieved"], "none")
+        self.assertIn("position_gap_mm", failed["failing"])
         self.roundtrip()
 
     def test_continuity_g1(self):
@@ -403,6 +471,12 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assert_seam_derivatives(a, b, 0, 0.04)
         self.rejected(lambda: self.session.apply("surface_continuity_patch", {"source_body_ids": [a], "continuity": "g1", "curvature": 0.02}))
         self.assert_deleted_continuity_target_rejected("g1")
+        deflected = self.op("surface_continuity_patch", source_body_ids=[a], continuity="g0")
+        failed = self.read_only("surface_continuity", {"body_id": a, "other_body_id": deflected})
+        self.assert_seam_derivatives(a, deflected, math.atan(0.1), 0)
+        self.assertGreater(failed["max"]["tangent_angle_rad"], failed["limits"]["tangent_angle_rad"])
+        self.assertEqual(failed["achieved"], "g0")
+        self.assertIn("tangent_angle_rad", failed["failing"])
         self.roundtrip()
 
     def test_continuity_g2(self):
@@ -416,6 +490,12 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertEqual((failed["pass"]["curvature_vector_difference_mm^-1"], failed["failing"]), (False, ["curvature_vector_difference_mm^-1"]))
         self.rejected(lambda: self.session.analyze("surface_continuity", {"body_id": a, "other_body_id": "deleted"}))
         self.assert_deleted_continuity_target_rejected("g2")
+        opposite = self.op("surface_quadratic_patch", a=-0.01, u_range=[0, 10])
+        self.assert_seam_derivatives(a, opposite, 0, -0.02)
+        failed = self.read_only("surface_continuity", {"body_id": a, "other_body_id": opposite})
+        self.close(failed["max"]["curvature_vector_difference_mm^-1"], 0.04)
+        self.assertEqual(failed["achieved"], "g1")
+        self.assertEqual(failed["failing"], ["curvature_vector_difference_mm^-1"])
         self.roundtrip()
 
     def test_interior_rails_points(self):
@@ -458,7 +538,8 @@ class SurfacePatchRowTests(unittest.TestCase):
             for i in range(11):
                 point = [(x * (10 - i) + y * i) / 10 for x, y in zip(a, b)]
                 self.close(min(sm._dist(sm._vertex(point), e) for e in sm._edges(face)), 0)
-        self.rejected(lambda: self.session.apply("surface_patch_interior", dict(params, points=[[15, 5, 2], points[1]])))
+        self.rejected(lambda: self.session.apply("surface_patch_interior", dict(params, points=[[15, 5, 2], points[1]])),
+                      re.escape("interior point [15.0, 5.0, 2.0] lies outside the patch boundary"))
         self.roundtrip()
 
     def test_zebra_curvature_map_isocurve(self):
@@ -492,9 +573,10 @@ class SurfacePatchRowTests(unittest.TestCase):
                 self.close(actual, expected)
         seam = self.read_only("surface_continuity", {"body_id": a, "other_body_id": b})
         self.close(seam["seam_samples"][0]["curvature_vector_b"][2], 0.02)
-        self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"body_id": a, "face_id": 99, "mode": "zebra"}))
+        self.rejected(lambda: self.session.analyze("environment_map_isocurve_zebra", {"body_id": a, "face_id": 99, "mode": "zebra"}),
+                      "stale face reference")
         for analysis, mode in (("environment_map_isocurve_zebra", "isocurve"), ("curvature_comb_map", "map")):
-            self.rejected(lambda: self.session.analyze(analysis, {"body_id": a, "face_id": 99, "mode": mode}))
+            self.rejected(lambda: self.session.analyze(analysis, {"body_id": a, "face_id": 99, "mode": mode}), "stale face reference")
         self.roundtrip()
 
     def test_validate_model(self):
@@ -509,7 +591,8 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertEqual(gap["gap_count"], 1)
         self.close(gap["gaps"][0]["distance_mm"], 0.02)
         self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": ["missing"]}))
-        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 98}))
+        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 98}),
+                      "validation target face is unavailable")
         self.roundtrip()
 
         self.setUp()
@@ -528,15 +611,18 @@ class SurfacePatchRowTests(unittest.TestCase):
         witness, = out["gaps"]
         self.assertEqual({witness["edge_a_ref"], witness["edge_b_ref"]}, {"F2.E2", "F4.E2"})
         self.close(witness["distance_mm"], 0.02)
+        for point in witness["edge_a"]:
+            self.close(min(math.dist(point, other) for other in witness["edge_b"]), 0.02)
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 3})["gaps"], out["gaps"])
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 0})["gaps"], [])
-        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [flawed], "face_id": 98}))
+        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [flawed], "face_id": 98}),
+                      "validation target face is unavailable")
         self.roundtrip()
 
     def test_surface_offset(self):
         source = self.sheet()
         self.rejected(lambda: self.session.apply("surface_offset", {"distance": 0}))
-        self.rejected(lambda: self.session.apply("surface_offset", {"distance": float("inf")}))
+        self.rejected(lambda: self.session.apply("surface_offset", {"distance": float("inf")}), "distance must be finite")
         ident = self.op("surface_offset", distance=2)
         self.bbox([0, 0, 2], [10, 10, 2], ident)
         self.close(self.props(ident)["area_mm2"], 100)
@@ -544,7 +630,7 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.native_shape(ident)
         self.assertIn(source, self.session.dag.bodies)
         self.op("surface_revolve")
-        self.rejected(lambda: self.session.apply("surface_offset", {"distance": -5}))
+        self.rejected(lambda: self.session.apply("surface_offset", {"distance": -5}), "would self-intersect")
         self.roundtrip()
 
 

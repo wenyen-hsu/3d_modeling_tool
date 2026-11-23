@@ -22,7 +22,7 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_surface_patch import ROWS  # noqa: E402
+from test_surface_patch import DEGENERATE_RULED, ROWS  # noqa: E402
 
 
 def sq(x0, y0, x1, y1, z=0):
@@ -82,6 +82,10 @@ CASES = {
     "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["$1"], "face_id": 98}),
 }
 EXTRA_CASES = {
+    "test_reverse_normal": {
+        "degenerate": ([SHEET, ("ruled_surface", DEGENERATE_RULED)], "op", "surface_reverse_normal",
+                       {"source_body_ids": ["$0"]}, {"source_body_ids": ["$1"]}),
+    },
     "test_continuity_g2": {
         "create": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"},
                    {"source_body_ids": ["$deleted"], "continuity": "g2"}),
@@ -164,7 +168,8 @@ def main():
                 def saved_bytes():
                     with page.expect_download() as download:
                         page.locator("#save-document").click()
-                    return hashlib.sha256(download.value.path().read_bytes()).hexdigest()
+                    saved = download.value.path().read_bytes()
+                    return saved, hashlib.sha256(saved).hexdigest()
 
                 def subst(value, ids, extra):
                     if isinstance(value, str) and value.startswith("$"):
@@ -179,31 +184,30 @@ def main():
                     frames = next(b for b in api("/api/session")[1]["bodies"] if b["id"] == ident)["mesh"]["face_frames"]
                     return [next(f["id"] for f in frames if abs(f["centroid"][axis] - value) < 1e-6 and f["normal"][axis] > .999)]
 
-                def run_ui(panel, op, params, selected_solid=None):
+                def run_ui(panel, op, params, selected_body=None, rejection=None):
                     host = "#native-brep-panel" if panel == "op" else "#native-analysis-panel"
                     picker = "#native-brep-op" if panel == "op" else "#native-analysis-op"
                     page.select_option(picker, op)
                     for name, value in params.items():
                         field = page.locator(f"#native-brep-{name}" if panel == "op" else f"{host} [data-param='{name}']")
                         text = json.dumps(value) if isinstance(value, (list, dict)) else str(value)
-                        if selected_solid and name == "source_body_ids":
+                        if selected_body and name == "source_body_ids":
                             page.locator(f'{host} form button[type="button"]').click()
-                            expect(field).to_have_value(json.dumps([selected_solid]))
+                            expect(field).to_have_value(json.dumps([selected_body]))
                             continue
                         if field.evaluate("e => e.tagName") == "SELECT":
                             field.select_option(text)
                         else:
                             field.fill(text)
                     apply = page.locator(f"{host} button[type=submit]")
-                    if selected_solid:
+                    if selected_body:
                         with page.expect_response(lambda response: response.url == base + "/api/session/apply") as applied:
                             apply.click()
                         response = applied.value
-                        assert response.request.post_data_json["args"]["source_body_ids"] == [selected_solid]
+                        assert response.request.post_data_json["args"]["source_body_ids"] == [selected_body]
                         assert response.status == 400, response.status
-                        reason = f"surface_reverse_normal requires surface bodies; {selected_solid} is a solid"
-                        assert response.json()["error"] == reason, response.json()
-                        expect(page.locator(f"{host} [role=status]")).to_contain_text(reason)
+                        assert response.json()["error"] == rejection, response.json()
+                        expect(page.locator(f"{host} [role=status]")).to_contain_text(rejection)
                     else:
                         apply.click()
                     page.wait_for_timeout(900)
@@ -234,24 +238,30 @@ def main():
                             code, result = api("/api/session/apply", {"op": "delete_feature", "args": {"feature_id": deleted}})
                             assert code == 200 and result.get("ok"), result.get("error")
                             assert deleted not in {body["id"] for body in result["bodies"]}
-                        pick_solid = op == "surface_reverse_normal" and case == "invalid"
+                        pick_reverse_target = op == "surface_reverse_normal" and case == "invalid"
                         if ids:
-                            api("/api/session/active-body", {"body_id": ids[0] if pick_solid else ids[-1]})
+                            api("/api/session/active-body", {"body_id": ids[0] if pick_reverse_target else ids[-1]})
                         page.reload(wait_until="networkidle")
                         page.locator("#native-brep-op option").first.wait_for(state="attached")
                         page.locator("#native-analysis-op option").first.wait_for(state="attached")
-                        selected_solid = None
-                        if pick_solid:
-                            selected_solid = ids[1]
-                            entry = page.locator("#body-list button").filter(has_text=re.compile(rf"\b{re.escape(selected_solid)}\b"))
+                        selected_body = rejection = None
+                        if pick_reverse_target:
+                            selected_body = ids[1]
+                            degenerate = suffix == "degenerate"
+                            expected_kind = "sheet" if degenerate else "solid"
+                            item = next(b for b in api("/api/session")[1]["bodies"] if b["id"] == selected_body)
+                            assert item["kind"] == expected_kind
+                            rejection = ("surface normal is undefined (degenerate surface)" if degenerate
+                                         else f"surface_reverse_normal requires surface bodies; {selected_body} is a solid")
+                            entry = page.locator("#body-list button").filter(has_text=re.compile(rf"\b{re.escape(selected_body)}\b"))
                             expect(entry).not_to_have_class(re.compile(r"\bactive\b"))
                             entry.click()
                             expect(entry).to_have_class(re.compile(r"\bactive\b"))
-                            assert api("/api/session")[1]["active_body_id"] == selected_solid
+                            assert api("/api/session")[1]["active_body_id"] == selected_body
                         saved = saved_bytes()
                         files_before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         before = signature()
-                        text = run_ui(panel, op, subst(params, ids, extra), selected_solid)
+                        text = run_ui(panel, op, subst(params, ids, extra), selected_body, rejection)
                         after = signature()
                         files_after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         name = "-".join(part for part in (row, suffix, case) if part)
@@ -277,7 +287,8 @@ def main():
                                 ok = ok and report["auto_repair"] is False
                         results.append({"row": row, "id": name, "case": case, "op": op, "params": subst(params, ids, extra), "pass": ok,
                                         "document_changed": changed, "backup_bytes_unchanged": files_before == files_after,
-                                        "download_bytes_unchanged": download_unchanged, "ui_selected_solid": selected_solid,
+                                        "download_bytes_unchanged": download_unchanged, "ui_selected_body": selected_body,
+                                        "ui_selected_solid": selected_body if not suffix else None,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
                         print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
                 browser.close()

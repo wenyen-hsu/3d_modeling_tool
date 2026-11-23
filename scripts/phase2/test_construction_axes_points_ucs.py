@@ -57,7 +57,7 @@ class ConstructionTests(unittest.TestCase):
     def plane(self, origin, normal):
         return dict(origin=origin, normal=normal)
 
-    def reject(self, action):
+    def reject(self, action, message=None):
         def geometry():
             return {
                 key: (body.volume(), body.bounding_box(), body.face_count(),
@@ -65,19 +65,24 @@ class ConstructionTests(unittest.TestCase):
                 for key, body in self.session.dag.bodies.items()
             }
 
-        self.session.save_document_to_backup()
+        saved = self.session.save_document_to_backup()
         before = self.session.save_document()
+        parameters = copy.deepcopy(self.session.payload()["parameters"])
         shapes = geometry()
         features = copy.deepcopy(self.session.dag.works.as_dict())
         selection = (self.session.dag.active_body_id, copy.deepcopy(self.session.dag.selection))
-        digest = hashlib.sha256(self.path.read_bytes()).hexdigest()
-        with self.assertRaises((HistoryReplayError, ValueError, self.safe.KernelAssertError)):
+        errors = (HistoryReplayError, ValueError, self.safe.KernelAssertError)
+        rejection = self.assertRaisesRegex(errors, message) if message else self.assertRaises(errors)
+        with rejection:
             action()
         self.assertEqual(self.session.save_document(), before)
+        self.assertEqual(self.session.payload()["parameters"], parameters)
         self.assertEqual(geometry(), shapes)
         self.assertEqual(self.session.dag.works.as_dict(), features)
         self.assertEqual((self.session.dag.active_body_id, self.session.dag.selection), selection)
-        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), digest)
+        self.assertEqual(self.path.read_bytes(), saved)
+        self.assertEqual(self.session._document_bytes(include_replay=True)[1], saved)
+        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), hashlib.sha256(saved).hexdigest())
 
     def apply(self, op, **params):
         result = self.session.apply(op, dict(params, name="test-feature"))
@@ -111,7 +116,7 @@ class ConstructionTests(unittest.TestCase):
         plane = self.apply("plane_offset", plane_ref="world-xy", distance=5).plane
         self.vector(plane["origin"], (0, 0, 5))
         self.vector(plane["normal"], (0, 0, 1))
-        self.reject(lambda: self.session.apply("plane_offset", {"plane_ref": stale, "distance": 5}))
+        self.reject(lambda: self.session.apply("plane_offset", {"plane_ref": stale, "distance": 5}), f"unknown work plane '{stale}'")
 
     def test_plane_at_angle(self):
         params = dict(plane_ref="world-xy", axis_mode="endpoints", axis_a=[0, 0, 0],
@@ -119,7 +124,7 @@ class ConstructionTests(unittest.TestCase):
         plane = self.apply("plane_angle", **params).plane
         self.contains(plane, (0, 0, 0), (10, 0, 0))
         self.assertAlmostEqual(math.degrees(math.acos(plane["normal"][2])), 30)
-        self.reject(lambda: self.session.apply("plane_angle", dict(params, axis_b=[0, 0, 0])))
+        self.reject(lambda: self.session.apply("plane_angle", dict(params, axis_b=[0, 0, 0])), "zero-length direction")
 
     def test_tangent_plane(self):
         self.session.apply("cylinder", {"radius": 5, "height": 10})
@@ -129,7 +134,7 @@ class ConstructionTests(unittest.TestCase):
         self.vector(plane["origin"], (5, 0, 5))
         self.vector(plane["normal"], (1, 0, 0))
         self.session.select("face", face)
-        self.reject(lambda: self.session.apply("plane_tangent", {"point": [6, 0, 5]}))
+        self.reject(lambda: self.session.apply("plane_tangent", {"point": [6, 0, 5]}), "point is off the selected face")
 
     def test_midplane(self):
         self.session.apply("plane_offset", {"plane_ref": "world-xy", "distance": 10})
@@ -138,14 +143,14 @@ class ConstructionTests(unittest.TestCase):
         self.contains(plane, (0, 0, 5), (10, 0, 5), (0, 10, 5))
         self.assertAlmostEqual(plane["origin"][2], 5)
         self.assertAlmostEqual(10 - plane["origin"][2], 5)
-        self.reject(lambda: self.session.apply("plane_midplane", {"plane_a_ref": "world-xy", "plane_b_ref": "world-yz"}))
+        self.reject(lambda: self.session.apply("plane_midplane", {"plane_a_ref": "world-xy", "plane_b_ref": "world-yz"}), "midplane references must be parallel")
 
     def test_perpendicular_plane(self):
         params = dict(reference_mode="plane", plane_ref="world-xy", direction_u=1, direction_v=0, u=0, v=0)
         plane = self.apply("plane_perpendicular", **params).plane
         self.contains(plane, (0, 0, 0), (10, 0, 0), (0, 0, 5))
         self.assertAlmostEqual(plane["normal"][2], 0)
-        self.reject(lambda: self.session.apply("plane_perpendicular", dict(params, direction_u=0)))
+        self.reject(lambda: self.session.apply("plane_perpendicular", dict(params, direction_u=0)), "zero-length direction")
 
     def test_plane_through_two_edges(self):
         self.box()
@@ -163,20 +168,20 @@ class ConstructionTests(unittest.TestCase):
         skew = ((0, 0, 10), (0, 10, 10))
         self.reject(lambda: self.session.apply("plane_two_edges", {
             "picked_refs": {"edge_a": pick(x), "edge_b": pick(skew)},
-        }))
+        }), "two-edge references are skew")
 
     def test_plane_through_three_points(self):
         params = dict(a=[0, 0, 0], b=[10, 0, 0], c=[0, 10, 0])
         plane = self.apply("plane_points", **params).plane
         self.contains(plane, *params.values())
-        self.reject(lambda: self.session.apply("plane_points", dict(params, c=[5, 0, 0])))
+        self.reject(lambda: self.session.apply("plane_points", dict(params, c=[5, 0, 0])), "zero-length direction")
 
     def test_plane_along_path(self):
         params = dict(path_mode="segment", start=[0, 0, 0], end=[10, 0, 0], extent_mode="distance", distance=5)
         plane = self.apply("plane_along_path", **params).plane
         self.vector(plane["origin"], (5, 0, 0))
         self.vector(plane["normal"], (1, 0, 0))
-        self.reject(lambda: self.session.apply("plane_along_path", dict(params, end=[0, 0, 0])))
+        self.reject(lambda: self.session.apply("plane_along_path", dict(params, end=[0, 0, 0])), "path segment must have nonzero length")
 
     def test_axis_through_cylinder_cone_torus(self):
         self.session.apply("cylinder", dict(origin=[0, 0, 0], radius=2, height=10))
@@ -185,10 +190,12 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["direction"], (0, 0, 1))
         for z in (0, 10):
             self.vector(self.safe._cross((0, 0, z), axis["direction"]), (0, 0, 0))
+            delta = tuple(p - o for p, o in zip((0, 0, z), axis["origin"]))
+            self.vector(self.safe._cross(delta, axis["direction"]), (0, 0, 0))
         self.reject(lambda: self.safe.axis_analytic(self.safe.sphere(), 0))
         self.vector(self.safe.axis_analytic(self.safe.torus(), 0)["direction"], (0, 0, 1))
         self.session.apply("sphere", {"new_body": True, "radius": 5})
-        self.reject(lambda: self.session.apply("axis_analytic", {"index": 0}))
+        self.reject(lambda: self.session.apply("axis_analytic", {"index": 0}), "expected cylinder, cone or torus")
 
     def test_axis_perpendicular_to_face(self):
         body = self.box()
@@ -198,13 +205,13 @@ class ConstructionTests(unittest.TestCase):
         self.reject(lambda: self.safe.axis_perpendicular_face(self.safe.cylinder(), 0))
         self.session.apply("cylinder", {"new_body": True})
         curved = next(i for i, f in enumerate(self.session.dag.mesh["face_surfaces"]) if f["kind"] == "cylinder")
-        self.reject(lambda: self.session.apply("axis_normal", {"index": curved}))
+        self.reject(lambda: self.session.apply("axis_normal", {"index": curved}), "expected a planar face")
 
     def test_axis_through_two_planes(self):
         axis = self.apply("axis_planes", a_ref="yz", b_ref="xz").axis
         self.vector(axis["origin"], (0, 0, 0))
         self.vector(axis["direction"], (0, 0, 1))
-        self.reject(lambda: self.apply("axis_planes", a_ref="xy", b_ref="xy"))
+        self.reject(lambda: self.apply("axis_planes", a_ref="xy", b_ref="xy"), "axis_from_planes: planes are parallel")
         a = self.plane((2, 0, 0), (1, 0, 0))
         b = self.plane((0, 3, 0), (1, 1, 0))
         axis = self.safe.axis_from_planes(a, b)
@@ -217,7 +224,7 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["direction"], (0, 0, 1))
         self.vector(self.safe._cross(
             tuple(a - b for a, b in zip((0, 0, 10), axis["origin"])), axis["direction"]), (0, 0, 0))
-        self.reject(lambda: self.apply("axis_points", a=[0, 0, 0], b=[0, 0, 0]))
+        self.reject(lambda: self.apply("axis_points", a=[0, 0, 0], b=[0, 0, 0]), "zero-length direction")
 
     def test_axis_through_edge(self):
         body = self.box((0, 0, 5))
@@ -228,7 +235,7 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["direction"], (0, 1, 0))
         self.reject(lambda: self.apply("axis_edge", index={"kind": "vertex", "id": 0}))
         self.session.select("vertex", 0)
-        self.reject(lambda: self.session.apply("axis_edge"))
+        self.reject(lambda: self.session.apply("axis_edge"), "axis through edge requires an edge selection")
 
     def test_selected_edge_axis_and_explicit_edit_keep_stable_reference(self):
         body = self.box((0, 0, 5))
@@ -267,13 +274,13 @@ class ConstructionTests(unittest.TestCase):
         self.session.select("vertex", ident, deleted)
         self.session.apply("delete_feature", {"feature_id": deleted})
         self.assertNotIn(deleted, self.session.dag.bodies)
-        self.reject(lambda: self.session.select("vertex", ident, deleted))
+        self.reject(lambda: self.session.select("vertex", ident, deleted), "selections must reference the active body")
         self.session.reset()
         seed = self.session.dag.active_body_id
         self.session.select("vertex", ident, seed)
         self.session.apply("delete_feature", {"feature_id": seed})
         self.assertFalse(self.session.dag.bodies)
-        self.reject(lambda: self.apply("point_vertex", index=ident))
+        self.reject(lambda: self.apply("point_vertex", index=ident), "point_vertex needs a part")
 
     def test_point_through_two_edges(self):
         body = self.box()
@@ -282,7 +289,7 @@ class ConstructionTests(unittest.TestCase):
         skew = self.edge(body, (0, 0, 10), (0, 10, 10))
         point = self.apply("point_edges", index=x, other_index=y).point
         self.vector(point["origin"], (0, 0, 0))
-        self.reject(lambda: self.apply("point_edges", index=x, other_index=skew))
+        self.reject(lambda: self.apply("point_edges", index=x, other_index=skew), "edges are skew")
 
     def test_point_through_three_planes(self):
         a, b, c = (self.plane((2, 0, 0), (1, 0, 0)), self.plane((0, 3, 0), (0, 1, 0)), self.plane((0, 0, 4), (0, 0, 1)))
@@ -290,7 +297,7 @@ class ConstructionTests(unittest.TestCase):
         self.vector(point["origin"], (2, 3, 4))
         for plane in (a, b, c):
             self.assertLessEqual(abs(self.safe._dot3(tuple(point["origin"][i] - plane["origin"][i] for i in range(3)), plane["normal"])), 1e-6)
-        self.reject(lambda: self.apply("point_planes", a_ref=a, b_ref=a, c_ref=c))
+        self.reject(lambda: self.apply("point_planes", a_ref=a, b_ref=a, c_ref=c), "axis_from_planes: planes are parallel")
 
     def test_point_at_center_of_circle_sphere_torus(self):
         self.session.apply("cylinder", dict(origin=[2, 3, 0], radius=2, height=10))
@@ -314,7 +321,7 @@ class ConstructionTests(unittest.TestCase):
             point = self.apply("point_center", topology="face", index=0).point
             self.vector(point["origin"], center)
         self.session.apply("box", {"new_body": True, "length": 10, "width": 10, "height": 10})
-        self.reject(lambda: self.session.apply("point_center", {"topology": "face", "index": 0}))
+        self.reject(lambda: self.session.apply("point_center", {"topology": "face", "index": 0}), "selected topology has no supported unique center")
 
     def test_point_at_edge_and_plane(self):
         body = self.box((5, 5, 0))
@@ -327,7 +334,7 @@ class ConstructionTests(unittest.TestCase):
         self.vector(self.safe.point_edge_plane(body, edge, self.plane((0, 0, 20), (0, 0, 1)))["origin"], (5, 5, 20))
         self.session.apply("box", {"origin": [0, 0, 2], "length": 10, "width": 10, "height": 10, "new_body": True})
         parallel = self.edge(self.session.dag.body, (0, 0, 2), (10, 0, 2))
-        self.reject(lambda: self.session.apply("point_edge_plane", {"index": parallel, "plane_ref": "world-xy"}))
+        self.reject(lambda: self.session.apply("point_edge_plane", {"index": parallel, "plane_ref": "world-xy"}), "point_axis_plane: axis is parallel to plane")
 
     def test_point_along_path(self):
         body = self.box()
@@ -335,7 +342,7 @@ class ConstructionTests(unittest.TestCase):
         point = self.apply("point_path", index=edge, distance=4).point
         self.vector(point["origin"], (4, 0, 0))
         self.assertAlmostEqual(point["parameter"], .4)
-        self.reject(lambda: self.apply("point_path", index=edge, distance=11))
+        self.reject(lambda: self.apply("point_path", index=edge, distance=11), "distance is outside path")
         self.vector(self.safe.point_along_path(body, edge, 0)["origin"], (0, 0, 0))
 
     def test_user_coordinate_system(self):
@@ -346,7 +353,7 @@ class ConstructionTests(unittest.TestCase):
             for j in range(3):
                 self.assertAlmostEqual(self.safe._dot3(axes[i], axes[j]), int(i == j))
         self.assertAlmostEqual(self.safe._dot3(axes[0], self.safe._cross(axes[1], axes[2])), 1)
-        self.reject(lambda: self.apply("ucs", x=[1, 0, 0], y=[2, 0, 0]))
+        self.reject(lambda: self.apply("ucs", x=[1, 0, 0], y=[2, 0, 0]), "zero-length direction")
 
     def test_empty_document_and_missing_topology(self):
         document = self.session.save_document()

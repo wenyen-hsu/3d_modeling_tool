@@ -768,6 +768,56 @@ def _open_download(page, fixture: Path) -> None:
     _loc(page, "#open-document").set_input_files(str(fixture))
 
 
+def _run_compute_all_case(page, api, output_dir: Path) -> dict[str, Any]:
+    from test_parameters import parameter, rectangle_sketch
+    from viewer import Session
+
+    _reset_case(page, api)
+    fixture = output_dir / "compute-all-fixture.cadworkbench"
+    session = Session(document_backup_path=fixture)
+    session.parameters_action("replace", {"rows": [parameter("width", "20"), parameter("height", "width / 2")]})
+    sketch = session.apply("sketch", rectangle_sketch(session.dag.plane, 20, 10, "width", "height"))["sketch"]["node_id"]
+    extrusion = session.apply("sketch_extrude", {"distance": 10})["active_body_id"]
+    session.save_document_to_backup()
+    _open_download(page, fixture)
+    _wait_until(lambda: any(p["name"] == "width" for p in api.get("/api/session")["parameters"]["user"]))
+    panel = _loc(page, "#parameters-panel")
+    if panel.get_attribute("open") is None:
+        panel.locator("summary").click()
+    width = _loc(page, "#user-parameter-rows tr").first
+    assert width.locator('input[data-field="name"]').input_value() == "width"
+    expression = width.locator('input[data-field="expression"]')
+
+    def compute(draft):
+        expression.fill(draft)
+        with page.expect_response(lambda r: r.url.endswith("/api/parameters") and r.request.method == "POST") as applied:
+            _loc(page, "#replay").click()
+        response = applied.value
+        assert response.request.post_data_json["action"] == "compute_all"
+        return response
+
+    response = compute("24")
+    assert response.ok, response.json()
+    payload = response.json()
+    p1, p2 = (payload["sketch"]["points"][p] for p in ("p1", "p2"))
+    assert abs(math.dist(p1, p2) - 12) <= 1e-6
+    bounds = next(item["mesh"]["bbox"] for item in payload["bodies"] if item["id"] == extrusion)
+    assert abs((bounds["max"][0] - bounds["min"][0]) * (bounds["max"][1] - bounds["min"][1]) - 288) <= 1e-4
+    assert payload["sketch"]["ok"]
+    node = next(n for n in payload["history"] if n["id"] == extrusion)
+    assert node["params"]["source_sketch_id"] == sketch
+
+    before_bytes = _save_download(page, output_dir, "compute-all-before-invalid").read_bytes()
+    before = api.strict_snapshot()
+    response = compute("not_a_number")
+    assert response.status == 400 and "undefined sketch parameter" in response.json()["error"]
+    assert api.strict_snapshot() == before
+    after_bytes = _save_download(page, output_dir, "compute-all-after-invalid").read_bytes()
+    assert after_bytes == before_bytes
+    assert hashlib.sha256(after_bytes).digest() == hashlib.sha256(before_bytes).digest()
+    return {"operation": "compute_all", "sketch": sketch, "extrusion": extrusion}
+
+
 def _recover_ui(page) -> None:
     button = _loc(page, "#recover-document")
     button.click(timeout=10000)
@@ -1420,6 +1470,9 @@ def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str,
 
 
 def _assertion_names(case_id: str) -> list[str]:
+    if case_id == "compute-all-fx-param-timeline":
+        return ["Compute All click updates measured sketch height and extruded area",
+                "undefined parameter rejects without changing the active or saved document"]
     if case_id.startswith("ledger-plane-"):
         return ["specified numeric fixture creates expected plane via UI", "invalid input rejected or stale choice unavailable",
                 "session, document and UI-saved bytes unchanged"]
@@ -1511,7 +1564,8 @@ def main(argv: list[str] | None = None) -> int:
           + [{"id": f"picked-{method}", "status": "not_run", "evidence": []} for method in PICKED_METHODS]
           + [{"id": f"path-{case}", "status": "not_run", "evidence": []} for case in PATH_CASES]
           + [{"id": f"construction-{op}", "status": "not_run", "evidence": []} for op in CONSTRUCTION_PROMPT_OPS]
-          + [{"id": f"ledger-plane-{method}", "status": "not_run", "evidence": []} for method in METHODS],
+          + [{"id": f"ledger-plane-{method}", "status": "not_run", "evidence": []} for method in METHODS]
+          + [{"id": "compute-all-fx-param-timeline", "status": "not_run", "evidence": []}],
         "limitations": [
             "Legacy safety selections use HTTP. Curved face and picked-reference cases use real canvas clicks targeted from read-only mesh snapshots.",
             "External app revision is not verifiable from current public API and is recorded only if supplied.",
@@ -1561,6 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
                        for op in CONSTRUCTION_PROMPT_OPS]
                     + [(f"ledger-plane-{method}", lambda method=method: _run_ledger_plane_case(page, api, method, output_dir))
                        for method in METHODS]
+                    + [("compute-all-fx-param-timeline", lambda: _run_compute_all_case(page, api, output_dir))]
                 )
                 for case_id, action in all_cases:
                     result = next(row for row in report["cases"] if row["id"] == case_id)

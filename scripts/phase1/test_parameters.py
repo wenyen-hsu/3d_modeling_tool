@@ -25,6 +25,22 @@ def parameter(name, expression, unit="mm", kind="number"):
     return {"name": name, "type": kind, "unit": unit, "expression": expression}
 
 
+def rectangle_sketch(plane, width, height, width_expression=None, height_expression=None):
+    skmod = viewer._hist._sketch
+    sketch = skmod.rectangle(0, 0, width, height, constrained=False, plane=plane)
+    for edge, kind in (("l0", "horizontal"), ("l1", "vertical"), ("l2", "horizontal"), ("l3", "vertical")):
+        skmod.add_constraint(sketch, kind, a=edge)
+    skmod.add_constraint(sketch, "distance", a="l0", value=width, id="width")
+    skmod.add_constraint(sketch, "distance", a="l1", value=height, id="height")
+    skmod.add_constraint(sketch, "fix", a="p0", target=[0, 0])
+    expressions = {"width": width_expression, "height": height_expression}
+    for constraint in sketch["constraints"]:
+        expression = expressions.get(constraint["id"])
+        if expression is not None:
+            constraint["expression"] = expression
+    return sketch
+
+
 class ParameterAcceptanceTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -36,18 +52,7 @@ class ParameterAcceptanceTests(unittest.TestCase):
         return self.session.parameters_action(action, {"rows": list(rows)})
 
     def rectangle(self, width, height, width_expression=None, height_expression=None):
-        skmod = viewer._hist._sketch
-        sketch = skmod.rectangle(0, 0, width, height, constrained=False, plane=self.session.dag.plane)
-        for edge, kind in (("l0", "horizontal"), ("l1", "vertical"), ("l2", "horizontal"), ("l3", "vertical")):
-            skmod.add_constraint(sketch, kind, a=edge)
-        skmod.add_constraint(sketch, "distance", a="l0", value=width, id="width")
-        skmod.add_constraint(sketch, "distance", a="l1", value=height, id="height")
-        skmod.add_constraint(sketch, "fix", a="p0", target=[0, 0])
-        expressions = {"width": width_expression, "height": height_expression}
-        for constraint in sketch["constraints"]:
-            expression = expressions.get(constraint["id"])
-            if expression is not None:
-                constraint["expression"] = expression
+        sketch = rectangle_sketch(self.session.dag.plane, width, height, width_expression, height_expression)
         return self.session.apply("sketch", sketch)["sketch"]["node_id"]
 
     def volume(self, body_id):
@@ -70,7 +75,9 @@ class ParameterAcceptanceTests(unittest.TestCase):
                     "works", "vertices", "configurations", "configuration_columns", "configuration_aspects", "physical", "selection", "active_body_id", "document",
                     "face_frames", "edge_frames"):
             self.assertEqual(after[key], prior[key], key)
-        self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), baseline_hash)
+        persisted = self.backup.read_bytes()
+        self.assertEqual(persisted, before)
+        self.assertEqual(hashlib.sha256(persisted).hexdigest(), baseline_hash)
         self.assertEqual(self.session._document_bytes(include_replay=True)[1], before)
 
     def test_fx_param_timeline_model_parameters(self):
@@ -145,15 +152,26 @@ class ParameterAcceptanceTests(unittest.TestCase):
 
     def test_fx_param_timeline_compute_all(self):
         self.set_rows(parameter("width", "20"), parameter("height", "width / 2"))
-        self.rectangle(20, 10, "width", "height")
+        sketch = self.rectangle(20, 10, "width", "height")
+        extrusion = self.session.apply("sketch_extrude", {"distance": 10})["active_body_id"]
+        self.assertAlmostEqual(self.volume(extrusion), 2000, delta=1e-4)
         updated = self.set_rows(parameter("width", "24"), parameter("height", "width / 2"), action="compute_all")
         self.assertEqual(updated["parameters"]["user"][1]["value"], 12)
         self.assertAlmostEqual(self.area(updated), 288, delta=1e-4)
         self.assertTrue(updated["sketch"]["ok"])
+        p1, p2 = (updated["sketch"]["points"][p] for p in ("p1", "p2"))
+        self.assertAlmostEqual(math.dist(p1, p2), 12, delta=1e-6)
+        body = self.session.dag.bodies[extrusion]
+        self.assertTrue(body.is_manifold_solid())
+        self.assertAlmostEqual(body.volume() / 10, 288, delta=1e-4)
+        self.assertIsNone(self.session.dag.last_error)
+        self.assertEqual(self.session.dag.nodes[extrusion].params["source_sketch_id"], sketch)
         replay = self.session.parameters_action("compute_all", {})
         self.assertAlmostEqual(self.area(replay), 288, delta=1e-4)
         self.assertTrue(replay["sketch"]["ok"])
         self.assertEqual(replay["parameters"], updated["parameters"])
+        self.assertEqual(replay["bodies"], updated["bodies"])
+        self.assertIsNone(self.session.dag.last_error)
         self.assert_rejected_without_change(
             lambda: self.set_rows(parameter("width", "not_a_number"), parameter("height", "width / 2"),
                                   action="compute_all"), "undefined sketch parameter"
