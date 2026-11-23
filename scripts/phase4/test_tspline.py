@@ -67,6 +67,19 @@ def test_creation_commands(create, valid, invalid, error):
     assert error in str(exc.value)
 
 
+def test_bevel_rejects_self_intersecting_result_without_mutation():
+    cube = t.form_box(length=10, width=10, height=10)
+    crossed = t.form_modify(cube, "edit_form", vertex_ids=[cube["vertices"].index([10, 10, 10])],
+                            translate=[-7, -7, -15])
+    before = json.dumps(crossed, sort_keys=True)
+    with pytest.raises(t.TSplineError, match="^form: self-intersecting surface$"):
+        t.form_modify(crossed, "bevel_edge", edges=[[0, 1]], position=.1, edge_count=2)
+    assert json.dumps(crossed, sort_keys=True) == before
+    with pytest.raises(t.TSplineError, match="^edges: selection required$"):
+        t.form_modify(crossed, "bevel_edge", edges=[], position=.1, edge_count=2)
+    assert json.dumps(crossed, sort_keys=True) == before
+
+
 def box():
     return t.form_box()
 

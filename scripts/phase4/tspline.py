@@ -1253,6 +1253,8 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         raise TSplineError(f"modify: unknown command {command}")
     residual = c.pop("interpolation_residual", None)
     result = _compact(c)
+    if command == "bevel_edge":
+        _check_surface_intersections(result)
     if residual is not None and report is not None:
         report["residual"] = residual
     return result
