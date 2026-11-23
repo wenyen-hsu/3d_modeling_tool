@@ -36,13 +36,14 @@ test("feature seeds use legacy or generalized IDs and validate all layouts trans
   const applied = [];
   const controller = createSolidPatternController(async (op, args) => applied.push({ op, args }));
   for (const layout of commands) {
+    assert.doesNotThrow(() => validateSolidPatternCommand("pattern_feature", { ...layout, compute: "optimized", seed_feature_id: "n2" }));
     for (const compute of ["adjust", "identical"]) {
       const args = { ...layout, compute, seed_feature_id: "n2" };
       assert.equal(validateSolidPatternCommand("pattern_feature", args), args);
       controller.open("pattern_feature");
       await controller.apply(args);
       assert.deepEqual(applied.at(-1), { op: "pattern_feature", args });
-      for (const invalid of [{ seed_feature_id: "" }, { compute: "optimized" }, { layout: "unknown" }]) {
+      for (const invalid of [{ seed_feature_id: "" }, { compute: "unknown" }, { layout: "unknown" }]) {
         assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, ...invalid }));
       }
     }
@@ -111,10 +112,10 @@ test("opening and cancelling is non-mutating; only a valid apply dispatches", as
 
 test("hole feature patterns require a seed and an explicit supported compute mode", async () => {
   const args = { seed_hole_id: "n3", count: 3, spacing: 20, direction: [1, 0, 0], compute: "adjust" };
-  for (const compute of ["adjust", "identical"]) {
+  for (const compute of ["adjust", "identical", "optimized"]) {
     assert.doesNotThrow(() => validateSolidPatternCommand("pattern_feature", { ...args, compute }));
   }
-  for (const compute of ["optimized", "unknown", null]) {
+  for (const compute of ["unknown", null]) {
     assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, compute }), /invalid_compute/);
   }
   assert.throws(() => validateSolidPatternCommand("pattern_feature", { ...args, seed_hole_id: "" }), /missing_seed/);

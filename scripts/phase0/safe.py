@@ -4128,10 +4128,12 @@ def hole(
     thread_mode: str = "cosmetic",
     thread_hand: str = "right",
     thread_length: float | None = None,
+    drill_tip_angle: float | None = None,
     thread_radial: Sequence[float] | None = None,
     start_clearance: float = 0.01,
     end_clearance: float = 0.0,
     _tool_only: bool = False,
+    _capture_tool: dict | None = None,
 ) -> Solid:
     """Cut a simple, counterbore, countersink, or tapped native hole."""
     diameter = _finite_positive(diameter, "hole diameter")
@@ -4155,7 +4157,25 @@ def hole(
     start = tuple(origin[i] - start_clearance * direction_u[i] for i in range(3))
     cutter = _oriented_cylinder(start, direction_u, diameter / 2.0, through + start_clearance + end_clearance)
     combine = boolean_union if _tool_only else boolean_difference
+    parts = [cutter]
+    def combine_part(left, right):
+        parts.append(right)
+        return combine(left, right)
     out = cutter if _tool_only else boolean_difference(body, cutter)
+
+    if drill_tip_angle is not None:
+        angle = _finite_positive(drill_tip_angle, "drill tip angle")
+        if angle >= 180 or depth_mode != "blind":
+            raise KernelAssertError("drill tip requires a blind hole and an angle below 180 degrees")
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+        tip_origin = tuple(origin[i] + through * direction_u[i] for i in range(3))
+        tip_depth = diameter / 2 / math.tan(math.radians(angle / 2))
+        tip = BRepPrimAPI_MakeCone(
+            gp_Ax2(gp_Pnt(*tip_origin), gp_Dir(*direction_u)), diameter / 2, 0, tip_depth
+        ).Shape()
+        out = combine_part(out, Solid("occt", tip, native_exact=True))
 
     if style == "counterbore":
         cb_diameter = _finite_positive(counterbore_diameter, "counterbore diameter")
@@ -4163,7 +4183,7 @@ def hole(
         if cb_diameter <= diameter or cb_depth >= through:
             raise KernelAssertError("counterbore dimensions are incompatible with the hole")
         cbore = _oriented_cylinder(start, direction_u, cb_diameter / 2.0, cb_depth + start_clearance)
-        out = combine(out, cbore)
+        out = combine_part(out, cbore)
 
     if style == "countersink":
         sink_diameter = _finite_positive(countersink_diameter, "countersink diameter")
@@ -4184,7 +4204,7 @@ def hole(
             diameter / 2.0,
             sink_depth + start_clearance,
         ).Shape()
-        out = combine(out, Solid("occt", cone, native_exact=True))
+        out = combine_part(out, Solid("occt", cone, native_exact=True))
 
     if style == "tapped":
         spec = thread_specification(thread_designation, thread_standard)
@@ -4215,11 +4235,17 @@ def hole(
                 thread_hand,
                 body=out,
             )
-            out = combine(out, tool)
+            out = combine_part(out, tool)
 
     assert_solid(out, label="hole")
     if _tool_only:
         return out
+    if _capture_tool is not None:
+        tool = parts[0]
+        for part in parts[1:]:
+            tool = boolean_union(tool, part)
+        _capture_tool["feature_tool"] = tool
+        _capture_tool["feature_entry"] = origin
     if abs(body.volume() - out.volume()) <= 1e-8:
         raise KernelAssertError("hole did not change the body")
     return out
@@ -4431,7 +4457,7 @@ def hole_thread_overlay(
     return {"points": points, "designation": spec["designation"], "mode": "cosmetic"}
 
 
-def hole_to_object_parameters(body, origin, direction, target_point, target_normal):
+def hole_to_object_parameters(body, origin, direction, target_point, target_normal, target_face_point=None):
     """Resolve an entry surface and a planar terminating face along the hole axis."""
     if body.backend != "occt":
         raise KernelAssertError("To Object holes require retained native OCCT geometry")
@@ -4441,7 +4467,10 @@ def hole_to_object_parameters(body, origin, direction, target_point, target_norm
     normal = _strict_unit(target_normal, "hole target normal")
     denominator = sum(a * b for a, b in zip(direction, normal))
     if abs(denominator) < 1e-12:
-        raise KernelAssertError("hole axis is parallel to the target plane")
+        raise KernelAssertError("hole axis is parallel to the target plane; To termination face is unreachable")
+    target = sum((point[i] - origin[i]) * normal[i] for i in range(3)) / denominator
+    if target <= 1e-7:
+        raise KernelAssertError("To hole termination face is behind the origin or unreachable along the drilling direction")
     from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Plane
@@ -4451,13 +4480,18 @@ def hole_to_object_parameters(body, origin, direction, target_point, target_norm
     intersections.Load(body.raw, 1e-7)
     intersections.Perform(gp_Lin(gp_Pnt(*origin), gp_Dir(*direction)), -1e100, 1e100)
     if not intersections.IsDone() or intersections.NbPnt() < 2:
-        raise KernelAssertError("hole axis must intersect entry and target faces")
+        raise KernelAssertError("hole axis must intersect entry and target faces; To termination face is unreachable")
     stations = [intersections.WParameter(i) for i in range(1, intersections.NbPnt() + 1)]
     entry = min(stations)
-    target = sum((point[i] - origin[i]) * normal[i] for i in range(3)) / denominator
+    try:
+        picked_face = _feature_face(body, target_face_point, normal) if target_face_point is not None else None
+    except KernelAssertError as exc:
+        raise KernelAssertError("To termination face is missing, ambiguous, or unreachable") from exc
     planar_target = False
     for i, station in enumerate(stations, 1):
         if abs(station - target) >= 1e-6:
+            continue
+        if picked_face is not None and not intersections.Face(i).IsSame(picked_face):
             continue
         surface = BRepAdaptor_Surface(intersections.Face(i))
         if surface.GetType() == GeomAbs_Plane:
@@ -4467,15 +4501,14 @@ def hole_to_object_parameters(body, origin, direction, target_point, target_norm
             if planar_target:
                 break
     if target <= entry + 1e-7 or not planar_target:
-        raise KernelAssertError("hole target plane must coincide with a terminating body face")
+        raise KernelAssertError("hole target plane must coincide with a terminating body face; To termination face is unreachable or coincides with the entry face")
     return tuple(origin[i] + entry * direction[i] for i in range(3)), direction, target - entry
 
 
 def hole_to_object(body, origin, direction, *, diameter, target_point, target_normal):
-    entry, axis, depth = hole_to_object_parameters(body, origin, direction, target_point, target_normal)
-    lo, hi = body.bounding_box()
-    return hole(body, entry, axis, diameter=diameter, depth=depth,
-                start_clearance=math.dist(lo, hi) + 1, end_clearance=0)
+    tool, _ = hole_feature_tool(body, {"origin": origin, "direction": direction, "diameter": diameter,
+                                     "extent": "to_object", "target_point": target_point, "target_normal": target_normal})
+    return apply_feature_tool(body, tool, "cut")
 
 
 def pattern_hole_feature(body, reference, seed, *, count, spacing, direction, compute):
@@ -4583,7 +4616,7 @@ def hole_feature_tool(body, params):
         end = clearance
     elif extent == "to_object":
         entry, axis, depth = hole_to_object_parameters(body, origin, axis,
-            params.get("target_point", [0, 0, 0]), params.get("target_normal", [0, 0, 1]))
+            params.get("target_point", [0, 0, 0]), params.get("target_normal", [0, 0, 1]), params.get("target_face_point"))
         clearance = math.dist(*body.bounding_box()) + 1
     else:
         raise KernelAssertError("hole extent must be distance, blind, through, or to_object; curved targets are unsupported")
@@ -4593,10 +4626,16 @@ def hole_feature_tool(body, params):
     options = {key: params[key] for key in (
         "style", "depth_mode", "counterbore_diameter", "counterbore_depth", "countersink_diameter",
         "countersink_angle", "thread_standard", "thread_designation", "thread_pitch", "thread_fit_class",
-        "thread_mode", "thread_hand", "thread_length", "thread_radial",
+        "thread_mode", "thread_hand", "thread_length", "thread_radial", "drill_tip_angle",
     ) if key in params}
-    return hole(body, entry, axis, diameter=diameter, depth=depth, start_clearance=clearance,
-                end_clearance=end, _tool_only=True, **options), entry
+    sloped = extent == "to_object" and abs(_dot3(axis, _strict_unit(params.get("target_normal", [0, 0, 1]), "hole target normal"))) < 1 - 1e-9
+    tool = hole(body, entry, axis, diameter=diameter, depth=depth + (clearance if sloped else 0), start_clearance=clearance,
+                end_clearance=end, _tool_only=True, **options)
+    if sloped:
+        normal = _strict_unit(params.get("target_normal", [0, 0, 1]), "hole target normal")
+        keep = normal if _dot3(axis, normal) < 0 else [-v for v in normal]
+        tool = planar_cut(tool, params.get("target_point", [0, 0, 0]), keep)
+    return tool, entry
 
 
 def apply_feature_tool(body, tool, operation):
@@ -4646,7 +4685,21 @@ def capture_feature_seed(before, after, op, params, resolved):
     validate_native_solid(after)
     seed = {"op": op, "params": copy.deepcopy(params)}
     if op == "hole":
-        seed["tool"], seed["entry"] = hole_feature_tool(before, params)
+        seed["reference"] = before
+        if resolved.get("hole_seeds"):
+            children = [capture_feature_seed(before, after, "hole", child["params"], child)
+                        for child in resolved["hole_seeds"]]
+            if len(children) == 1:
+                return children[0]
+            seed["hole_instances"] = children
+            seed["tool"] = native_compound({str(i): child["tool"] for i, child in enumerate(children)},
+                                           [str(i) for i in range(len(children))])
+            seed["entry"] = children[0]["entry"]
+            return seed
+        if "feature_tool" in resolved:
+            seed["tool"], seed["entry"] = resolved["feature_tool"], resolved["feature_entry"]
+        else:
+            seed["tool"], seed["entry"] = hole_feature_tool(before, params)
     elif op in ("extrude", "sketch_extrude") and params.get("operation") in ("cut", "join"):
         seed["tool"] = resolved["feature_tool"]
     elif op == "press_pull":
@@ -4717,29 +4770,62 @@ def _feature_face(body, point, normal):
 
 def pattern_feature(body, seed, params, curve=None):
     compute = params.get("compute", "adjust")
-    if compute not in ("adjust", "identical"):
-        raise KernelAssertError("feature compute must be adjust or identical; optimized is unsupported")
+    if compute not in ("adjust", "identical", "optimized"):
+        raise KernelAssertError("feature compute must be adjust, identical, or optimized")
     validate_native_solid(body)
     transforms = feature_layout_transforms(params, curve)
     op, original = seed["op"], seed["params"]
+    if compute == "optimized":
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+        fixed = ("distance", "blind", "fixed_distance", "symmetric", "symmetric_distance", "profile", "offset")
+        if any(original.get(key, "distance") not in fixed
+               for key in ("extent", "depth_mode", "termination", "end_condition", "start_mode")):
+            error = KernelAssertError("Optimized compute is unsupported for instance-dependent terminations: requires a fixed-distance termination; instance terminations may differ — use Adjust")
+            error.code = "feature_pattern_rejected"
+            error.params = {"operation": "pattern_feature", "reason_code": "optimized_termination"}
+            raise error
+        if not transforms:
+            return body.copy()
+        tools = seed.get("deltas") if op in ("fillet", "chamfer") else [
+            ("cut" if op == "hole" else seed.get("operation", original.get("operation")), seed["tool"])]
+        result = body.copy()
+        for operation in ("cut", "join"):
+            copies = {}
+            for action, tool in tools:
+                if action != operation:
+                    continue
+                for transform in transforms:
+                    instance_tool = _transform_solid(tool, transform)
+                    distance = BRepExtrema_DistShapeShape(body.raw, instance_tool.raw)
+                    if not distance.IsDone() or distance.Value() > 1e-7:
+                        raise KernelAssertError("feature tool has no material effect at this instance")
+                    copies[str(len(copies))] = instance_tool
+            if copies:
+                result = apply_feature_tool(result, native_compound(copies, list(copies)), operation)
+        return result
     result = body.copy()
     for instance, transform in enumerate(transforms, 1):
         try:
             if op == "hole":
-                p = copy.deepcopy(original)
-                p["origin"] = _feature_point(p["origin"], transform)
-                p["direction"] = _feature_point(p["direction"], transform, True)
-                if p.get("thread_radial") is not None:
-                    p["thread_radial"] = _feature_point(p["thread_radial"], transform, True)
-                if compute == "adjust":
-                    tool, _ = hole_feature_tool(result, p)
-                else:
-                    tool = _transform_solid(seed["tool"], transform)
-                    if p.get("extent", "distance") in ("to_object", "through"):
-                        entry, _ = _feature_line_stations(result, p["origin"], p["direction"])
-                        anchor = _feature_point(seed["entry"], transform)
-                        tool = translate(tool, [entry[i] - anchor[i] for i in range(3)])
-                result = apply_feature_tool(result, tool, "cut")
+                for hole_seed in seed.get("hole_instances", [seed]):
+                    p = copy.deepcopy(hole_seed["params"])
+                    p["origin"] = _feature_point(p["origin"], transform)
+                    p["direction"] = _feature_point(p["direction"], transform, True)
+                    if p.get("thread_radial") is not None:
+                        p["thread_radial"] = _feature_point(p["thread_radial"], transform, True)
+                    if compute == "adjust":
+                        if p.get("extent") == "to_object" and p.get("target_face_point") is not None:
+                            hole_to_object_parameters(hole_seed["reference"], p["origin"], p["direction"],
+                                                      p.get("target_point", [0, 0, 0]), p.get("target_normal", [0, 0, 1]), p.pop("target_face_point"))
+                        tool, _ = hole_feature_tool(result, p)
+                    else:
+                        tool = _transform_solid(hole_seed["tool"], transform)
+                        if p.get("extent", "distance") in ("to_object", "through"):
+                            entry, _ = _feature_line_stations(result, p["origin"], p["direction"])
+                            anchor = _feature_point(hole_seed["entry"], transform)
+                            tool = translate(tool, [entry[i] - anchor[i] for i in range(3)])
+                    result = apply_feature_tool(result, tool, "cut")
             elif op in ("fillet", "chamfer"):
                 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
                 from OCP.TopoDS import TopoDS

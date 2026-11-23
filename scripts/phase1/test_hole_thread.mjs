@@ -240,7 +240,7 @@ for (const [locale, message] of [["en", "Hole requires a planar face."], ["zh-TW
     current: { selection: threadSelection, active_body_id: "body-a", face_surfaces: [null, null, null, null, cylinder] },
     assemblyDisplayed: false, featureSelectionInFlight: false, featureOperationInFlight: false,
     workbenchBusy: false, holePending: true, holeThreadTools: tools, holeFormValues: () => holeValues,
-    holeError: null, holeErrorReadout: {}, document: { getElementById: () => ({ value: "tapped" }) },
+    holeError: null, holeErrorReadout: {}, holeTarget: null, holeTargetPicking: false, document: { getElementById: () => ({ value: "tapped" }) },
     setText: (element, key, params) => { element.textContent = i18nWindow.WorkbenchUI.t(key, params); },
   };
   runInNewContext(`${holePanelFunction}\nrenderHolePanel();`, context);
@@ -276,7 +276,7 @@ for (const feature of ["hole", "thread"]) {
       const elements = {};
       const document = {
         querySelectorAll: (selector) => attributes.has(selector.slice(1, -1)) ? [readout] : [],
-        getElementById: (id) => id === "workbench-locale" ? null : (elements[id] ||= { value: "tapped", checked: false }),
+        getElementById: (id) => id === "workbench-locale" ? null : (elements[id] ||= { value: "tapped", checked: false, setAttribute() {} }),
       };
       const window = { document };
       runInNewContext(translationSource, { window });
@@ -290,7 +290,7 @@ for (const feature of ["hole", "thread"]) {
         featureOperationInFlight: false, workbenchBusy: false, holeThreadTools: tools,
         holePanel: {}, threadPanel: {}, holeFaceReadout: readout, threadFaceReadout: readout,
         holeApplyButton: apply, threadApplyButton: apply, threadRepeatButton: {},
-        holePending: true, threadPending: true, threadRepeatAvailable: true,
+        holePending: true, threadPending: true, threadRepeatAvailable: true, holeTarget: null, holeTargetPicking: false,
         holeFormValues: () => holeValues, threadFormValues: () => threadValues,
         holeError: null, threadError: null, holeErrorReadout: {}, threadErrorReadout: {},
         renderThreadCallout: () => {},

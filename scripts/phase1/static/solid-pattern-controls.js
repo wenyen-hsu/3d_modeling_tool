@@ -70,7 +70,7 @@ export function validateSolidPatternCommand(op, args) {
         || (args.seed_feature_id && args.seed_hole_id && args.seed_feature_id !== args.seed_hole_id)) {
       fail("workbench.feature_pattern_missing_seed");
     }
-    if (!["identical", "adjust"].includes(args.compute)) fail("workbench.feature_pattern_invalid_compute");
+    if (!["identical", "adjust", "optimized"].includes(args.compute)) fail("workbench.feature_pattern_invalid_compute");
     const layout = args.layout ?? "linear";
     if (!["linear", "rectangular", "circular", "path"].includes(layout)) fail("workbench.feature_pattern_invalid_layout");
     if (layout !== "linear") {

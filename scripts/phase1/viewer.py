@@ -1267,7 +1267,7 @@ class Session:
         if op == "texture_extrude" and self.assembly is not None:
             raise HistoryReplayError("texture extrude is unavailable while an assembly is displayed")
         query = extra.get("query")
-        coordinate_hole = op == "hole" and "origin" in extra and query is None
+        coordinate_hole = op == "hole" and ("origin" in extra or "sketch_id" in extra) and query is None
         if coordinate_hole and self.assembly is not None:
             raise HistoryReplayError("hole is unavailable while an assembly is displayed")
         if op in ("hole", "thread") and not coordinate_hole:

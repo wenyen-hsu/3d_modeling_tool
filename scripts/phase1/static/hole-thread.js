@@ -135,9 +135,11 @@
   }
 
   function buildHoleCommand({ selection, activeBodyId, faceSurfaces, values, fields, busy = false, assembly = false }) {
+    const sketchId = typeof values?.sketch_id === "string" ? values.sketch_id.trim() : "";
     const picked = validFaceSelection(selection, activeBodyId, faceSurfaces, "plane", assembly);
-    if (busy || !picked) return null;
-    const args = readTypedFields(fields, values);
+    if (busy || assembly || (!sketchId && !picked)) return null;
+    const toFace = values.depth_mode === "to_object";
+    const args = readTypedFields(fields, toFace ? { ...values, depth_mode: "blind", depth: 1 } : values);
     if (!args || args.diameter <= 0 || args.depth <= 0 || !HOLE_STYLES.includes(args.style) || !DEPTH_MODES.includes(args.depth_mode)) return null;
     if (args.style === "counterbore" && (args.counterbore_diameter <= args.diameter || args.counterbore_depth <= 0)) return null;
     if (args.style === "countersink" && (args.countersink_diameter <= args.diameter || args.countersink_angle <= 0 || args.countersink_angle >= 179)) return null;
@@ -145,6 +147,28 @@
       const size = threadSpecification(args.thread_standard, args.thread_designation);
       if (!size || args.thread_fit_class !== size.internal_fit || Math.abs(args.thread_pitch - size.pitch) > 1e-9
         || Math.abs(args.diameter - size.tap_drill) > 0.02 || !THREAD_MODES.includes(args.thread_mode) || !THREAD_HANDS.includes(args.thread_hand)) return null;
+    }
+    if (!toFace && values.drill_tip_angle !== undefined && String(values.drill_tip_angle).trim() !== "") {
+      const angle = Number(values.drill_tip_angle);
+      if (!Number.isFinite(angle) || angle <= 0 || angle >= 180 || args.depth_mode !== "blind") return null;
+      args.drill_tip_angle = angle;
+    }
+    if (sketchId) {
+      const ids = typeof values.sketch_entity_ids === "string"
+        ? values.sketch_entity_ids.trim().split(/[\s,]+/).filter(Boolean) : values.sketch_entity_ids;
+      if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== "string" || !id.trim()) || args.style === "tapped") return null;
+      args.sketch_id = sketchId;
+      args.sketch_entity_ids = [...ids];
+    }
+    if (toFace) {
+      const target = values.termination_face;
+      const point = finiteVector3(target?.point), normal = finiteVector3(target?.normal);
+      if (!target || target.body_id !== activeBodyId || !Number.isInteger(target.id) || target.id < 0
+        || !point || !normal || !normal.some((n) => n !== 0) || args.style !== "simple") return null;
+      args.extent = "to_object";
+      args.target_point = point;
+      args.target_normal = normal;
+      args.target_face_point = [...point];
     }
     return { op: "hole", args };
   }
