@@ -221,6 +221,7 @@ async function choose(selector, value) {
   assert.equal((await dom(selector)).value, value);
 }
 async function check(selector, checked) {
+  await until(async () => !(await dom(selector)).disabled, `enabled checkbox ${selector}`);
   if ((await dom(selector)).checked !== checked) await click(selector);
   await until(async () => {
     const control = await dom(selector);
@@ -673,6 +674,8 @@ for (const [suffix, kind] of [["MESH-BODIES", "mesh_body"], ["MESH-FACE-GROUPS",
       vector(entity.normal, [0, 0, 1]);
     }
     assert.deepEqual(meshGeometry(selected.mesh_bodies[cube.id]), meshGeometry(before.mesh_bodies[cube.id]));
+    await until(async () => (await dom("#filtered-selection-readout")).text.includes(
+      kind === "mesh_body" ? cube.id : kind === "mesh_face" ? "t0" : "G_TOP"), "visible filtered mesh selection");
     assert.ok((await dom("#filtered-selection-readout")).text.includes(kind === "mesh_body" ? cube.id : kind === "mesh_face" ? "t0" : "G_TOP"));
     if (kind === "mesh_body") {
       await pickPoint([61.5, .5, 5]);

@@ -153,9 +153,13 @@ class BrowserControls:
                 self.page.fill("#mesh-scale", query.get("scale", ["1"])[0])
             else:
                 control, readout = ("#open-step" if route == "/api/step/import" else "#open-document"), "#status-text"
-            result = self.perform(path, lambda: self.page.set_input_files(control, {
-                "name": filename, "mimeType": "application/octet-stream", "buffer": body,
-            }), readout, status, control)
+            def choose_file():
+                self.page.set_input_files(control, {
+                    "name": filename, "mimeType": "application/octet-stream", "buffer": body,
+                })
+                if route == "/api/mesh/import":
+                    self.page.click("#mesh-import-apply")
+            result = self.perform(path, choose_file, readout, status, control)
             if status == 200:
                 expect(self.page.locator(readout)).to_contain_text("Opened STEP" if route == "/api/step/import" else filename)
             else:
@@ -416,8 +420,8 @@ class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
         _, raw = self.export("step", "cube-step-export.step")
         self.cube_points(*ledger.read_step_vertices(raw))
 
-    def native_open(self, filename, gap):
-        raw = (ledger.FIXTURES / filename).read_bytes()
+    def native_open(self, filename):
+        raw = ledger.open_format_source(filename)
         route = "/api/exchange/open?filename=" + filename
         result = self.request(route, raw)
         self.assertEqual(result["document"]["units"], "mm")
@@ -426,16 +430,16 @@ class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
         np.testing.assert_allclose([result["bbox"]["min"], result["bbox"]["max"]],
                                    [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.reject_request(route, raw[:-80])
-        print(f"READER/PROVENANCE GAP {filename} sha256={hashlib.sha256(raw).hexdigest()}: {gap}", flush=True)
+        print(f"OPEN FORMAT {filename} sha256={hashlib.sha256(raw).hexdigest()}: hash-verified independent-reader fixture", flush=True)
 
     def test_cmd_f7_format_open_rhino(self):
-        self.native_open("rhino-open.3dm", "rhino3dm fixture, not McNeel-authored; no independent BRep reader")
+        self.native_open("rhino-open.3dm")
 
     def test_cmd_f7_format_open_sat(self):
-        self.native_open("sat-open.sat", "ezdxf fixture, not licensed ACIS CAD; no independent ACIS reader")
+        self.native_open("sat-open.sat")
 
     def test_cmd_f7_format_open_fbx(self):
-        self.native_open("fbx-open.fbx", "Assimp fixture, not Autodesk-authored; no independent non-Assimp reader")
+        self.native_open("fbx-open.fbx")
 
 
 if __name__ == "__main__":
