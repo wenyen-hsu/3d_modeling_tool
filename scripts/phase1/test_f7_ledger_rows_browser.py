@@ -480,7 +480,8 @@ class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
                               '#native-brep-panel [role=status]', 400)
         self.assertEqual(result["code"], "native_feature_rejected")
         expect(self.page.locator('#native-brep-panel [role=status]')).to_contain_text(solid)
-        expect(self.page.locator('#native-brep-panel [role=status]')).to_contain_text("需要曲面本體" if locale == "zh-TW" else "Requires surface bodies")
+        reason = f"需要曲面本體；{solid} 是實體。" if locale == "zh-TW" else f"surface_reverse_normal requires surface bodies; {solid} is a solid"
+        expect(self.page.locator('#native-brep-panel [role=status]')).to_contain_text(reason)
         self.assert_sidebar_layout("#native-brep-panel")
 
         self.raw_request("/api/session/reset", {})
