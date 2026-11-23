@@ -293,6 +293,21 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("surface_reverse_normal", {}))
         self.roundtrip()
 
+    def test_reverse_normal_rejects_selected_solid(self):
+        self.sheet()
+        solid = self.op("box", length=10, width=10, height=10, new_body=True)
+        self.assertTrue(self.session.dag.body.is_manifold_solid())
+        self.session.select("face", 0, solid)
+        self.assertEqual(self.session.dag.selection, {"kind": "face", "id": 0})
+        self.session.save_document_to_backup()
+        before = self.signature()
+        saved = self.backup.read_bytes()
+        with self.assertRaisesRegex(base.HistoryReplayError,
+                                    f"surface_reverse_normal requires surface bodies; {solid} is a solid"):
+            self.session.apply("surface_reverse_normal", {"source_body_ids": [solid]})
+        self.assertEqual(self.signature(), before)
+        self.assertEqual(self.backup.read_bytes(), saved)
+
     def test_scale(self):
         self.sheet()
         self.rejected(lambda: self.session.apply("surface_scale", {"factor": 0}))
