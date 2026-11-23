@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -15,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_Cylinder
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
@@ -142,12 +144,11 @@ class OpenFormatsTests(unittest.TestCase):
     def test_open_rhino_native_sample(self):
         self.check_open(RHINO_NATIVE)
 
-    @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_CADMPEG"), "requires cadmpeg 0.6.12")
-    def test_open_rhino_independent_cube(self):
-        name = "rhino-open.3dm"
+    def read_rhino_with_cadmpeg(self, name):
+        reader = shutil.which(os.environ.get("CAD_WORKBENCH_CADMPEG", "cadmpeg"))
+        self.assertIsNotNone(reader, "cadmpeg 0.6.12 is required; set CAD_WORKBENCH_CADMPEG")
         source_bytes(name)
         source = str(FIXTURES / name)
-        reader = os.environ["CAD_WORKBENCH_CADMPEG"]
 
         def run(*args):
             result = subprocess.run([reader, *args], capture_output=True, text=True, timeout=30)
@@ -155,7 +156,7 @@ class OpenFormatsTests(unittest.TestCase):
             return result.stdout
 
         temporary = self.enterContext(tempfile.TemporaryDirectory())
-        ir_path = Path(temporary) / "cube.cadir.json"
+        ir_path = Path(temporary) / "rhino.cadir.json"
         run("dump", source, "-o", str(ir_path))
         model = json.loads(ir_path.read_text(encoding="utf-8"))
         self.assertEqual(model["source"]["attributes"]["millimeters_per_unit"], "1")
@@ -163,21 +164,86 @@ class OpenFormatsTests(unittest.TestCase):
         report = json.loads(run("measure", source, "--json"))
         self.assertEqual(report["generator"], "cadmpeg 0.6.12+g9d7592c64b11")
         self.assertEqual(report["status"], "ok")
+        self.assertTrue(report["decode_report"]["transfer"]["geometry_transferred"])
+        return model["model"], report
+
+    def assert_cadmpeg_bounds(self, measured, expected):
+        self.assertEqual((measured["status"], measured["unit"]), ("measured", "mm"))
+        for corner, coordinates in zip(("min", "max"), expected, strict=True):
+            for axis, coordinate in zip("xyz", coordinates, strict=True):
+                self.assertAlmostEqual(measured[corner][axis], coordinate, places=6)
+
+    def test_open_rhino_independent_cube(self):
+        name = "rhino-open.3dm"
+        _, report = self.read_rhino_with_cadmpeg(name)
         body, = report["measure"]["bodies"]
         self.assertEqual(body["kind"], "solid")
         self.assertEqual((body["vertices"], body["edges"], body["faces"]), (8, 12, 6))
         shell, = body["shells"]
         self.assertTrue(shell["closed"])
-        bounds = body["bbox"]
-        self.assertEqual((bounds["status"], bounds["unit"]), ("measured", "mm"))
-        for corner, expected in zip(("min", "max"), BOX, strict=True):
-            for axis, coordinate in zip("xyz", expected, strict=True):
-                self.assertAlmostEqual(bounds[corner][axis], coordinate, places=6)
+        self.assert_cadmpeg_bounds(body["bbox"], BOX)
         volume = body["volume"]
         self.assertEqual((volume["status"], volume["unit"]), ("measured", "mm3"))
         self.assertAlmostEqual(volume["value"], 1000, places=6)
         print(f"INDEPENDENT {report['generator']}: {name}; 1 mm/unit, "
               f"8 vertices, 12 edges, 6 faces, {volume['value']:.6f} mm³, sha256={HASHES[name]}",
+              flush=True)
+
+    def test_open_rhino_independent_native_extrusion(self):
+        name = RHINO_NATIVE
+        model, report = self.read_rhino_with_cadmpeg(name)
+        route = "/api/exchange/open?" + urlencode({"filename": name})
+        status, raw = self.request(route, source_bytes(name), "application/octet-stream")
+        self.assertEqual(status, 200, raw)
+        opened = json.loads(raw)
+        self.assert_geometry(opened, name)
+        measurement = report["measure"]
+        self.assert_cadmpeg_bounds(measurement["document"]["bbox"],
+                                   (opened["bbox"]["min"], opened["bbox"]["max"]))
+
+        sweep, = model["procedural_surfaces"]
+        definition = sweep["definition"]
+        self.assertEqual(definition["kind"], "extrusion")
+        dx, dy, height = (definition["direction"][axis] for axis in "xyz")
+        self.assertEqual((dx, dy), (0, 0))
+        self.assertGreater(height, 0)
+        profile, = (curve["geometry"] for curve in model["curves"]
+                    if curve["id"] == definition["directrix"])
+        self.assertEqual((profile["kind"], profile["degree"], profile["poles"]["form"]),
+                         ("nurbs", 1, "polynomial"))
+        points = [tuple(point[axis] for axis in "xyz") for point in profile["poles"]["points"]]
+        base = points[:-1]
+        self.assertEqual((len(base), len(set(base))), (4, 4))
+        self.assertEqual(points[-1], base[0])
+        bottom = base[0][2]
+        self.assertTrue(all(z == bottom for _, _, z in base))
+        top = [(x, y, z + height) for x, y, z in base]
+
+        vertices = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(self.session.dag.body.raw, TopAbs_VERTEX, vertices)
+        actual = [BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.FindKey(index))).Coord()
+                  for index in range(1, vertices.Extent() + 1)]
+        def vertex_key(vertex):
+            return tuple(round(coordinate, 6) for coordinate in vertex)
+
+        for vertex, expected in zip(sorted(actual, key=vertex_key),
+                                    sorted(base + top, key=vertex_key), strict=True):
+            for value, coordinate in zip(vertex, expected, strict=True):
+                self.assertAlmostEqual(value, coordinate, places=6)
+
+        # cadmpeg exposes the caps and sweep separately, so use cap area × path height.
+        caps, = measurement["bodies"]
+        self.assertEqual(caps["surface_kinds"], {"plane": 2})
+        surfaces = {surface["id"]: surface["geometry"] for surface in model["surfaces"]}
+        cap_levels = sorted(surfaces[face["surface"]]["origin"]["z"] for face in model["faces"])
+        for level, expected in zip(cap_levels, (bottom, bottom + height), strict=True):
+            self.assertAlmostEqual(level, expected, places=6)
+        area = caps["area"]
+        self.assertEqual((area["status"], area["unit"]), ("measured", "mm2"))
+        volume = area["value"] * height / 2
+        self.assertAlmostEqual(opened["volume"], volume, places=6)
+        print(f"INDEPENDENT {report['generator']}: {name}; bbox and 8 sweep vertices match, "
+              f"cap area × height={volume:.6f} mm³ matches Open, sha256={HASHES[name]}",
               flush=True)
 
     @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "requires ezdxf")
