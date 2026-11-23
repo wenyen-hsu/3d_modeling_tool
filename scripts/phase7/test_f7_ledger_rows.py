@@ -629,11 +629,15 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         np.testing.assert_allclose(mesh.bounds, [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(mesh.volume, 1000, delta=1e-6)
 
-    def check_open(self, filename, raw):
+    def check_open(self, filename, raw, expected_exact=None):
         route = "/api/exchange/open?" + urlencode({"filename": filename})
         payload = self.request(route, raw)
         self.assertEqual(payload["document"]["units"], "mm")
         self.assertEqual(len(payload["bodies"]), 1)
+        if expected_exact is not None:
+            self.assertIs(payload["bodies"][0]["native_exact"], expected_exact)
+            self.assertEqual(payload["backend"], "occt")
+            self.assertTrue(payload["manifold"])
         np.testing.assert_allclose([payload["bbox"]["min"], payload["bbox"]["max"]],
                                    [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(payload["volume"], 1000, delta=1e-6)
@@ -756,13 +760,13 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         return result["sketch"]["node_id"]
 
     def test_cmd_f7_format_open_rhino(self):
-        self.check_open("rhino-open.3dm", open_format_source("rhino-open.3dm"))
+        self.check_open("rhino-open.3dm", open_format_source("rhino-open.3dm"), expected_exact=True)
 
     def test_cmd_f7_format_open_sat(self):
-        self.check_open("sat-open.sat", open_format_source("sat-open.sat"))
+        self.check_open("sat-open.sat", open_format_source("sat-open.sat"), expected_exact=True)
 
     def test_cmd_f7_format_open_fbx(self):
-        self.check_open("fbx-open.fbx", open_format_source("fbx-open.fbx"))
+        self.check_open("fbx-open.fbx", open_format_source("fbx-open.fbx"), expected_exact=False)
 
     def test_cmd_f7_format_open_iges(self):
         raw = self.fixture("iges-open.igs")
