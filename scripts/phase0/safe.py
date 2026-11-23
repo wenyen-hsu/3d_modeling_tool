@@ -5636,15 +5636,19 @@ def tspline_patches_to_solid(grids, *, closed: bool, tolerance=1e-6) -> Solid:
         raise KernelAssertError(f"tspline conversion: {exc}") from exc
 
 
-def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list:
-    """Sample UV bounds of the picked face (not a trim-aware surface fit)."""
+def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list | dict:
+    """Sample faces; curved trims use a boundary-conforming 0.02 mm mesh."""
     if any(type(n) is not int or not 2 <= n <= 128 for n in (nu, nv)):
         raise KernelAssertError("face_uv_grid: sample counts must be integers 2..128")
     if body.backend != "occt":
         raise KernelAssertError("face_uv_grid: native OCCT body required")
     from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
-    from OCP.TopAbs import TopAbs_FACE
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.GeomAbs import GeomAbs_Line, GeomAbs_Plane, GeomAbs_BezierCurve, GeomAbs_BSplineCurve
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_WIRE, TopAbs_REVERSED
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
@@ -5656,11 +5660,81 @@ def face_uv_grid(body: Solid, face_id: int, nu: int, nv: int) -> list:
     if type(face_id) is not int or not 0 <= face_id < len(faces):
         raise KernelAssertError("face_uv_grid: face index out of range")
     face = faces[face_id]
+    wire_count = 0
+    explorer = TopExp_Explorer(face, TopAbs_WIRE)
+    while explorer.More():
+        wire_count += 1
+        explorer.Next()
     u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
     surface = BRep_Tool.Surface_s(face)
     if not all(math.isfinite(x) for x in (u0, u1, v0, v1)):
         raise KernelAssertError("face_uv_grid: unbounded face")
-    return [[list(surface.Value(u0+(u1-u0)*i/(nu-1), v0+(v1-v0)*j/(nv-1)).Coord()) for j in range(nv)] for i in range(nu)]
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    if props.Mass() <= 1e-12:
+        raise KernelAssertError("face_uv_grid: zero-area face")
+    if BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane and wire_count == 1:
+        wire = BRepTools.OuterWire_s(face)
+        explorer = BRepTools_WireExplorer(wire, face)
+        polygon = []
+        while explorer.More():
+            if BRepAdaptor_Curve(explorer.Current()).GetType() != GeomAbs_Line:
+                break
+            polygon.append(list(BRep_Tool.Pnt_s(explorer.CurrentVertex()).Coord()))
+            explorer.Next()
+        else:
+            corners = [list(surface.Value(u, v).Coord()) for u, v in
+                       ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+            rectangular = len(polygon) == 4 and all(
+                any(math.dist(p, q) < 1e-9 for q in corners) for p in polygon)
+            if len(polygon) >= 3 and not rectangular:
+                area = [sum(a[(k+1)%3]*b[(k+2)%3]-a[(k+2)%3]*b[(k+1)%3]
+                            for a, b in zip(polygon, polygon[1:]+polygon[:1])) for k in range(3)]
+                if math.sqrt(sum(x*x for x in area)) <= 1e-12:
+                    raise KernelAssertError("face_uv_grid: zero-area face")
+                return {"vertices": polygon, "faces": [list(range(len(polygon)))]}
+    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+    explorer = BRepTools_WireExplorer(BRepTools.OuterWire_s(face), face)
+    rectangular = wire_count == 1
+    while explorer.More():
+        curve = BRepAdaptor_Curve2d(explorer.Current(), face)
+        kind = curve.GetType()
+        if kind == GeomAbs_Line:
+            samples = [curve.Value(curve.FirstParameter()), curve.Value(curve.LastParameter())]
+        elif kind in (GeomAbs_BezierCurve, GeomAbs_BSplineCurve):
+            spline = curve.Bezier() if kind == GeomAbs_BezierCurve else curve.BSpline()
+            samples = [spline.Pole(i) for i in range(1, spline.NbPoles()+1)]
+        else:
+            rectangular = False
+            break
+        rectangular = rectangular and any(all(abs((p.X(), p.Y())[axis]-value) < 1e-9 for p in samples)
+                                          for axis, value in ((0, u0), (0, u1), (1, v0), (1, v1)))
+        explorer.Next()
+    if rectangular:
+        return [[list(surface.Value(u0+(u1-u0)*i/(nu-1), v0+(v1-v0)*j/(nv-1)).Coord()) for j in range(nv)] for i in range(nu)]
+
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+    mesher = BRepMesh_IncrementalMesh(face, .02, False, .15, False)
+    mesher.Perform()
+    location = TopLoc_Location()
+    mesh = BRep_Tool.Triangulation_s(face, location)
+    if mesh is None or not mesh.NbTriangles():
+        raise KernelAssertError("face_uv_grid: zero-area face")
+    vertices = [list(mesh.Node(i).Transformed(location.Transformation()).Coord()) for i in range(1, mesh.NbNodes()+1)]
+    triangles = [[v-1 for v in mesh.Triangle(i).Get()] for i in range(1, mesh.NbTriangles()+1)]
+    unique, remap, welded = {}, {}, []
+    for i, point in enumerate(vertices):
+        key = tuple(round(x, 10) for x in point)
+        if key not in unique:
+            unique[key] = len(welded)
+            welded.append(point)
+        remap[i] = unique[key]
+    vertices = welded
+    triangles = [[remap[v] for v in tri] for tri in triangles]
+    if face.Orientation() == TopAbs_REVERSED:
+        triangles = [list(reversed(tri)) for tri in triangles]
+    return {"vertices": vertices, "faces": triangles}
 
 
 def closest_points_on_body(body: Solid, points) -> list:
