@@ -1,0 +1,969 @@
+from __future__ import annotations
+
+import copy
+import base64
+import errno
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import numpy as np
+import ezdxf
+import trimesh
+from pxr import Usd, UsdGeom
+from xml.etree import ElementTree as ET
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepGProp import BRepGProp
+from OCP.Bnd import Bnd_Box
+from OCP.GeomAbs import GeomAbs_Cylinder
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_FACE
+from OCP.TopExp import TopExp_Explorer
+from OCP.TopoDS import TopoDS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase1"))
+import viewer
+
+kernel = viewer._kinematics
+
+
+def pose(x=0, y=0, z=0):
+    result = np.eye(4)
+    result[:3, 3] = [x, y, z]
+    return result.tolist()
+
+
+def rotation(axis, degrees):
+    vector = np.zeros(3)
+    vector[axis] = math.radians(degrees)
+    return kernel.pin.rpy.rpyToMatrix(vector)
+
+
+class QuietHandler(viewer.Handler):
+    def log_message(self, *args):
+        pass
+
+
+class F7HTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.backup = Path(self.temporary.name) / "last-saved.cadworkbench.json"
+        self.session = viewer.Session(document_backup_path=self.backup)
+        active = patch.object(viewer, "SESSION", self.session)
+        active.start()
+        self.addCleanup(active.stop)
+
+    def request(self, path, body=None, status=200):
+        message = Request(self.url + path, data=body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None,
+                          headers={"Content-Type": "application/step" if path == "/api/step/import" else
+                                   "application/octet-stream" if isinstance(body, bytes) else "application/json"})
+        try:
+            with urlopen(message, timeout=30) as response:
+                actual, raw = response.status, response.read()
+        except HTTPError as exc:
+            actual, raw = exc.code, exc.read()
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            result = raw
+        self.assertEqual(actual, status, result.get("error") if isinstance(result, dict) else raw[:200])
+        return result
+
+    def kin(self, action, **arguments):
+        return self.request("/api/assembly", {"action": "kin_" + action, **arguments})
+
+    def reject_request(self, path, body):
+        saved = self.request("/api/document/save", {})
+        saved_bytes = self.backup.read_bytes()
+        digest = hashlib.sha256(saved_bytes).hexdigest()
+        before = self.session.document_signature()
+        response = self.request(path, body, status=400)
+        self.assertFalse(response["ok"])
+        self.assertTrue(response["error"])
+        self.assertEqual(self.session.document_signature(), before)
+        self.assertEqual(before["backup_bytes_sha256"], digest)
+        self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), digest)
+        self.assertEqual(self.backup.read_bytes(), saved_bytes)
+        self.assertEqual(self.request("/api/document"), saved)
+
+    def reject(self, action, **arguments):
+        self.reject_request("/api/assembly", {"action": "kin_" + action, **arguments})
+
+    def matrix(self, cid="LINK"):
+        return np.array(self.session.kinematics.components[cid]["pose"])
+
+    def joint(self, kind="revolute", **arguments):
+        return self.kin("add_joint", **dict(jid="joint", kind=kind, parent="BASE", child="LINK",
+                                          parent_origin="base_origin", child_origin="link_origin", **arguments))
+
+    def assert_dof(self, rank, allowed, parent="BASE", child="LINK"):
+        before = self.session.document_signature()
+        result = self.kin("measure_dof", parent=parent, child=child, translation=10, angle=10)["result"]
+        self.assertEqual(result["rank"], rank)
+        self.assertEqual({key for key, value in result["allowed"].items() if value}, set(allowed))
+        self.assertEqual(np.linalg.matrix_rank(np.array(result["jacobian"]).reshape(6, -1), tol=1e-6)
+                         if result["jacobian"] and len(result["jacobian"][0]) else 0, rank)
+        for key, error in result["errors"].items():
+            if key in allowed:
+                self.assertLess(error, 1e-6)
+            else:
+                self.assertGreaterEqual(error, 1e-6)
+        self.assertEqual(self.session.document_signature(), before)
+
+    def assert_coordinates(self, coordinates, translation=(0, 0, 0), axis=2, angle=0):
+        self.kin("set_coordinates", jid="joint", coordinates=coordinates)
+        expected = np.array(pose(*translation))
+        expected[:3, :3] = rotation(axis, angle)
+        np.testing.assert_allclose(self.matrix(), expected, atol=1e-9, rtol=0)
+
+class F7LedgerRows(F7HTTPTests):
+    def setUp(self):
+        super().setUp()
+        self.kin("fixture")
+        self.request("/api/session/select", {"kind": "face", "id": 0})
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_rigid(self):
+        self.kin("add_origin", oid="at20", cid="BASE", point=[20, 5, 5])
+        self.kin("add_joint", jid="joint", kind="rigid", parent="BASE", child="LINK",
+                 parent_origin="at20", child_origin="link_origin")
+        np.testing.assert_allclose(self.matrix(), pose(20, 5, 5), atol=1e-9, rtol=0)
+        self.assert_dof(0, [])
+        self.kin("fixture")
+        self.kin("ground", cid="LINK")
+        self.reject("add_joint", jid="bad", kind="rigid", parent="BASE", child="LINK",
+                    parent_origin="base_origin", child_origin="link_origin")
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_revolute(self):
+        self.joint()
+        origins = self.session.kinematics.origins
+        a = self.matrix("BASE") @ np.array(origins["base_origin"]["frame"])
+        b = self.matrix() @ np.array(origins["link_origin"]["frame"])
+        np.testing.assert_allclose(a, b, atol=1e-9, rtol=0)
+        self.assert_dof(1, ["Rz"])
+        self.assert_coordinates({"angle": 10}, angle=10)
+        self.reject("add_origin", oid="bad", cid="BASE", z=[0, 0, 0])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_slider(self):
+        for oid, cid in (("px", "BASE"), ("cx", "LINK")):
+            self.kin("add_origin", oid=oid, cid=cid, z=[1, 0, 0])
+        self.kin("add_joint", jid="joint", kind="slider", parent="BASE", child="LINK",
+                 parent_origin="px", child_origin="cx")
+        self.assert_coordinates({"distance": 10}, translation=(10, 0, 0))
+        self.assert_dof(1, ["Tx"])
+        self.reject("add_origin", oid="bad", cid="LINK", z=[0, 0, 0])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_cylindrical(self):
+        self.joint("cylindrical")
+        self.assert_dof(2, ["Tz", "Rz"])
+        self.assert_coordinates({"slide": 10, "angle": 0}, translation=(0, 0, 10))
+        self.assert_coordinates({"slide": 0, "angle": 10}, angle=10)
+        self.reject("add_origin", oid="bad", cid="BASE", point=[math.inf, 0, 0])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_pin_slot(self):
+        self.joint("pin-slot")
+        self.assert_dof(2, ["Tx", "Rz"])
+        self.assert_coordinates({"slide": 10, "angle": 0}, translation=(10, 0, 0))
+        self.assert_coordinates({"slide": 0, "angle": 10}, angle=10)
+        self.kin("add_origin", oid="deleted", cid="LINK")
+        self.kin("delete_origin", oid="deleted")
+        self.reject("add_joint", jid="bad", kind="pin-slot", parent="BASE", child="LINK",
+                    parent_origin="base_origin", child_origin="deleted")
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_planar(self):
+        self.joint("planar")
+        self.assert_dof(3, ["Tx", "Ty", "Rz"])
+        for coordinates, translation, angle in (({"slide_x": 10, "slide_y": 0, "angle": 0}, (10, 0, 0), 0),
+                                                 ({"slide_x": 0, "slide_y": 10, "angle": 0}, (0, 10, 0), 0),
+                                                 ({"slide_x": 0, "slide_y": 0, "angle": 10}, (0, 0, 0), 10)):
+            self.assert_coordinates(coordinates, translation, angle=angle)
+        self.reject("add_origin", oid="bad", cid="BASE", z=[0, 0, 0])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_joint_types_ball(self):
+        self.joint("ball")
+        self.assert_dof(3, ["Rx", "Ry", "Rz"])
+        for axis, name in enumerate(("rx", "ry", "rz")):
+            self.assert_coordinates({key: 10 if key == name else 0 for key in ("rx", "ry", "rz")}, axis=axis, angle=10)
+            np.testing.assert_allclose(self.matrix()[:3, 3], [0, 0, 0], atol=1e-6, rtol=0)
+        self.kin("fixture")
+        self.kin("ground", cid="LINK")
+        self.reject("add_joint", jid="bad", kind="ball", parent="BASE", child="LINK",
+                    parent_origin="base_origin", child_origin="link_origin")
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_constrain_components(self):
+        relations = [{"kind": "plane", "parent_frame": kernel.frame(z=axis),
+                      "child_frame": kernel.frame(z=axis), "distance": gap}
+                     for axis, gap in (((1, 0, 0), 15), ((0, 1, 0), 0), ((0, 0, 1), 0))]
+        before = copy.deepcopy(self.session.kinematics.components)
+        self.assertEqual(self.kin("constrain_components", rid="planes", parent="BASE", child="LINK",
+                                  relations=relations)["result"], 6)
+        self.assertEqual(self.session.kinematics.components, before)
+        self.assert_dof(0, [])
+        bad = [dict(relations[0], distance=10), dict(relations[0], distance=20)]
+        self.reject("constrain_components", rid="bad", parent="BASE", child="LINK", relations=bad)
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_as_built_joint(self):
+        self.kin("add_component", cid="C1", grounded=True)
+        self.kin("add_component", cid="C2", pose=pose(15))
+        before = {cid: self.matrix(cid).copy() for cid in ("C1", "C2")}
+        count = len(self.session.kinematics.joints)
+        self.kin("as_built", jid="joint", kind="revolute", parent="C1", child="C2", world_origin=pose())
+        for cid, matrix in before.items():
+            np.testing.assert_array_equal(self.matrix(cid), matrix)
+        self.assertEqual(len(self.session.kinematics.joints), count + 1)
+        self.assert_dof(1, ["Rz"], "C1", "C2")
+        self.kin("add_component", cid="DELETED")
+        self.kin("delete_component", cid="DELETED")
+        self.reject("as_built", jid="bad", kind="revolute", parent="C1", child="DELETED", world_origin=pose())
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_joint_origin(self):
+        self.kin("add_origin", oid="at20", cid="BASE", point=[20, 5, 5], z=[0, 0, 1])
+        local = np.array(self.session.kinematics.origins["at20"]["frame"])
+        np.testing.assert_allclose(local[:3, 3], [20, 5, 5], atol=1e-12, rtol=0)
+        np.testing.assert_allclose(local[:3, :3].T @ local[:3, :3], np.eye(3), atol=1e-12, rtol=0)
+        self.assertAlmostEqual(np.linalg.det(local[:3, :3]), 1)
+        world = self.matrix("BASE") @ local
+        np.testing.assert_allclose(world[:3, 3], [20, 5, 5], atol=1e-12, rtol=0)
+        self.kin("add_origin", oid="link_at20", cid="LINK", point=[5, 5, 5], z=[0, 0, 1])
+        link_local = np.array(self.session.kinematics.origins["link_at20"]["frame"])
+        np.testing.assert_allclose(self.matrix() @ link_local, world, atol=1e-12, rtol=0)
+        self.reject("add_origin", oid="bad", cid="BASE", x=[0, 0, 1], z=[0, 0, 1])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_rigid_group(self):
+        self.kin("unground", cid="BASE")
+        relative = np.linalg.inv(self.matrix("BASE")) @ self.matrix()
+        before = {cid: self.matrix(cid).copy() for cid in ("BASE", "LINK")}
+        result = self.kin("rigid_group", gid="group", members=["BASE", "LINK"])
+        self.assertEqual(result["kinematics"]["groups"]["group"]["member_count"], 2)
+        self.kin("move_group", gid="group", translation=[10, 0, 0])
+        for cid, matrix in before.items():
+            np.testing.assert_allclose(self.matrix(cid), np.array(pose(10)) @ matrix, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(np.linalg.inv(self.matrix("BASE")) @ self.matrix(), relative, atol=1e-9, rtol=0)
+        self.assert_dof(0, [])
+        self.assertTrue(all(joint["kind"] == "fixed" and not joint["coordinates"]
+                            for joint in self.session.kinematics.joints.values()))
+        self.kin("add_component", cid="DELETED")
+        self.kin("delete_component", cid="DELETED")
+        self.reject("rigid_group", gid="bad", members=["BASE", "DELETED"])
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_drive_joints(self):
+        self.joint()
+        self.kin("edit_joint", jid="joint", limits={"angle": [0, 90]})
+        frames = self.kin("drive", jid="joint", coordinate="angle", start=0, end=90, steps=2)["frames"]
+        self.assertEqual(len(frames), 3)
+        for sample, angle in zip(frames, (0, 45, 90)):
+            matrix = np.array(sample["components"]["LINK"]["pose"])
+            self.assertAlmostEqual(math.degrees(math.atan2(matrix[1, 0], matrix[0, 0])), angle, delta=0.01)
+            np.testing.assert_allclose(matrix @ [10, 0, 0, 1], [10 * math.cos(math.radians(angle)),
+                                       10 * math.sin(math.radians(angle)), 0, 1], atol=1e-9, rtol=0)
+            self.assertEqual(sample["joints"]["joint"]["kind"], "revolute")
+        np.testing.assert_allclose(self.matrix()[:3, :3], rotation(2, 90), atol=1e-9, rtol=0)
+        self.reject("drive", jid="joint", coordinate="angle", start=0, end=120, steps=3)
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_motion_link(self):
+        self.joint()
+        self.kin("add_component", cid="SECOND", pose=pose(40))
+        self.kin("as_built", jid="second", kind="revolute", parent="BASE", child="SECOND", world_origin=pose(40))
+        self.kin("add_motion_link", lid="link", source="joint", target="second", ratio=-2)
+        for source, target in ((30, -60), (-15, 30)):
+            self.kin("set_coordinates", jid="joint", coordinates={"angle": source})
+            self.assertAlmostEqual(self.session.kinematics.joints["second"]["coordinates"]["angle"], target)
+            np.testing.assert_allclose(self.matrix()[:3, :3], rotation(2, source), atol=1e-9, rtol=0)
+            np.testing.assert_allclose(self.matrix("SECOND")[:3, :3], rotation(2, target), atol=1e-9, rtol=0)
+        for cid, jid in (("R1", "rigid1"), ("R2", "rigid2")):
+            self.kin("add_component", cid=cid)
+            self.kin("as_built", jid=jid, kind="rigid", parent="BASE", child=cid, world_origin=pose())
+        self.reject("add_motion_link", lid="bad", source="rigid1", target="rigid2", ratio=-2)
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_joint_limits(self):
+        self.joint()
+        self.kin("edit_joint", jid="joint", limits={"angle": [-30, 60]})
+        self.kin("add_component", cid="SLIDE", pose=pose(40))
+        self.kin("as_built", jid="slider", kind="slider", parent="BASE", child="SLIDE", world_origin=pose(40))
+        self.kin("edit_joint", jid="slider", limits={"distance": [0, 50]})
+        for angle in (-30, 60):
+            self.assert_coordinates({"angle": angle}, angle=angle)
+        for distance in (0, 50):
+            self.kin("set_coordinates", jid="slider", coordinates={"distance": distance})
+            np.testing.assert_allclose(self.matrix("SLIDE"), pose(40, 0, distance), atol=1e-9, rtol=0)
+        for jid, key, values in (("joint", "angle", (-31, 61)), ("slider", "distance", (-1, 51))):
+            for value in values:
+                self.reject("set_coordinates", jid=jid, coordinates={key: value})
+        self.reject("edit_joint", jid="joint", limits={"angle": [60, -30]})
+        self.assertEqual(self.session.kinematics.joints["joint"]["limits"], {"angle": [-30, 60]})
+        self.assertEqual(self.session.kinematics.joints["slider"]["limits"], {"distance": [0, 50]})
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_assembly_relationships_and_motion_lock_suppress_edit_animate(self):
+        self.joint()
+        initial = self.matrix().copy()
+        self.kin("lock_joint", jid="joint")
+        self.assert_dof(0, [])
+        self.reject("drive", jid="joint", coordinate="angle", start=0, end=45)
+        np.testing.assert_array_equal(self.matrix(), initial)
+        self.kin("lock_joint", jid="joint", locked=False)
+        self.kin("suppress_joint", jid="joint")
+        self.assert_dof(6, ["Tx", "Ty", "Tz", "Rx", "Ry", "Rz"])
+        np.testing.assert_array_equal(self.matrix(), initial)
+        before = self.session.kinematics.definition()
+        self.kin("edit_joint", jid="joint", limits={"angle": [-30, 60]})
+        expected = copy.deepcopy(before)
+        expected["joints"]["joint"]["limits"] = {"angle": [-30, 60]}
+        self.assertEqual(self.session.kinematics.definition(), expected)
+        np.testing.assert_array_equal(self.matrix(), initial)
+        self.reject("lock_joint", jid="joint")
+        self.reject("drive", jid="joint", coordinate="angle", start=0, end=45)
+        self.kin("suppress_joint", jid="joint", suppressed=False)
+        before = self.session.kinematics.snapshot()
+        frames = self.kin("animate", jid="joint", coordinate="angle", start=0, end=45, steps=1, restore=True)["frames"]
+        self.assertEqual(len(frames), 2)
+        for sample, angle in zip(frames, (0, 45)):
+            np.testing.assert_allclose(np.array(sample["components"]["LINK"]["pose"])[:3, :3],
+                                       rotation(2, angle), atol=1e-9, rtol=0)
+        self.assertEqual(self.session.kinematics.snapshot(), before)
+
+    def test_cmd_as_assemblies_inspection_exchange_contact_sets(self):
+        np.testing.assert_array_equal(self.matrix(), pose(15))
+        self.kin("add_contact_set", pairs=[["BASE", "LINK"]])
+        self.kin("move_component", cid="LINK", pose=pose(10))
+        np.testing.assert_allclose(self.matrix(), pose(10), atol=1e-6, rtol=0)
+        self.kin("move_component", cid="LINK", pose=pose(5))
+        np.testing.assert_allclose(self.matrix(), pose(10), atol=1e-6, rtol=0)
+        distances = self.kin("contact_distances")["result"]
+        self.assertLessEqual(abs(distances["gap_mm"]), 1e-6)
+        self.assertLessEqual(distances["overlap_mm3"], 1e-9)
+        self.reject("add_contact_set", pairs=[["BASE", "C99"]])
+
+
+class F7SelectionLedgerRows(F7HTTPTests):
+    def setUp(self):
+        super().setUp()
+        fixture = viewer.Session(document_backup_path=self.backup)
+        fixture.dag = viewer._fresh_dag([{"id": "BODY-A", "op": "box", "params": {
+            "length": 10, "width": 10, "height": 10, "new_body": True}, "query": None, "parents": []}])
+        fixture.document_name = "FX-F7-SELECTION"
+        fixture.capture_component({"id": "C_BASE", "body_id": "BODY-A"})
+        fixture.capture_component({"id": "C_LINK", "body_id": "BODY-A", "parent": "C_BASE",
+                                   "joint_id": "J_REV", "kind": "revolute", "origin": [10, 0, 0],
+                                   "axis": [0, 0, 1], "lower": -90, "upper": 90})
+        fixture.assembly.add_joint_origin("JO_A", [10, 0, 0])
+        fixture.assembly.add_joint_origin("JO_B", [20, 0, 0])
+        mesh = fixture.import_mesh(b"v 40 0 0\nv 42 0 0\nv 40 2 0\nf 1 2 3\n", "face.obj", "mm")
+        self.mesh_face = mesh["imported_mesh_id"] + ":mesh_face:t0"
+        self.request("/api/document/open", {"document": fixture.save_document()})
+
+    def enable(self, kind):
+        self.request("/api/selection/filters", {"enabled_kinds": [kind], "select_through": False})
+
+    def pick(self, kind, ident):
+        before = self.session.document_signature()
+        geometry = copy.deepcopy(self.session.dag.body_meshes)
+        assembly = self.session.assembly.snapshot()
+        with patch.object(self.session.assembly, "fk", side_effect=AssertionError("selection recomputed FK")):
+            result = self.request("/api/selection/pick", {"kind": kind, "id": ident})["selection"]
+        self.assertEqual((result["kind"], result["id"]), (kind, ident))
+        self.assertEqual(self.session.document_signature(), before)
+        self.assertEqual(self.session.dag.body_meshes, geometry)
+        self.assertEqual(self.session.assembly.snapshot(), assembly)
+        return result
+
+    def reject_pick(self, kind, ident):
+        before = copy.deepcopy(self.session.filtered_selection)
+        self.reject_request("/api/selection/pick", {"kind": kind, "id": ident})
+        self.assertEqual(self.session.filtered_selection, before)
+
+    def test_cmd_cv_cmdp_cv_construction_and_selection_selection_filters_components(self):
+        self.enable("component")
+        result = self.pick("component", "C_LINK")
+        self.assertNotEqual(result["id"], "BODY-A")
+        self.reject_pick("component", self.mesh_face)
+
+    def test_cmd_cv_cmdp_cv_construction_and_selection_selection_filters_joint_origins(self):
+        self.enable("joint_origin")
+        for ident, point in (("JO_A", [10, 0, 0]), ("JO_B", [20, 0, 0])):
+            np.testing.assert_allclose(self.pick("joint_origin", ident)["xyz"], point, atol=1e-12, rtol=0)
+        self.reject_pick("joint_origin", "JO99")
+
+    def test_cmd_cv_cmdp_cv_construction_and_selection_selection_filters_joints(self):
+        self.enable("joint")
+        self.pick("joint", "J_REV")
+        self.reject_pick("joint", "C_BASE")
+
+
+def parameter(name, expression, unit="mm"):
+    return {"name": name, "type": "number", "unit": unit, "expression": expression}
+
+
+class F7ConfigurationLedgerRows(F7HTTPTests):
+    def params(self, action, **arguments):
+        return self.request("/api/parameters", {"action": action, **arguments})
+
+    def apply(self, op, **arguments):
+        return self.request("/api/session/apply", {"op": op, "args": arguments})
+
+    def pair(self, rows):
+        self.params("replace", rows=rows)
+        for ident in ("SMALL", "LARGE"):
+            self.params("add_configuration", id=ident, rows=rows)
+
+    def column(self, kind, target, unit="mm", **values):
+        return self.params("configure_column", kind=kind, target=target, unit=unit, values=values)
+
+    def aspect(self, action, ident, value, **fields):
+        return self.params(action, id=ident, value=value, **fields)
+
+    def native(self, body_id=None):
+        body = self.session.dag.bodies[body_id] if body_id else self.session.dag.body
+        shape = self.session.dag.safe._as_occt(body).raw
+        bounds = Bnd_Box()
+        BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, properties)
+        cylinders = []
+        faces = TopExp_Explorer(shape, TopAbs_FACE)
+        while faces.More():
+            surface = BRepAdaptor_Surface(TopoDS.Face_s(faces.Current()))
+            if surface.GetType() == GeomAbs_Cylinder:
+                cylinders.append(surface.Cylinder())
+            faces.Next()
+        return bounds.Get(), properties.Mass(), cylinders
+
+    def test_cmd_hi_cmdp_hi_sheet_metal_parameters_timeline_configurations_configure_user_parameters(self):
+        rows = [parameter("width", "20"), parameter("hole_count", "2", "")]
+        self.params("replace", rows=rows)
+        self.apply("box", length=20, width="width", height=10)
+        self.apply("hole", origin=[10, 10, 0], diameter=4, depth=10)
+        self.apply("pattern_rect", count_u="hole_count", count_v=1, spacing_u=20)
+        self.pair(rows)
+        self.column("user", "width", SMALL="20", LARGE="30")
+        self.column("user", "hole_count", "", SMALL="2", LARGE="4")
+        for ident, width, count in (("SMALL", 20, 2), ("LARGE", 30, 4)):
+            result = self.params("activate_configuration", id=ident)
+            self.assertEqual({r["name"]: r["value"] for r in result["parameters"]["user"]},
+                             {"width": width, "hole_count": count})
+            bounds, _, cylinders = self.native()
+            self.assertAlmostEqual(bounds[4] - bounds[1], width, places=5)
+            centers = sorted((c.Axis().Location().X(), c.Axis().Location().Y()) for c in cylinders)
+            np.testing.assert_allclose(centers, [(10 + 20 * i, 10) for i in range(count)], atol=1e-6, rtol=0)
+            np.testing.assert_allclose(np.diff(np.array(centers)[:, 0]), [20] * (count - 1), atol=1e-6, rtol=0)
+        self.reject_request("/api/parameters", {"action": "configure_column", "kind": "user", "target": "width",
+                                               "unit": "mm", "values": {"SMALL": '"text"'}})
+
+    def test_cmd_hi_cmdp_hi_sheet_metal_parameters_timeline_configurations_configure_feature_parameters(self):
+        extrusion = self.apply("extrude", size_xy=[20, 16], direction=[0, 0, 1], distance=12)["active_body_id"]
+        fillet = self.apply("fillet", radius=0.5)["history"][-1]["id"]
+        self.pair([])
+        self.column("feature", {"node_id": extrusion, "field": "distance"}, SMALL="10", LARGE="15")
+        target = {"node_id": fillet, "field": "radius"}
+        self.column("feature", target, SMALL="1", LARGE="2")
+        for ident, height, radius in (("SMALL", 10, 1), ("LARGE", 15, 2)):
+            result = self.params("activate_configuration", id=ident)
+            bounds, volume, cylinders = self.native()
+            self.assertAlmostEqual(bounds[5] - bounds[2], height, places=5)
+            np.testing.assert_allclose(sorted(c.Radius() for c in cylinders), [radius] * 4, atol=1e-6, rtol=0)
+            self.assertAlmostEqual(volume, (20 * 16 - (4 - math.pi) * radius ** 2) * height, places=5)
+            self.assertAlmostEqual(result["volume"], volume, places=5)
+        self.reject_request("/api/parameters", {"action": "configure_column", "kind": "feature", "target": target,
+                                               "unit": "mm", "values": {"LARGE": "20"}})
+
+    def test_cmd_hi_cmdp_hi_sheet_metal_parameters_timeline_configurations_configure_suppression_visibility_material_appearance_rules_properties(self):
+        body = self.apply("box", length=20, width=20, height=2)["active_body_id"]
+        base_volume = self.native(body)[1]
+        rib = self.apply("rib", center=[10, 10, 2], direction=[1, 0, 0], length=10, height=10, thickness=2)["history"][-1]["id"]
+        rib_volume = self.native(body)[1]
+        self.assertGreater(rib_volume, base_volume)
+        cover = self.apply("box", length=4, width=3, height=2, origin=[100, 0, 0], new_body=True)["active_body_id"]
+        self.pair([])
+        for material, density in (("MAT-AL", 2700), ("MAT-STEEL", 7850)):
+            self.aspect("put_configuration_asset", material, {"name": material, "density_kg_m3": density}, kind="material")
+        for appearance, color in (("AP-BLUE", "#2255AA"), ("AP-RED", "#CC2222")):
+            self.aspect("put_configuration_asset", appearance, {"color": color}, kind="appearance")
+        for rule in ("RULE-A", "RULE-B"):
+            self.aspect("put_configuration_asset", rule, {"process": "configuration", "properties": {"rule": rule}}, kind="rule")
+        for ident, suppressed, hidden, material, appearance, rule in (
+                ("SMALL", [], [], "MAT-AL", "AP-BLUE", "RULE-A"),
+                ("LARGE", [rib], [cover], "MAT-STEEL", "AP-RED", "RULE-B")):
+            self.aspect("configure_aspects", ident, {"suppressed": suppressed, "hidden": hidden,
+                        "material_id": material, "appearance_id": appearance, "rule_id": rule})
+        for ident, suppressed, hidden, material, appearance, rule, volume in (
+                ("SMALL", [], [], "MAT-AL", "AP-BLUE", "RULE-A", rib_volume),
+                ("LARGE", [rib], [cover], "MAT-STEEL", "AP-RED", "RULE-B", base_volume)):
+            result = self.params("activate_configuration", id=ident)
+            active = result["configuration_aspects"]["active"]
+            for key, value in (("suppressed", suppressed), ("hidden", hidden), ("material_id", material),
+                               ("appearance_id", appearance), ("rule_id", rule)):
+                self.assertEqual(active[key], value)
+            self.assertEqual(active["properties"]["rule"], rule)
+            self.assertAlmostEqual(self.native(body)[1], volume, places=5)
+            self.assertAlmostEqual(self.native(cover)[1], 24, places=5)
+            self.assertEqual(result["scene_bbox"]["max"][0] > 100, ident == "SMALL")
+        self.reject_request("/api/parameters", {"action": "configure_aspects", "id": "LARGE",
+                                               "value": {"material_id": "MAT99"}})
+
+    def test_cmd_hi_cmdp_hi_sheet_metal_parameters_timeline_configurations_theme_tables(self):
+        self.apply("box", length=10, width=10, height=10)
+        bounds, volume, _ = self.native()
+        self.assertAlmostEqual(volume, 1000, places=6)
+        self.pair([])
+        for ident, variant, density in (("SMALL", "AL", 2700), ("LARGE", "STEEL", 7850)):
+            self.aspect("put_configuration_asset", "MAT-" + variant,
+                        {"name": variant, "density_kg_m3": density}, kind="material")
+            self.aspect("put_theme_variant", "Physical", {"material_id": "MAT-" + variant}, variant=variant)
+            self.aspect("configure_aspects", ident, {"themes": {"Physical": variant}})
+        for ident, mass, density in (("SMALL", 0.0027, 2700), ("LARGE", 0.00785, 7850)):
+            result = self.params("activate_configuration", id=ident)
+            np.testing.assert_allclose(self.native()[0], bounds, atol=1e-9, rtol=0)
+            self.assertAlmostEqual(result["physical"]["part"]["mass_kg"], mass, places=10)
+            self.assertEqual(result["configuration_aspects"]["active"]["material"]["density_kg_m3"], density)
+        self.reject_request("/api/parameters", {"action": "configure_aspects", "id": "LARGE",
+                                               "value": {"themes": {"UnknownPhysical": "STEEL"}}})
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "phase1" / "fixtures" / "legal-import"
+LEGAL_HASHES = {
+    "iges-open.igs": "c5878ca6ecdb6764fd994b698d03802725f17d2d99e75f8335774ff44cf39e51",
+    "obj-open.obj": "82777bc3b5e0d1a6c2a8134e7486bf0e48d1312f4d3dec80609c5d176a60392b",
+    "stl-open.stl": "fa23de20cd400b43da77099a900074409159f55b409e415665a14a7f1223af49",
+    "two-entities-dxf-open.dxf": "dc6415dfac245363dbcd4f382578850adb2bc689d16a5d80203d337b9c1daffc",
+}
+
+
+def read_iges_vertices(raw):
+    lines = raw.decode("ascii").splitlines()
+    if not lines or any(len(line) != 80 for line in lines) or lines[-1][72] != "T":
+        raise ValueError("invalid IGES records")
+    global_data = "".join(line[:72] for line in lines if line[72] == "G")
+    if "2HMM" not in global_data:
+        raise ValueError("IGES fixture must use millimeters")
+    records = {}
+    for line in lines:
+        if line[72] == "P":
+            pointer = int(line[64:72])
+            records[pointer] = records.get(pointer, "") + line[:64].rstrip()
+    points = []
+    for record in records.values():
+        values = record.rstrip(";").split(",")
+        if values[0] == "502":
+            count = int(values[1])
+            coordinates = [float(v.replace("D", "E")) for v in values[2:]]
+            if len(coordinates) != count * 3:
+                raise ValueError("invalid IGES vertex list")
+            points.extend(np.array(coordinates).reshape(-1, 3))
+    if not points:
+        raise ValueError("missing IGES vertex list")
+    return np.array(points), sum(record.startswith("186,") for record in records.values())
+
+
+def read_step_vertices(raw):
+    text = raw.decode("ascii")
+    if not text.startswith("ISO-10303-21;") or not text.rstrip().endswith("END-ISO-10303-21;"):
+        raise ValueError("invalid Part21 envelope")
+    if "SI_UNIT(.MILLI.,.METRE.)" not in text:
+        raise ValueError("STEP fixture must use millimeters")
+    entities = dict(re.findall(r"#(\d+)\s*=\s*(.*?);", text, re.S))
+    points = []
+    for value in entities.values():
+        match = re.fullmatch(r"VERTEX_POINT\s*\([^,]*,\s*#(\d+)\s*\)", value.strip())
+        if match:
+            point = entities[match[1]]
+            xyz = re.search(r"CARTESIAN_POINT\s*\([^,]*,\s*\(([^()]*)\)\s*\)", point)
+            if not xyz:
+                raise ValueError("missing STEP vertex coordinates")
+            points.append([float(v) for v in xyz[1].split(",")])
+    return np.array(points), sum("MANIFOLD_SOLID_BREP(" in value for value in entities.values())
+
+
+class F7ExchangeLedgerRows(F7HTTPTests):
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.temporary.name)
+        self.request("/api/session/apply", {"op": "box", "args": {"length": 10, "width": 10, "height": 10}})
+
+    def fixture(self, filename):
+        raw = (FIXTURES / filename).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), LEGAL_HASHES[filename])
+        return raw
+
+    def cube_points(self, points, count):
+        self.assertEqual(count, 1)
+        self.assertTrue(np.isfinite(points).all())
+        self.assertEqual(set(map(tuple, points)), {(x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)})
+
+    def cube_mesh(self, mesh):
+        self.assertIsInstance(mesh, trimesh.Trimesh)
+        print(f"INDEPENDENT trimesh={trimesh.__version__} raw_vertices={len(mesh.vertices)} raw_triangles={len(mesh.faces)}")
+        mesh.merge_vertices()
+        self.assertEqual(len(mesh.split()), 1)
+        self.assertTrue(mesh.is_watertight)
+        self.assertTrue(mesh.is_winding_consistent)
+        self.assertEqual(mesh.euler_number, 2)
+        np.testing.assert_allclose(mesh.bounds, [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
+        self.assertAlmostEqual(mesh.volume, 1000, delta=1e-6)
+
+    def check_open(self, filename, raw):
+        route = "/api/exchange/open?" + urlencode({"filename": filename})
+        payload = self.request(route, raw)
+        self.assertEqual(payload["document"]["units"], "mm")
+        self.assertEqual(len(payload["bodies"]), 1)
+        np.testing.assert_allclose([payload["bbox"]["min"], payload["bbox"]["max"]],
+                                   [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
+        self.assertAlmostEqual(payload["volume"], 1000, delta=1e-6)
+        bad = raw[:raw.rfind(b"\nf ")] if filename.endswith(".obj") else raw[:-80]
+        self.reject_request(route, bad)
+
+    def export(self, format, filename, sketch=None):
+        target = self.root / filename
+        arguments = {"format": format, "path": str(target)}
+        if sketch:
+            arguments["sketch"] = sketch
+        self.request("/api/document/save", {})
+        before = self.session.document_signature()
+        metadata = self.request("/api/export", arguments)
+        self.assertEqual(self.session.document_signature(), before)
+        raw = target.read_bytes()
+        print(f"EXPORT {filename} sha256={hashlib.sha256(raw).hexdigest()} metadata={metadata}")
+        if format == "step":
+            parent = self.root / "file.txt"
+            parent.write_bytes(b"regular-file parent must remain unchanged")
+            entries = set(self.root.iterdir())
+            self.reject_request("/api/export", {**arguments, "path": str(parent / filename)})
+            self.assertTrue(parent.is_file())
+            self.assertEqual(parent.read_bytes(), b"regular-file parent must remain unchanged")
+            self.assertFalse((parent / filename).exists())
+            self.assertEqual(set(self.root.iterdir()), entries)
+            print("UNWRITABLE STEP regular-file parent: HTTP 400; parent/document/backup unchanged", flush=True)
+        self.reject_unwritable_export(arguments)
+        return target, raw
+
+    def reject_unwritable_export(self, arguments):
+        directory = self.root / "readonly"
+        directory.mkdir()
+        existing = directory / Path(arguments["path"]).name
+        mounted = False
+        immutable = []
+
+        def cleanup():
+            nonlocal mounted
+            if mounted:
+                subprocess.run(["umount", str(directory)], check=True, capture_output=True)
+                mounted = False
+            for path in reversed(immutable):
+                subprocess.run(["chattr", "-i", str(path)], check=True, capture_output=True)
+            directory.chmod(0o755)
+            if existing.exists():
+                existing.chmod(0o644)
+
+        self.addCleanup(cleanup)
+        if os.geteuid() == 0 and shutil.which("mount") and shutil.which("umount"):
+            result = subprocess.run(["mount", "-t", "tmpfs", "-o", "size=1m", "tmpfs", str(directory)],
+                                    capture_output=True, text=True)
+            mounted = result.returncode == 0
+        existing.write_bytes(b"pre-existing target bytes")
+        old = existing.read_bytes()
+        digest = hashlib.sha256(old).hexdigest()
+        mechanism = "chmod directory=0555 file=0444"
+        if os.geteuid() == 0:
+            if mounted:
+                result = subprocess.run(["mount", "-o", "remount,ro", str(directory)], capture_output=True, text=True)
+                if result.returncode == 0:
+                    mechanism = "read-only tmpfs"
+                else:
+                    subprocess.run(["umount", str(directory)], check=True, capture_output=True)
+                    mounted = False
+                    existing.write_bytes(old)
+            if not mounted:
+                if not shutil.which("chattr"):
+                    self.fail("could not make target unwritable")
+                for path in (existing, directory):
+                    result = subprocess.run(["chattr", "+i", str(path)], capture_output=True, text=True)
+                    if result.returncode:
+                        self.fail("could not make target unwritable")
+                    immutable.append(path)
+                mechanism = "immutable target and directory"
+        else:
+            existing.chmod(0o444)
+            directory.chmod(0o555)
+        sibling = directory / ".write-probe"
+        for path, mode in ((existing, "ab"), (sibling, "xb")):
+            try:
+                with path.open(mode):
+                    pass
+            except OSError as error:
+                self.assertIn(error.errno, (errno.EACCES, errno.EPERM, errno.EROFS))
+            else:
+                if path == sibling:
+                    sibling.unlink()
+                self.fail("could not make target unwritable")
+        self.reject_request("/api/export", {**arguments, "path": str(existing)})
+        self.assertEqual(existing.read_bytes(), old)
+        self.assertEqual(hashlib.sha256(existing.read_bytes()).hexdigest(), digest)
+        self.assertEqual(list(directory.iterdir()), [existing])
+        if arguments["format"] == "step":
+            self.reject_request("/api/export", {**arguments, "path": str(directory / "new.step")})
+            self.assertEqual(existing.read_bytes(), old)
+            self.assertEqual(list(directory.iterdir()), [existing])
+        print(f"UNWRITABLE {arguments['format']} euid={os.geteuid()} via {mechanism}: "
+              "append/create probes denied; HTTP 400; target/document/backup unchanged; no stray files", flush=True)
+
+    def dxf(self, raw, layers, center=(5, 5, 0)):
+        doc = ezdxf.read(io.StringIO(raw.decode()))
+        self.assertEqual(doc.units, 4)
+        self.assertEqual(len(doc.modelspace()), 2)
+        line, = doc.modelspace().query("LINE")
+        circle, = doc.modelspace().query("CIRCLE")
+        self.assertEqual((line.dxf.layer, circle.dxf.layer), layers)
+        np.testing.assert_allclose(line.dxf.start, [0, 0, 0], atol=1e-9, rtol=0)
+        np.testing.assert_allclose(line.dxf.end, [20, 0, 0], atol=1e-9, rtol=0)
+        np.testing.assert_allclose(circle.dxf.center, center, atol=1e-9, rtol=0)
+        self.assertAlmostEqual(circle.dxf.radius, 2)
+        return doc
+
+    def sketch(self):
+        sketch = {"plane": copy.deepcopy(self.session.dag.plane), "points": {"a": [0, 0], "b": [20, 0]}, "lines": {},
+                  "circles": {}, "constraints": [], "parameters": {}, "_next": 1}
+        self.request("/api/session/apply", {"op": "sketch", "args": sketch})
+        self.request("/api/sketch", {"action": "line", "a": [0, 0], "b": [20, 0], "layer": "LINE"})
+        result = self.request("/api/sketch", {"action": "circle", "center": [5, 5], "radius": 2, "layer": "CIRCLE"})
+        return result["sketch"]["node_id"]
+
+    @unittest.skipUnless(False, "No independent non-rhino3dm BRep reader; fixture is rhino3dm-authored, not McNeel Rhino")
+    def test_cmd_f7_format_open_rhino(self):
+        pass
+
+    @unittest.skipUnless(False, "No independent non-ezdxf ACIS reader; fixture is ezdxf-authored, not licensed ACIS CAD")
+    def test_cmd_f7_format_open_sat(self):
+        pass
+
+    @unittest.skipUnless(False, "No independent non-Assimp FBX reader; fixture is Assimp-authored, not Autodesk FBX application")
+    def test_cmd_f7_format_open_fbx(self):
+        pass
+
+    def test_cmd_f7_format_open_iges(self):
+        raw = self.fixture("iges-open.igs")
+        self.cube_points(*read_iges_vertices(raw))
+        self.check_open("iges-open.igs", raw)
+
+    def test_cmd_f7_format_export_iges(self):
+        _, raw = self.export("iges", "iges-export.igs")
+        self.cube_points(*read_iges_vertices(raw))
+
+    def test_cmd_f7_format_open_step(self):
+        raw = self.request("/api/step/export?scope=active")
+        self.cube_points(*read_step_vertices(raw))
+        result = self.request("/api/step/import", raw)
+        np.testing.assert_allclose([result["bbox"]["min"], result["bbox"]["max"]], [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
+        self.assertAlmostEqual(result["volume"], 1000, places=6)
+        self.reject_request("/api/step/import", raw[:100])
+
+    def test_cmd_f7_format_export_step(self):
+        target, raw = self.export("step", "cube-step-export.step")
+        self.cube_points(*read_step_vertices(raw))
+        self.cube_points(*read_step_vertices(self.request("/api/step/export?scope=active")))
+        arguments = {"format": "step", "path": str(target)}
+        for scope in ("active", "all"):
+            with self.subTest(scope=scope):
+                self.request("/api/document/save", {})
+                signature = self.session.document_signature()
+                backup = self.session.document_backup_path.read_bytes()
+                metadata = self.request("/api/export", {**arguments, "scope": scope})
+                exported = target.read_bytes()
+                self.cube_points(*read_step_vertices(exported))
+                self.assertEqual(metadata["format"], "step")
+                self.assertEqual(metadata["path"], str(target))
+                self.assertEqual(metadata["size"], len(exported))
+                self.assertEqual(metadata["sha256"], hashlib.sha256(exported).hexdigest())
+                self.assertEqual(self.session.document_signature(), signature)
+                self.assertEqual(self.session.document_backup_path.read_bytes(), backup)
+        self.request("/api/session/apply", {"op": "box", "args": {
+            "length": 10, "width": 10, "height": 10, "origin": [20, 0, 0], "new_body": True,
+        }})
+        for scope, count, lower in (("active", 1, [20, 0, 0]), ("all", 2, [0, 0, 0])):
+            with self.subTest(multibody_scope=scope):
+                self.request("/api/export", {**arguments, "scope": scope})
+                points, solids = read_step_vertices(target.read_bytes())
+                self.assertEqual(solids, count)
+                np.testing.assert_allclose([points.min(axis=0), points.max(axis=0)],
+                                           [lower, [30, 10, 10]], atol=1e-6, rtol=0)
+        preserved = target.read_bytes()
+        files = set(self.root.iterdir())
+        for scope in ("unknown", None, []):
+            with self.subTest(invalid_scope=scope):
+                self.reject_request("/api/export", {**arguments, "scope": scope})
+        self.assertEqual(target.read_bytes(), preserved)
+        self.assertEqual(set(self.root.iterdir()), files)
+        session, backup = self.session, self.backup
+        self.backup = self.root / "empty-backup.json"
+        self.session = viewer.Session(document_backup_path=self.backup)
+        self.session.dag = viewer.HistoryDAG()
+        try:
+            with patch.object(viewer, "SESSION", self.session):
+                self.reject_request("/api/export", arguments)
+        finally:
+            self.session, self.backup = session, backup
+        self.assertEqual(target.read_bytes(), preserved)
+
+    def test_cmd_f7_format_open_obj(self):
+        raw = self.fixture("obj-open.obj")
+        self.cube_mesh(trimesh.load(io.BytesIO(raw), file_type="obj", force="mesh", process=False))
+        self.check_open("obj-open.obj", raw)
+
+    def test_cmd_f7_format_open_stl(self):
+        raw = self.fixture("stl-open.stl")
+        self.cube_mesh(trimesh.load(io.BytesIO(raw), file_type="stl", force="mesh", process=False))
+        self.check_open("stl-open.stl", raw)
+
+    def test_cmd_f7_format_export_obj(self):
+        path, _ = self.export("obj", "obj-export.obj")
+        self.cube_mesh(trimesh.load(path, force="mesh", process=False))
+
+    def test_cmd_f7_format_export_stl(self):
+        path, _ = self.export("stl", "stl-export.stl")
+        self.cube_mesh(trimesh.load(path, force="mesh", process=False))
+
+    def test_cmd_f7_format_export_3mf(self):
+        path, _ = self.export("3mf", "3mf-export.3mf")
+        self.cube_mesh(trimesh.load(path, force="mesh", process=False))
+        with zipfile.ZipFile(path) as archive:
+            model = ET.fromstring(archive.read("3D/3dmodel.model"))
+            self.assertEqual(model.attrib["unit"], "millimeter")
+
+    def test_cmd_f7_format_export_usd_usdz(self):
+        path, _ = self.export("usdz", "usd-export.usdz")
+        stage = Usd.Stage.Open(str(path))
+        self.assertEqual(UsdGeom.GetStageMetersPerUnit(stage), 0.001)
+        meshes = [UsdGeom.Mesh(p) for p in stage.Traverse() if p.IsA(UsdGeom.Mesh)]
+        self.assertEqual(len(meshes), 1)
+        mesh, = meshes
+        points = np.array(mesh.GetPointsAttr().Get())
+        faces = np.array(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
+        self.assertEqual(points.shape, (8, 3))
+        self.assertEqual(faces.shape, (12, 3))
+        np.testing.assert_array_equal(np.array(UsdGeom.Xformable(mesh).ComputeLocalToWorldTransform(Usd.TimeCode.Default())), np.eye(4))
+        self.cube_mesh(trimesh.Trimesh(points, faces, process=False))
+
+    def test_cmd_f7_format_open_dxf(self):
+        raw = self.fixture("two-entities-dxf-open.dxf")
+        self.dxf(raw, ("SEGMENT", "BORE"))
+        route = "/api/exchange/open?filename=two-entities-dxf-open.dxf"
+        result = self.request(route, raw)
+        self.assertFalse(result["bodies"])
+        sketch = result["sketch"]
+        self.assertEqual(set(sketch["source_layers"].values()), {"SEGMENT", "BORE"})
+        line, = sketch["lines"].values()
+        np.testing.assert_allclose([sketch["points"][p] for p in line], [[0, 0], [20, 0]], atol=1e-9, rtol=0)
+        circle, = sketch["circles"].values()
+        np.testing.assert_allclose(sketch["points"][circle["center"]], [5, 5], atol=1e-9, rtol=0)
+        self.assertEqual(circle["r"], 2)
+        self.reject_request(route, b"corrupt DXF")
+
+    def test_cmd_f7_format_export_dxf(self):
+        self.sketch()
+        _, raw = self.export("dxf", "dxf-export.dxf")
+        self.dxf(raw, ("LINE", "CIRCLE"))
+
+    def test_cmd_f7_format_export_sketch_dxf(self):
+        sketch = self.sketch()
+        _, raw = self.export("sketch-dxf", "sketch-export.dxf", sketch)
+        self.dxf(raw, ("LINE", "CIRCLE"))
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_svg(self):
+        raw = b'<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect id="outline" width="10" height="10"/><circle id="hole" cx="5" cy="5" r="2"/></svg>'
+        source = ET.fromstring(raw)
+        rect, circle_source = list(source)
+        self.assertEqual((float(rect.attrib["width"]), float(rect.attrib["height"]), float(circle_source.attrib["r"])), (10, 10, 2))
+        result = self.request("/api/insert/svg", {"name": "fixture.svg", "content": base64.b64encode(raw).decode()})
+        sketch = self.session.dag.current_sketch()
+        self.assertEqual(len(sketch["lines"]), 4)
+        self.assertEqual(len(sketch["circles"]), 1)
+        endpoints = []
+        for line in sketch["lines"].values():
+            endpoints.extend(line["points"] if isinstance(line, dict) else line)
+            self.assertEqual(line["source"]["file_sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(len(set(endpoints)), 4)
+        self.assertTrue(all(endpoints.count(p) == 2 for p in set(endpoints)))
+        points = np.array(list(sketch["points"].values()))
+        np.testing.assert_allclose(points.max(axis=0) - points.min(axis=0), [10, 10], atol=1e-9, rtol=0)
+        circle, = sketch["circles"].values()
+        self.assertEqual(circle["r"], 2)
+        np.testing.assert_allclose(sketch["points"][circle["center"]], [5, -5], atol=1e-9, rtol=0)
+        self.reject_request("/api/insert/svg", {"name": "broken.svg", "content": base64.b64encode(b"<svg>").decode()})
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_dxf(self):
+        doc = ezdxf.new("R2010")
+        doc.units = 4
+        doc.modelspace().add_line((0, 0), (20, 0), dxfattribs={"layer": "CUT"})
+        doc.modelspace().add_circle((10, 5), 2, dxfattribs={"layer": "HOLE"})
+        stream = io.StringIO()
+        doc.write(stream)
+        raw = stream.getvalue().encode()
+        self.dxf(raw, ("CUT", "HOLE"), (10, 5, 0))
+        self.request("/api/insert/dxf", {"name": "fixture.dxf", "content": base64.b64encode(raw).decode()})
+        sketch = self.session.dag.current_sketch()
+        line, = sketch["lines"].values()
+        circle, = sketch["circles"].values()
+        a, b = [np.array(sketch["points"][p]) for p in line["points"]]
+        self.assertAlmostEqual(np.linalg.norm(b - a), 20)
+        self.assertAlmostEqual(2 * math.pi * circle["r"], 4 * math.pi)
+        self.assertEqual((line["layer"], circle["layer"]), ("CUT", "HOLE"))
+        self.reject_request("/api/insert/dxf", {"name": "broken.dxf", "content": base64.b64encode(b"corrupt").decode()})
+
+    def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_mesh(self):
+        original = trimesh.Trimesh([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 1, 2]], process=False)
+        for format in ("obj", "stl", "3mf"):
+            with self.subTest(format=format):
+                raw = original.export(file_type=format)
+                if isinstance(raw, str):
+                    raw = raw.encode()
+                if format == "3mf":
+                    package = io.BytesIO()
+                    with zipfile.ZipFile(package, "w") as archive:
+                        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/3D/3dmodel.model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+                        archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>')
+                        archive.writestr("3D/3dmodel.model", '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter"><resources><object id="1" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+                    raw = package.getvalue()
+                independent = trimesh.load(io.BytesIO(raw), file_type=format, force="mesh", process=False)
+                self.assertFalse(independent.is_watertight)
+                units = "file" if format == "3mf" else "mm"
+                route = "/api/mesh/import?" + urlencode({"filename": "open." + format, "units": units, "scale": 1})
+                before = copy.deepcopy(self.session.assembly)
+                result = self.request(route, raw)
+                self.assertEqual(self.session.assembly, before)
+                mesh = result["mesh_bodies"][result["imported_mesh_id"]]
+                self.assertIn("open_surface", {warning["code"] for warning in mesh["topology_warnings"]})
+                self.assertEqual(mesh["selected_units"], units)
+                vertices = np.array(mesh["vertices"])
+                np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], independent.bounds, atol=1e-6, rtol=0)
+                bad = b"v 0 0 0\nf 1 2 99\n" if format == "obj" else raw[:20]
+                self.reject_request(route, bad)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
