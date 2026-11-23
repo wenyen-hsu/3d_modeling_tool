@@ -235,13 +235,21 @@ def intersection(a, u, b, v):
 
 
 @transactional
-def circle_two_tangent(sk, first, second, radius, sides=(1, 1)):
+def circle_two_tangent(sk, first, second, radius, sides=(1, 1), near=None):
     radius = positive(radius, "radius")
     a, b = line_points(sk, first)
     c, d = line_points(sk, second)
     u, v = unit(sub(b, a)), unit(sub(d, c))
-    center = intersection(add(a, mul(normal(u), radius*sides[0])), u,
-                          add(c, mul(normal(v), radius*sides[1])), v)
+    if abs(cross(u, v)) < EPS:
+        if near is None:
+            raise SolverError("tangent circle between parallel lines needs a near point")
+        offset = add(a, mul(normal(u), radius*sides[0]))
+        center = add(offset, mul(u, dot(sub(near, offset), u)))
+        if abs(abs(dot(sub(center, c), normal(v)))-radius) > 1e-7*max(radius, 1):
+            raise SolverError("radius does not fit between the parallel lines")
+    else:
+        center = intersection(add(a, mul(normal(u), radius*sides[0])), u,
+                              add(c, mul(normal(v), radius*sides[1])), v)
     cid = s.add_circle(sk, center, radius)
     for lid in (first, second):
         s.add_constraint(sk, "tangent", a=lid, b=cid)
@@ -280,6 +288,8 @@ def arc_center_point(sk, center, start, end_angle_point, ccw=True):
 
 @transactional
 def arc_tangent(sk, source, end):
+    if source not in sk["lines"] and source not in sk["arcs"]:
+        raise SolverError(f"tangent source {source} does not exist")
     if source in sk["lines"]:
         a, b = line_points(sk, source)
         tangent = unit(sub(b, a))

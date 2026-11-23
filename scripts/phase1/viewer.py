@@ -81,7 +81,7 @@ SKETCH_TOOL_ACTIONS = {
     "circle_center_diameter": {"center": "point", "diameter": "number"},
     "circle_two_point": {"a": "point", "b": "point"},
     "circle_three_point": {"a": "point", "b": "point", "c": "point"},
-    "circle_two_tangent": {"first": "id", "second": "id", "radius": "number", "sides": "sides?"},
+    "circle_two_tangent": {"first": "id", "second": "id", "radius": "number", "sides": "sides?", "near": "point?"},
     "circle_three_tangent": {"first": "id", "second": "id", "third": "id"},
     "arc_three_point": {"start": "point", "through": "point", "end": "point"},
     "arc_center_point": {"center": "point", "start": "point", "end_angle_point": "point", "ccw": "bool?"},
