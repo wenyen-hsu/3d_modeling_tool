@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import viewer
 from viewer import HistoryReplayError, Session
+from test_f2_thread_rows import brep_sha
 
 _original_load_safe = viewer._hist._load_safe
 safe = _original_load_safe()
@@ -146,6 +147,8 @@ class HoleRowTests(unittest.TestCase):
         before = session.document_signature()
         digest = lambda data: hashlib.sha256(data).hexdigest()
         saved_sha = digest(session.document_backup_path.read_bytes())
+        saved_bytes = session.document_backup_path.read_bytes()
+        bodies = {ident: brep_sha(body) for ident, body in session.dag.bodies.items()}
         doc_sha = digest(session._document_bytes()[1])
         volume = session.dag.body.volume()
         with self.assertRaises((HistoryReplayError, ValueError, safe.KernelAssertError)) as caught:
@@ -154,6 +157,11 @@ class HoleRowTests(unittest.TestCase):
         self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
         self.assertEqual(digest(session._document_bytes()[1]), doc_sha)
         self.assertAlmostEqual(session.dag.body.volume(), volume, places=6)
+        self.assertEqual({ident: brep_sha(body) for ident, body in session.dag.bodies.items()}, bodies)
+        session.save_document_to_backup()
+        self.assertEqual(session.document_backup_path.read_bytes(), saved_bytes)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
+        self.assertEqual(session.document_signature(), before)
         return str(caught.exception)
 
     def removed(self, expected):
@@ -179,6 +187,7 @@ class HoleRowTests(unittest.TestCase):
         """CMD-SO-HOLE-PLACEMENT-AT-POINT"""
         self.pick((5, 5, 10))
         error = self.assert_rejected_unchanged(self.session, lambda: self.pick((25, 5, 10)))
+        self.assertIn("picked point is not on the selected face", error)
         self.assertAlmostEqual(self.session.dag.body.volume(), 4000, places=6)
         self.session.apply("hole", {"diameter": 4, "depth": 10})
         self.removed(40 * math.pi)
@@ -203,6 +212,7 @@ class HoleRowTests(unittest.TestCase):
         args = {"sketch_id": sketch_id, "sketch_entity_ids": ["c1", "c2"], "diameter": 4, "depth": 10}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "hole", {**args, "sketch_entity_ids": ["line"]}))
+        self.assertIn("hole placement requires selected sketch circles or points", error)
         self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "hole", {**args, "sketch_entity_ids": []}))
         self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
@@ -227,6 +237,7 @@ class HoleRowTests(unittest.TestCase):
         """CMD-SO-SIMPLE-HOLE"""
         self.pick()
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply("hole", {"diameter": 4, "depth": 0}))
+        self.assertIn("hole depth must be a finite positive number", error)
         self.assertAlmostEqual(self.session.dag.body.volume(), 4000, places=6)
         self.session.apply("hole", {"diameter": 4, "depth": 10})
         self.removed(40 * math.pi)
@@ -261,6 +272,7 @@ class HoleRowTests(unittest.TestCase):
         args = {"style": "countersink", "diameter": 4, "depth": 10,
                 "countersink_diameter": 8, "countersink_angle": 90}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply("hole", {**args, "countersink_diameter": 3}))
+        self.assertIn("countersink diameter must exceed hole diameter", error)
         self.session.apply("hole", args)
         self.removed(152 * math.pi / 3)
         body = self.session.dag.body
@@ -279,6 +291,7 @@ class HoleRowTests(unittest.TestCase):
         args = {"style": "tapped", "diameter": 8.5, "depth": 8, "thread_length": 8,
                 "thread_designation": "M10x1.5", "thread_pitch": 1.5, "drill_tip_angle": 118}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply("hole", {**args, "diameter": 10.5}))
+        self.assertIn("tapped hole diameter must match the selected tap-drill size", error)
         for angle in (0, 180):
             self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
                 "hole", {**args, "drill_tip_angle": angle}))
