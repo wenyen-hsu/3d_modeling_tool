@@ -106,6 +106,20 @@ def assert_rejected(api, op=None, params=None, *, error, request=None):
     assert api("/api/session")[1] == session
 
 
+def assert_document_rejected(api, document, error):
+    status, before = api("/api/document/save", {}, raw_response=True)
+    assert status == 200
+    session = api("/api/session")[1]
+    status, payload = api("/api/document/open", {"document": document})
+    assert status == 400 and error in payload["error"], payload
+    assert api("/api/session")[1] == session
+    status, after = api("/api/document/save", {}, raw_response=True)
+    assert status == 200 and after == before
+    assert hashlib.sha256(after).digest() == hashlib.sha256(before).digest()
+    assert json.loads(after)["integrity"] == json.loads(before)["integrity"]
+    assert api("/api/session")[1] == session
+
+
 def edges(cage):
     result = defaultdict(list)
     for face in cage["faces"]:
@@ -825,6 +839,26 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_INSERT_EDGE(api):
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SUBDIVIDE(api):
     form = quad_patch(api)
+    persisted = create(api, "form_from_quad_mesh", vertices=[[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]],
+                       faces=[[0, 1, 2, 3]])
+    document = api("/api/document/save", {})[1]
+    node = next(node for node in document["history"] if node["id"] == persisted["id"])
+    node["params"]["vertices"] = [[0, 0, 0], [10, 0, 0], [20, 0, 0], [30, 0, 0]]
+    assert_document_rejected(api, document, "document SHA-256 integrity check failed")
+    # Saves digest canonical content, not an authenticity signature. These bytes
+    # follow the legitimate producer's digest algorithm without bypassing replay.
+    content = {k: v for k, v in document.items() if k not in {"version", "integrity", "replay_artifact"}}
+    def canonical(value):
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, list):
+            return [canonical(v) for v in value]
+        if isinstance(value, dict):
+            return {k: canonical(v) for k, v in value.items()}
+        return value
+    document["integrity"]["digest"] = hashlib.sha256(json.dumps(
+        canonical(content), sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+    assert_document_rejected(api, document, "face: degenerate polygon")
     # Collapse edits also reject before a zero-area cage can reach Subdivide.
     # Keep the ingress guard distinct from subdivision rejection coverage.
     reject_modify(api, form, "edit_form", vertex_ids=[2, 3], translate=[0, -10, 0],
@@ -984,6 +1018,24 @@ def mesh_normals(form):
     return result
 
 
+def bevel_angle(form):
+    """Maximum triangle dihedral along the middle half of the Y-directed E01 strip."""
+    ps = points(form)
+    normals = mesh_normals(form)
+    triangles = [form["mesh"]["indices"][i:i+3] for i in range(0, len(form["mesh"]["indices"]), 3)]
+    assert len(normals) == len(triangles), "no degenerate rendered triangles"
+    values = []
+    for (a, b), incident in indexed_edges(triangles).items():
+        midpoint = [(x+y)/2 for x, y in zip(ps[a], ps[b])]
+        direction = [x-y for x, y in zip(ps[a], ps[b])]
+        if (len(incident) == 2 and 2.5 < midpoint[1] < 7.5 and max(midpoint[0], midpoint[2]) < 5
+                and abs(direction[1]) > max(abs(direction[0]), abs(direction[2]))):
+            dot = sum(x*y for x, y in zip(normals[incident[0][0]], normals[incident[1][0]]))
+            values.append(math.degrees(math.acos(max(-1, min(1, dot)))))
+    assert len(values) >= 10, "non-vacuous rendered-mesh edge strip"
+    return max(values)
+
+
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_CREASE_UNCREASE(api):
     form = closed_cube(api)
     reject_modify(api, form, "crease", edges=["E99"], error="edge: not found")
@@ -1035,6 +1087,15 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_BEVEL_EDGE(api):
     assert sum(abs(sum((new[b][k]-new[a][k])*direction[k] for k in range(3)))/10 > 9
                for a, b in zip(strips[0], strips[0][1:]+strips[0][:1])) == 2
     assert mesh_normals(edited) != mesh_normals(form)
+    assert math.isfinite(bevel_angle(edited))
+    # The original smooth cage is retained above. A separate sharp-edge control
+    # measures smoothing, rather than claiming every bevel lowers curvature.
+    status, payload = api("/api/session/undo", {})
+    assert status == 200 and active(payload)["cage"] == form["cage"]
+    sharp = modify(api, active(payload), "crease", edges=[[0, 1]])
+    beveled = modify(api, sharp, "bevel_edge", edges=[[0, 1]], position=.1, edge_count=2)
+    assert bevel_angle(sharp) > 60
+    assert bevel_angle(beveled) < min(40, bevel_angle(sharp))
 
 
 def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_SLIDE_EDGE(api):
