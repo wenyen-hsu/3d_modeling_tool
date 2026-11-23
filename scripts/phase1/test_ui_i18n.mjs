@@ -149,6 +149,7 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
   for (const locale of ["en", "zh-TW"]) {
     ui.setLocale(locale);
     for (const [code, params] of [
+      ["native_feature_rejected", { operation: "surface_reverse_normal", reason_code: "surface_body_required", entity_id: "n116", body_kind: "solid" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n42", body_kind: "solid" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n9", body_kind: "curve" }],
       ["feature_pattern_rejected", { reason_code: "optimized_termination" }],
@@ -160,6 +161,7 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       const text = ui.t(message.key, message.params);
       assert.ok(!/undefined|\[object Object\]|Do not display/.test(text));
       if (params?.entity_id) assert.ok(text.includes(params.entity_id));
+      if (locale === "en" && params?.operation) assert.ok(text.includes("surface_reverse_normal requires surface bodies; n116 is a solid"));
       if (locale === "zh-TW") assert.ok(!/[A-Za-z]{3,}/.test(text), text);
       if (params?.reason_code === "optimized_termination") assert.ok(text.includes(locale === "en" ? "fixed-distance" : "固定距離"));
     }

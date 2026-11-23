@@ -149,7 +149,8 @@
       "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking", "optimized_termination", "surface_body_required"];
     const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
     const kinds = { solid: "body_kind_solid", sheet: "body_kind_sheet", curve: "body_kind_curve" };
-    const reasonParams = { id: typeof params.entity_id === "string" ? params.entity_id : "—",
+    const reasonParams = { operation: typeof params.operation === "string" ? params.operation : "—",
+      id: typeof params.entity_id === "string" ? params.entity_id : "—",
       kind: { $message: `workbench.${own(kinds, params.body_kind) ? kinds[params.body_kind] : "body_kind_unknown"}` } };
     const values = { reason: { $message: `workbench.modeling_reason_${reason}`, params: reasonParams } };
     let key = keys[data.code];
@@ -646,7 +647,7 @@
       profile_open_contour: "Sketch has an open contour or zero-area profile.",
       modeling_feature_rejected: "Feature pattern rejected: {reason}",
       modeling_native_rejected: "{reason}",
-      modeling_reason_surface_body_required: "Requires surface bodies; {id} is a {kind}.",
+      modeling_reason_surface_body_required: "{operation} requires surface bodies; {id} is a {kind}",
       modeling_reason_optimized_termination: "Optimized compute requires a fixed-distance termination; instance terminations may differ — use Adjust",
       body_kind_solid: "solid", body_kind_sheet: "surface", body_kind_curve: "curve", body_kind_unknown: "body",
       modeling_feature_instance_rejected: "Feature pattern instance {instance} ({feature}): {reason}",
