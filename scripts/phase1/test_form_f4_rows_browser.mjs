@@ -344,6 +344,36 @@ function boundaryLoops(mesh) {
   return { loops, vertices: [...adjacency.keys()].map((i) => mesh.positions.slice(3 * i, 3 * i + 3)) };
 }
 
+function bevelAngle(mesh) {
+  const points = Array.from({ length: mesh.positions.length / 3 }, (_, i) => mesh.positions.slice(3 * i, 3 * i + 3));
+  const sub = (a, b) => a.map((x, k) => x - b[k]);
+  const dot = (a, b) => a.reduce((sum, x, k) => sum + x * b[k], 0);
+  const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const normals = [], uses = new Map();
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const [a, b, c] = mesh.indices.slice(i, i + 3);
+    const n = cross(sub(points[b], points[a]), sub(points[c], points[a]));
+    normals.push(n.map((x) => x / Math.hypot(...n)));
+    for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+      const edge = [x, y].sort((a, b) => a - b).join(":");
+      uses.set(edge, [...(uses.get(edge) || []), i / 3]);
+    }
+  }
+  const angles = [];
+  for (const [edge, faces] of uses) {
+    const [a, b] = edge.split(":").map((id) => points[Number(id)]);
+    const m = a.map((x, k) => (x + b[k]) / 2), v = sub(a, b);
+    if (faces.length === 2 && m[1] > 2.5 && m[1] < 7.5 && Math.max(m[0], m[2]) < 5 &&
+        Math.abs(v[1]) > Math.max(Math.abs(v[0]), Math.abs(v[2]))) {
+      angles.push(Math.acos(Math.max(-1, Math.min(1, dot(normals[faces[0]], normals[faces[1]])))) * 180 / Math.PI);
+    }
+  }
+  assert.ok(angles.length >= 10, "Non-vacuous central edge strip in rendered mesh packet");
+  const maximum = Math.max(...angles);
+  assert.ok(Number.isFinite(maximum));
+  return maximum;
+}
+
 async function screenshot(row, state) {
   const result = await cdp.send("Page.captureScreenshot", { format: "png" });
   await writeFile(path.join(directory, "screenshots", `${row}.${state}.png`), Buffer.from(result.data, "base64"));
@@ -356,11 +386,67 @@ async function viewportScreenshot(row, state) {
   })()`);
   const result = await cdp.send("Page.captureScreenshot", { format: "png", clip });
   await writeFile(path.join(directory, "screenshots", `${row}.viewport-${state}.png`), Buffer.from(result.data, "base64"));
+  return result.data;
+}
+
+async function shadeCandidate(png) {
+  return cdp.evaluate(`(async () => {
+    const image = new Image(); image.src = 'data:image/png;base64,' + ${q(png)}; await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height), ctx = canvas.getContext('2d');
+    ctx.drawImage(image,0,0); const data = ctx.getImageData(0,0,image.width,image.height).data;
+    const purple = (x,y) => { const i=4*(y*image.width+x); return data[i]>data[i+1]+8 && data[i+2]>data[i]+6; };
+    const luminance = (x,y) => {const i=4*(y*image.width+x); return .2126*data[i]+.7152*data[i+1]+.0722*data[i+2];};
+    let left=image.width, right=0, top=image.height, bottom=0, pixels=0;
+    for(let y=0;y<image.height;y++) for(let x=0;x<image.width;x++) if(purple(x,y)) {
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);pixels++;
+    }
+    if(!pixels) return {max_step:null,pairs:0,reason:'No isolated purple surface pixels'};
+    const roi = [Math.round(left+.35*(right-left)), Math.round(top+.25*(bottom-top)),
+      Math.round(left+.65*(right-left)), Math.round(top+.75*(bottom-top))];
+    let max_step=0,pairs=0;
+    for(let y=roi[1];y<=roi[3];y++) for(let x=roi[0];x<roi[2];x++) if(purple(x,y)&&purple(x+1,y)) {
+      max_step=Math.max(max_step,Math.abs(luminance(x+1,y)-luminance(x,y)));pairs++;
+    }
+    return {max_step: pairs >= 50 ? max_step : null,pairs,roi,purple_pixels:pixels};
+  })()`);
+}
+
+async function hideResetBody() {
+  const state = (await http("/api/session")).payload, id = "f4-bevel-view";
+  const body = state.bodies[0]?.id;
+  if (!body || state.configuration_aspects?.active?.hidden?.includes(body)) return;
+  if (!await cdp.evaluate("document.querySelector('#parameters-panel').open")) await click("#parameters-panel > summary");
+  if (!(await snapshot("#configuration-active")).options.some((option) => option.value === id)) {
+    await type("#configuration-id", id);
+    assert.equal((await generated("/api/parameters", () => click("#configuration-add"))).status, 200);
+  }
+  await select("#aspect-configuration", id);
+  await select("#aspect-hidden", body);
+  assert.equal((await generated("/api/parameters", () => click("#configuration-aspects-apply"))).status, 200);
+  const activated = await generated("/api/parameters", () => select("#configuration-active", id));
+  assert.equal(activated.status, 200);
+  assert.ok(activated.payload.configuration_aspects.active.hidden.includes(body));
+  await click("#parameters-panel > summary");
+}
+
+async function orbitEdge() {
+  const r = await cdp.evaluate(`(() => {
+    const r = document.querySelector('#view canvas').getBoundingClientRect();
+    return {x:r.x, y:r.y, width:r.width, height:r.height};
+  })()`);
+  const x = r.x + r.width / 4, y = r.y + r.height / 2;
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved", x: x + r.height / 2 * i / 12, y, button: "left", buttons: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + r.height / 2, y, button: "left", buttons: 0, clickCount: 1 });
+  await cdp.evaluate("new Promise(resolve => { let frames=180; const next=()=>--frames ? requestAnimationFrame(next) : resolve(); requestAnimationFrame(next); })");
 }
 
 async function viaPanel(row, request, rejected) {
   const before = rejected ? { saved: await save(), session: (await http("/api/session")).payload } : null;
   const params = request.params || {};
+  if (request.op === "form_modify" && params.command === "bevel_edge" && !rejected) await hideResetBody();
   let command, action;
   await type("#form-target-id", params.form_id || request.form_id || "");
   if (request.action === "select") {
@@ -390,9 +476,14 @@ async function viaPanel(row, request, rejected) {
     }
   }
   const bevel = command === "bevel_edge" && !rejected;
+  const bevelSource = bevel ? (await http("/api/session")).payload.forms.find((f) => f.id === params.form_id) : null;
+  let shadeBefore;
   // Observational evidence only: cage/point overlays cross the shaded edge and
   // show() auto-fits the camera. A gradient difference is not a smoothness oracle.
-  if (bevel) await viewportScreenshot(row, "before");
+  if (bevel) {
+    if (bevelSource.cage.creases.length) await orbitEdge();
+    shadeBefore = await shadeCandidate(await viewportScreenshot(row, "before"));
+  }
   const result = await generated("/api/form", action);
   assert.deepEqual(result.request, JSON.parse(JSON.stringify(request)), "Trusted inputs must build the literal recipe request");
   await waitFor(`document.querySelector('#form-status').textContent && !document.querySelector('#form-apply').disabled`);
@@ -430,7 +521,22 @@ async function viaPanel(row, request, rejected) {
       }
     }
     await screenshot(row, "success");
-    if (bevel) await viewportScreenshot(row, "after");
+    if (bevel) {
+      const form = result.payload.forms.find((f) => f.id === params.form_id);
+      const angles = { before: bevelAngle(bevelSource.mesh), after: bevelAngle(form.mesh), threshold_degrees: 40,
+        control: bevelSource.cage.creases.length ? "sharp-edge" : "original-smooth" };
+      if (angles.control === "sharp-edge") {
+        assert.ok(angles.before > 60 && angles.after < Math.min(angles.before, angles.threshold_degrees));
+      }
+      console.log("BEVEL_NORMAL_ANGLE " + JSON.stringify(angles));
+      const shadeAfter = await shadeCandidate(await viewportScreenshot(row, "after"));
+      const controls = await cdp.evaluate(`Array.from(document.querySelectorAll('button,input[type=checkbox],select'))
+        .map(e => ({id:e.id,label:e.getAttribute('aria-label') || e.title || e.textContent}))
+        .filter(e => /show.*(grid|cage|plane)|hide.*(grid|cage|plane)|isometric|front view/i.test(e.id+' '+e.label))`);
+      console.log("BEVEL_PIXEL_ROI " + JSON.stringify({ before: shadeBefore, after: shadeAfter, controls,
+        body_visibility: "Reset body hidden via configuration Hide bodies UI", control: angles.control,
+        reason: "Candidate central purple-surface ROI only, not a certified E01 correspondence. Real canvas orbit was tried on the sharp control. No grid/cage/plane visibility toggles or preset view controls exist; overlays remain, so pixel smoothness is not asserted." }));
+    }
   }
   return result;
 }
@@ -439,12 +545,33 @@ async function fixtureOrDocument(endpoint, data) {
   if (endpoint === "/api/document/save") return save();
   if (endpoint === "/api/document/open") {
     assert.ok(lastDownload);
-    assert.deepEqual(JSON.parse(await readFile(lastDownload, "utf8")), data.document);
-    return generated("/api/document/import", async () => {
+    const saved = await save(), session = (await http("/api/session")).payload;
+    const same = JSON.stringify(JSON.parse(await readFile(lastDownload, "utf8"))) === JSON.stringify(data.document);
+    const file = same ? lastDownload : path.join(directory, `degenerate-${sha(Buffer.from(JSON.stringify(data.document)))}.cadworkbench.json`);
+    if (!same) await writeFile(file, JSON.stringify(data.document));
+    const result = await generated("/api/document/import", async () => {
+      await cdp.send("Page.setInterceptFileChooserDialog", { enabled: true });
+      await click("label.file-button:has(#open-document)");
       const { root } = await cdp.send("DOM.getDocument");
       const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#open-document" });
-      await cdp.send("DOM.setFileInputFiles", { nodeId, files: [lastDownload] });
+      await cdp.send("DOM.setFileInputFiles", { nodeId, files: [file] });
+      await cdp.send("Page.setInterceptFileChooserDialog", { enabled: false });
     });
+    if (!same) {
+      assert.equal(result.status, 400);
+      await waitFor(`(() => {
+        const status = window.WorkbenchUI.documentFailureStatus(${q(result.payload)}, ${q(result.payload.error)});
+        return !document.querySelector('#reset').disabled && document.querySelector('#status-text').textContent === window.WorkbenchUI.t(status.key, status.params);
+      })()`);
+      assert.deepEqual((await http("/api/session")).payload, session);
+      await screenshot("CMD-SU-CMDP-SU-SURFACE-FORM-MESH-FORM-T-SPLINE-MODIFY-SUBDIVIDE", result.payload.code || "open-rejected");
+      const after = await save();
+      assert.deepEqual(after.bytes, saved.bytes);
+      assert.equal(sha(after.bytes), sha(saved.bytes));
+      assert.equal(after.payload.integrity.digest, saved.payload.integrity.digest);
+      console.log("SUBDIVIDE_OPEN_REJECTION " + JSON.stringify({ code: result.payload.code, error: result.payload.error }));
+    }
+    return result;
   }
   if (endpoint === "/api/session/undo") return generated(endpoint, () => click("#undo"));
   if (endpoint === "/api/session/edit") {
