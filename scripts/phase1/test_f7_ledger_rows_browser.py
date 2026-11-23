@@ -56,6 +56,7 @@ class BrowserControls:
         self.page = None
         self.ui_requests = 0
         super().setUp()
+        self.enterContext(patch.object(viewer, "PREFERENCES_PATH", Path(self.temporary.name) / "preferences.json"))
         self.context = self.browser.new_context(viewport={"width": 1500, "height": 1000}, locale="en-US")
         self.addCleanup(self.context.close)
         self.context.add_init_script("localStorage.setItem('cadworkbench.locale', 'en')")
