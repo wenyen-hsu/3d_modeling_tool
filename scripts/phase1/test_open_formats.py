@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from collections import Counter
 from importlib.metadata import version
 from pathlib import Path
 from urllib.error import HTTPError
@@ -189,6 +190,90 @@ class OpenFormatsTests(unittest.TestCase):
               f"8 vertices, 12 edges, 6 faces, {volume['value']:.6f} mm³, sha256={HASHES[name]}",
               flush=True)
 
+    def cadmpeg_extrusion_triangles(self, model, sweep, levels):
+        arenas = {key: {entry["id"]: entry for entry in model[key]}
+                  for key in ("surfaces", "loops", "coedges", "edges", "curves")}
+
+        def xyz(point):
+            return tuple(point[axis] for axis in "xyz")
+
+        def assert_clamped_linear_knots(knots, pole_count):
+            self.assertEqual(len(knots), pole_count + 2)
+            self.assertEqual((knots[0], knots[-1]), (knots[1], knots[-2]))
+            self.assertTrue(all(start < end for start, end in zip(knots[1:-2], knots[2:-1])))
+
+        caps = []
+        for face in model["faces"]:
+            plane = arenas["surfaces"][face["surface"]]["geometry"]
+            self.assertEqual((plane["kind"], xyz(plane["normal"])), ("plane", (0, 0, 1)))
+            loop_id, = face["loops"]["loops"]
+            ring = arenas["loops"][loop_id]["boundary"]
+            self.assertEqual(ring["kind"], "ring")
+            coedge_id, = ring["coedges"]
+            coedge = arenas["coedges"][coedge_id]
+            self.assertEqual(coedge["sense"], "forward")
+            carrier = arenas["edges"][coedge["edge"]]["carrier"]
+            curve = arenas["curves"][carrier["curve"]]["geometry"]
+            self.assertEqual((curve["kind"], curve["degree"], curve["poles"]["form"]),
+                             ("nurbs", 1, "polynomial"))
+            self.assertFalse(curve["periodic"])
+            self.assertEqual(carrier["param_range"], [curve["knots"][1], curve["knots"][-2]])
+            *ring_points, end = map(xyz, curve["poles"]["points"])
+            self.assertEqual(len(ring_points), 4)
+            self.assertEqual(end, ring_points[0])
+            assert_clamped_linear_knots(curve["knots"], len(ring_points) + 1)
+            level = plane["origin"]["z"]
+            self.assertTrue(all(z == level for _, _, z in ring_points))
+            for i, (bx, by, _) in enumerate(ring_points):
+                ax, ay, _ = ring_points[i - 1]
+                cx, cy, _ = ring_points[(i + 1) % len(ring_points)]
+                self.assertGreater((bx - ax) * (cy - by) - (by - ay) * (cx - bx), 0)
+            self.assertIn(face["sense"], ("forward", "reversed"))
+            caps.append((level, ring_points if face["sense"] == "forward" else ring_points[::-1]))
+        self.assertEqual(sorted(level for level, _ in caps), list(levels))
+
+        # The lateral surface is outside the cap topology; each linear span gives one side.
+        side = arenas["surfaces"][sweep["surface"]]["geometry"]
+        self.assertEqual((side["kind"], side["u_degree"], side["v_degree"], side["poles"]["form"]),
+                         ("nurbs", 1, 1, "polynomial"))
+        self.assertFalse(side["u_periodic"] or side["v_periodic"])
+        rows = [tuple(map(xyz, row)) for row in side["poles"]["rows"]]
+        self.assertEqual(len(rows), 5)
+        assert_clamped_linear_knots(side["u_knots"], len(rows))
+        assert_clamped_linear_knots(side["v_knots"], 2)
+        self.assertEqual(rows[0], rows[-1])
+        self.assertEqual(len(set(rows[:-1])), 4)
+        for lower, upper in rows:
+            self.assertEqual((lower[2], upper[2]), levels)
+            self.assertEqual(lower[:2], upper[:2])
+        sides = [(a, b, d, c) for (a, c), (b, d) in zip(rows, rows[1:])]
+        polygons = [ring for _, ring in caps] + sides
+        return [(face[0], face[i], face[i + 1]) for face in polygons for i in range(1, len(face) - 1)]
+
+    def watertight_triangle_volume(self, triangles):
+        def subtract(v, w):
+            return tuple(a - b for a, b in zip(v, w, strict=True))
+
+        def cross(a, b):
+            ax, ay, az = a
+            bx, by, bz = b
+            return (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+
+        directed = Counter()
+        volumes = []
+        origin = triangles[0][0]
+        for a, b, c in triangles:
+            directed.update(((a, b), (b, c), (c, a)))
+            normal = cross(subtract(b, a), subtract(c, a))
+            self.assertTrue(any(normal), "degenerate triangle")
+            volumes.append(math.fsum(coord * component for coord, component
+                                     in zip(subtract(a, origin), normal, strict=True)))
+        self.assertEqual(len(triangles), 12)
+        for (start, end), count in directed.items():
+            self.assertEqual((count, directed[end, start]), (1, 1),
+                             f"non-manifold or inconsistently oriented edge: {start} -> {end}")
+        return math.fsum(volumes) / 6
+
     def test_open_rhino_independent_native_extrusion(self):
         name = RHINO_NATIVE
         model, report = self.read_rhino_with_cadmpeg(name)
@@ -223,6 +308,7 @@ class OpenFormatsTests(unittest.TestCase):
         TopExp.MapShapes_s(self.session.dag.body.raw, TopAbs_VERTEX, vertices)
         actual = [BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.FindKey(index))).Coord()
                   for index in range(1, vertices.Extent() + 1)]
+
         def vertex_key(vertex):
             return tuple(round(coordinate, 6) for coordinate in vertex)
 
@@ -231,19 +317,21 @@ class OpenFormatsTests(unittest.TestCase):
             for value, coordinate in zip(vertex, expected, strict=True):
                 self.assertAlmostEqual(value, coordinate, places=6)
 
-        # cadmpeg exposes the caps and sweep separately, so use cap area × path height.
         caps, = measurement["bodies"]
         self.assertEqual(caps["surface_kinds"], {"plane": 2})
-        surfaces = {surface["id"]: surface["geometry"] for surface in model["surfaces"]}
-        cap_levels = sorted(surfaces[face["surface"]]["origin"]["z"] for face in model["faces"])
-        for level, expected in zip(cap_levels, (bottom, bottom + height), strict=True):
-            self.assertAlmostEqual(level, expected, places=6)
+        self.assertEqual((caps["volume"]["status"], caps["volume"]["reason"]),
+                         ("unavailable", "volume.shell-open"))
         area = caps["area"]
         self.assertEqual((area["status"], area["unit"]), ("measured", "mm2"))
-        volume = area["value"] * height / 2
+        self.assertAlmostEqual(opened["volume"], area["value"] * height / 2, places=6)
+        triangles = self.cadmpeg_extrusion_triangles(model, sweep, (bottom, bottom + height))
+        self.assertEqual({point for triangle in triangles for point in triangle}, set(base + top))
+        volume = self.watertight_triangle_volume(triangles)
         self.assertAlmostEqual(opened["volume"], volume, places=6)
-        print(f"INDEPENDENT {report['generator']}: {name}; bbox and 8 sweep vertices match, "
-              f"cap area × height={volume:.6f} mm³ matches Open, sha256={HASHES[name]}",
+        print(f"INDEPENDENT {report['generator']}: {name}; volume.shell-open confirmed; "
+              f"bbox and 8 sweep vertices match; CADIR caps + lateral surface form "
+              f"12 watertight triangles, divergence volume={volume:.6f} mm³ matches Open, "
+              f"sha256={HASHES[name]}",
               flush=True)
 
     @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "requires ezdxf")

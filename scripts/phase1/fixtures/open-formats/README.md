@@ -23,9 +23,11 @@ The [McNeel redistribution grant](LICENSE-McNeel.txt) applies to this sample,
 not CC0. The generator does not regenerate these bytes. The gate computes
 expected volume from the recorded profile and path dimensions, not imported volume.
 The independent native test compares cadmpeg's measured bounds and eight
-swept profile corners directly with the workbench import. It compares volume
-as cadmpeg's measured cap area times its decoded sweep height, because cadmpeg
-reports separate caps and a sweep rather than a sewn shell for this file.
+swept profile corners with the workbench import. It asserts cadmpeg's
+`volume.shell-open` diagnostic for the standalone caps. It then triangulates
+the CADIR cap boundary curves and linear spans of the lateral NURBS surface,
+checks that each edge is shared by two oppositely oriented triangles, and
+compares the signed divergence-theorem volume with the workbench import.
 
 The FBX generator passes centimetre coordinates through temporary PLY to the
 Assimp ASCII FBX writer without patching geometry or units.
