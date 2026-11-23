@@ -58,7 +58,7 @@ class QuietHandler(viewer.Handler):
         pass
 
 
-class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
+class F7Round2HTTPFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
@@ -174,6 +174,8 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
         self.kin("add_joint", jid="joint", kind=kind, parent="BASE", child="LINK",
                  parent_origin=parent_origin, child_origin=child_origin)
 
+
+class F7Round2Rows(F7Round2HTTPFixture, ledger.F7ConfigurationLedgerRows):
     def geometry_dof(self, allowed, jid="joint", child="LINK", center=(0, 0, 0)):
         coordinates = dict(self.session.kinematics.joints[jid]["coordinates"])
         baseline = self.geometry(child)["points"]
@@ -805,6 +807,48 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
         for layers in (["P1", "W"], ["P1", "OVER", "W"]):
             self.reject_request("/api/assembly", {**data, "layers": layers},
                                 "stack has missing or overlapping thickness layers")
+
+
+class F7KinTransactionRegression(F7Round2HTTPFixture):
+    def setUp(self):
+        super().setUp()
+        self.joint()
+
+    def test_exactly_100_operations_accepted(self):
+        operations = [
+            {"action": "drive", "jid": "joint", "coordinate": "angle",
+             "start": angle, "end": angle + 1, "steps": 1}
+            for angle in range(100)
+        ]
+        result = self.kin("transaction", operations=operations)
+        self.assertEqual(len(result["result"]), 100)
+        for angle, frames in enumerate(result["result"]):
+            self.assertEqual(len(frames), 2)
+            for frame, expected in zip(frames, (angle, angle + 1)):
+                self.assert_geometry(rotation(2, expected), pose=frame["components"]["LINK"]["pose"])
+        self.assertEqual(self.session.kinematics.joints["joint"]["coordinates"]["angle"], 100)
+        self.assert_geometry(rotation(2, 100))
+
+    def test_101_operations_rejected(self):
+        operation = {"action": "edit_joint", "jid": "joint", "limits": {"angle": [-30, 60]}}
+        self.reject("transaction", "transaction requires 1..100 operations", operations=[operation] * 101)
+
+    def test_empty_operations_rejected(self):
+        self.reject("transaction", "transaction requires 1..100 operations", operations=[])
+
+    def test_nested_transaction_rejected(self):
+        for action in ("transaction", "kin_transaction"):
+            with self.subTest(action=action):
+                self.reject("transaction", f"unsupported transaction action {action!r}", operations=[
+                    {"action": action, "operations": [
+                        {"action": "lock_joint", "jid": "joint"}
+                    ]}
+                ])
+
+    def test_disallowed_operation_rejected(self):
+        self.reject("transaction", "unsupported transaction action 'add_component'", operations=[
+            {"action": "add_component", "cid": "C99"}
+        ])
 
 
 if __name__ == "__main__":
