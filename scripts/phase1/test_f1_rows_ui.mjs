@@ -507,6 +507,196 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
   });
 
 
+  // F1-018..F1-028 sketch tools: menu clicks pick the tool, keyboard fills the exact recipe values and points,
+  // the Apply button sends the command; the valid geometry is read back from /api/session.
+  async function chooseTool(action) {
+    await page.locator("#sketch-tool-cancel").evaluate((el) => { if (el.offsetParent) el.click(); });
+    const button = page.locator('[data-sketch-tool="' + action + '"]');
+    await button.locator("xpath=ancestor::details[@class='sketch-menu']").locator(":scope > summary").click();
+    await button.locator("xpath=ancestor::details[1]").locator(":scope > summary").click();
+    await button.click();
+    assert.equal(await page.locator("#sketch-tool-panel").isVisible(), true);
+  }
+  async function runTool({ action, points = [], values = {} }) {
+    await chooseTool(action);
+    for (const [name, value] of Object.entries(values)) {
+      const input = page.locator('[data-sketch-param="' + name + '"]');
+      if (typeof value === "boolean") await input.setChecked(value);
+      else if (await input.evaluate((el) => el.tagName === "SELECT")) await input.selectOption(String(value));
+      else await input.fill(String(value));
+    }
+    if (await page.locator("#sketch-tool-points").isVisible()) await page.fill("#sketch-tool-points", JSON.stringify(points));
+    return press("#sketch-tool-apply", "/api/sketch", "#sketch-tool-error");
+  }
+  const KEYS = ["points", "lines", "circles", "arcs", "splines", "ellipses", "texts"];
+  const fresh = (a, b) => Object.fromEntries(KEYS.map((k) => [k, Object.fromEntries(Object.entries(b[k] || {}).filter(([id]) => !(id in (a[k] || {}))))]));
+  const P = (sk, id) => sk.points[id];
+  const ends = (sk, lid) => sk.lines[lid].slice(0, 2).map((id) => sk.points[id]);
+  const len = (sk, lid) => dist(...ends(sk, lid));
+  const hasPoints = (actual, expected) => {
+    assert.equal(actual.length, expected.length, JSON.stringify(actual));
+    for (const e of expected) assert.ok(Math.min(...actual.map((a) => dist(a, e))) <= TOL, JSON.stringify(e) + " not in " + JSON.stringify(actual));
+  };
+  const area = (loop) => Math.abs(loop.reduce((s, a, i) => { const b = loop[(i + 1) % loop.length]; return s + a[0] * b[1] - a[1] * b[0]; }, 0)) / 2;
+  const centers = (sk, circles) => Object.values(circles).map((c) => sk.points[c.center]);
+  const rect = (sk, add, corners) => {
+    assert.equal(Object.keys(add.lines).length, 4);
+    hasPoints([...new Set(Object.values(add.lines).flatMap((l) => l.slice(0, 2)))].map((id) => sk.points[id]), corners);
+    assert.deepEqual(Object.keys(add.lines).map((l) => Math.round(len(sk, l) * 1e9) / 1e9).sort((a, b) => a - b), [10, 10, 20, 20]);
+    near(area(corners), 200);
+  };
+  const slot = (sk, add, caps, radius, bx, by) => {
+    const arcs = Object.values(add.arcs);
+    hasPoints(arcs.map((a) => sk.points[a.center]), caps);
+    for (const a of arcs) near(dist(sk.points[a.center], sk.points[a.start]), radius);
+    const xs = arcs.flatMap((a) => [sk.points[a.center][0] - radius, sk.points[a.center][0] + radius]);
+    const ys = Object.keys(add.lines).flatMap((l) => ends(sk, l).map((p) => p[1]));
+    assert.deepEqual([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], [...bx, ...by]);
+  };
+  const arcSlot = (sk, add) => {
+    const arcs = Object.values(add.arcs).map((a) => [sk.points[a.center], dist(sk.points[a.center], sk.points[a.start])]);
+    const main = arcs.filter(([c]) => dist(c, [0, 0]) <= 1e-9).map(([, r]) => Math.round(r * 1e9) / 1e9).sort((a, b) => a - b);
+    assert.deepEqual(main, [8, 12]);
+    const caps = arcs.filter(([c]) => dist(c, [0, 0]) > 1e-9);
+    hasPoints(caps.map(([c]) => c), [[10, 0], [0, 10]]);
+    for (const [, r] of caps) near(r, 2);
+  };
+  const SEED = sketch({ seed: [-100, -100] });
+  const CORNER = sketch({ A: [0, 0], B: [10, 0], C: [10, 10] }, { H: ["A", "B"], V: ["B", "C"] });
+  const TRIANGLE = sketch({ A: [0, 0], B: [2, 0], C: [0, 1] }, { L1: ["A", "B"], L2: ["B", "C"], L3: ["C", "A"] });
+  const SQUARE = sketch({ A: [0, 0], B: [10, 0], C: [10, 10], D: [0, 10] }, { L1: ["A", "B"], L2: ["B", "C"], L3: ["C", "D"], L4: ["D", "A"] });
+  const chamfer = (trims, length) => (sk, add) => {
+    const [cid] = Object.keys(add.lines);
+    hasPoints(ends(sk, cid), trims); near(len(sk, cid), length);
+  };
+  const R50 = Math.sqrt(50);
+  const CLIENT = /Enter valid finite parameter values within the shown limits/;  // rejected before any request is sent
+  const TOOLS = [
+    ["CONTROL_POINT_SPLINE", SEED, { action: "spline_control", points: [[0, 0], [3, 6], [7, 6], [10, 0]] }, (sk, add) => {
+      const [s] = Object.values(add.splines);
+      assert.equal(s.kind, "control");
+      s.samples_uv.forEach((p, i) => { const t = i / (s.samples_uv.length - 1), u = 1 - t;
+        assert.ok(dist(p, [3 * u * u * t * 3 + 3 * u * t * t * 7 + t ** 3 * 10, 3 * u * u * t * 6 + 3 * u * t * t * 6]) <= 1e-9); });
+    }, { action: "spline_control", points: [[0, 0], [0, 0], [7, 6], [10, 0]] }, /end tangent is zero/],
+    ["FIT_POINT_SPLINE", SEED, { action: "spline_fit", points: [[0, 0], [5, 5], [10, 0]], values: { point_count: 3 } }, (sk, add) => {
+      const [s] = Object.values(add.splines);
+      for (const f of [[0, 0], [5, 5], [10, 0]]) assert.ok(Math.min(...s.samples_uv.map((p) => dist(p, f))) <= 1e-6);
+    }, { action: "spline_fit", points: [[0, 0]], values: { point_count: 3 } }, /invalid_points|points/],
+    ["SKETCH_CIRCULAR_PATTERN", sketch({ c: [10, 0] }, {}, { C: ["c", 1] }), { action: "pattern_circular", points: [[0, 0]], values: { ids: "C", count: 4, total_angle: 360 } }, (sk) => {
+      hasPoints(centers(sk, sk.circles), [[10, 0], [0, 10], [-10, 0], [0, -10]]);
+    }, { action: "pattern_circular", points: [[10, 0]], values: { ids: "C", count: 4, total_angle: 360 } }, /pattern radius must be nonzero/],
+    ["SKETCH_MIRROR", sketch({ A: [2, 1], B: [6, 1], X0: [0, -5], X1: [0, 5] }, { S: ["A", "B"], X: ["X0", "X1"] }), { action: "mirror", values: { ids: "S", axis: "X" } }, (sk, add) => {
+      const [m] = Object.keys(add.lines);
+      hasPoints(ends(sk, m), [[-2, 1], [-6, 1]]); hasPoints(ends(sk, "S"), [[2, 1], [6, 1]]);
+    }, { action: "mirror", values: { ids: "S", axis: "X0" } }, /./],
+    ["SKETCH_RECTANGULAR_PATTERN", sketch({ c: [0, 0] }, {}, { C: ["c", 1] }), { action: "pattern_rectangular", values: { ids: "C", nx: 3, ny: 1, dx: 5, dy: 0 } }, (sk) => {
+      hasPoints(centers(sk, sk.circles), [[0, 0], [5, 0], [10, 0]]);
+    }, { action: "pattern_rectangular", values: { ids: "C", nx: 3, ny: 1, dx: 0, dy: 0 } }, /spacing must be nonzero/],
+    ["SKETCH_CREATE_MODIFY_ELLIPSE", SEED, { action: "ellipse", points: [[0, 0], [10, 0], [0, 5]] }, (sk, add) => {
+      const [e] = Object.values(add.ellipses);
+      near(dist(P(sk, e.center), P(sk, e.major)), 10); near(10 * e.minor_ratio, 5);
+      for (const [x, y] of e.samples_uv) assert.ok(Math.abs((x / 10) ** 2 + (y / 5) ** 2 - 1) <= 1e-9);
+    }, { action: "ellipse", points: [[0, 0], [10, 0], [0, 0]] }, /minor radius/],
+    ["SKETCH_CREATE_MODIFY_SKETCH_POINT", SEED, { action: "sketch_point", points: [[3, 4]] }, (sk, add) => {
+      assert.deepEqual(Object.values(add.points), [[3, 4]]);
+      assert.ok(KEYS.filter((k) => k !== "points").every((k) => !Object.keys(add[k]).length));
+    }, { action: "sketch_point", points: [[NaN, 4]] }, /Pick the required UV points/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_2_POINT_RECTANGLE", SEED, { action: "rectangle_two_point", points: [[0, 0], [20, 10]] },
+      (sk, add) => rect(sk, add, [[0, 0], [20, 0], [20, 10], [0, 10]]), { action: "rectangle_two_point", points: [[0, 0], [0, 0]] }, /finite and positive/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_3_POINT_RECTANGLE", SEED, { action: "rectangle_three_point", points: [[0, 0], [20, 0], [20, 10]] },
+      (sk, add) => rect(sk, add, [[0, 0], [20, 0], [20, 10], [0, 10]]), { action: "rectangle_three_point", points: [[0, 0], [20, 0], [30, 0]] }, /height must be finite and positive/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_CENTER_RECTANGLE", SEED, { action: "rectangle_center", points: [[5, 5], [15, 10]] },
+      (sk, add) => rect(sk, add, [[-5, 0], [15, 0], [15, 10], [-5, 10]]), { action: "rectangle_center", points: [[5, 5], [5, 5]] }, /finite and positive/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BLEND_CURVE", sketch({ A: [0, 0], B: [10, 0], C: [20, 0], D: [30, 0] }, { L1: ["A", "B"], L2: ["C", "D"] }),
+      { action: "blend_curve", values: { first: "L1", second: "L2", first_endpoint: "end", second_endpoint: "start" } }, (sk, add) => {
+        const [s] = Object.values(add.splines);
+        assert.ok(dist(s.samples_uv[0], [10, 0]) <= 1e-6 && dist(s.samples_uv.at(-1), [20, 0]) <= 1e-6);
+        assert.ok(s.samples_uv.every((p) => p[0] >= 10 - 1e-9 && p[0] <= 20 + 1e-9 && Math.abs(p[1]) <= 1e-9));
+      }, { action: "blend_curve", values: { first: "L1", second: "GONE", first_endpoint: "end", second_endpoint: "start" } }, /unsupported curve GONE/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BREAK", sketch({ A: [0, 0], B: [10, 0] }, { L: ["A", "B"] }), { action: "break_curve", points: [[4, 0]], values: { entity_id: "L" } }, (sk, add) => {
+      assert.deepEqual(Object.keys(add.lines).map((l) => Math.round(len(sk, l) * 1e9) / 1e9).sort(), [4, 6]);
+    }, (sk) => ({ action: "break_curve", points: [[7, 3]], values: { entity_id: Object.keys(sk.lines).find((l) => Math.abs(len(sk, l) - 6) <= TOL) } }), /not on the curve/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_DISTANCE_AND_ANGLE_CHAMFER", CORNER, { action: "chamfer_distance_angle", values: { first: "H", second: "V", distance: 2, angle: 45 } },
+      chamfer([[8, 0], [10, 2]], 2 * Math.SQRT2), { action: "chamfer_distance_angle", values: { first: "H", second: "V", distance: 2, angle: 0 } }, CLIENT],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_EQUAL_DISTANCE_CHAMFER", CORNER, { action: "chamfer_equal", values: { first: "H", second: "V", distance: 2 } },
+      chamfer([[8, 0], [10, 2]], 2 * Math.SQRT2), { action: "chamfer_equal", values: { first: "H", second: "V", distance: 11 } }, /exceeds line length/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_EXTEND", sketch({ A: [0, 0], B: [5, 0], C: [10, -5], D: [10, 5] }, { L: ["A", "B"], X: ["C", "D"] }),
+      { action: "extend", values: { entity_id: "L", endpoint: "end" } }, (sk) => { hasPoints(ends(sk, "L"), [[0, 0], [10, 0]]); near(len(sk, "L"), 10); },
+      { action: "extend", values: { entity_id: "X", endpoint: "end" } }, /no curve intersects/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_FILLET", CORNER, { action: "fillet", values: { first: "H", second: "V", radius: 2 } }, (sk, add) => {
+      const [a] = Object.values(add.arcs);
+      hasPoints([P(sk, a.center)], [[8, 2]]); hasPoints([P(sk, a.start), P(sk, a.end)], [[8, 0], [10, 2]]);
+    }, { action: "fillet", values: { first: "H", second: "V", radius: 11 } }, /exceeds line length/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_MOVE_COPY", TRIANGLE, { action: "move_copy", values: { ids: "L1, L2, L3", translation: "5, 3", copy: true } }, (sk, add) => {
+      hasPoints(["A", "B", "C"].map((p) => P(sk, p)), [[0, 0], [2, 0], [0, 1]]);
+      hasPoints(Object.values(add.points), [[5, 3], [7, 3], [5, 4]]);
+    }, { action: "move_copy", values: { ids: "L1, L2, L3", translation: "Infinity, 3" } }, CLIENT],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_OFFSET", SQUARE, { action: "offset", values: { ids: "L1, L2, L3, L4", distance: -2 } }, (sk, add) => {
+      const loop = Object.values(add.points);
+      hasPoints(loop, [[-2, -2], [12, -2], [12, 12], [-2, 12]]); near(area([[-2, -2], [12, -2], [12, 12], [-2, 12]]), 196);
+    }, { action: "offset", values: { ids: "L1, L2, L3, L4", distance: 0 } }, /nonzero/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_SKETCH_SCALE", TRIANGLE, { action: "scale", points: [[0, 0]], values: { ids: "L1, L2, L3", factor: 2 } }, (sk) => {
+      const loop = ["A", "B", "C"].map((p) => P(sk, p));
+      hasPoints(loop, [[0, 0], [4, 0], [0, 2]]); near(area(loop), 4);
+    }, { action: "scale", points: [[0, 0]], values: { ids: "L1, L2, L3", factor: 0 } }, CLIENT],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_TRIM", sketch({ H0: [0, 5], H1: [10, 5], V0: [5, 0], V1: [5, 10], I0: [20, 20], I1: [30, 20] }, { H: ["H0", "H1"], V: ["V0", "V1"], I: ["I0", "I1"] }),
+      { action: "trim", points: [[2, 5]], values: { entity_id: "H" } }, (sk, add) => {
+        const [h] = Object.keys(add.lines);
+        assert.equal(sk.lines.H, undefined); hasPoints(ends(sk, h), [[5, 5], [10, 5]]); hasPoints(ends(sk, "V"), [[5, 0], [5, 10]]);
+      }, { action: "trim", points: [[25, 20]], values: { entity_id: "I" } }, /no intersections/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_TWO_DISTANCE_CHAMFER", CORNER, { action: "chamfer_two_distance", values: { first: "H", second: "V", distance1: 2, distance2: 3 } },
+      chamfer([[8, 0], [10, 3]], Math.sqrt(13)), { action: "chamfer_two_distance", values: { first: "H", second: "V", distance1: 11, distance2: 3 } }, /exceeds line length/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_IN_FRAME", SEED, { action: "text_frame", points: [[0, 0], [20, 10]], values: { text: "A1", height: 4 } }, (sk, add) => {
+      const [t] = Object.values(add.texts);
+      assert.deepEqual([t.text, t.mode, t.height, t.path], ["A1", "frame", 4, undefined]);
+      const [a, b] = t.frame.map((id) => P(sk, id));
+      assert.deepEqual([Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])], [20, 10]);
+    }, { action: "text_frame", points: [[0, 0], [0, 10]], values: { text: "A1", height: 4 } }, /frame width must be finite and positive/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_POINT_ARC_SLOT", SEED, { action: "slot_arc_center", points: [[0, 0], [10, 0], [0, 10]], values: { width: 4 } },
+      arcSlot, { action: "slot_arc_center", points: [[0, 0], [0, 0], [0, 10]], values: { width: 4 } }, /finite and positive/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_POINT_SLOT", SEED, { action: "slot_center_point", points: [[0, 0], [10, 0]], values: { width: 6 } },
+      (sk, add) => slot(sk, add, [[-10, 0], [10, 0]], 3, [-13, 13], [-3, 3]), { action: "slot_center_point", points: [[0, 0], [0, 0]], values: { width: 6 } }, /degenerate direction/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_TO_CENTER_SLOT", SEED, { action: "slot_center_to_center", points: [[-10, 0], [10, 0]], values: { width: 6 } },
+      (sk, add) => slot(sk, add, [[-10, 0], [10, 0]], 3, [-13, 13], [-3, 3]), { action: "slot_center_to_center", points: [[-10, 0], [10, 0]], values: { width: 0 } }, CLIENT],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_OVERALL_SLOT", SEED, { action: "slot_overall", points: [[0, 3], [20, 3]], values: { width: 6 } },
+      (sk, add) => slot(sk, add, [[3, 3], [17, 3]], 3, [0, 20], [0, 6]), { action: "slot_overall", points: [[0, 3], [6, 3]], values: { width: 6 } }, /straight slot length/],
+    ["CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_THREE_POINT_ARC_SLOT", SEED, { action: "slot_arc_three_point", points: [[10, 0], [R50, R50], [0, 10]], values: { width: 4 } },
+      arcSlot, { action: "slot_arc_three_point", points: [[10, 0], [R50, R50], [0, 10]], values: { width: 20 } }, /inner radius/],
+  ];
+  const errorText = (r) => String(r.body.error || r.body.sketch_diagnostics || JSON.stringify(r.body));
+  for (const [suffix, fixture, valid, check, invalid, message] of TOOLS) {
+    await t.test("CMD_SK_" + suffix, async () => {
+      await setup(fixture);
+      const before = (await session()).sketch;
+      accepted(await runTool(valid));
+      const after = (await session()).sketch;
+      check(after, fresh(before, after));
+      const bad = typeof invalid === "function" ? invalid(after) : invalid;
+      if (/^(fillet|chamfer_)/.test(valid.action)) await setup(fixture);  // the valid run trimmed the shared corner away
+      await rejectsUnchanged(async () => { const r = await runTool(bad); assert.match(errorText(r), message); return r; });
+    });
+  }
+  await t.test("CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_ON_PATH", async () => {
+    await setup(SEED);
+    let before = (await session()).sketch;
+    accepted(await runTool({ action: "arc_center_point", points: [[0, 0], [10, 0], [-10, 0]], values: { ccw: true } }));
+    let after = (await session()).sketch;
+    const [arc] = Object.keys(fresh(before, after).arcs);
+    assert.ok(after.arcs[arc].samples_uv.every((p) => Math.abs(Math.hypot(...p) - 10) <= 1e-9 && p[1] >= -1e-9));
+    before = after;
+    accepted(await runTool({ action: "text_on_path", values: { text: "AB", height: 2, path: arc } }));
+    after = (await session()).sketch;
+    const [text] = Object.values(fresh(before, after).texts);
+    assert.deepEqual([text.text, text.mode, text.path], ["AB", "path", arc]);
+    const radii = text.outlines_uv.flat().map((p) => Math.hypot(...p));
+    assert.ok(Math.min(...radii) >= 8 && Math.max(...radii) <= 10.1, Math.min(...radii) + ".." + Math.max(...radii));
+    const [seed] = Object.keys(after.points).filter((id) => dist(after.points[id], [-100, -100]) <= TOL);
+    await rejectsUnchanged(async () => {
+      const r = await runTool({ action: "text_on_path", values: { text: "AB", height: 2, path: seed } });
+      assert.match(errorText(r), /text path must be a line, arc, or spline/); return r;
+    });
+  });
+
   await t.test("CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_SOLID_MODIFY_COMBINE_JOIN_CUT_INTERSECT", async () => {
     for (const [operation, volume] of [["union", 1500], ["difference", 500], ["intersection", 500]]) {
       for (const keep of [false, true]) {
