@@ -529,10 +529,13 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
       const watch = (request) => { if (request.url().endsWith("/api/session/apply")) sent = true; };
       page.on("request", watch);
       assert.equal(await page.locator("#combine-apply").isDisabled(), true, "combine without tools must be blocked");
-      await page.locator("#combine-apply").evaluate((el) => el.click());
+      const panel = await page.locator("#combine-target").isVisible();
+      await mouseClick("#combine-apply");
       await page.waitForTimeout(1000);
       page.off("request", watch);
-      assert.equal(sent, false, "disabled combine must not send a request");
+      assert.equal(sent, false, "a real click on disabled combine must not send a request");
+      assert.equal(await page.locator("#combine-apply").isDisabled(), true, "combine-apply must stay disabled after the click");
+      assert.equal(await page.locator("#combine-target").isVisible(), panel, "a real click on disabled combine must not change the panel");
       return { status: 0, body: { ok: false, error: "combine-apply disabled without tool bodies" } };
     });
   });
