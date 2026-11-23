@@ -22,6 +22,10 @@ declared as an input in the [sample project](https://github.com/mcneel/rhino-dev
 The [McNeel redistribution grant](LICENSE-McNeel.txt) applies to this sample,
 not CC0. The generator does not regenerate these bytes. The gate computes
 expected volume from the recorded profile and path dimensions, not imported volume.
+The independent native test compares cadmpeg's measured bounds and eight
+swept profile corners directly with the workbench import. It compares volume
+as cadmpeg's measured cap area times its decoded sweep height, because cadmpeg
+reports separate caps and a sweep rather than a sewn shell for this file.
 
 The FBX generator passes centimetre coordinates through temporary PLY to the
 Assimp ASCII FBX writer without patching geometry or units.
@@ -46,5 +50,6 @@ python scripts/phase1/test_open_formats_gate.py
 
 Use `CHROME_PATH` if Chrome is not on PATH. The gate fails on skips; it requires
 the product readers (rhino3dm, ezdxf and Assimp) and all three independent readers.
+The cadmpeg tests also fail without the reader when invoked directly with unittest.
 The browser suite uses the real file chooser and locally vendored Three.js.
 cadmpeg, ufbx, cq-acis and Playwright are test-only and do not change the packaged readers.
