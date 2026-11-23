@@ -1,6 +1,7 @@
 """Format ledger acceptance with independent mesh and drawing readers."""
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -36,9 +37,9 @@ def digest(source):
     return hashlib.sha256(source).hexdigest()
 
 
-requires_dwg = unittest.skipUnless(
-    os.environ.get("CAD_WORKBENCH_ODAFC") and os.environ.get("LIBREDWG_DWGREAD"),
-    "DWG acceptance requires CAD_WORKBENCH_ODAFC and LIBREDWG_DWGREAD absolute executable paths",
+requires_oda = unittest.skipUnless(
+    os.environ.get("CAD_WORKBENCH_ODAFC"),
+    "Optional independent/opt-in ODA checks require CAD_WORKBENCH_ODAFC",
 )
 
 
@@ -78,30 +79,35 @@ class F7FormatExchangeTests(unittest.TestCase):
 
     def read_dwg(self, source):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "drawing.dwg"
-            output = Path(directory) / "drawing.json"
+            incoming, outgoing = Path(directory) / "input", Path(directory) / "output"
+            incoming.mkdir()
+            outgoing.mkdir()
+            path = incoming / "drawing.dwg"
             path.write_bytes(source)
+            converter = Path(os.environ["CAD_WORKBENCH_ODAFC"])
+            self.assertTrue(converter.is_absolute())
             result = subprocess.run(
-                [os.environ["LIBREDWG_DWGREAD"], "-O", "JSON", "-o", str(output), str(path)],
-                capture_output=True, timeout=10,
+                [str(converter), str(incoming), str(outgoing), "ACAD2018", "DXF", "0", "0", "*.dwg"],
+                capture_output=True, timeout=10, env=dict(os.environ, LD_LIBRARY_PATH=str(converter.parent)),
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode())
-            data = json.loads(output.read_bytes())
-        self.assertEqual(data["HEADER"]["INSUNITS"], 4)
-        objects = data["OBJECTS"]
-        layers = {o["handle"][-1]: o["name"] for o in objects if o.get("object") == "LAYER"}
-        entities = [o for o in objects if "entity" in o and o["entity"] not in {"BLOCK", "ENDBLK"}]
+            document = ezdxf.readfile(outgoing / "drawing.dxf")
+        self.assertEqual(document.header["$INSUNITS"], 4)
+        entities = list(document.modelspace())
         self.assertEqual(len(entities), 2)
-        self.assertTrue(all(o["entmode"] == 2 for o in entities))
-        self.assertCountEqual([o["entity"] for o in entities], ["LINE", "CIRCLE"])
-        line, = [o for o in entities if o["entity"] == "LINE"]
-        circle, = [o for o in entities if o["entity"] == "CIRCLE"]
+        self.assertCountEqual([o.dxftype() for o in entities], ["LINE", "CIRCLE"])
+        line_entity, = [o for o in entities if o.dxftype() == "LINE"]
+        circle_entity, = [o for o in entities if o.dxftype() == "CIRCLE"]
+        line = {"start": list(line_entity.dxf.start), "end": list(line_entity.dxf.end)}
+        circle = {"center": list(circle_entity.dxf.center), "radius": circle_entity.dxf.radius}
         self.assertEqual(line["start"], [0, 0, 0])
         self.assertEqual(line["end"], [20, 0, 0])
         self.assertEqual(math.dist(line["start"], line["end"]), 20)
         self.assertEqual(circle["center"], [5, 5, 0])
         self.assertEqual(circle["radius"], 2)
-        return line, circle, [layers[o["layer"][-1]] for o in (line, circle)]
+        layers = [o.dxf.layer for o in (line_entity, circle_entity)]
+        self.assertEqual(layers, ["LINE", "CIRCLE"])
+        return line, circle, layers
 
     def snapshot(self):
         return (self.request("/api/session"), self.request("/api/document"),
@@ -287,12 +293,17 @@ class F7FormatExchangeTests(unittest.TestCase):
             with patch.object(viewer._catalog, "FIXTURES", Path(directory)):
                 self.catalog_reject({**data, "id": "BAD"}, "source unavailable")
 
-    @requires_dwg
     def test_cmd_f7_format_open_autocad_dwg(self):
+        self.assertTrue(os.environ.get("CAD_WORKBENCH_LIBREDWG"), "CAD_WORKBENCH_LIBREDWG is required")
+        with patch.dict(os.environ, {"CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
+            self.check_dwg_open()
+
+    def check_dwg_open(self):
         source = (FIXTURES / "autocad_dwg-open.dwg").read_bytes()
         self.assertEqual(digest(source), FIXTURE_SHA256)
-        line, circle, layers = self.read_dwg(source)
-        self.assertEqual(layers, ["LINE", "CIRCLE"])
+        line = {"start": [0, 0, 0], "end": [20, 0, 0]}
+        circle = {"center": [5, 5, 0], "radius": 2}
+        layers = ["LINE", "CIRCLE"]
         status, raw = self.open_dwg(source)
         self.assertEqual(status, 200, raw)
         payload = json.loads(raw)
@@ -320,12 +331,17 @@ class F7FormatExchangeTests(unittest.TestCase):
                 self.assertEqual(json.loads(raw)["code"], "invalid_exchange")
                 self.assertEqual(self.snapshot(), before)
 
-    @requires_dwg
     def test_cmd_f7_format_export_autocad_dwg(self):
+        self.assertTrue(os.environ.get("CAD_WORKBENCH_LIBREDWG"), "CAD_WORKBENCH_LIBREDWG is required")
+        with patch.dict(os.environ, {"CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
+            self.check_dwg_export()
+
+    def check_dwg_export(self):
         source = (FIXTURES / "autocad_dwg-open.dwg").read_bytes()
         self.assertEqual(digest(source), FIXTURE_SHA256)
         status, raw = self.open_dwg(source)
         self.assertEqual(status, 200, raw)
+        expected_sketch = json.loads(raw)["sketch"]
         self.save()
         before = self.snapshot()
         with tempfile.TemporaryDirectory() as directory:
@@ -333,9 +349,18 @@ class F7FormatExchangeTests(unittest.TestCase):
             status, raw = self.request("/api/export", {"format": "dwg", "path": str(target)})
             self.assertEqual(status, 200, raw)
             self.assertEqual(json.loads(raw)["format"], "dwg")
-            _, _, layers = self.read_dwg(target.read_bytes())
-            self.assertEqual(layers, ["LINE", "CIRCLE"])
+            self.assertRegex(target.read_bytes()[:6], rb"^AC10[0-9]{2}$")
+            reread = viewer._exchange._dxf_document(viewer._exchange.convert_dwg(target.read_bytes(), "DXF"))
+            self.assertEqual(viewer._exchange._drawing_signature(reread), (4, [
+                ("CIRCLE", "CIRCLE", ((5, 5, 0), 2)),
+                ("LINE", "LINE", ((0, 0, 0), (20, 0, 0))),
+            ]))
             self.assertEqual(self.snapshot(), before)
+            reopened = viewer.Session(Path(directory) / "reopen-backup.json").open_exchange(
+                target.name, target.read_bytes()
+            )
+            self.assertEqual(reopened["document"]["units"], "mm")
+            self.assertEqual(json.loads(json.dumps(reopened["sketch"])), expected_sketch)
             original_hash = digest(target.read_bytes())
             listing = sorted(Path(directory).iterdir())
             Path(directory).chmod(0o555)
@@ -348,6 +373,49 @@ class F7FormatExchangeTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
             finally:
                 Path(directory).chmod(0o755)
+
+    @requires_oda
+    def test_cmd_f7_format_open_autocad_dwg_oda_independent(self):
+        self.read_dwg((FIXTURES / "autocad_dwg-open.dwg").read_bytes())
+
+    @requires_oda
+    def test_cmd_f7_format_export_autocad_dwg_oda_independent(self):
+        self.assertTrue(os.environ.get("CAD_WORKBENCH_LIBREDWG"), "CAD_WORKBENCH_LIBREDWG is required")
+        with patch.dict(os.environ, {"CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
+            self.assertEqual(self.open_dwg((FIXTURES / "autocad_dwg-open.dwg").read_bytes())[0], 200)
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "export.dwg"
+                status, raw = self.request("/api/export", {"format": "dwg", "path": str(target)})
+                self.assertEqual(status, 200, raw)
+                self.read_dwg(target.read_bytes())
+
+    @requires_oda
+    def test_cmd_f7_format_dwg_oda_opt_in_backend(self):
+        with patch.dict(os.environ, {"CAD_WORKBENCH_DWG_CONVERTER": "oda"}):
+            self.check_dwg_open()
+            self.check_dwg_export()
+
+    def test_dwg_backend_configuration_rejects_without_state_changes(self):
+        self.assertEqual(self.request("/api/session/apply", {"op": "box"})[0], 200)
+        self.save()
+        before = self.snapshot()
+        source = (FIXTURES / "autocad_dwg-open.dwg").read_bytes()
+        for backend, variable in (("libredwg", "CAD_WORKBENCH_LIBREDWG"), ("oda", "CAD_WORKBENCH_ODAFC")):
+            for value in ("", "relative/path", "/nonexistent/converter"):
+                with self.subTest(backend=backend, value=value), patch.dict(os.environ, {
+                    "CAD_WORKBENCH_DWG_CONVERTER": backend, variable: value,
+                }), tempfile.TemporaryDirectory() as directory:
+                    status, raw = self.open_dwg(source)
+                    self.assertEqual(status, 400, raw)
+                    self.assertEqual(json.loads(raw)["code"], "invalid_exchange")
+                    target = Path(directory) / "old.dwg"
+                    target.write_bytes(b"old drawing")
+                    status, raw = self.request("/api/export", {"format": "dwg", "path": str(target)})
+                    self.assertEqual(status, 400, raw)
+                    self.assertEqual(json.loads(raw)["code"], "export_failed")
+                    self.assertEqual(target.read_bytes(), b"old drawing")
+                    self.assertEqual(list(Path(directory).iterdir()), [target])
+                    self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_ASSIMP"),
                          "FBX acceptance requires CAD_WORKBENCH_ASSIMP executable path")
@@ -551,6 +619,119 @@ class F7FormatExchangeTests(unittest.TestCase):
             self.assertFalse(rejected.exists())
             self.assertEqual(sorted(root.iterdir()), listing)
             self.assertEqual(self.snapshot(), before)
+
+
+class DwgConversionValidationTests(unittest.TestCase):
+    def drawing_json(self):
+        return {"HEADER": {"INSUNITS": 4}, "OBJECTS": [
+            {"object": "LAYER", "handle": [0, 1, 1], "name": "LINE"},
+            {"entity": "LINE", "layer": [5, 1, 1, 1], "entmode": 2,
+             "start": [0, 0, 0], "end": [20, 0, 0]},
+        ]}
+
+    def test_libredwg_json_exact_geometry_and_layer_handles(self):
+        drawing = self.drawing_json()
+        drawing["OBJECTS"].extend([
+            {"object": "LAYER", "handle": [0, 1, 2], "name": "CIRCLE"},
+            {"entity": "CIRCLE", "layer": [5, 1, 2, 2], "entmode": 2,
+             "center": [5, 5, 0], "radius": 2},
+            {"entity": "BLOCK"}, {"entity": "ENDBLK"},
+        ])
+        document = viewer._exchange._libredwg_json_document(json.dumps(drawing).encode())
+        self.assertEqual(viewer._exchange._drawing_signature(document), (4, [
+            ("CIRCLE", "CIRCLE", ((5, 5, 0), 2)),
+            ("LINE", "LINE", ((0, 0, 0), (20, 0, 0))),
+        ]))
+
+    def test_libredwg_json_rejects_invalid_schema_geometry_units_and_unsupported_entities(self):
+        for change in ("units", "missing_units", "empty", "unsupported", "layer", "handle", "duplicate_layer",
+                       "nan", "coordinate", "z", "zero_line", "radius", "thickness", "extrusion", "paper"):
+            drawing = self.drawing_json()
+            entity = drawing["OBJECTS"][1]
+            if change == "units": drawing["HEADER"]["INSUNITS"] = 1
+            elif change == "missing_units": drawing["HEADER"].clear()
+            elif change == "empty": drawing["OBJECTS"] = []
+            elif change == "unsupported": entity["entity"] = "ARC"
+            elif change == "layer": entity["layer"][-1] = 99
+            elif change == "handle": entity["layer"] = [5, 1, 1]
+            elif change == "duplicate_layer": drawing["OBJECTS"].append(dict(drawing["OBJECTS"][0]))
+            elif change == "nan": entity["end"][0] = float("nan")
+            elif change == "coordinate": entity["end"] = [20, 0]
+            elif change == "z": entity["end"][2] = 1
+            elif change == "zero_line": entity["end"] = entity["start"]
+            elif change == "radius": entity.update(entity="CIRCLE", center=[0, 0, 0], radius=-1)
+            elif change == "thickness": entity["thickness"] = 1
+            elif change == "extrusion": entity["extrusion"] = [0, 1, 0]
+            elif change == "paper": entity["entmode"] = 1
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                viewer._exchange._libredwg_json_document(json.dumps(drawing).encode())
+        for malformed in (b"not JSON", b"{}", b"null", b'{"HEADER":{},"HEADER":{},"OBJECTS":[]}'):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                viewer._exchange._libredwg_json_document(malformed)
+
+    def test_libredwg_rejects_failed_missing_empty_and_unparseable_outputs(self):
+        exchange = viewer._exchange
+        failures = [subprocess.TimeoutExpired("dwgread", 10), subprocess.CalledProcessError(1, "dwgread")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("dwgread", "dxf2dwg"):
+                (root / name).touch(mode=0o755)
+            with patch.dict(os.environ, {"CAD_WORKBENCH_LIBREDWG": directory, "CAD_WORKBENCH_DWG_CONVERTER": "libredwg"}):
+                for failure in failures:
+                    with self.subTest(failure=failure), patch.object(exchange.subprocess, "run", side_effect=failure):
+                        with self.assertRaisesRegex(ValueError, "LibreDWG could not convert"):
+                            exchange.convert_dwg(b"AC1032", "DXF")
+                for output in (None, b"", b"not a DXF", b"x" * (16 * 1024 * 1024 + 1)):
+                    def convert(args, **kwargs):
+                        if output is not None:
+                            Path(args[2]).write_bytes(output)
+                        return subprocess.CompletedProcess(args, 0, b"", b"")
+                    with self.subTest(size=None if output is None else len(output)), patch.object(exchange.subprocess, "run", side_effect=convert):
+                        with self.assertRaises(ValueError):
+                            exchange.convert_dwg(b"AC1032", "DXF")
+
+    def test_libredwg_exact_export_validation_preserves_existing_target(self):
+        exchange = viewer._exchange
+        document = ezdxf.new("R2000")
+        document.header["$INSUNITS"] = 4
+        document.layers.new("LINE")
+        document.modelspace().add_line((0, 0), (20, 0), dxfattribs={"layer": "LINE"})
+        source = io.StringIO()
+        document.write(source)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("dwgread", "dxf2dwg"):
+                (root / name).touch(mode=0o755)
+            target = root / "old.dwg"
+            target.write_bytes(b"original")
+            for change in ("magic", "units", "layer", "geometry", "count", "type"):
+                changed = self.drawing_json()
+                line = changed["OBJECTS"][1]
+                if change == "units":
+                    changed["HEADER"]["INSUNITS"] = 1
+                elif change == "layer":
+                    changed["OBJECTS"][0]["name"] = "0"
+                elif change == "geometry":
+                    line["end"] = [20.000000000000004, 0, 0]
+                elif change == "count":
+                    changed["OBJECTS"].pop()
+                elif change == "type":
+                    line["entity"] = "POINT"
+                def convert(args, **kwargs):
+                    if Path(args[0]).name == "dxf2dwg":
+                        output = b"invalid" if change == "magic" else b"AC1015test"
+                    else:
+                        output = json.dumps(changed).encode()
+                    Path(args[2]).write_bytes(output)
+                    return subprocess.CompletedProcess(args, 0, b"", b"")
+                def export(session, path):
+                    Path(path).write_text(source.getvalue())
+                with self.subTest(change=change), patch.dict(os.environ, {
+                    "CAD_WORKBENCH_LIBREDWG": directory, "CAD_WORKBENCH_DWG_CONVERTER": "libredwg",
+                }), patch.object(exchange.subprocess, "run", side_effect=convert), patch.object(exchange, "export_design_dxf", side_effect=export):
+                    with self.assertRaises(ValueError):
+                        exchange.export_design_dwg(None, target)
+                    self.assertEqual(target.read_bytes(), b"original")
 
 
 if __name__ == "__main__":
