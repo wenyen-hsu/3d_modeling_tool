@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
+import ViewDisplay from "./static/view-display.js";
 
 const require = createRequire(import.meta.url);
 const root = dirname(fileURLToPath(import.meta.url));
@@ -128,6 +129,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     const response = await page.request.post(base + "/__f1/exec", { data: { code } });
     const body = await response.json();
     assert.equal(response.status(), 200, JSON.stringify(body));
+    await page.evaluate((key) => localStorage.removeItem(key), ViewDisplay.KEY);
     await page.reload(); await page.waitForSelector("#view canvas"); await ready();
     return body;
   }
