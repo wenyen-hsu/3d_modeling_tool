@@ -48,6 +48,10 @@ against those pins before building and by the copied-app verifier.
 | cmeel | 0.62.0 | BSD-2-Clause; `cmeel/LICENSE` |
 | cmeel-zlib | 1.3.2 | Zlib; `cmeel/Zlib/LICENSE` |
 
+Open uses rhino3dm for supported 3DM solids and meshes, ezdxf for straight-edged
+polyhedral SAT, and Assimp for the supported ASCII FBX mesh scene subset. No JT
+reader or independent test reader is bundled.
+
 The NumPy wheel SHA-256 is
 `b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4`.
 

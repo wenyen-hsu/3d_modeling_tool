@@ -1,0 +1,181 @@
+"""Named worklist checks for the open-format source import path."""
+
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import tempfile
+import threading
+import unittest
+from importlib.metadata import version
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_Cylinder
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
+from OCP.TopExp import TopExp
+from OCP.TopoDS import TopoDS
+from OCP.TopTools import TopTools_IndexedMapOfShape
+
+import viewer
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "open-formats"
+HASHES = {name: digest for digest, name in
+          (line.split() for line in (FIXTURES / "SHA256SUMS").read_text().splitlines())}
+BOX = ((0, 0, 0), (10, 10, 10))
+
+# Filename -> (exact, bounds in mm, volume in mm³, (vertices, edges, faces), cylindrical faces)
+CASES = {
+    "rhino-open.3dm": (True, BOX, 1000, (8, 12, 6), 0),
+    "rhino-cylinder.3dm": (True, ((1, -5, 5), (7, 1, 13)), math.pi * 9 * 8, (2, 3, 3), 1),
+    "rhino-extrusion.3dm": (
+        True, ((-6.35, -6.35, 0), (6.35, 6.35, 12.7)),
+        math.pi * (6.35**2 - 3.175**2) * 12.7, (4, 6, 4), 2,
+    ),
+    "rhino-mesh.3dm": (False, BOX, 1000, (8, 18, 12), 0),
+    "sat-open.sat": (True, BOX, 1000, (8, 12, 6), 0),
+    "fbx-open.fbx": (False, BOX, 1000, (8, 18, 12), 0),
+}
+
+
+def source_bytes(name):
+    source = (FIXTURES / name).read_bytes()
+    if hashlib.sha256(source).hexdigest() != HASHES[name]:
+        raise AssertionError(f"fixture hash mismatch: {name}")
+    return source
+
+
+class OpenFormatsTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        previous = viewer.SESSION
+        self.addCleanup(setattr, viewer, "SESSION", previous)
+        self.session = viewer.SESSION = viewer.Session(Path(directory) / "backup.json")
+        server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+        self.addCleanup(server.server_close)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def request(self, route, data=None, content_type="application/json"):
+        request = Request(self.url + route, data, {"Content-Type": content_type})
+        try:
+            response = urlopen(request, timeout=15)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.read()
+
+    def assert_geometry(self, payload, name):
+        exact, bounds, volume, topology, cylinders = CASES[name]
+        self.assertEqual(payload["document"]["name"], name)
+        self.assertEqual(payload["document"]["units"], "mm")
+        self.assertEqual(payload["backend"], "occt")
+        self.assertTrue(payload["manifold"])
+        body, = payload["bodies"]
+        self.assertIs(body["native_exact"], exact)
+        for key, expected in zip(("min", "max"), bounds):
+            for actual, coordinate in zip(payload["bbox"][key], expected, strict=True):
+                self.assertAlmostEqual(actual, coordinate, places=6)
+        self.assertAlmostEqual(payload["volume"], volume, places=6)
+
+        shape = self.session.dag.body.raw
+        for kind, count in zip((TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE), topology):
+            entities = TopTools_IndexedMapOfShape()
+            TopExp.MapShapes_s(shape, kind, entities)
+            self.assertEqual(entities.Extent(), count)
+        self.assertEqual(sum(
+            BRepAdaptor_Surface(TopoDS.Face_s(entities.FindKey(index))).GetType() == GeomAbs_Cylinder
+            for index in range(1, entities.Extent() + 1)
+        ), cylinders)
+
+    def check_open(self, name, *, extra_invalid=()):
+        source = source_bytes(name)
+        route = "/api/exchange/open?" + urlencode({"filename": name})
+        status, raw = self.request(route, source, "application/octet-stream")
+        self.assertEqual(status, 200, raw)
+        self.assert_geometry(json.loads(raw), name)
+        status, saved = self.request("/api/document/save", b"{}")
+        self.assertEqual(status, 200, saved)
+        active = self.request("/api/session")
+        document = self.request("/api/document")
+        self.assertEqual(self.session.document_backup_path.read_bytes(), saved)
+
+        for invalid in (source[:-80], b"not a CAD file", *extra_invalid):
+            status, raw = self.request(route, invalid, "application/octet-stream")
+            self.assertEqual(status, 400, raw)
+            self.assertEqual(json.loads(raw)["code"], "invalid_exchange")
+            self.assertEqual(self.request("/api/session"), active)
+            self.assertEqual(self.request("/api/document"), document)
+            self.assertEqual(self.session.document_backup_path.read_bytes(), saved)
+
+        status, raw = self.request("/api/document/import", saved)
+        self.assertEqual(status, 200, raw)
+        self.assert_geometry(json.loads(raw), name)
+        self.assertEqual(self.request("/api/document/save", b"{}"), (200, saved))
+        print(f"OPEN {name}: source={HASHES[name]} saved={hashlib.sha256(saved).hexdigest()}", flush=True)
+
+    @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "requires rhino3dm")
+    def test_open_rhino(self):
+        for name in (name for name in CASES if name.endswith(".3dm")):
+            with self.subTest(name=name):
+                self.check_open(name)
+
+    @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "requires ezdxf")
+    def test_open_sat(self):
+        source = source_bytes("sat-open.sat")
+        # A malformed cycle within a face, rather than simple missing framing.
+        records = source.splitlines(keepends=True)
+        coedges = [i for i, line in enumerate(records[3:], 3) if line.startswith(b"coedge ")]
+        first = coedges[0]
+        fields = records[first].split()
+        fields[4] = f"${first - 3}".encode()
+        records[first] = b" ".join(fields) + b"\n"
+        self.check_open("sat-open.sat", extra_invalid=(b"".join(records),))
+
+    @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_ASSIMP"), "requires Assimp CLI")
+    def test_open_fbx(self):
+        self.check_open("fbx-open.fbx")
+
+    @unittest.skipUnless(importlib.util.find_spec("ufbx"), "optional independent ufbx reader")
+    def test_open_fbx_independent_scene(self):
+        import numpy as np
+        import ufbx
+
+        name = "fbx-open.fbx"
+        source_bytes(name)
+        scene = ufbx.load_file(str(FIXTURES / name))
+        node, = [node for node in scene.nodes if not node.is_root]
+        mesh, = scene.meshes
+        self.assertEqual(node.mesh.element_id, mesh.element_id)
+        identity = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0))
+        self.assertEqual(node.node_to_world, identity)
+        self.assertEqual(node.geometry_to_world, identity)
+        self.assertEqual(scene.settings.unit_meters, 0.01)
+        self.assertEqual((mesh.num_vertices, mesh.num_faces, mesh.num_triangles), (8, 12, 12))
+        points = np.array(list(mesh.vertices)) * (scene.settings.unit_meters * 1000)
+        self.assertEqual(set(map(tuple, points)), {
+            (x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)
+        })
+        center = points.mean(axis=0)
+        indices = list(mesh.vertex_indices)
+        volume = 0
+        for face in mesh.faces:
+            self.assertEqual(face.num_indices, 3)
+            a, b, c = points[indices[face.index_begin:face.index_begin + face.num_indices]]
+            self.assertGreater(np.dot(np.cross(b - a, c - a), (a + b + c) / 3 - center), 0)
+            volume += np.dot(a, np.cross(b, c)) / 6
+        self.assertAlmostEqual(volume, 1000, places=6)
+        print(f"INDEPENDENT ufbx {version('ufbx')}: {name}; one identity mesh node, "
+              f"8 vertices, 12 outward triangles, 1000 mm³, sha256={HASHES[name]}", flush=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
