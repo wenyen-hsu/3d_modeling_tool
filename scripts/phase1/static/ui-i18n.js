@@ -647,7 +647,7 @@
       modeling_feature_rejected: "Feature pattern rejected: {reason}",
       modeling_native_rejected: "{reason}",
       modeling_reason_surface_body_required: "Requires surface bodies; {id} is a {kind}.",
-      modeling_reason_optimized_termination: "Optimized requires a fixed-distance termination; instance terminations may differ. Use Adjust.",
+      modeling_reason_optimized_termination: "Optimized compute requires a fixed-distance termination; instance terminations may differ — use Adjust",
       body_kind_solid: "solid", body_kind_sheet: "surface", body_kind_curve: "curve", body_kind_unknown: "body",
       modeling_feature_instance_rejected: "Feature pattern instance {instance} ({feature}): {reason}",
       modeling_construction_rejected: "Construction pattern rejected: {reason}",
