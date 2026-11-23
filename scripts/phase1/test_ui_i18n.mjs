@@ -1584,3 +1584,20 @@ test("locale changes preserve inputs, model, and camera and persist locale only"
   assert.deepEqual(state.requests.map((request) => request.url), ["/api/preferences"]);
   assert.deepEqual(JSON.parse(state.requests[0].options.body), { locale: "zh-TW" });
 });
+
+test("history lists and nested arrays use JSON instead of three numeric vector fields", () => {
+  const context = vm.createContext({});
+  vm.runInContext(declaration(indexSource, "function collectParams(li, node) {"), context);
+  const edges = [[[0, 0, 0], [10, 0, 0]], [[10, 0, 0], [10, 10, 0]]];
+  for (const [key, original] of [["edges", edges], ["boundary_curve_ids", []], ["curve_ids", ["a", "b", "c"]]]) {
+    const node = { op: "surface_patch", params: { [key]: original }, editable: [key] };
+    for (const value of [original, []]) {
+      const li = { querySelector(selector) {
+        assert.equal(selector, `[data-field="${key}"]`);
+        return { value: JSON.stringify(value) };
+      } };
+      assert.deepEqual(JSON.parse(JSON.stringify(context.collectParams(li, node))), { [key]: value });
+    }
+    assert.equal(context.collectParams({ querySelector: () => ({ value: "[invalid" }) }, node), null);
+  }
+});
