@@ -53,7 +53,9 @@ def fixtures(directory):
         elif name in ("wedge-support", "to-sloped"):
             session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})
             session.apply("planar_cut", {"point": [0, 0, 10], "normal": [.1, 0, -1] if name == "wedge-support" else [-.1, 0, 1]})
-        elif name != "empty":
+        elif name == "empty":
+            session.dag.load_definitions([])
+        else:
             fx_f2_patterns(session, name)
         save(name, session)
     save("closed-mesh", build_fixture("FX-F5-CLOSED-MESH", directory / "closed-backup.json"))
@@ -129,10 +131,16 @@ class ObservedHandler(viewer.Handler):
             self._json(200, viewer.SESSION.document_signature())
         elif path == "/test-observation/native":
             self._json(200, native_observations())
-        elif path == "/test-observation/wedge-reference":
+        elif path in ("/test-observation/wedge-reference", "/test-observation/wedge-support-reference"):
             reference = viewer.Session(document_backup_path=directory / "reference-backup.json")
-            fx_f2_patterns(reference, "wedge")
-            self._json(200, {"volume": reference.dag.body.volume(), "shape_signature": shape_signature(reference.dag.body)})
+            if path.endswith("wedge-support-reference"):
+                reference.load_document(json.loads((directory / "fixtures.json").read_text())["wedge-support"])
+            else:
+                fx_f2_patterns(reference, "wedge")
+            body = reference.dag.body
+            self._json(200, {"volume": body.volume(), "shape_signature": shape_signature(body),
+                             "bbox": body.bounding_box(True), "faces": shape_count(body, TopAbs_FACE),
+                             "edges": shape_count(body, TopAbs_EDGE)})
         elif path == "/test-observation/depths":
             support = viewer.Session(document_backup_path=directory / "probe-backup.json")
             support.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})

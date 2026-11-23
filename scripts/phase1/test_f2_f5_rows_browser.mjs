@@ -240,7 +240,7 @@ async function load(name) {
   }, "native document verification");
   cdp.errors = [];
   await cdp.send("Page.navigate", { url: `${url}/?lang=en&fixture=${name}` });
-  await until(async () => (await dom("#body-list button"))?.visible &&
+  await until(async () => (name === "empty" || (await dom("#body-list button"))?.visible) &&
     (await cdp.evaluate("!!document.querySelector('#view canvas')")), "rendered workbench");
   assert.deepEqual(cdp.errors, [], "workbench runtime exceptions");
   return request("/api/session");
@@ -357,19 +357,7 @@ async function orbitBelow(below = true) {
   }, "camera orbit settles on the selected side");
 }
 
-async function workPlanePoint(z, point = [0, 0]) {
-  const state = await request("/api/session");
-  await click("#construction-plane-open-panel");
-  await choose("#construction-plane-method", "plane_offset");
-  await choose('[data-plane-field="reference_mode"]', "plane");
-  await choose('[data-plane-field="plane_ref"]', "world-xy");
-  await type('[data-plane-field="distance"]', z);
-  await click("#construction-plane-create");
-  await waitHistory("plane_offset", state.history.filter((n) => n.op === "plane_offset").length + 1);
-  await click('[data-op="sketch"]');
-  await waitHistory("sketch", state.history.filter((n) => n.op === "sketch").length + 1);
-  const sketch = await historyNode("sketch");
-  const previous = Object.keys(sketch.params.points || {});
+async function openSketchTool(action) {
   async function settledClick(selector) {
     let previousBox;
     const target = await until(async () => {
@@ -385,12 +373,28 @@ async function workPlanePoint(z, point = [0, 0]) {
     }, `settled sketch menu control ${selector}`);
     await clickAt(target.x, target.y);
   }
-  for (const menu of ['.sketch-menu:has([data-sketch-tool="sketch_point"])', '.sketch-menu .sketch-flyout > details:has([data-sketch-tool="sketch_point"])']) {
+  for (const menu of [`.sketch-menu:has([data-sketch-tool="${action}"])`, `.sketch-menu .sketch-flyout > details:has([data-sketch-tool="${action}"])`]) {
     if (!await cdp.evaluate(`document.querySelector(${JSON.stringify(menu)}).open`)) await settledClick(`${menu} > summary`);
     await until(() => cdp.evaluate(`document.querySelector(${JSON.stringify(menu)}).open`), "sketch submenu open");
   }
-  await settledClick('[data-sketch-tool="sketch_point"]');
-  await until(() => cdp.evaluate(`!document.querySelector('.sketch-menu:has([data-sketch-tool="sketch_point"])').open`), "point tool activated");
+  await settledClick(`[data-sketch-tool="${action}"]`);
+  await until(() => cdp.evaluate(`!document.querySelector('.sketch-menu:has([data-sketch-tool="${action}"])').open`), "sketch tool activated");
+}
+
+async function workPlanePoint(z, point = [0, 0]) {
+  const state = await request("/api/session");
+  await click("#construction-plane-open-panel");
+  await choose("#construction-plane-method", "plane_offset");
+  await choose('[data-plane-field="reference_mode"]', "plane");
+  await choose('[data-plane-field="plane_ref"]', "world-xy");
+  await type('[data-plane-field="distance"]', z);
+  await click("#construction-plane-create");
+  await waitHistory("plane_offset", state.history.filter((n) => n.op === "plane_offset").length + 1);
+  await click('[data-op="sketch"]');
+  await waitHistory("sketch", state.history.filter((n) => n.op === "sketch").length + 1);
+  const sketch = await historyNode("sketch");
+  const previous = Object.keys(sketch.params.points || {});
+  await openSketchTool("sketch_point");
   await type("#sketch-tool-points", JSON.stringify([point]));
   await click("#sketch-tool-apply");
   const updated = await until(async () => {
@@ -401,6 +405,48 @@ async function workPlanePoint(z, point = [0, 0]) {
   vector(updated.params.points[id], point);
   assert.equal(updated.params.plane_ref, (await historyNode("plane_offset")).params.name || `plane:${(await historyNode("plane_offset")).id}`);
   return { sketch: updated.id, point: id };
+}
+
+async function sketchWedgeSupport() {
+  const empty = await load("empty");
+  assert.deepEqual(empty.history, [], "start with an empty document");
+  assert.deepEqual((await native()).bodies, {}, "no support body loaded");
+  await click("#construction-plane-open-panel");
+  await choose("#construction-plane-method", "plane_offset");
+  await choose('[data-plane-field="reference_mode"]', "plane");
+  await choose('[data-plane-field="plane_ref"]', "world-xz");
+  await type('[data-plane-field="distance"]', -5);
+  await click("#construction-plane-create");
+  await waitHistory("plane_offset", 1);
+  await click('[data-op="sketch"]');
+  await waitHistory("sketch", 1);
+  const defaults = Object.keys((await historyNode("sketch")).params.lines);
+  await openSketchTool("construction_toggle");
+  await type('[data-sketch-param="ids"]', defaults.join(","));
+  await click("#sketch-tool-apply");
+  await until(async () => {
+    const construction = (await historyNode("sketch")).params.construction || [];
+    return defaults.every((id) => construction.includes(id));
+  }, "default rectangle is construction geometry");
+  const vertices = [[-5, 0], [45, 0], [45, -14.5], [-5, -9.5]];
+  for (let i = 0; i < vertices.length; i++) {
+    await openSketchTool("line");
+    await type("#sketch-tool-points", JSON.stringify([vertices[i], vertices[(i + 1) % vertices.length]]));
+    await click("#sketch-tool-apply");
+    await until(async () => Object.keys((await historyNode("sketch")).params.lines).length === defaults.length + i + 1, "wedge profile line created");
+  }
+  await click('[data-op="sketch_extrude"]');
+  await until(async () => (await dom("#profile-regions"))?.options.length === 1, "closed wedge profile region");
+  const regions = (await dom("#profile-regions")).options;
+  await choose("#profile-regions", regions[0].value);
+  await type("#profile-depth-angle", 10);
+  await choose("#profile-result-mode", "separate");
+  await click("#profile-apply");
+  await waitHistory("sketch_extrude", 1);
+  assert.equal((await dom("#profile-panel")).hidden, true);
+  const bodies = Object.values((await native()).bodies);
+  assert.equal(bodies.length, 1);
+  return bodies[0];
 }
 
 async function sketchToHole(placement, target, below = true) {
@@ -754,7 +800,14 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   assert.deepEqual(optimized.shape_signature, identical.shape_signature);
   assert.equal((await dom(`#history li[data-id="${blindNode.id}"] [data-field="compute"]`)).value, "optimized");
   t.diagnostic(`valid screenshot: ${await screenshot("compute-optimized-valid")}`);
-  await load("wedge-support");
+  const uiSupport = await sketchWedgeSupport(), referenceSupport = await request("/test-observation/wedge-support-reference");
+  near(uiSupport.volume, referenceSupport.volume);
+  assert.equal(uiSupport.faces, referenceSupport.faces);
+  assert.equal(uiSupport.edges, referenceSupport.edges);
+  assert.equal(JSON.stringify(uiSupport.shape_signature), JSON.stringify(referenceSupport.shape_signature), "UI wedge support face/edge signature equals the original fixture");
+  uiSupport.bbox.forEach((corner, i) => vector(corner, referenceSupport.bbox[i]));
+  t.diagnostic(`UI_SUPPORT_EQUALITY: ${JSON.stringify({ volume: [uiSupport.volume, referenceSupport.volume], faces: uiSupport.faces, edges: uiSupport.edges, shape_signature_sha256: sha(JSON.stringify(uiSupport.shape_signature)), bbox: uiSupport.bbox, reference_bbox: referenceSupport.bbox })}`);
+  t.diagnostic(`valid screenshot: ${await screenshot("compute-ui-wedge-support")}`);
   const toPlacement = await workPlanePoint(25);
   await sketchToHole(toPlacement, [3, 2, 0]);
   await click("#hole-apply");
@@ -795,7 +848,7 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   await unchanged(beforeOptimized);
   vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
   t.diagnostic(`invalid screenshot: ${await screenshot("compute-optimized-invalid")}`);
-  t.diagnostic("COVERAGE: Optimized equals Identical on a UI-created blind hole; To Object seed uses a UI-created work plane and sketch point with a picked flat bottom, preserving wedge geometry and depths. Unknown compute stays Python/VM-only (no arbitrary selector values).");
+  t.diagnostic("COVERAGE: Optimized equals Identical on a UI-created blind hole; wedge support is sketched and extruded through the UI from an empty document, with native volume, face/edge signature and bounding box equal to the original fixture. To Object seed uses a UI-created work plane and sketch point with a picked flat bottom, preserving wedge geometry and depths. Unknown compute stays Python/VM-only (no arbitrary selector values).");
 });
 
 async function filterOnly(kind) {

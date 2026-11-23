@@ -71,7 +71,7 @@ def shape_signature(body):
     for raw in safe._brep_features().subshapes(body.raw, TopAbs_FACE):
         face = TopoDS.Face_s(raw)
         props = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(face, props)
+        BRepGProp.SurfaceProperties_s(face, props, 1e-12)
         bounds = Bnd_Box()
         BRepBndLib.AddOptimal_s(face, bounds, False, False)
         boundary = sorted(safe._feature_edge_reference(TopoDS.Edge_s(edge))
@@ -85,6 +85,27 @@ def shape_signature(body):
 
 
 class PatternRowTests(unittest.TestCase):
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_PATTERN_AND_MIRROR_PATTERN_COMPUTE_OPTIMIZED_IDENTICAL_ADJUST_profile_signature(self):
+        reference = Session()
+        support, _ = fx_f2_patterns(reference, "wedge")
+        session = self.session
+        session.dag.load_definitions([])
+        session.apply("sketch", {
+            "plane": safe.plane_frame((0, -5, 0), (0, 1, 0), (1, 0, 0)),
+            "points": {"p0": [-5, 0], "p1": [45, 0], "p2": [45, -14.5], "p3": [-5, -9.5]},
+            "lines": {"l0": ["p0", "p1"], "l1": ["p1", "p2"], "l2": ["p2", "p3"], "l3": ["p3", "p0"]},
+            "constraints": [],
+        })
+        session.apply("sketch_extrude", {"distance": 10})
+        self.assertEqual(shape_signature(session.dag.body), shape_signature(support))
+        session.apply("hole", {"origin": [0, 0, 10], "direction": [0, 0, -1], "diameter": 2,
+                               "extent": "to_object", "target_point": [0, 0, 0], "target_normal": [0, 0, 1]})
+        self.assertEqual(shape_signature(session.dag.body), shape_signature(reference.dag.body))
+        for body in (session.dag.body, reference.dag.body):
+            cylindrical = [face for face in shape_signature(body)["faces"] if "Cylinder" in face[0]]
+            self.assertEqual(len(cylindrical), 1)
+            self.assertAlmostEqual(cylindrical[0][1], 20 * math.pi, places=7)
+
     def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_PATTERN_AND_MIRROR_PATTERN_COMPUTE_OPTIMIZED_IDENTICAL_ADJUST_sketch_point_to_seed(self):
         legacy = Session()
         support, _ = fx_f2_patterns(legacy, "wedge")
