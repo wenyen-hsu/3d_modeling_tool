@@ -42,6 +42,12 @@ for asset in \
   "$INTERNAL_DIR/vendor/three/LICENSE" \
   "$INTERNAL_DIR/cmeel.prefix/lib/libpinocchio_default.dylib" \
   "$INTERNAL_DIR/cmeel.prefix/bin/assimp" \
+  "$INTERNAL_DIR/libredwg/bin/dwgread" \
+  "$INTERNAL_DIR/libredwg/bin/dwg2dxf" \
+  "$INTERNAL_DIR/libredwg/bin/dxf2dwg" \
+  "$COPY_APP/Contents/Resources/third_party_source/libredwg-0.14.tar.xz" \
+  "$COPY_APP/Contents/Resources/third_party_source/build-libredwg.sh" \
+  "$COPY_APP/Contents/Resources/ThirdPartyLicenses/LibreDWG/COPYING" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_NOTICES.md" \
   "$COPY_APP/Contents/Resources/THIRD_PARTY_MANIFEST.json" \
   "$COPY_APP/Contents/Resources/BUILD_INFO.json" \
@@ -60,6 +66,7 @@ for asset in \
 done
 
 "$VENV/bin/python" "$SCRIPT_DIR/tests/check_macos_minimum.py" "$COPY_APP" "$SOURCE_COMMIT"
+"$VENV/bin/python" "$SCRIPT_DIR/tests/check_libredwg_bundle.py" "$COPY_APP"
 
 if [[ ! -f "$DMG_PATH" || ! -f "$DMG_PATH.sha256" ]]; then
   echo "DMG or checksum sidecar is missing: $DMG_PATH" >&2
@@ -69,6 +76,9 @@ fi
 
 echo 'Running bundled --check with a clean environment (no host Python, no UI server).'
 env -i HOME="$HOME" PATH=/usr/bin:/bin "$BACKEND" --check
+
+echo 'Checking bundled LibreDWG open/export without user-installed converters.'
+env -i HOME="$HOME" PATH=/usr/bin:/bin "$BACKEND" --check-dwg
 
 echo 'Checking copied-app native provenance, all seven importers, 3MF export and PNG canvas without host readers.'
 mkdir -p "$COPY_ROOT/exchange-home"

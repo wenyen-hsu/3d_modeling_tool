@@ -1,0 +1,22 @@
+{
+  "catalog_id": "iso4017-dimensions",
+  "version": "2022.1",
+  "source": "standard-dimension table",
+  "label": "ISO 4017:2022 standard-dimension table, not a supplier catalog",
+  "source_url": "https://www.mechlabgeek.com/en/fasteners/din-933/m6",
+  "entries": {
+    "ISO-4017-M6x20": {
+      "label": "ISO-4017-M6x20 simplified geometry sample; smooth shank, no modeled thread or manufacturing details; not an external catalog item",
+      "kind": "fastener",
+      "units": "mm",
+      "dimensions": {
+        "d": {"value": 6, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — ISO 4017:2022 Table 1, M6 nominal thread diameter (public DIN 933 equivalent reproduction)"},
+        "P": {"value": 1, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — ISO 4017:2022 Table 1, M6 coarse pitch; Thread M6 × 1 / Standard threads"},
+        "s": {"value": 10, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — ISO 4017:2022 Table 1, M6 nominal across flats"},
+        "k": {"value": 4, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — ISO 4017:2022 Table 1, M6 nominal head height"},
+        "e_min": {"value": 11.05, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — ISO 4017:2022 Table 1, M6 minimum across corners"},
+        "l": {"value": 20, "citation": "https://www.mechlabgeek.com/en/fasteners/din-933/m6 — Standard lengths (mm), 20 mm selected nominal length measured from under the head; diameter/head dimensions per ISO 4017:2022 Table 1"}
+      }
+    }
+  }
+}

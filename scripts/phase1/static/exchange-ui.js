@@ -76,7 +76,7 @@
 
     function busy(value) {
       localBusy = !!value;
-      document.querySelectorAll("#export-panel input, #export-panel select, #export-panel button, #insert-panel input, #insert-panel select, #insert-panel button")
+      document.querySelectorAll("#export-panel input, #export-panel select, #export-panel button, #insert-panel input, #insert-panel select, #insert-panel button, #catalog-entry, #catalog-host, #catalog-hole, #catalog-insert")
         .forEach((element) => { element.disabled = localBusy; });
       get("calibrate-submit").disabled = localBusy || !get("calibrate-canvas").value;
       get("export-sketch").disabled = localBusy || get("export-format").value !== "sketch-dxf";
@@ -160,6 +160,30 @@
       busy(localBusy || isBusy());
     }
 
+    get("catalog-insert").addEventListener("click", () => run("catalog-result", async () => {
+      const entry_id = get("catalog-entry").value;
+      const catalogs = {
+        "ISO-4017-M6x20": { catalog_id: "iso4017-dimensions", version: "2022.1", source: "standard-dimension table" },
+        "SUP-PLATE-001": { catalog_id: "local-mock-parts", version: "1", source: "local mock" },
+      };
+      const id = get("link-component").value.trim();
+      const host_component = get("catalog-host").value.trim();
+      const hole_id = get("catalog-hole").value.trim();
+      if (!catalogs[entry_id] || !id || (entry_id === "ISO-4017-M6x20" && (!host_component || !hole_id))) {
+        throw new Error(text("exchange_catalog_required"));
+      }
+      const origin = ["link-x", "link-y", "link-z"].map((name) => {
+        const value = get(name).value.trim();
+        if (!value || !Number.isFinite(Number(value))) throw new Error(text("exchange_catalog_required"));
+        return Number(value);
+      });
+      const data = await post("/api/assembly", {
+        action: "insert_catalog_component", ...catalogs[entry_id], entry_id, id,
+        host_component, hole_id, parent: get("link-parent").value, origin,
+      });
+      show(data);
+      status("catalog-result", "exchange_insert_done", { name: entry_id });
+    }));
     get("export-submit").addEventListener("click", () => run("export-result", async () => {
       const format = get("export-format").value;
       const data = await post("/api/export", {

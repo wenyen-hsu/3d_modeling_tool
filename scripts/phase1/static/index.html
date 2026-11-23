@@ -441,7 +441,7 @@
       <div class="spacer"></div>
       <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
       <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save + download</span></button>
-      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json,.igs,.iges,.ige,.obj,.stl,.dxf,.3dm,.sat,.fbx" /></label>
+      <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json,.igs,.iges,.ige,.obj,.stl,.dxf,.dwg,.3dm,.sat,.fbx" /></label>
       <label class="file-button"><span data-i18n="workbench.open_step">Open STEP</span><input id="open-step" type="file" accept=".step,.stp,application/step,model/step" /></label>
       <label class="locale-label step-scope-select"><span data-i18n="workbench.export_step_scope">Export scope</span><select id="export-step-scope" data-i18n-aria-label="workbench.export_step_scope" aria-label="Export scope"><option value="active" data-i18n-option="workbench.export_step_active">Active body</option><option value="all" data-i18n-option="workbench.export_step_all">All model bodies</option></select></label>
       <button id="export-step" type="button"><span data-i18n="workbench.export_step">Export STEP</span></button>
@@ -793,6 +793,9 @@
           <option value="stl">STL</option><option value="obj">OBJ</option><option value="3mf">3MF</option><option value="iges">IGES</option><option value="usdz">USDZ</option>
           <option value="step" data-i18n-option="workbench.exchange_step">STEP</option>
           <option value="dxf" data-i18n-option="workbench.exchange_design_dxf">Design DXF</option><option value="sketch-dxf" data-i18n-option="workbench.exchange_sketch_dxf">Sketch DXF</option>
+          <option value="dwg">DWG</option>
+          <option value="fbx">FBX</option>
+          <option value="sat">SAT</option>
         </select></label>
         <label><span data-i18n="workbench.exchange_sketch">Sketch</span><select id="export-sketch"></select></label>
         <label><span data-i18n="workbench.exchange_path">Destination path</span><input id="export-path" autocomplete="off" /></label>
@@ -1241,6 +1244,15 @@
         </div>
         <div id="link-result" class="readout" role="status"></div>
         <ul id="link-components"></ul>
+        <p class="hint" data-i18n="workbench.exchange_catalog_hint">Local dimension samples and mock geometry only; no external supplier item is claimed.</p>
+        <label><span data-i18n="workbench.exchange_catalog">Local catalog entry</span> <select id="catalog-entry">
+          <option value="ISO-4017-M6x20" data-i18n="workbench.exchange_fastener_sample">ISO-4017-M6x20 — standard-dimension sample (not supplier content)</option>
+          <option value="SUP-PLATE-001" data-i18n="workbench.exchange_mock_plate">SUP-PLATE-001 — local mock plate</option>
+        </select></label>
+        <label><span data-i18n="workbench.exchange_catalog_host">Host component ID (fastener)</span> <input id="catalog-host" /></label>
+        <label><span data-i18n="workbench.exchange_catalog_hole">Host hole feature ID (fastener)</span> <input id="catalog-hole" /></label>
+        <button id="catalog-insert" type="button" data-i18n="workbench.exchange_catalog_insert">Insert local catalog component</button>
+        <div id="catalog-result" class="readout" role="status"></div>
       </section>
       <section class="workbench-panel" aria-labelledby="fastener-stack-heading">
         <h2 id="fastener-stack-heading" data-i18n="workbench.fastener_stack">Fastener Stack Analysis</h2>
@@ -6387,7 +6399,7 @@
       }
       setWorkbenchBusy(true);
       try {
-        const isExchange = /\.(?:igs|iges|ige|obj|stl|dxf|3dm|sat|fbx)$/i.test(file.name);
+        const isExchange = /\.(?:igs|iges|ige|obj|stl|dxf|dwg|3dm|sat|fbx)$/i.test(file.name);
         const loaded = isExchange
           ? await postRawDocument("/api/exchange/open?" + new URLSearchParams({ filename: file.name }), file, "application/octet-stream")
           : await postRawDocument("/api/document/import", await file.arrayBuffer());

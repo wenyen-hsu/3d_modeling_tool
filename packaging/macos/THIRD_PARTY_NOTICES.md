@@ -111,6 +111,29 @@ distribution license files are retained under `licenses/MCP/` and copied to
 `vtk` and `matplotlib` are explicitly excluded from the frozen app. The pinned
 OCP distribution does not require VTK.
 
+## LibreDWG 0.14 (DWG exchange)
+
+Copyright (C) Free Software Foundation, Inc. and LibreDWG contributors.
+LibreDWG is licensed under GNU GPL version 3 or, at your option, any later version
+(GPL-3.0-or-later), without warranty. The complete license is in
+`ThirdPartyLicenses/LibreDWG/COPYING`; individual copyright notices are retained
+in the accompanying source archive.
+
+`dwgread`, `dwg2dxf` and `dxf2dwg` are separate executables invoked via subprocess using
+ordinary DWG/DXF and JSON files. LibreDWG is not linked into the application. Its GPL
+rights are not restricted by any application terms.
+
+Corresponding Source accompanies every app in `Contents/Resources/third_party_source/`:
+the unmodified official `libredwg-0.14.tar.xz` and `build-libredwg.sh` used to
+configure, compile and install the static LibreDWG executables for arm64 macOS 14.
+Run `bash build-libredwg.sh /absolute/work /absolute/install` on native macOS arm64
+with Xcode command-line tools, make and pkg-config. No SWIG bindings or docs are
+built. Source URL: `https://ftp.gnu.org/gnu/libredwg/libredwg-0.14.tar.xz`;
+SHA256: `62ebb73b984f865960f20ed26619ea5f8789d5e3fd088fa40a2598384da81275`.
+
+ODA File Converter is not bundled. Users may separately install it and explicitly
+opt in to that backend, subject to ODA's own terms.
+
 ## Three.js source provenance
 
 The vendored JavaScript and license are unmodified files from the official npm

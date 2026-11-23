@@ -672,7 +672,7 @@ def _dxf_sketch(source: bytes) -> dict:
     lines = source.decode("utf-8-sig").splitlines()
     if len(lines) % 2:
         raise ValueError("DXF has a truncated group pair")
-    groups = [(int(code), value.strip()) for code, value in zip(lines[::2], lines[1::2])]
+    groups = [(int(code), value.strip()) for code, value in zip(lines[::2], lines[1::2]) if int(code) != 999]
     if not groups or groups.pop() != (0, "EOF"):
         raise ValueError("DXF has no EOF marker")
     sections = {}
@@ -789,7 +789,8 @@ def _link_source_id(value: object) -> str:
 def _external_reference(value: object) -> dict:
     if (
         type(value) is not dict
-        or set(value) != {"kind", "source_id", "revision", "body_id", "linked"}
+        or not {"kind", "source_id", "revision", "body_id", "linked"} <= set(value)
+            <= {"kind", "source_id", "revision", "body_id", "linked", "catalog"}
         or value["kind"] not in ("external", "insert", "derive")
         or type(value["revision"]) is not str
         or not re.fullmatch(r"[0-9a-f]{64}", value["revision"])
@@ -799,6 +800,8 @@ def _external_reference(value: object) -> dict:
     ):
         raise ValueError("invalid external component reference")
     _link_source_id(value["source_id"])
+    if "catalog" in value:
+        _catalog.validate_reference(value["catalog"])
     return copy.deepcopy(value)
 
 
@@ -1688,6 +1691,8 @@ class Session:
             return self.payload()
         if action == "capture_component":
             return self.capture_component(data)
+        if action == "insert_catalog_component":
+            return self._insert_catalog_component(data)
         if action in ("publish_link_source", "external_component", "insert_component", "insert_derive",
                       "refresh_link", "break_link"):
             return self.external_component_action(action, data)
@@ -2503,8 +2508,69 @@ class Session:
         self._mark_document_modified()
         return self.payload()
 
+    def _insert_catalog_component(self, data: dict) -> dict:
+        reference, entry = _catalog.load(
+            data.get("catalog_id"), data.get("version"), data.get("source"), data.get("entry_id")
+        )
+        if self.assembly is None:
+            raise ValueError("capture a grounded assembly component first")
+        source = Session(document_backup_path=self.document_backup_path)
+        parent = data.get("parent")
+        origin = data.get("origin", [0, 0, 0])
+        if entry["kind"] == "fastener":
+            parent = _identifier(data.get("host_component"), "host component id")
+            host = self.components.get(parent)
+            hole_id = _identifier(data.get("hole_id"), "host hole id")
+            history = host["history"] if host else []
+            index = next((i for i, node in enumerate(history)
+                          if node["id"] == hole_id and node["op"] == "hole"), None)
+            if index is None:
+                raise ValueError("host hole reference does not exist or was deleted")
+            node = history[index]
+            prefix = _fresh_dag(history[:index])
+            target = node["params"].get("body_id", prefix.active_body_id)
+            captured = host.get("body_id", _fresh_dag(history).active_body_id)
+            if target != captured or parent not in self.component_bodies:
+                raise ValueError("host hole reference does not belong to the selected component body")
+            params = copy.deepcopy(node["params"])
+            if node.get("query"):
+                resolved = self.dag.safe.resolve_surface_query(prefix.bodies[target], node["query"])
+                params["origin"] = resolved["point"]
+                params["direction"] = [-value for value in resolved["normal"]]
+            point, axis = _catalog.hole_frame(
+                self.component_bodies[parent], params, entry["dimensions"]["d"]["value"]
+            )
+            body = self.dag.safe.Solid(
+                "occt", _catalog.fastener_shape(entry, point, axis), native_exact=True
+            )
+            self.dag.safe.validate_native_solid(body)
+            source.apply("import_step", {
+                "brep": self.dag.safe.serialize_native_brep(body), "units": "mm", "new_body": True,
+            })
+            origin = [0, 0, 0]
+        elif entry["kind"] == "mock":
+            source.apply("import_solid", {
+                "format": "iges", "source": base64.b64encode(_catalog.mock_bytes(entry)).decode("ascii"),
+            })
+        else:
+            raise ValueError("source unavailable: unsupported catalog entry")
+        source.link_source_id = hashlib.sha256(
+            json.dumps(reference, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:32]
+        source.document_name = entry["label"][:120]
+        document, _ = source._document_bytes()
+        proposed = copy.copy(self)
+        result = proposed.external_component_action("insert_component", {
+            "id": data.get("id"), "parent": parent, "origin": origin,
+            "name": entry["label"][:100], "source": document,
+        }, catalog=reference)
+        for key in ("components", "component_bodies", "assembly", "_measurement_cache",
+                    "_document_integrity_state", "_validated_document_digest"):
+            setattr(self, key, getattr(proposed, key))
+        return result
+
     @_session_locked
-    def external_component_action(self, action: str, data: dict) -> dict:
+    def external_component_action(self, action: str, data: dict, *, catalog: dict | None = None) -> dict:
         if action == "publish_link_source":
             if not self.dag.bodies:
                 raise ValueError("create a solid body before publishing a link source")
@@ -2580,6 +2646,9 @@ class Session:
             "external": {"kind": kind, "source_id": source_id, "revision": revision,
                          "body_id": body_id, "linked": True},
         }
+        if catalog is not None:
+            proposed[pid]["external"]["catalog"] = _catalog.validate_reference(catalog)
+            proposed[pid]["external"]["linked"] = False
         if existing is None:
             joint_id = _identifier(data.get("joint_id") or f"link_{pid}", "joint id")
             definition["parts"].append(
@@ -2796,8 +2865,10 @@ class Session:
         if not 1 <= len(name) <= 120 or not 0 < len(source) <= candidate.safe.MAX_EXCHANGE_BYTES:
             raise DocumentError("invalid_exchange", "invalid exchange filename or size")
         try:
-            if suffix == "dxf":
-                candidate.add("sketch", _dxf_sketch(source))
+            if suffix in {"dxf", "dwg"}:
+                candidate.add("sketch", _dxf_sketch(
+                    _exchange.convert_dwg(source, "DXF") if suffix == "dwg" else source
+                ))
             elif suffix in candidate.safe.EXCHANGE_SOLID_FORMATS:
                 candidate.add("import_solid", {
                     "format": suffix, "source": base64.b64encode(source).decode("ascii"),
@@ -3687,6 +3758,7 @@ class Session:
 
 SESSION = Session()
 _exchange = _load_module("phase7_exchange", HERE.parent / "phase7" / "exchange.py")
+_catalog = _load_module("phase7_catalog", HERE.parent / "phase7" / "catalog.py")
 
 EXCHANGE_ROUTES = {
     "/api/export", "/api/insert/svg", "/api/insert/dxf",
@@ -6265,13 +6337,15 @@ class Handler(BaseHTTPRequestHandler):
                     result = _exchange.export_step(SESSION, path, data.get("scope", "active"))
                 elif format == "dxf":
                     result = _exchange.export_design_dxf(SESSION, path)
+                elif format == "dwg":
+                    result = _exchange.export_design_dwg(SESSION, path)
                 elif format == "sketch-dxf":
                     sketch = data.get("sketch")
                     if not isinstance(sketch, str) or not sketch:
                         raise ValueError("sketch id is required for sketch-dxf")
                     result = _exchange.export_sketch_dxf(SESSION, path, sketch)
                     result["format"] = "sketch-dxf"
-                elif format in {"stl", "obj", "3mf", "iges", "usdz"}:
+                elif format in {"stl", "obj", "3mf", "iges", "usdz", "fbx", "sat"}:
                     result = _exchange.export_body(SESSION, path, format)
                 else:
                     raise ValueError("unsupported export format")

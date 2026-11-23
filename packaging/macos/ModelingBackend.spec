@@ -81,6 +81,12 @@ if not assimp.is_file():
     raise RuntimeError(f"required native Assimp CLI is missing: {assimp}")
 binaries.append((str(assimp), "cmeel.prefix/bin"))
 
+for name in ("dwgread", "dwg2dxf", "dxf2dwg"):
+    executable = PACKAGE_DIR / "build" / "libredwg" / "bin" / name
+    if not executable.is_file():
+        raise RuntimeError(f"required native LibreDWG CLI is missing: {executable}")
+    binaries.append((str(executable), "libredwg/bin"))
+
 for relative in ("share/pinocchio", "share/coal", "share/urdfdom", "share/eigenpy", "share/assimp", "share/doc/assimp"):
     resource = CMEEL_PREFIX / relative
     if resource.is_dir():
