@@ -1414,7 +1414,7 @@ def _fbx_triangles(path: Path, source: bytes):
     output = path.with_suffix(".json")
     try:
         subprocess.run(
-            [reader, "export", str(path), str(output), "-fassjson"],
+            [reader, "export", str(path), str(output), "-fassjson", "-tri"],
             cwd=path.parent, check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=_assimp_environment(reader),
         )

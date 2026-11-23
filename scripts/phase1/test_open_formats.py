@@ -29,8 +29,11 @@ import viewer
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "open-formats"
+APPLICATION_FIXTURES = Path(__file__).resolve().parent / "fixtures/legal-import/f7-applications"
+AUTODESK_FBX = "maya-cube.fbx"
 HASHES = {name: digest for digest, name in
           (line.split() for line in (FIXTURES / "SHA256SUMS").read_text().splitlines())}
+HASHES[AUTODESK_FBX] = "00a26466be678131f143a1fa29804eab09a7520f40787c7dc51f5b4bb9e6b98c"
 BOX = ((0, 0, 0), (10, 10, 10))
 RHINO_NATIVE = "rhino-native-extrusion.3dm"
 RHINO_NATIVE_BOUNDS = (
@@ -53,11 +56,12 @@ CASES = {
     ),
     "sat-open.sat": (True, BOX, 1000, (8, 12, 6), 0),
     "fbx-open.fbx": (False, BOX, 1000, (8, 18, 12), 0),
+    AUTODESK_FBX: (False, ((-5, -5, -5), (5, 5, 5)), 1000, (8, 18, 12), 0),
 }
 
 
 def source_bytes(name):
-    source = (FIXTURES / name).read_bytes()
+    source = ((APPLICATION_FIXTURES if name == AUTODESK_FBX else FIXTURES) / name).read_bytes()
     if hashlib.sha256(source).hexdigest() != HASHES[name]:
         raise AssertionError(f"fixture hash mismatch: {name}")
     return source
@@ -109,7 +113,7 @@ class OpenFormatsTests(unittest.TestCase):
             for index in range(1, entities.Extent() + 1)
         ), cylinders)
 
-    def check_open(self, name, *, extra_invalid=()):
+    def check_open(self, name, *, extra_invalid=(), expected_errors=None):
         source = source_bytes(name)
         route = "/api/exchange/open?" + urlencode({"filename": name})
         status, raw = self.request(route, source, "application/octet-stream")
@@ -120,14 +124,18 @@ class OpenFormatsTests(unittest.TestCase):
         active = self.request("/api/session")
         document = self.request("/api/document")
         self.assertEqual(self.session.document_backup_path.read_bytes(), saved)
+        saved_sha256 = hashlib.sha256(saved).hexdigest()
 
         for invalid in (source[:-80], b"not a CAD file", *extra_invalid):
             status, raw = self.request(route, invalid, "application/octet-stream")
             self.assertEqual(status, 400, raw)
             self.assertEqual(json.loads(raw)["code"], "invalid_exchange")
+            if expected_errors and invalid in expected_errors:
+                self.assertEqual(json.loads(raw)['error'], expected_errors[invalid])
             self.assertEqual(self.request("/api/session"), active)
             self.assertEqual(self.request("/api/document"), document)
             self.assertEqual(self.session.document_backup_path.read_bytes(), saved)
+            self.assertEqual(hashlib.sha256(self.session.document_backup_path.read_bytes()).hexdigest(), saved_sha256)
 
         status, raw = self.request("/api/document/import", saved)
         self.assertEqual(status, 200, raw)
@@ -411,13 +419,27 @@ class OpenFormatsTests(unittest.TestCase):
     def test_open_fbx(self):
         self.check_open("fbx-open.fbx")
 
+    def test_open_autodesk_fbx(self):
+        source = source_bytes(AUTODESK_FBX)
+        units = b'P: "UnitScaleFactor", "double", "Number", "",1'
+        self.assertEqual(source.count(units), 1)
+        nonfinite = source.replace(units, units + b'e309')
+        self.check_open(AUTODESK_FBX, extra_invalid=(nonfinite, b''), expected_errors={
+            nonfinite:'FBX import rejected: FBX unit scale must be positive and finite',
+            b'':'exchange file must be between 1 byte and 2 MiB'})
+
     def test_open_fbx_independent_scene(self):
+        self.assert_ufbx_cube("fbx-open.fbx", BOX, 12, 3)
+
+    def test_open_autodesk_fbx_independent_scene(self):
+        self.assert_ufbx_cube(AUTODESK_FBX, ((-5, -5, -5), (5, 5, 5)), 6, 4)
+
+    def assert_ufbx_cube(self, name, bounds, faces, face_size):
         import numpy as np
         import ufbx
 
-        name = "fbx-open.fbx"
         source_bytes(name)
-        scene = ufbx.load_file(str(FIXTURES / name))
+        scene = ufbx.load_file(str((APPLICATION_FIXTURES if name == AUTODESK_FBX else FIXTURES) / name))
         node, = [node for node in scene.nodes if not node.is_root]
         mesh, = scene.meshes
         self.assertEqual(node.mesh.element_id, mesh.element_id)
@@ -425,22 +447,25 @@ class OpenFormatsTests(unittest.TestCase):
         self.assertEqual(node.node_to_world, identity)
         self.assertEqual(node.geometry_to_world, identity)
         self.assertEqual(scene.settings.unit_meters, 0.01)
-        self.assertEqual((mesh.num_vertices, mesh.num_faces, mesh.num_triangles), (8, 12, 12))
+        self.assertEqual((mesh.num_vertices, mesh.num_faces, mesh.num_triangles), (8, faces, 12))
         points = np.array(list(mesh.vertices)) * (scene.settings.unit_meters * 1000)
         self.assertEqual(set(map(tuple, points)), {
-            (x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)
+            (x, y, z) for x in (bounds[0][0], bounds[1][0])
+            for y in (bounds[0][1], bounds[1][1]) for z in (bounds[0][2], bounds[1][2])
         })
         center = points.mean(axis=0)
         indices = list(mesh.vertex_indices)
         volume = 0
         for face in mesh.faces:
-            self.assertEqual(face.num_indices, 3)
-            a, b, c = points[indices[face.index_begin:face.index_begin + face.num_indices]]
-            self.assertGreater(np.dot(np.cross(b - a, c - a), (a + b + c) / 3 - center), 0)
-            volume += np.dot(a, np.cross(b, c)) / 6
+            self.assertEqual(face.num_indices, face_size)
+            polygon = points[indices[face.index_begin:face.index_begin + face.num_indices]]
+            for index in range(1, face_size - 1):
+                a, b, c = polygon[[0, index, index + 1]]
+                self.assertGreater(np.dot(np.cross(b - a, c - a), (a + b + c) / 3 - center), 0)
+                volume += np.dot(a, np.cross(b, c)) / 6
         self.assertAlmostEqual(volume, 1000, places=6)
         print(f"INDEPENDENT ufbx {version('ufbx')}: {name}; one identity mesh node, "
-              f"8 vertices, 12 outward triangles, 1000 mm³, sha256={HASHES[name]}", flush=True)
+              f"8 vertices, {faces} source faces, 12 outward triangles, 1000 mm³, sha256={HASHES[name]}", flush=True)
 
 
 if __name__ == "__main__":

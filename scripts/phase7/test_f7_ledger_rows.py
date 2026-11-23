@@ -40,7 +40,10 @@ from OCP.TopoDS import TopoDS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase1"))
 import viewer
-from test_open_formats import source_bytes as open_format_source
+from test_open_formats import (
+    APPLICATION_FIXTURES, AUTODESK_FBX, RHINO_NATIVE, RHINO_NATIVE_BOUNDS,
+    source_bytes as open_format_source,
+)
 
 kernel = viewer._kinematics
 
@@ -674,7 +677,7 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                              vertices=len(points), distinct_corners=len(set(map(tuple, points))),
                              format_version=format_version)
 
-    def check_open(self, filename, raw, expected_exact=None):
+    def check_open(self, filename, raw, expected_exact=None, bounds=((0, 0, 0), (10, 10, 10)), volume=1000):
         route = "/api/exchange/open?" + urlencode({"filename": filename})
         payload = self.request(route, raw)
         self.assertEqual(payload["document"]["units"], "mm")
@@ -684,8 +687,8 @@ class F7ExchangeLedgerRows(F7HTTPTests):
             self.assertEqual(payload["backend"], "occt")
             self.assertTrue(payload["manifold"])
         np.testing.assert_allclose([payload["bbox"]["min"], payload["bbox"]["max"]],
-                                   [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
-        self.assertAlmostEqual(payload["volume"], 1000, delta=1e-6)
+                                   bounds, atol=1e-6, rtol=0)
+        self.assertAlmostEqual(payload["volume"], volume, delta=1e-6)
         bad = raw[:raw.rfind(b"\nf ")] if filename.endswith(".obj") else raw[:-80]
         rejected = self.reject_request(route, bad)
         self.assertEqual(rejected["code"], "invalid_exchange")
@@ -696,7 +699,8 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                    "obj": "mesh must contain one closed manifold shell",
                    "3dm": "Rhino archive is missing its end-of-file record or is truncated",
                    "sat": "SAT is missing End-of-ACIS-data",
-                   "stl": "STL is truncated or has invalid framing"}
+                   "stl": "STL is truncated or has invalid framing",
+                   "fbx": "FBX import requires a complete ASCII 7.x scene with a declared unit scale"}
         if suffix in reasons:
             self.assertEqual(rejected["error"], prefix + reasons[suffix])
         return rejected
@@ -833,11 +837,16 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         return result["sketch"]["node_id"]
 
     def test_cmd_f7_format_open_rhino(self):
-        raw = open_format_source("rhino-open.3dm")
+        raw = open_format_source(RHINO_NATIVE)
         self.assertTrue(raw.startswith(b"3D Geometry File Format       80"))
-        print(f"OPEN SOURCE rhino-open.3dm author=rhino3dm 8.35.0 / McNeel reference library (MIT); "
-              f"3DM v8; mm; CC0-1.0; sha256={hashlib.sha256(raw).hexdigest()}; NOT Rhino GUI-authored", flush=True)
-        self.check_open("rhino-open.3dm", raw, expected_exact=True)
+        manifest = json.loads((APPLICATION_FIXTURES / 'provenance.json').read_bytes())['files'][RHINO_NATIVE]
+        self.assertEqual(manifest['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertIn(manifest['application_build'].encode(), raw)
+        np.testing.assert_allclose(manifest['bounds_mm'], RHINO_NATIVE_BOUNDS, atol=1e-6, rtol=0)
+        print('OPEN SOURCE ' + json.dumps({'filename':RHINO_NATIVE, 'sha256':hashlib.sha256(raw).hexdigest(),
+                                         **manifest}, sort_keys=True), flush=True)
+        volume = math.prod(hi - lo for lo, hi in zip(*RHINO_NATIVE_BOUNDS, strict=True))
+        self.check_open(RHINO_NATIVE, raw, expected_exact=True, bounds=RHINO_NATIVE_BOUNDS, volume=volume)
 
     def test_cmd_f7_format_open_sat(self):
         raw = open_format_source("sat-open.sat")
@@ -848,12 +857,17 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.check_open("sat-open.sat", raw, expected_exact=True)
 
     def test_cmd_f7_format_open_fbx(self):
-        raw = open_format_source("fbx-open.fbx")
+        raw = open_format_source(AUTODESK_FBX)
         self.assertTrue(raw.startswith(b"; FBX 7.5.0 project file"))
-        self.assertIn(b"Created by the Open Asset Import Library (Assimp)", raw)
-        print("FBX SOURCE author=cmeel-assimp 6.0.5 license=CC0-1.0 "
-              f"native_version=7.5 sha256={hashlib.sha256(raw).hexdigest()}; NOT Autodesk-authored", flush=True)
-        rejected = self.check_open("fbx-open.fbx", raw, expected_exact=False)
+        manifest = json.loads((APPLICATION_FIXTURES / 'provenance.json').read_bytes())['files'][AUTODESK_FBX]
+        self.assertEqual(manifest['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(manifest['license'], 'MIT OR Unlicense')
+        self.assertIn(('Creator: "' + manifest['creator'] + '"').encode(), raw)
+        for field, value in [('ApplicationVendor','Autodesk'), ('ApplicationName','Maya'), ('ApplicationVersion','201900')]:
+            self.assertRegex(raw.decode(), 'Original\\|' + field + r'",[^\n]*"' + value + '"')
+        print('FBX SOURCE ' + json.dumps(manifest, sort_keys=True), flush=True)
+        rejected = self.check_open(AUTODESK_FBX, raw, expected_exact=False,
+                                   bounds=manifest['geometry']['bounds_mm'])
         self.assertEqual(rejected["code"], "invalid_exchange")
         self.assertTrue(rejected["error"].startswith("FBX import rejected:"), rejected)
 
