@@ -2871,7 +2871,7 @@ class Session:
                 candidate.add("sketch", _dxf_sketch(
                     _exchange.convert_dwg(source, "DXF") if suffix == "dwg" else source
                 ))
-            elif suffix in candidate.safe.EXCHANGE_SOLID_FORMATS:
+            elif suffix in candidate.safe.EXCHANGE_BODY_FORMATS:
                 candidate.add("import_solid", {
                     "format": suffix, "source": base64.b64encode(source).decode("ascii"),
                 })

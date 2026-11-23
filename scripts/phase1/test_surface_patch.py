@@ -8,11 +8,16 @@ import sys
 import unittest
 from pathlib import Path
 
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import GeomAbs_Cylinder
-from OCP.TopAbs import TopAbs_REVERSED, TopAbs_WIRE
+from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_WIRE
+from OCP.TopExp import TopExp
+from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from OCP.gp import gp_Pnt, gp_Vec
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +48,8 @@ ROWS = {
     "CMD-SU-SURFACE-FORM-MESH-VALIDATE-IMPORTED-MODEL": "test_validate_model",
     "CMD-SU-SURFACE-OFFSET": "test_surface_offset",
 }
+
+VALIDATION_FIXTURES = ("validate-open-shell.brep", "validate-gapped-shell.brep")
 
 
 def square(x0, y0, x1, y1, z=0):
@@ -211,11 +218,19 @@ class SurfacePatchRowTests(unittest.TestCase):
 
     def test_untrim(self):
         self.sheet()
-        self.op("surface_trim", center=[5, 5, 0], radius=3)
+        trimmed = self.op("surface_trim", center=[5, 5, 0], radius=3)
         self.rejected(lambda: self.session.apply("surface_untrim", {"edge_point": [10, 5, 0]}))
         self.rejected(lambda: self.session.apply("surface_untrim", {"edge_point": [12, 5, 0]}),
                       "selected point is not on an inner trim loop of the surface")
-        ident = self.op("surface_untrim", edge_point=[8, 5, 0])
+        self.sheet(12, 0, 22, 10)
+        foreign = self.op("surface_trim", center=[17, 5, 0], radius=3)
+        foreign_frame = next(f for f in self.session.dag.body_meshes[foreign]["edge_frames"] if not f["is_straight"])
+        self.rejected(lambda: self.session.apply("surface_untrim", {
+            "source_body_ids": [trimmed],
+            "edge_ref": {"body_id": foreign, "edge_id": foreign_frame["id"]},
+        }), r"^selected edge does not belong to the untrim source surface$")
+        circle = next(f for f in self.session.dag.body_meshes[trimmed]["edge_frames"] if not f["is_straight"])
+        ident = self.op("surface_untrim", source_body_ids=[trimmed], edge_ref={"body_id": trimmed, "edge_id": circle["id"]})
         self.close(self.props(ident)["area_mm2"], 100)
         self.assertEqual(self.report(ident)["faces"][0]["loops"], 1)
         self.assertEqual(len(self.native_faces(ident)), 1)
@@ -455,6 +470,20 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("surface_continuity_patch", {
             "source_body_ids": [deleted], "edge_point": [0, 5, 0], "continuity": mode,
         }), f"surface_continuity_patch references missing body id '{deleted}'")
+        box = self.op("box", length=10, width=10, height=10, new_body=True)
+        frames = self.session.dag.body_meshes[box]["face_frames"]
+        y10 = next(f["id"] for f in frames if f["centroid"][1] == 10)
+        shell = self.op("remove_faces", face_ids=[y10])
+        previous = self.session.dag.body_meshes[shell]["face_frames"]
+        face = previous[-1]
+        original = next(f["id"] for f in frames if f["centroid"] == face["centroid"])
+        self.assertTrue(self.session.edit(self.session.dag.order[-1], {"face_ids": [y10, original]})["ok"])
+        current = self.session.dag.body_meshes[shell]["face_frames"]
+        self.assertEqual(len(current), len(previous) - 1)
+        self.assertNotIn(face["centroid"], [f["centroid"] for f in current])
+        self.rejected(lambda: self.session.apply("surface_continuity_patch", {
+            "source_body_ids": [shell], "face_id": face["id"], "continuity": mode,
+        }), rf"^continuity patch source face F{face['id'] + 1} is unavailable$")
 
     def test_continuity_g0(self):
         a, b, out = self.continuity_pair("g0")
@@ -558,9 +587,13 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_zebra_curvature_map_isocurve(self):
         a, b, _ = self.continuity_pair("g2")
         zebra_seams = []
+        view = gp_Vec(1, 2, 3)
         for analysis, mode in (("environment_map_isocurve_zebra", "zebra"), ("environment_map_isocurve_zebra", "isocurve"), ("curvature_comb_map", "map")):
             for ident in (a, b):
-                out = self.read_only(analysis, {"body_id": ident, "face_id": 0, "mode": mode})
+                params = {"body_id": ident, "face_id": 0, "mode": mode}
+                if mode == "zebra":
+                    params["view_direction"] = view.Coord()
+                out = self.read_only(analysis, params)
                 self.assertEqual(out.get("mode"), mode)
                 mesh = self.session.dag.body_meshes[ident]
                 samples, = out["scalar_maps"]
@@ -570,6 +603,20 @@ class SurfacePatchRowTests(unittest.TestCase):
                     for i in seam:
                         self.close(samples["values"][i], 0.02)
                 elif mode == "zebra":
+                    face = self.native_faces(ident)[0]
+                    surface = BRepAdaptor_Surface(face)
+                    projection_surface = BRep_Tool.Surface_s(face)
+                    for i in seam:
+                        vertex = samples["vertex_indices"][i]
+                        point = gp_Pnt(*mesh["positions"][3 * vertex:3 * vertex + 3])
+                        projection = GeomAPI_ProjectPointOnSurf(point, projection_surface)
+                        self.assertGreater(projection.NbPoints(), 0)
+                        u, v = projection.LowerDistanceParameters()
+                        normal = surface.DN(u, v, 1, 0).Crossed(surface.DN(u, v, 0, 1)).Normalized()
+                        reflected = view.Normalized().Mirrored(normal)
+                        self.close(samples["values"][i], (1 + math.sin(12 * math.atan2(reflected.X(), reflected.Y()))) / 2)
+                        for actual, component in zip(samples["rgb"][i], reflected.Coord()):
+                            self.close(2 * actual - 1, component)
                     zebra_seams.append([(samples["values"][i], *samples["rgb"][i]) for i in seam])
                 else:
                     surface = BRepAdaptor_Surface(self.native_faces(ident)[0])
@@ -593,43 +640,57 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.roundtrip()
 
     def test_validate_model(self):
-        box = self.op("box", length=10, width=10, height=10)
-        frames = self.session.dag.body_meshes[box]["face_frames"]
-        y10 = next(f["id"] for f in frames if abs(f["centroid"][1] - 10) < 1e-6 and f["normal"][1] > .999)
-        shell = self.op("remove_faces", face_ids=[y10])
+        def open_fixture(filename):
+            fixture = HERE / "fixtures" / filename
+            source = fixture.read_bytes()
+            out = self.session.open_exchange(filename, source)
+            self.assertEqual([n["op"] for n in out["history"]], ["import_solid"])
+            ident = out["active_body_id"]
+            self.assertEqual(self.session.dag.bodies[ident].kind, "sheet")
+            return ident, fixture, source
+
+        shell, fixture, source = open_fixture(VALIDATION_FIXTURES[0])
+        faces = self.native_faces(shell)
+        self.assertEqual(len(faces), 5)
+        for face in faces:
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, props)
+            self.assertLess(props.CentreOfMass().Y(), 10 - 1e-6)
+        incident_faces = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(self.session.dag.bodies[shell].raw, TopAbs_EDGE, TopAbs_FACE, incident_faces)
+        self.assertEqual(sum(incident_faces.FindFromIndex(i).Extent() == 1
+                             for i in range(1, incident_faces.Extent() + 1)), 4)
         out = self.read_only("surface_validate", {"body_ids": [shell]})
         self.assertEqual((out["face_count"], out["free_edge_count"], out["closed_solid"], out["auto_repair"]), (5, 4, False, False))
+        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 98}),
+                      r"^validation target face is unavailable$")
+        self.assertEqual(fixture.read_bytes(), source)
+        self.roundtrip()
         a, b = self.sheet(20, 0, 30, 10), self.sheet(30.02, 0, 40, 10)
         gap = self.read_only("surface_validate", {"body_ids": [a, b]})
         self.assertEqual(gap["gap_count"], 1)
         self.close(gap["gaps"][0]["distance_mm"], 0.02)
         self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": ["missing"]}))
-        self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [shell], "face_id": 98}),
-                      "validation target face is unavailable")
-        self.roundtrip()
 
-        self.setUp()
-        faces = [
-            [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)],
-            [(0, 0, 0), (0, 0, 10), (10, 0, 10), (10, 0, 0)],
-            [(0, 10, 0), (10, 10, 0), (10, 10, 10), (0, 10, 10)],
-            [(0, 10, 10), (0, 0, 10.02), (10, 0, 10.02), (10, 10, 10)],
-            [(0, 0, 0), (0, 10, 0), (0, 10, 10), (0, 0, 10)],
-            [(10, 0, 0), (10, 0, 10), (10, 10, 10), (10, 10, 0)],
-        ]
-        ids = [self.op("surface_patch", edges=[[list(a), list(b)] for a, b in zip(f, f[1:] + f[:1])]) for f in faces]
-        flawed = self.op("surface_stitch", source_body_ids=ids, tolerance=0.001)
+        flawed, fixture, source = open_fixture(VALIDATION_FIXTURES[1])
         out = self.read_only("surface_validate", {"body_ids": [flawed]})
         self.assertEqual((out["face_count"], out["gap_count"], out["auto_repair"]), (6, 1, False))
         witness, = out["gaps"]
         self.assertEqual({witness["edge_a_ref"], witness["edge_b_ref"]}, {"F2.E2", "F4.E2"})
+        faces = self.native_faces(flawed)
+        subshapes = self.session.dag.safe._brep_features().subshapes
+        edge_a, edge_b = (subshapes(faces[i], TopAbs_EDGE)[1] for i in (1, 3))
+        measured = BRepExtrema_DistShapeShape(edge_a, edge_b)
+        self.assertTrue(measured.IsDone())
+        self.close(measured.Value(), 0.02)
         self.close(witness["distance_mm"], 0.02)
         for point in witness["edge_a"]:
             self.close(min(math.dist(point, other) for other in witness["edge_b"]), 0.02)
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 3})["gaps"], out["gaps"])
         self.assertEqual(self.read_only("surface_validate", {"body_ids": [flawed], "face_id": 0})["gaps"], [])
         self.rejected(lambda: self.session.analyze("surface_validate", {"body_ids": [flawed], "face_id": 98}),
-                      "validation target face is unavailable")
+                      r"^validation target face is unavailable$")
+        self.assertEqual(fixture.read_bytes(), source)
         self.roundtrip()
 
     def test_surface_offset(self):

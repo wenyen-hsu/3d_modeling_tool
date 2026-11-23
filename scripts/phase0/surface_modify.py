@@ -11,6 +11,8 @@ except NameError:  # pragma: no cover - direct import
 
 SOURCES = field("json", [], "Source bodies (blank = active)", "來源本體（留白為作用中）", reference="bodies")
 EDGE_POINT = lambda default: field("vector3", default, "Point on edge", "邊上點")
+EDGE_REF = field("json", None, "Native edge reference", "原生邊參照", reference="edge_ref")
+FACE_ID = field("integer", None, "Source face ID", "來源面 ID", minimum=0, optional=True, reference="face")
 KEEP = lambda default: field("boolean", default, "Keep source bodies", "保留來源本體")
 
 OPS = {
@@ -20,7 +22,7 @@ OPS = {
     "surface_fillet": ("Surface Fillet", "曲面圓角", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([0, 0, 5]), "radius": field("number", 2, "Radius", "半徑", **POSITIVE), "keep_sources": KEEP(False)}),
     "surface_chamfer": ("Surface Chamfer", "曲面倒角", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([0, 0, 5]), "distance": field("number", 2, "Distance", "距離", **POSITIVE), "keep_sources": KEEP(False)}),
     "surface_trim": ("Surface Trim", "曲面修剪", "sheet", {"source_body_ids": SOURCES, "center": field("vector3", [5, 5, 0], "Trim circle center", "修剪圓心"), "radius": field("number", 3, "Trim circle radius", "修剪圓半徑", **POSITIVE), "keep": field("enum", "outside", "Keep region", "保留區域", enum=["outside", "inside"]), "keep_sources": KEEP(False)}),
-    "surface_untrim": ("Surface Untrim", "曲面取消修剪", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([8, 5, 0]), "keep_sources": KEEP(False)}),
+    "surface_untrim": ("Surface Untrim", "曲面取消修剪", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([8, 5, 0]), "edge_ref": EDGE_REF, "keep_sources": KEEP(False)}),
     "surface_extend": ("Surface Extend", "曲面延伸", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([10, 5, 0]), "distance": field("number", 5, "Distance", "距離", **POSITIVE), "keep_sources": KEEP(False)}),
     "surface_stitch": ("Stitch", "縫合", "sheet", {"source_body_ids": SOURCES, "tolerance": field("number", 0.001, "Tolerance (mm)", "容差（mm）", **POSITIVE), "keep_sources": KEEP(False)}),
     "surface_unstitch": ("Unstitch", "拆縫", "sheet", {"source_body_ids": SOURCES, "mode": field("enum", "edge", "Selection", "選取", enum=["edge", "face"]), "edge_point": EDGE_POINT([10, 5, 0]), "face_ids": field("json", [], "Faces to detach", "要拆出的面", reference="faces"), "keep_sources": KEEP(False)}),
@@ -29,7 +31,7 @@ OPS = {
     "surface_scale": ("Surface Scale", "曲面縮放", "sheet", {"source_body_ids": SOURCES, "factor": field("number", 2, "Factor", "比例", **POSITIVE), "origin": field("vector3", [0, 0, 0], "Origin", "原點"), "keep_sources": KEEP(False)}),
     "surface_split": ("Split Face / Body", "分割面／本體", "sheet", {"source_body_ids": SOURCES, "mode": field("enum", "face", "Mode", "模式", enum=["face", "body"]), "plane_origin": field("vector3", [5, 0, 0], "Plane origin", "平面原點"), "plane_normal": field("vector3", [1, 0, 0], "Plane normal", "平面法向"), "keep_sources": KEEP(False)}),
     "surface_quadratic_patch": ("Parametric Patch z=a·u²+b·u", "參數曲面片 z=a·u²+b·u", "sheet", {"u_range": field("json", [-10, 0], "u range (x, mm)", "u 範圍（x，mm）"), "v_range": field("json", [0, 10], "v range (y, mm)", "v 範圍（y，mm）"), "a": field("number", 0.01, "a (1/mm)", "a（1/mm）"), "b": field("number", 0, "b", "b"), "keep_sources": KEEP(True)}),
-    "surface_continuity_patch": ("Patch with Continuity", "連續性修補", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([0, 5, 0]), "continuity": field("enum", "g2", "Continuity", "連續性", enum=["g0", "g1", "g2"]), "length": field("number", 10, "Patch width", "修補寬度", **POSITIVE), "angle_deg": field("number", 5.710593137499643, "G0 deflection angle", "G0 偏折角", minimum=-80, maximum=80), "curvature": field("number", 0.04, "G1 patch curvature (1/mm)", "G1 修補曲率（1/mm）"), "keep_sources": KEEP(True)}),
+    "surface_continuity_patch": ("Patch with Continuity", "連續性修補", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([0, 5, 0]), "face_id": FACE_ID, "continuity": field("enum", "g2", "Continuity", "連續性", enum=["g0", "g1", "g2"]), "length": field("number", 10, "Patch width", "修補寬度", **POSITIVE), "angle_deg": field("number", 5.710593137499643, "G0 deflection angle", "G0 偏折角", minimum=-80, maximum=80), "curvature": field("number", 0.04, "G1 patch curvature (1/mm)", "G1 修補曲率（1/mm）"), "keep_sources": KEEP(True)}),
     "surface_patch_interior": ("Patch with Rails / Points", "內部導軌／點修補", "sheet", {"edges": field("json", [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], "Closed boundary polygon", "閉合邊界多邊形"), "rails": field("json", [[[2.5, 0, 0], [2.5, 5, 1], [2.5, 10, 0]], [[7.5, 0, 0], [7.5, 5, 1], [7.5, 10, 0]]], "Interior rails", "內部導軌"), "points": field("json", [[5, 5, 1.2], [5, 2.5, 0.9]], "Interior points", "內部點"), "keep_sources": KEEP(True)}),
 }
 CREATE = ("surface_quadratic_patch", "surface_patch_interior")
@@ -321,19 +323,20 @@ def _trim(face_shape, p):
     return _single_sheet(res, "trim")
 
 
-def _untrim(shape, point):
+def _untrim(shape, point, edge=None):
     from OCP.BRep import BRep_Tool
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
     from OCP.BRepTools import BRepTools
     from OCP.ShapeFix import ShapeFix_Face
     from OCP.TopAbs import TopAbs_WIRE
-    v = _vertex(vector(point, "edge point"))
+    v = _vertex(vector(point, "edge point")) if edge is None else None
     for face in _faces(shape):
         outer = BRepTools.OuterWire_s(face)
         for wire in subshapes(face, TopAbs_WIRE):
             if wire.IsSame(outer):
                 continue
-            if _dist(v, wire) <= 1e-3:
+            if (any(edge.IsSame(candidate) for candidate in _edges(wire)) if edge is not None
+                    else _dist(v, wire) <= 1e-3):
                 mk = BRepBuilderAPI_MakeFace(BRep_Tool.Surface_s(face), outer, True)
                 fix = ShapeFix_Face(mk.Face())
                 fix.Perform()
@@ -342,7 +345,7 @@ def _untrim(shape, point):
                     new = new.Reversed()
                 others = [f for f in _faces(shape) if not f.IsSame(face)]
                 return _single_sheet(_sew([new, *others], 1e-6)[0], "untrim") if others else new
-    raise ValueError("selected point is not on an inner trim loop of the surface")
+    raise ValueError(f"selected {'edge' if edge is not None else 'point'} is not on an inner trim loop of the surface")
 
 
 def _extend(shape, p):
@@ -522,9 +525,12 @@ def _seam(face, point):
 def continuity_patch(shape, p):
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     faces = _faces(shape)
-    if len(faces) != 1:
+    face_id = p.get("face_id")
+    if face_id is not None and not 0 <= face_id < len(faces):
+        raise ValueError(f"continuity patch source face F{face_id + 1} is unavailable")
+    if face_id is None and len(faces) != 1:
         raise ValueError("continuity patch needs one source surface face")
-    face = faces[0]
+    face = faces[0 if face_id is None else face_id]
     edge = _seam(face, p["edge_point"])
     c = BRepAdaptor_Curve(edge)
     L, theta = p["length"], math.radians(p["angle_deg"])
@@ -623,7 +629,7 @@ def source_ids(p, active=None):
     return ids
 
 
-def build(op, p, shapes, kinds):
+def build(op, p, shapes, kinds, *, untrim_edge=None):
     """Return a list of (kind, shape). ``shapes``/``kinds`` are keyed by the resolved source body ids."""
     if op == "surface_quadratic_patch":
         return [("sheet", quadratic_patch(p))]
@@ -650,7 +656,7 @@ def build(op, p, shapes, kinds):
     if op == "surface_trim":
         return [("sheet", _trim(src, p))]
     if op == "surface_untrim":
-        return [("sheet", _untrim(src, p["edge_point"]))]
+        return [("sheet", _untrim(src, p["edge_point"], untrim_edge))]
     if op == "surface_extend":
         return [("sheet", _extend(src, p))]
     if op == "surface_stitch":

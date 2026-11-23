@@ -1272,7 +1272,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             or len(encoded) > 4 * ((safe.MAX_EXCHANGE_BYTES + 2) // 3)
         ):
             raise HistoryReplayError("invalid exchange source")
-        return safe.import_exchange_solid(suffix, base64.b64decode(encoded, validate=True)), None
+        return safe.import_exchange_body(suffix, base64.b64decode(encoded, validate=True)), None
     if op == "native_compound":
         return safe.native_compound(bodies, p["body_ids"]), None
     if (op in NATIVE_MODIFY_OPS

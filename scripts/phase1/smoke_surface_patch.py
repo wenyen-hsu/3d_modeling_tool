@@ -22,7 +22,8 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_surface_patch import DEGENERATE_RULED, INTERIOR_PATCH, ROWS  # noqa: E402
+from test_surface_patch import DEGENERATE_RULED, INTERIOR_PATCH, ROWS, VALIDATION_FIXTURES  # noqa: E402
+from test_construction_planes_app import _canvas_pixel  # noqa: E402
 
 
 def sq(x0, y0, x1, y1, z=0):
@@ -38,16 +39,7 @@ G2 = ("surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"
 BOX = ("box", {"length": 10, "width": 10, "height": 10})
 STITCHED = [SHEET, ("surface_patch", sq(10, 0, 20, 10)),
             ("surface_stitch", {"source_body_ids": ["$0", "$1"]})]
-GAP_FACES = [
-    [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)],
-    [(0, 0, 0), (0, 0, 10), (10, 0, 10), (10, 0, 0)],
-    [(0, 10, 0), (10, 10, 0), (10, 10, 10), (0, 10, 10)],
-    [(0, 10, 10), (0, 0, 10.02), (10, 0, 10.02), (10, 10, 10)],
-    [(0, 0, 0), (0, 10, 0), (0, 10, 10), (0, 0, 10)],
-    [(10, 0, 0), (10, 0, 10), (10, 10, 10), (10, 10, 0)],
-]
-GAP_MODEL = [("surface_patch", {"edges": list(zip(face, face[1:] + face[:1]))}) for face in GAP_FACES]
-GAP_MODEL += [("surface_stitch", {"source_body_ids": [f"${i}" for i in range(6)], "tolerance": 0.001})]
+DELETED_FACE_SETUP = [("box", {**BOX[1], "new_body": True}), ("remove_faces", {"face_ids": "$y10"})]
 # row -> (setup, panel, op, valid params, invalid params)
 CASES = {
     "test_thicken": ([SHEET], "op", "surface_thicken", {"thickness": 2}, {"thickness": 0}),
@@ -55,7 +47,9 @@ CASES = {
     "test_surface_offset": ([SHEET], "op", "surface_offset", {"distance": 2}, {"distance": ""}),
     "test_fillet_chamfer": ([WALL_X, WALL_Y], "op", "surface_fillet", {"source_body_ids": ["$0", "$1"], "radius": 2}, {"source_body_ids": ["$0", "$1"], "radius": 11}),
     "test_trim": ([SHEET], "op", "surface_trim", {"center": [5, 5, 0], "radius": 3}, {"center": [50, 50, 0], "radius": 3}),
-    "test_untrim": ([SHEET, ("surface_trim", {"source_body_ids": ["$0"]})], "op", "surface_untrim", {"edge_point": [8, 5, 0]}, {"edge_point": [12, 5, 0]}),
+    "test_untrim": ([SHEET, ("surface_trim", {"source_body_ids": ["$0"]}), ("surface_patch", sq(12, 0, 22, 10)),
+                     ("surface_trim", {"source_body_ids": ["$2"], "center": [17, 5, 0]})],
+                    "op", "surface_untrim", {"source_body_ids": ["$1"]}, {"source_body_ids": ["$1"]}),
     "test_extend": ([SHEET], "op", "surface_extend", {"edge_point": [10, 5, 0], "distance": 5}, {"edge_point": [10, 5, 0], "distance": 0}),
     "test_stitch": ([SHEET, ("surface_patch", sq(10, 0, 20, 10)), ("surface_patch", sq(10, 0, 20, 10, 1))], "op", "surface_stitch",
                     {"source_body_ids": ["$0", "$1"], "tolerance": 0.001}, {"source_body_ids": ["$0", "$2"], "tolerance": 0.001}),
@@ -80,7 +74,7 @@ CASES = {
     "test_interior_rails_points": ([], "op", "surface_patch_interior", INTERIOR_PATCH,
                                    dict(INTERIOR_PATCH, points=[[15, 5, 2], INTERIOR_PATCH["points"][1]])),
     "test_zebra_curvature_map_isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra", {"body_id": "$1", "face_id": 0, "mode": "zebra"}, {"body_id": "$1", "face_id": 99, "mode": "zebra"}),
-    "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["$1"], "face_id": 98}),
+    "test_validate_model": ([], "analysis", "surface_validate", {"body_ids": ["$0"]}, {"body_ids": ["$0"], "face_id": 98}),
 }
 EXTRA_CASES = {
     "test_reverse_normal": {
@@ -112,8 +106,8 @@ EXTRA_CASES = {
                 {"source_body_ids": ["$0", "$1"], "tolerance": 0.0001}),
     },
     "test_validate_model": {
-        "gap": (GAP_MODEL, "analysis", "surface_validate", {"body_ids": ["$6"], "face_id": 3},
-                {"body_ids": ["$6"], "face_id": 98}),
+        "gap": ([], "analysis", "surface_validate", {"body_ids": ["$0"], "face_id": 3},
+                {"body_ids": ["$0"], "face_id": 98}),
     },
     "test_zebra_curvature_map_isocurve": {
         "isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra",
@@ -122,6 +116,13 @@ EXTRA_CASES = {
                 {"body_id": "$1", "face_id": 0, "mode": "map"}, {"body_id": "$1", "face_id": 99, "mode": "map"}),
     },
 }
+for grade in ("g0", "g1", "g2"):
+    test = f"test_continuity_{grade}"
+    EXTRA_CASES.setdefault(test, {})["deleted-face"] = (
+        [PLANE if grade == "g0" else QUAD, *DELETED_FACE_SETUP], "op", "surface_continuity_patch",
+        {**(EXTRA_CASES[test]["create"][3] if grade == "g2" else CASES[test][3]), "face_id": 0},
+        {"source_body_ids": ["$2"], "face_id": "$deleted_face", "continuity": grade},
+    )
 
 
 def main():
@@ -190,7 +191,7 @@ def main():
                     frames = next(b for b in api("/api/session")[1]["bodies"] if b["id"] == ident)["mesh"]["face_frames"]
                     return [next(f["id"] for f in frames if abs(f["centroid"][axis] - value) < 1e-6 and f["normal"][axis] > .999)]
 
-                def run_ui(panel, op, params, selected_body=None, rejection=None):
+                def run_ui(panel, op, params, selected_body=None, rejection=None, selected_edge=None):
                     host = "#native-brep-panel" if panel == "op" else "#native-analysis-panel"
                     picker = "#native-brep-op" if panel == "op" else "#native-analysis-op"
                     page.select_option(picker, op)
@@ -205,15 +206,27 @@ def main():
                             field.select_option(text)
                         else:
                             field.fill(text)
+                    if selected_edge is not None:
+                        field = page.locator("#native-brep-edge_ref")
+                        field.locator("xpath=../following-sibling::button[1]").click()
+                        expect(field).to_have_value(json.dumps(selected_edge, separators=(",", ":")))
                     apply = page.locator(f"{host} button[type=submit]")
-                    if selected_body:
-                        with page.expect_response(lambda response: response.url == base + "/api/session/apply") as applied:
+                    if rejection is not None or selected_edge is not None:
+                        endpoint = "/api/session/apply" if panel == "op" else "/api/session/analyze"
+                        with page.expect_response(lambda response: response.url == base + endpoint) as applied:
                             apply.click()
                         response = applied.value
-                        assert response.request.post_data_json["args"]["source_body_ids"] == [selected_body]
-                        assert response.status == 400, response.status
-                        assert response.json()["error"] == rejection, response.json()
-                        expect(page.locator(f"{host} [role=status]")).to_contain_text(rejection)
+                        args_key = "args" if panel == "op" else "params"
+                        if selected_body:
+                            assert response.request.post_data_json[args_key]["source_body_ids"] == [selected_body]
+                        if selected_edge is not None:
+                            assert response.request.post_data_json[args_key]["edge_ref"] == selected_edge
+                        if rejection is not None:
+                            assert response.status == 400, response.status
+                            assert response.json()["error"] == rejection, response.json()
+                            expect(page.locator(f"{host} [role=status]")).to_contain_text(rejection)
+                        else:
+                            assert response.ok, response.json()
                     else:
                         apply.click()
                     page.wait_for_timeout(900)
@@ -228,7 +241,11 @@ def main():
                             for suffix, case in {"": CASES[test], **EXTRA_CASES.get(test, {})}.items()]
                 for row, suffix, (setup, panel, op, valid, invalid) in variants:
                     for case, params in (("invalid", invalid), ("valid", valid)):
-                        api("/api/session/reset", {})
+                        _, initial = api("/api/session/reset", {})
+                        if op == "surface_untrim":
+                            code, _ = api("/api/session/apply", {"op": "delete_feature",
+                                                                  "args": {"feature_id": initial["active_body_id"]}})
+                            assert code == 200
                         ids, extra = [], {}
                         for step_op, step_params in setup:
                             code, out = api("/api/session/apply", {"op": step_op, "args": subst(step_params, ids, extra)})
@@ -237,6 +254,21 @@ def main():
                             if step_op == "box":
                                 extra["$top"] = face_where(ids[-1], 2, 10)
                                 extra["$y10"] = face_where(ids[-1], 1, 10)
+                                box_frames = out["face_frames"]
+                        stale_error = None
+                        if suffix == "deleted-face" and case == "invalid":
+                            previous = out["face_frames"]
+                            face = previous[-1]
+                            original = next(f["id"] for f in box_frames if f["centroid"] == face["centroid"])
+                            node = out["history"][-1]["id"]
+                            code, result = api("/api/session/edit", {
+                                "id": node, "params": {"face_ids": [*extra["$y10"], original]},
+                            })
+                            assert code == 200 and result["active_body_id"] == ids[-1], result.get("error")
+                            assert len(result["face_frames"]) == len(previous) - 1
+                            assert face["centroid"] not in [f["centroid"] for f in result["face_frames"]]
+                            extra["$deleted_face"] = face["id"]
+                            stale_error = f"continuity patch source face F{face['id'] + 1} is unavailable"
                         if params.get("source_body_ids") == ["$deleted"]:
                             code, created = api("/api/session/apply", {"op": "surface_quadratic_patch", "args": {}})
                             assert code == 200 and created.get("ok"), created.get("error")
@@ -245,12 +277,44 @@ def main():
                             assert code == 200 and result.get("ok"), result.get("error")
                             assert deleted not in {body["id"] for body in result["bodies"]}
                         pick_reverse_target = op == "surface_reverse_normal" and case == "invalid"
-                        if ids:
+                        if ids and op != "surface_untrim":
                             api("/api/session/active-body", {"body_id": ids[0] if pick_reverse_target else ids[-1]})
                         page.reload(wait_until="networkidle")
                         page.locator("#native-brep-op option").first.wait_for(state="attached")
                         page.locator("#native-analysis-op option").first.wait_for(state="attached")
-                        selected_body = rejection = None
+                        selected_body = selected_edge = None
+                        rejection = stale_error
+                        fixture = None
+                        if op == "surface_validate":
+                            fixture = Path(__file__).resolve().parent / "fixtures" / VALIDATION_FIXTURES[suffix == "gap"]
+                            fixture_bytes = fixture.read_bytes()
+                            with page.expect_response(lambda res: "/api/exchange/open?" in res.url) as opened:
+                                page.locator("#open-document").set_input_files(str(fixture))
+                            assert opened.value.ok, opened.value.status
+                            expect(page.locator("#open-document")).to_be_enabled()
+                            opened_state = api("/api/session")[1]
+                            assert [node["op"] for node in opened_state["history"]] == ["import_solid"]
+                            ids = [opened_state["active_body_id"]]
+                            assert any(b["id"] == ids[0] and b["kind"] == "sheet" for b in opened_state["bodies"])
+                            if case == "invalid":
+                                rejection = "validation target face is unavailable"
+                        if op == "surface_untrim":
+                            edge_body, point = (ids[3], [20, 5, 0]) if case == "invalid" else (ids[1], [8, 5, 0])
+                            item = page.locator("#body-list button").filter(has_text=re.compile(rf"\b{re.escape(edge_body)}\b"))
+                            if "active" not in (item.get_attribute("class") or "").split():
+                                item.click()
+                            expect(item).to_have_class(re.compile(r"\bactive\b"))
+                            frames = api("/api/session")[1]["edge_frames"]
+                            frame = next(f for f in frames if not f["is_straight"])
+                            if case == "invalid":
+                                rejection = "selected edge does not belong to the untrim source surface"
+                            with page.expect_response(lambda res: res.url.endswith("/api/session/select")) as clicked:
+                                page.mouse.click(*_canvas_pixel(page, point))
+                            assert clicked.value.ok
+                            picked = clicked.value.json()
+                            assert picked["active_body_id"] == edge_body and picked["selection"]["kind"] == "edge"
+                            assert picked["selection"]["id"] == frame["id"], picked["selection"]
+                            selected_edge = {"body_id": edge_body, "edge_id": frame["id"]}
                         if pick_reverse_target:
                             selected_body = ids[1]
                             degenerate = suffix == "degenerate"
@@ -267,7 +331,9 @@ def main():
                         saved = saved_bytes()
                         files_before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         before = signature()
-                        text = run_ui(panel, op, subst(params, ids, extra), selected_body, rejection)
+                        text = run_ui(panel, op, subst(params, ids, extra), selected_body, rejection, selected_edge)
+                        if fixture:
+                            assert fixture.read_bytes() == fixture_bytes
                         after = signature()
                         files_after = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         name = "-".join(part for part in (row, suffix, case) if part)
@@ -280,6 +346,10 @@ def main():
                             ok = not changed and files_before == files_after and failed_text and download_unchanged
                         elif panel == "op":
                             ok = changed and not failed_text
+                            if ok and op == "surface_untrim":
+                                state = api("/api/session")[1]
+                                body = next(b for b in state["bodies"] if b["id"] == state["active_body_id"])
+                                ok = body["kind"] == "sheet" and len(body["mesh"]["face_frames"]) == 1
                         else:
                             ok = not changed and not failed_text and "{" in text
                             if ok and op == "surface_validate":
@@ -295,6 +365,7 @@ def main():
                                         "document_changed": changed, "backup_bytes_unchanged": files_before == files_after,
                                         "download_bytes_unchanged": download_unchanged, "ui_selected_body": selected_body,
                                         "ui_selected_solid": selected_body if not suffix else None,
+                                        "ui_selected_edge": selected_edge, "opened_fixture": fixture.name if fixture else None,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
                         print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
                 browser.close()

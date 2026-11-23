@@ -18,6 +18,7 @@
       return value;
     }
     if (["number", "integer"].includes(spec.type)) {
+      if (spec.optional && !input.value.trim()) return undefined;
       if (!input.value.trim()) throw new Error("A number is required");
       const value = Number(input.value);
       if (!Number.isFinite(value) || (spec.type === "integer" && !Number.isInteger(value))) {
@@ -32,6 +33,10 @@
   }
 
   function selectionValue(spec, state, previous) {
+    if (spec.reference === "edge_ref") {
+      if (!state.active_body_id || state.selection?.kind !== "edge") throw new Error("Select an edge");
+      return { body_id: state.active_body_id, edge_id: state.selection.id };
+    }
     if (spec.reference === "body") {
       if (!state.active_body_id) throw new Error("Select a body");
       return state.active_body_id;
@@ -150,7 +155,7 @@
             input.type = "number";
             input.step = spec.type === "integer" ? "1" : "any";
           }
-          input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
+          input.value = spec.optional ? "" : typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
           input.checked = spec.default === true;
           inputs.set(name, { spec, input });
           label.append(text, input);
