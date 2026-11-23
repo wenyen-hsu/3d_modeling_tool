@@ -5,10 +5,12 @@ import copy
 import hashlib
 import json
 import math
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -980,6 +982,95 @@ class F1LedgerSketchToolRows(RowHarness):
         # Invalid: p becomes an angle, which the linked length expressions cannot consume.
         message = self.assert_rejected_unchanged(lambda: self.session.parameters_action("replace", {"rows": [row("12", "deg")]}))
         self.assertRegex(message, "incompatible units")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_INVALIDATION(self):
+        """The rebuild memo re-executes a node when its resolved inputs or upstream geometry change."""
+        row = lambda expression: {"rows": [{"name": "p", "type": "number", "unit": "mm", "expression": expression}]}
+        s, dag = self.session, self.session.dag
+        s.parameters_action("replace", row("10"))
+        s.apply("box", {"origin": [0, 0, 0], "length": "p", "width": 10, "height": 10})
+        s.apply("translate", {"offset": [5, 0, 0]})
+        box, move = (next(n for n in dag.order if dag.nodes[n].op == op) for op in ("box", "translate"))
+
+        def step(action, recomputed, reused, volume, bbox):
+            counters = dict(dag.node_evaluations)
+            result = action()
+            self.assertIs(result.get("ok", True), True, result)
+            for nid in recomputed:
+                self.assertIn(nid, dag.recomputed)
+                self.assertEqual(dag.node_evaluations[nid], counters[nid] + 1)
+            for nid in reused:
+                self.assertNotIn(nid, dag.recomputed)
+                self.assertEqual(dag.node_evaluations[nid], counters[nid])
+            measured_volume, measured_bbox = self.occt_box_readback()
+            self.assertAlmostEqual(measured_volume, volume, delta=1e-6)
+            for got, want in zip(measured_bbox, bbox):
+                self.assertAlmostEqual(got, want, delta=1e-6)
+            self.assert_incremental_matches_full()
+
+        # Resolved input change: p drives the box length, so the box and its downstream translate re-execute.
+        step(lambda: s.parameters_action("replace", row("12")), [box, move], [], 1200, [5, 0, 0, 17, 10, 10])
+        # Unchanged inputs: the box is served from the memo; the translate consumes an upstream body and re-executes.
+        step(lambda: s.parameters_action("replace", row("12")), [move], [box], 1200, [5, 0, 0, 17, 10, 10])
+        # Direct edit of the box parameters: the memo entry is stale and the box re-executes.
+        step(lambda: s.edit(box, {"width": 20}), [box, move], [], 2400, [5, 0, 0, 17, 20, 10])
+        # Upstream geometry: a node fed by an existing body never gets a memo key, so it cannot be served stale.
+        self.assertIsNone(dag._node_memo_key(dag.nodes[box], {}, next(iter(dag.bodies.values()))))
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_TEST_HOOKS_GATED(self):
+        """/__f1/recompute answers only with the explicit test flag, and the shipped handler never routes it."""
+        import threading
+        import urllib.error
+        import urllib.request
+        import smoke_f1_ui_server as hooks
+        import viewer
+
+        def post(handler, flag):
+            env = {k: v for k, v in os.environ.items() if k != hooks.TEST_HOOKS_ENV}
+            if flag:
+                env[hooks.TEST_HOOKS_ENV] = "1"
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(viewer, "SESSION", self.session):
+                server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    request = urllib.request.Request(
+                        f"http://127.0.0.1:{server.server_port}/__f1/recompute", data=b"{}",
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    try:
+                        with urllib.request.urlopen(request, timeout=30) as response:
+                            return response.status, json.loads(response.read())
+                    except urllib.error.HTTPError as error:
+                        return error.code, None
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
+        self.assertEqual(post(hooks.Handler, False), (404, None))
+        self.assertEqual(post(viewer.Handler, True)[0], 404)
+        status, body = post(hooks.Handler, True)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(body), {"recomputed", "evaluations", "ops"})
+        packaging = HERE.parent.parent / "packaging" / "macos"
+        for shipped in ("backend.py", "ModelingBackend.spec", "ModelingToolLauncher.swift", "build.sh", "Info.plist"):
+            self.assertNotIn(hooks.TEST_HOOKS_ENV, (packaging / shipped).read_text())
+
+    def assert_incremental_matches_full(self):
+        dag = self.session.dag
+
+        def evidence():
+            self.session.save_document_to_backup()
+            return (_document_content_digest(self.session.save_document()), self.saved_hash(),
+                    {bid: hashlib.sha256(dag.safe.encode_native_solid(b)).hexdigest() for bid, b in dag.bodies.items()},
+                    json.dumps(self.current(), sort_keys=True, default=str))
+
+        incremental = evidence()
+        dag.incremental_rebuild = False
+        try:
+            dag.rebuild()
+            full = evidence()
+        finally:
+            dag.incremental_rebuild = True
+        self.assertEqual(incremental, full)
 
     def occt_box_readback(self):
         from OCP.Bnd import Bnd_Box

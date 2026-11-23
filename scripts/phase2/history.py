@@ -2422,7 +2422,7 @@ class HistoryDAG:
     def _node_memo_key(self, node, resolved: dict, target_body) -> str | None:
         """Input fingerprint of a standalone primitive node, whose result depends only on its own resolved
         parameters (not on upstream bodies or work features). Other nodes always re-execute."""
-        if node.op not in MEMO_OPS or target_body is not None or not self.incremental_rebuild:
+        if node.op not in MEMO_OPS or target_body is not None:
             return None
         inputs = {k: v for k, v in resolved.items() if k != "projection_context"}
         try:
@@ -2674,7 +2674,7 @@ class HistoryDAG:
                     resolved["project_points"] = [self.safe.plane_point_uv(used, *sk["points"][pid]) for pid in endpoints]
                 memo_key = self._node_memo_key(replay_node, resolved, target_body)
                 memo = self._node_memo.get(nid)
-                if memo_key is not None and memo is not None and memo[0] == memo_key:
+                if self.incremental_rebuild and memo_key is not None and memo is not None and memo[0] == memo_key:
                     # Reuse the node's cached exact result, decoded fresh so no display mesh carries over.
                     result, pre_fillet = self.safe.decode_native_solid(memo[1]), None
                     result.native_exact = memo[2]

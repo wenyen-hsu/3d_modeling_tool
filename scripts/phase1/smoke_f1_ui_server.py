@@ -10,6 +10,8 @@ import test_f1_rows as rows  # noqa: E402
 from selection_fixture import selection_fixture  # noqa: E402
 
 BACKUP = Path(os.environ["HOME"]) / "f1-last-saved.cadworkbench.json"
+# The /__f1/* hooks answer only when the test runner sets this; the packaged Mac app never does.
+TEST_HOOKS_ENV = "CADWORKBENCH_F1_TEST_HOOKS"
 
 
 class Harness(rows.F1SolidAndCanvasRows):
@@ -27,6 +29,9 @@ class Handler(viewer.Handler):
     def do_POST(self):
         if not self.path.startswith("/__f1/"):
             return super().do_POST()
+        if os.environ.get(TEST_HOOKS_ENV) != "1":
+            self.send_error(404)
+            return
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         try:
             if self.path == "/__f1/exec":
@@ -69,6 +74,8 @@ class Handler(viewer.Handler):
 
 
 if __name__ == "__main__":
+    if os.environ.get(TEST_HOOKS_ENV) != "1":
+        sys.exit(f"{TEST_HOOKS_ENV}=1 is required to serve the F1 test hooks")
     viewer._forbid_raw_kernel()
     server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     print("READY " + str(server.server_port), flush=True)
