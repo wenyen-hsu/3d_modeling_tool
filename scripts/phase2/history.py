@@ -1457,7 +1457,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             direction = tuple(-value for value in normal) if node.query and node.query.get("kind") == "planar_face" else normal
         extent = p.get("extent", "distance")
         if extent in ("blind", "through"):
-            tool, _ = safe.hole_feature_tool(body, {**p, "origin": origin, "direction": direction})
+            tool, entry = safe.hole_feature_tool(body, {**p, "origin": origin, "direction": direction})
+            resolved["feature_tool"], resolved["feature_entry"] = tool, entry
             return safe.apply_feature_tool(body, tool, "cut"), pre_fillet
         if extent == "to_object":
             if p.get("style", "simple") != "simple" or p.get("depth_mode", "blind") != "blind":
@@ -1491,6 +1492,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
                 thread_length=p.get("thread_length"),
                 drill_tip_angle=p.get("drill_tip_angle"),
                 thread_radial=resolved.get("surface", {}).get("x_axis"),
+                _capture_tool=resolved,
             ),
             pre_fillet,
         )

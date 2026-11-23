@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import viewer
 from selection_fixture import build_fixture
 from test_f2_hole_rows import circular_edges, fx_f2_holes, shapes, surfaces
-from test_f2_pattern_rows import fx_f2_patterns, mass
+from test_f2_pattern_rows import fx_f2_patterns, mass, shape_signature
 from test_f2_thread_rows import brep_sha, shape_count
 from test_f5_mesh_rows import fx_f5_mesh_defects, mesh_file
 from test_hole_thread import axial_section_vertices, section_groove_roots
@@ -33,7 +33,7 @@ def fixtures(directory):
     def save(name, session):
         documents[name] = session.save_document(include_replay=True)
 
-    for name in ("holes", "sketch", "thread", "rectangular", "circular", "mirror", "wedge", "empty"):
+    for name in ("holes", "sketch", "thread", "rectangular", "circular", "mirror", "wedge", "blind", "empty"):
         session = viewer.Session(document_backup_path=directory / f"{name}-backup.json")
         if name in ("holes", "sketch"):
             fx_f2_holes(session)
@@ -48,6 +48,8 @@ def fixtures(directory):
             first = session.dag.active_body_id
             session.apply("cylinder", {"origin": [30, 0, 0], "radius": 5, "height": 10, "new_body": True})
             session.select_body(first)
+        elif name == "blind":
+            session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 10})
         elif name != "empty":
             fx_f2_patterns(session, name)
         save(name, session)
@@ -77,6 +79,7 @@ def native_observations():
             "center": props.CentreOfMass().Coord(), "brep_sha": brep_sha(body),
             "faces": shape_count(body, TopAbs_FACE), "edges": shape_count(body, TopAbs_EDGE),
             "solids": shape_count(body, TopAbs_SOLID),
+            "shape_signature": shape_signature(body),
             "helical_faces": [index for index, face in enumerate(shapes(body.raw, TopAbs_FACE))
                               if BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_BSplineSurface],
             "circles": sorted(circular_edges(body.raw)),

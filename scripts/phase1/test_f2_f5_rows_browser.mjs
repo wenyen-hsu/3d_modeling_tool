@@ -190,9 +190,10 @@ async function clickAt(x, y, modifiers = 0) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 0, clickCount: 1, x, y, modifiers });
 }
 async function click(selector, modifiers = 0) {
-  const box = await cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
-    if(!e) return null; e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();
-    return {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height};})()`);
+  const box = await until(() => cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
+    if(!e || document.querySelector('#document-name')?.disabled) return null;
+    e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();
+    return r.width && r.height ? {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height} : null;})()`), `visible idle control ${selector}`);
   assert.ok(box?.w > 0 && box.h > 0, `Control not visible: ${selector}`);
   await clickAt(box.x, box.y, modifiers);
 }
@@ -285,7 +286,11 @@ async function replay(node) { await click(`#history li[data-id="${node.id}"] .re
 async function waitHistory(op, count) {
   return until(async () => {
     const state = await request("/api/session");
-    return state.history.filter((node) => node.op === op).length === count && state;
+    const nodes = state.history.filter((node) => node.op === op);
+    if (nodes.length !== count) return false;
+    const row = `#history li[data-id="${nodes.at(-1).id}"]`;
+    const ready = await cdp.evaluate(`!!document.querySelector(${JSON.stringify(row)}) && !document.querySelector('[data-op="hole"]').disabled`);
+    return ready && state;
   }, `${op} history count ${count}`);
 }
 
@@ -323,6 +328,7 @@ async function openHole(point = [3, 3, 10], target = [10, 10, 10]) {
   const dot = (a, b) => a.reduce((sum, n, i) => sum + n*b[i], 0);
   await type("#hole-offset-u", dot(delta, surface.x_axis));
   await type("#hole-offset-v", dot(delta, surface.y_axis));
+  await until(async () => !(await dom("#hole-apply")).disabled, "hole face selection rendered");
   return selection;
 }
 
@@ -404,6 +410,7 @@ for (const [id, style, removed] of holeRows) test(`browser: ${id}: real hole for
   } else if (style === "sketch") await type("#hole-sketch-entities", "line");
   else await type(style === "counterbore" ? "#hole-counterbore-depth" : style === "countersink" ? "#hole-countersink-diameter" : style === "tapped" ? "#hole-diameter" : "#hole-depth",
     style === "counterbore" ? -1 : style === "countersink" ? 3 : style === "tapped" ? 10.5 : 0);
+  if (["point", "sketch"].includes(style)) await until(async () => !(await dom("#hole-apply")).disabled, "invalid hole submission ready");
   await click("#hole-apply");
   if (!["point", "sketch"].includes(style)) assert.equal((await dom("#hole-apply")).disabled, true);
   await until(async () => /failed|invalid|outside|positive|match|circle|finite|point|face/i.test((await dom("#hole-error")).text), "visible hole rejection");
@@ -485,6 +492,7 @@ async function pickGroove(bodyId) {
   const selected = await until(async () => (await request("/api/session")).filtered_selection, "groove selected");
   assert.equal(selected.kind, "body_face");
   assert.ok(faces.includes(Number(selected.id.split(":").at(-1))), "real viewport hit selects a native BSpline groove face");
+  await until(async () => (await dom("#filtered-selection-readout")).text.includes(selected.id), "groove selection DOM");
   assert.ok((await dom("#filtered-selection-readout")).text.includes(selected.id));
 }
 for (const suffix of ["THREAD", "COSMETIC-THREAD", "MODELED-THREAD", "REPEAT-THREAD", "FULL-PARTIAL-LENGTH"])
@@ -608,6 +616,31 @@ for (const [suffix, fixture, op] of [["RECTANGULAR-PATTERN", "rectangular", "pat
   });
 
 test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actual compute selector and wedge metrology`, async (t) => {
+  await load("blind");
+  await openHole([0, 0, 10], [0, 0, 10]);
+  await type("#hole-diameter", 2);
+  await type("#hole-depth", 6);
+  await click("#hole-apply");
+  await waitHistory("hole", 1);
+  await click('[data-op="pattern_feature"]');
+  await type('#feature-pattern-linear [data-pattern-number="count"]', 3);
+  await type('#feature-pattern-linear [data-pattern-number="spacing"]', 20);
+  await choose("#feature-pattern-compute", "identical");
+  await click("#solid-pattern-apply");
+  await waitHistory("pattern_feature", 1);
+  const blindNode = await historyNode("pattern_feature");
+  const identical = Object.values((await native()).bodies)[0];
+  near(identical.volume, 5000 - 18 * Math.PI);
+  await edit(blindNode, "compute", "optimized");
+  await replay(blindNode);
+  await until(async () => (await historyNode("pattern_feature")).params.compute === "optimized", "optimized compute edit");
+  const optimized = Object.values((await native()).bodies)[0];
+  near(optimized.volume, identical.volume);
+  assert.equal(optimized.faces, identical.faces);
+  assert.equal(optimized.edges, identical.edges);
+  assert.deepEqual(optimized.shape_signature, identical.shape_signature);
+  assert.equal((await dom(`#history li[data-id="${blindNode.id}"] [data-field="compute"]`)).value, "optimized");
+  t.diagnostic(`valid screenshot: ${await screenshot("compute-optimized-valid")}`);
   await load("wedge");
   await click('[data-op="pattern_feature"]');
   await choose("#feature-pattern-layout", "linear");
@@ -622,7 +655,7 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   await replay(node);
   await until(async () => (await historyNode("pattern_feature")).params.compute === "identical", "identical compute edit");
   vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
-  assert.deepEqual((await dom(`#history li[data-id="${node.id}"] [data-field="compute"]`)).options.map((o) => o.value), ["adjust", "identical"]);
+  assert.deepEqual((await dom(`#history li[data-id="${node.id}"] [data-field="compute"]`)).options.map((o) => o.value), ["adjust", "identical", "optimized"]);
   t.diagnostic(`valid screenshot: ${await screenshot("compute-valid")}`);
   await click('[data-op="pattern_feature"]');
   await choose("#feature-pattern-type", "extrude");
@@ -634,7 +667,15 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   assert.equal((await historyNode("pattern_feature")).params.compute, "identical");
   vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
   t.diagnostic(`invalid screenshot: ${await screenshot("compute-invalid")}`);
-  t.diagnostic("COVERAGE: Adjust/Identical and missing-seed UI rejection exercised. Optimized is unsupported; Optimized/unknown compute rejection remains Python-only because neither selector offers those values. To Object seed is product-loaded setup, not interactive hole creation.");
+  await choose("#feature-pattern-type", "hole");
+  await choose("#feature-pattern-compute", "optimized");
+  const beforeOptimized = await savedSnapshot();
+  await click("#solid-pattern-apply");
+  await until(async () => /fixed-distance termination.*use Adjust/i.test((await dom("#solid-pattern-error")).text), "To Object optimized server rejection");
+  await unchanged(beforeOptimized);
+  vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
+  t.diagnostic(`invalid screenshot: ${await screenshot("compute-optimized-invalid")}`);
+  t.diagnostic("COVERAGE: Optimized equals Identical on a UI-created blind hole; variable To Object termination and missing-seed actions reject transactionally. Unknown compute stays Python/VM-only (no arbitrary selector values). To Object seed remains product-loaded: the hole form only offers Blind/Through All depth modes, with no target point/face picker.");
 });
 
 async function filterOnly(kind) {

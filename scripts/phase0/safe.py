@@ -4073,6 +4073,7 @@ def hole(
     start_clearance: float = 0.01,
     end_clearance: float = 0.0,
     _tool_only: bool = False,
+    _capture_tool: dict | None = None,
 ) -> Solid:
     """Cut a simple, counterbore, countersink, or tapped native hole."""
     diameter = _finite_positive(diameter, "hole diameter")
@@ -4096,6 +4097,10 @@ def hole(
     start = tuple(origin[i] - start_clearance * direction_u[i] for i in range(3))
     cutter = _oriented_cylinder(start, direction_u, diameter / 2.0, through + start_clearance + end_clearance)
     combine = boolean_union if _tool_only else boolean_difference
+    parts = [cutter]
+    def combine_part(left, right):
+        parts.append(right)
+        return combine(left, right)
     out = cutter if _tool_only else boolean_difference(body, cutter)
 
     if drill_tip_angle is not None:
@@ -4110,7 +4115,7 @@ def hole(
         tip = BRepPrimAPI_MakeCone(
             gp_Ax2(gp_Pnt(*tip_origin), gp_Dir(*direction_u)), diameter / 2, 0, tip_depth
         ).Shape()
-        out = combine(out, Solid("occt", tip, native_exact=True))
+        out = combine_part(out, Solid("occt", tip, native_exact=True))
 
     if style == "counterbore":
         cb_diameter = _finite_positive(counterbore_diameter, "counterbore diameter")
@@ -4118,7 +4123,7 @@ def hole(
         if cb_diameter <= diameter or cb_depth >= through:
             raise KernelAssertError("counterbore dimensions are incompatible with the hole")
         cbore = _oriented_cylinder(start, direction_u, cb_diameter / 2.0, cb_depth + start_clearance)
-        out = combine(out, cbore)
+        out = combine_part(out, cbore)
 
     if style == "countersink":
         sink_diameter = _finite_positive(countersink_diameter, "countersink diameter")
@@ -4139,7 +4144,7 @@ def hole(
             diameter / 2.0,
             sink_depth + start_clearance,
         ).Shape()
-        out = combine(out, Solid("occt", cone, native_exact=True))
+        out = combine_part(out, Solid("occt", cone, native_exact=True))
 
     if style == "tapped":
         spec = thread_specification(thread_designation, thread_standard)
@@ -4170,11 +4175,17 @@ def hole(
                 thread_hand,
                 body=out,
             )
-            out = combine(out, tool)
+            out = combine_part(out, tool)
 
     assert_solid(out, label="hole")
     if _tool_only:
         return out
+    if _capture_tool is not None:
+        tool = parts[0]
+        for part in parts[1:]:
+            tool = boolean_union(tool, part)
+        _capture_tool["feature_tool"] = tool
+        _capture_tool["feature_entry"] = origin
     if abs(body.volume() - out.volume()) <= 1e-8:
         raise KernelAssertError("hole did not change the body")
     return out
@@ -4548,7 +4559,7 @@ def hole_feature_tool(body, params):
     options = {key: params[key] for key in (
         "style", "depth_mode", "counterbore_diameter", "counterbore_depth", "countersink_diameter",
         "countersink_angle", "thread_standard", "thread_designation", "thread_pitch", "thread_fit_class",
-        "thread_mode", "thread_hand", "thread_length", "thread_radial",
+        "thread_mode", "thread_hand", "thread_length", "thread_radial", "drill_tip_angle",
     ) if key in params}
     return hole(body, entry, axis, diameter=diameter, depth=depth, start_clearance=clearance,
                 end_clearance=end, _tool_only=True, **options), entry
@@ -4601,7 +4612,10 @@ def capture_feature_seed(before, after, op, params, resolved):
     validate_native_solid(after)
     seed = {"op": op, "params": copy.deepcopy(params)}
     if op == "hole":
-        seed["tool"], seed["entry"] = hole_feature_tool(before, params)
+        if "feature_tool" in resolved:
+            seed["tool"], seed["entry"] = resolved["feature_tool"], resolved["feature_entry"]
+        else:
+            seed["tool"], seed["entry"] = hole_feature_tool(before, params)
     elif op in ("extrude", "sketch_extrude") and params.get("operation") in ("cut", "join"):
         seed["tool"] = resolved["feature_tool"]
     elif op == "press_pull":
@@ -4672,11 +4686,40 @@ def _feature_face(body, point, normal):
 
 def pattern_feature(body, seed, params, curve=None):
     compute = params.get("compute", "adjust")
-    if compute not in ("adjust", "identical"):
-        raise KernelAssertError("feature compute must be adjust or identical; optimized is unsupported")
+    if compute not in ("adjust", "identical", "optimized"):
+        raise KernelAssertError("feature compute must be adjust, identical, or optimized")
     validate_native_solid(body)
     transforms = feature_layout_transforms(params, curve)
     op, original = seed["op"], seed["params"]
+    if compute == "optimized":
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+        fixed = ("distance", "blind", "fixed_distance", "symmetric", "symmetric_distance", "profile", "offset")
+        if any(original.get(key, "distance") not in fixed
+               for key in ("extent", "depth_mode", "termination", "end_condition", "start_mode")):
+            error = KernelAssertError("Optimized compute is unsupported for instance-dependent terminations: requires a fixed-distance termination; instance terminations may differ — use Adjust")
+            error.code = "feature_pattern_rejected"
+            error.params = {"operation": "pattern_feature", "reason_code": "optimized_termination"}
+            raise error
+        if not transforms:
+            return body.copy()
+        tools = seed.get("deltas") if op in ("fillet", "chamfer") else [
+            ("cut" if op == "hole" else seed.get("operation", original.get("operation")), seed["tool"])]
+        result = body.copy()
+        for operation in ("cut", "join"):
+            copies = {}
+            for action, tool in tools:
+                if action != operation:
+                    continue
+                for transform in transforms:
+                    instance_tool = _transform_solid(tool, transform)
+                    distance = BRepExtrema_DistShapeShape(body.raw, instance_tool.raw)
+                    if not distance.IsDone() or distance.Value() > 1e-7:
+                        raise KernelAssertError("feature tool has no material effect at this instance")
+                    copies[str(len(copies))] = instance_tool
+            if copies:
+                result = apply_feature_tool(result, native_compound(copies, list(copies)), operation)
+        return result
     result = body.copy()
     for instance, transform in enumerate(transforms, 1):
         try:
