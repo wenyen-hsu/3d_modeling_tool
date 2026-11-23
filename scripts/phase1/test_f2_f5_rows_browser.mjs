@@ -356,6 +356,7 @@ for (const [id, style, removed] of holeRows) test(`browser: ${id}: real hole for
     await type("#hole-thread-length", 8);
     await type("#hole-drill-tip-angle", 118);
   }
+  await until(async () => !(await dom("#hole-apply")).disabled, "hole form ready after asynchronous selection clearing");
   assert.equal((await dom("#hole-apply")).disabled, false);
   await click("#hole-apply");
   await waitHistory("hole", 1);
