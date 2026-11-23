@@ -577,5 +577,31 @@ class F1SolidAndCanvasRows(RowHarness):
             lambda: self.session.calibrate_canvas(cid, [100, 100], [100, 100], 20)))
 
 
+FX_SELECTION_FILE = HERE / "fixtures" / "fx-selection-v1.cadworkbench.json"
+FX_SELECTION_SHA256 = "d09ff4fa8e5781c7a88136535c24f12a301cacd0a142dc6406ce03d2f3b67599"
+
+
+class FXSelectionDocument(unittest.TestCase):
+    """The committed FX-SELECTION file is the product's Save bytes for build_fixture('FX-SELECTION')."""
+
+    def test_FX_SELECTION_committed_file_opens_equal_to_build_fixture(self):
+        from selection_fixture import build_fixture
+        from viewer import _parse_document_bytes
+        import selection_filters as filters
+        raw = FX_SELECTION_FILE.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), FX_SELECTION_SHA256)
+        with tempfile.TemporaryDirectory() as tmp:
+            built = build_fixture("FX-SELECTION", Path(tmp) / "built.cadworkbench.json")
+            self.assertEqual(built.save_document_to_backup(), raw, "Save of build_fixture differs from the committed file")
+            opened = Session(document_backup_path=Path(tmp) / "opened.cadworkbench.json")
+            opened.load_document(_parse_document_bytes(raw))
+            keys = ("geometry", "topology", "parameters", "hierarchy", "selection", "document")
+            built_sig, opened_sig = built.document_signature(), opened.document_signature()
+            self.assertEqual({k: opened_sig[k] for k in keys}, {k: built_sig[k] for k in keys})
+            self.assertEqual(opened.document_name, "FX-SELECTION")
+            self.assertEqual(filters._catalog(opened), filters._catalog(built))
+            self.assertEqual(opened.save_document_to_backup(), raw, "Save after Open differs from the committed file")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
