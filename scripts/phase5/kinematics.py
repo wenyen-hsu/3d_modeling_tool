@@ -772,6 +772,26 @@ class Assembly:
         joint["limits"] = updated
 
     @transaction
+    def apply_transaction(self, operations):
+        """Apply joint edits and motion as one atomic operation."""
+        if not isinstance(operations, list) or not 1 <= len(operations) <= 100:
+            raise JointError("transaction requires 1..100 operations")
+        results = []
+        for operation in operations:
+            if not isinstance(operation, dict):
+                raise JointError("transaction operations must be objects")
+            action = operation.get("action")
+            if not isinstance(action, str) or action not in {
+                "lock_joint", "suppress_joint", "edit_joint", "drive", "animate"
+            }:
+                raise JointError(f"unsupported transaction action {action!r}")
+            if action in {"lock_joint", "drive", "animate"} and self._joint(operation.get("jid"))["suppressed"]:
+                raise JointError(f"joint {operation.get('jid')!r} is suppressed; cannot be locked or driven")
+            arguments = {key: value for key, value in operation.items() if key != "action"}
+            results.append(getattr(self, action)(**arguments))
+        return results
+
+    @transaction
     def lock_joint(self, jid, locked=True):
         joint = self._joint(jid)
         if type(locked) is not bool or joint["suppressed"]:

@@ -1024,7 +1024,7 @@ def native_fastener_stack(bolt: Solid, layers: dict[str, Solid], diameter: float
                        surface.FirstVParameter(), surface.LastVParameter())
 
     shafts = [row for row in cylinders(bolt, False) if abs(row[1] * 2 - diameter) < tol]
-    if len(shafts) != 1:
+    if not shafts:
         raise ValueError("fastener must have one full cylindrical shank of the nominal diameter")
     axis, radius, start, end = shafts[0]
     direction = axis.Direction()
@@ -1032,6 +1032,22 @@ def native_fastener_stack(bolt: Solid, layers: dict[str, Solid], diameter: float
 
     def project(point):
         return sum((a - b) * c for a, b, c in zip(point.Coord(), location.Coord(), direction.Coord()))
+
+    spans = []
+    for shaft, _, lo, hi in shafts:
+        if (not direction.IsParallel(shaft.Direction(), tol)
+                or location.Distance(shaft.Location().Translated(
+                    _axis_offset(direction, -project(shaft.Location()))
+                )) > tol):
+            raise ValueError("fastener must have one full cylindrical shank of the nominal diameter")
+        spans.append(sorted(project(shaft.Location().Translated(
+            _axis_offset(shaft.Direction(), value))) for value in (lo, hi)))
+    spans.sort()
+    start, end = spans[0]
+    for lo, hi in spans[1:]:
+        if lo > end + tol:
+            raise ValueError("fastener must have one full cylindrical shank of the nominal diameter")
+        end = max(end, hi)
 
     intervals = []
     for ident, body in layers.items():

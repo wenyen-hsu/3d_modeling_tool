@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import tempfile
 import threading
@@ -1828,7 +1829,7 @@ class Session:
             "ground", "add_origin", "delete_origin", "delete_component", "add_joint",
             "as_built", "constrain_components", "rigid_group", "move_group", "move_component",
             "drive", "animate", "edit_joint", "lock_joint", "suppress_joint", "add_motion_link",
-            "add_contact_set", "measure_dof", "contact_distances", "set_coordinates",
+            "add_contact_set", "measure_dof", "contact_distances", "set_coordinates", "transaction",
         }
         if action not in methods | {"add_component", "unground", "fixture", "components_fixture", "create_internal_component"}:
             raise ValueError(f"unknown kinematics action {action!r}")
@@ -1908,7 +1909,7 @@ class Session:
                 result = proposed.kinematics.set_coordinates(arguments["jid"], **arguments["coordinates"])
             else:
                 try:
-                    result = getattr(proposed.kinematics, action)(**arguments)
+                    result = getattr(proposed.kinematics, "apply_transaction" if action == "transaction" else action)(**arguments)
                 except TypeError as exc:
                     raise ValueError(f"invalid {action} arguments: {exc}") from exc
             if action == "delete_component":
@@ -2619,6 +2620,35 @@ class Session:
             kind = reference["kind"]
 
         doc = data.get("source")
+        if doc is None or isinstance(doc, str):
+            source_reference = doc
+            try:
+                if not doc:
+                    raise ValueError("empty source reference")
+                suffixes = (".cadworkbench", ".cadworkbench.json")
+                root = Path(os.path.realpath(self.document_backup_path.parent))
+                path = Path(doc).expanduser()
+                if not path.name.lower().endswith(suffixes):
+                    raise ValueError("unsupported source suffix")
+                path = Path(os.path.realpath(path if path.is_absolute() else root / path))
+                if (not path.is_relative_to(root) or not path.name.lower().endswith(suffixes)
+                        or not path.is_file()):
+                    raise ValueError("source is outside the document directory or is not a document file")
+                with path.open("rb") as source:
+                    metadata = os.fstat(source.fileno())
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_DOCUMENT_BYTES:
+                        raise ValueError("source is not a bounded regular file")
+                    raw = source.read(MAX_DOCUMENT_BYTES + 1)
+                doc = _parse_document_bytes(raw)
+                version, _ = _validate_document_envelope(doc)
+                if version == LEGACY_DOCUMENT_VERSION:
+                    raise ValueError("source has no integrity block")
+                validator = Session(document_backup_path=self.document_backup_path)
+                validator.load_document(doc)
+            except Exception:
+                raise DocumentError(
+                    "external_source_unresolved", f"external source {source_reference!r} could not be resolved"
+                ) from None
         version, revision = _validate_document_envelope(doc)
         _validate_document_shapes(doc)
         if version == LEGACY_DOCUMENT_VERSION or doc.get("units") != "mm" or "link_source_id" not in doc:
