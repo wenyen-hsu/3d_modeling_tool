@@ -797,18 +797,14 @@ def _open_download(page, fixture: Path) -> None:
 
 
 def _run_compute_all_case(page, api, output_dir: Path) -> dict[str, Any]:
-    from test_parameters import parameter, rectangle_sketch
-    from viewer import Session
-
     _reset_case(page, api)
-    fixture = output_dir / "compute-all-fixture.cadworkbench"
-    session = Session(document_backup_path=fixture)
-    session.parameters_action("replace", {"rows": [parameter("width", "20"), parameter("height", "width / 2")]})
-    sketch = session.apply("sketch", rectangle_sketch(session.dag.plane, 20, 10, "width", "height"))["sketch"]["node_id"]
-    extrusion = session.apply("sketch_extrude", {"distance": 10})["active_body_id"]
-    session.save_document_to_backup()
+    fixture = REPO_ROOT / "scripts" / "phase1" / "fixtures" / "compute-all-v1.cadworkbench.json"
+    sketch, extrusion = "n2", "n3"
     _open_download(page, fixture)
     _wait_until(lambda: any(p["name"] == "width" for p in api.get("/api/session")["parameters"]["user"]))
+    initial = api.get("/api/session")
+    assert initial["parameters"]["user"][0]["value"] == 20
+    assert abs(next(b["physical"]["volume_mm3"] for b in initial["bodies"] if b["id"] == extrusion) - 2000) <= 1e-4
     panel = _loc(page, "#parameters-panel")
     if panel.get_attribute("open") is None:
         panel.locator(":scope > summary").click()

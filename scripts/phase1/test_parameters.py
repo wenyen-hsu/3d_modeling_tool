@@ -25,22 +25,6 @@ def parameter(name, expression, unit="mm", kind="number"):
     return {"name": name, "type": kind, "unit": unit, "expression": expression}
 
 
-def rectangle_sketch(plane, width, height, width_expression=None, height_expression=None):
-    skmod = viewer._hist._sketch
-    sketch = skmod.rectangle(0, 0, width, height, constrained=False, plane=plane)
-    for edge, kind in (("l0", "horizontal"), ("l1", "vertical"), ("l2", "horizontal"), ("l3", "vertical")):
-        skmod.add_constraint(sketch, kind, a=edge)
-    skmod.add_constraint(sketch, "distance", a="l0", value=width, id="width")
-    skmod.add_constraint(sketch, "distance", a="l1", value=height, id="height")
-    skmod.add_constraint(sketch, "fix", a="p0", target=[0, 0])
-    expressions = {"width": width_expression, "height": height_expression}
-    for constraint in sketch["constraints"]:
-        expression = expressions.get(constraint["id"])
-        if expression is not None:
-            constraint["expression"] = expression
-    return sketch
-
-
 class ParameterAcceptanceTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -52,7 +36,18 @@ class ParameterAcceptanceTests(unittest.TestCase):
         return self.session.parameters_action(action, {"rows": list(rows)})
 
     def rectangle(self, width, height, width_expression=None, height_expression=None):
-        sketch = rectangle_sketch(self.session.dag.plane, width, height, width_expression, height_expression)
+        skmod = viewer._hist._sketch
+        sketch = skmod.rectangle(0, 0, width, height, constrained=False, plane=self.session.dag.plane)
+        for edge, kind in (("l0", "horizontal"), ("l1", "vertical"), ("l2", "horizontal"), ("l3", "vertical")):
+            skmod.add_constraint(sketch, kind, a=edge)
+        skmod.add_constraint(sketch, "distance", a="l0", value=width, id="width")
+        skmod.add_constraint(sketch, "distance", a="l1", value=height, id="height")
+        skmod.add_constraint(sketch, "fix", a="p0", target=[0, 0])
+        expressions = {"width": width_expression, "height": height_expression}
+        for constraint in sketch["constraints"]:
+            expression = expressions.get(constraint["id"])
+            if expression is not None:
+                constraint["expression"] = expression
         return self.session.apply("sketch", sketch)["sketch"]["node_id"]
 
     def volume(self, body_id):
