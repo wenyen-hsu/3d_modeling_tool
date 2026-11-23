@@ -403,6 +403,7 @@ for (const [id, style, removed] of holeRows) test(`browser: ${id}: real hole for
   } else if (style === "sketch") await type("#hole-sketch-entities", "line");
   else await type(style === "counterbore" ? "#hole-counterbore-depth" : style === "countersink" ? "#hole-countersink-diameter" : style === "tapped" ? "#hole-diameter" : "#hole-depth",
     style === "counterbore" ? -1 : style === "countersink" ? 3 : style === "tapped" ? 10.5 : 0);
+  if (["point", "sketch"].includes(style)) await until(async () => !(await dom("#hole-apply")).disabled, "invalid hole submission ready");
   await click("#hole-apply");
   if (!["point", "sketch"].includes(style)) assert.equal((await dom("#hole-apply")).disabled, true);
   await until(async () => /failed|invalid|outside|positive|match|circle|finite|point|face/i.test((await dom("#hole-error")).text), "visible hole rejection");
@@ -484,6 +485,7 @@ async function pickGroove(bodyId) {
   const selected = await until(async () => (await request("/api/session")).filtered_selection, "groove selected");
   assert.equal(selected.kind, "body_face");
   assert.ok(faces.includes(Number(selected.id.split(":").at(-1))), "real viewport hit selects a native BSpline groove face");
+  await until(async () => (await dom("#filtered-selection-readout")).text.includes(selected.id), "groove selection DOM");
   assert.ok((await dom("#filtered-selection-readout")).text.includes(selected.id));
 }
 for (const suffix of ["THREAD", "COSMETIC-THREAD", "MODELED-THREAD", "REPEAT-THREAD", "FULL-PARTIAL-LENGTH"])
