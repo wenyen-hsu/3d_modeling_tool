@@ -11,6 +11,22 @@ const cage = {
 };
 const state = { active_form_id: "n2", forms: [{ id: "n2", cage }], active_body_id: "n1" };
 
+test("optional segment diameters are bilingual, preserve uniform defaults and parse JSON", () => {
+  assert.equal(Form.defaults("form_pipe").diameters, "");
+  assert.equal(Form.parseField("diameters", "", ""), undefined);
+  assert.deepEqual(Form.parseField("diameters", "[8,12]", ""), [8, 12]);
+  assert.deepEqual(Form.parseField("diameters", "[]", ""), []);
+  assert.deepEqual(Form.parseField("diameters", "[0,12]", ""), [0, 12]);
+  assert.throws(() => Form.parseField("diameters", "[8,", ""), SyntaxError);
+  assert.deepEqual(Form.LABELS.diameters, ["Segment diameters [mm]", "各路徑區段直徑 [mm]"]);
+  for (const [command, key, raw, expected] of [["form_pipe", "thickness", "5", 5], ["crease", "weight", "-1", -1],
+    ["uncrease", "weight", "2", 2], ["interpolate", "curve", "[[0,0,0],[0,0,0]]", [[0,0,0],[0,0,0]]],
+    ["pull", "direction", "[0,0,0]", [0,0,0]]]) {
+    assert.equal(Form.defaults(command)[key], "");
+    assert.deepEqual(Form.parseField(key, raw, ""), expected);
+  }
+});
+
 test("all 12 creations, 25 modifiers, conversions and finish/reopen have localized labels and defaults", () => {
   assert.equal(Form.CREATE.length, 12);
   assert.equal(Form.MODIFY.length, 25);
@@ -78,6 +94,13 @@ test("parameter parser preserves editable invalid backend values and handles opt
   assert.equal(Form.parseField("radius", "auto", "auto"), "auto");
   assert.equal(Form.parseField("radius", "3", "auto"), 3);
   assert.deepEqual(Form.parseField("translate", "[0,1,2]", [0, 0, 2]), [0, 1, 2]);
+  for (const key of ["loop_a", "loop_b", "chain_a", "chain_b"]) {
+    assert.deepEqual(Form.parseField(key, '["V558b5de1afbf436e:0","V558b5de1afbf436e:2"]', [0, 1]),
+      ["V558b5de1afbf436e:0", "V558b5de1afbf436e:2"]);
+    assert.deepEqual(Form.parseField(key, "v0, v2", [0, 1]), ["v0", "v2"]);
+    assert.deepEqual(Form.parseField(key, "", [0, 1]), []);
+    assert.throws(() => Form.parseField(key, '["Vbroken",', [0, 1]), SyntaxError);
+  }
   assert.deepEqual(Form.parseField("edge", "2-4", [0, 1]), [2, 4]);
   assert.deepEqual(Form.parseField("edges", "2-4, 3-5", [[0, 1]]), [[2, 4], [3, 5]]);
   assert.deepEqual(Form.parseField("edges", "[[2,4]]", [[0, 1]]), [[2, 4]]);

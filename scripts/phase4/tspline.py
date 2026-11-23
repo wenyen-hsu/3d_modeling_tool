@@ -249,8 +249,26 @@ def _path(points):
     return pts
 
 
-def form_pipe(path, radius=1, sides=8):
+def form_pipe(path, radius=1, sides=8, diameters=None, thickness=None):
     pts, r, n = _path(path), _positive(radius, "radius"), _integer(sides, 3, 128, "sides")
+    radii = None
+    if diameters is not None:
+        _fail(isinstance(diameters, (list, tuple)) and len(diameters) == len(pts)-1,
+              "diameters: expected one value per path segment")
+        values = [_positive(d, "diameters")/2 for d in diameters]
+        expanded, radii = [pts[0]], [values[0]]
+        for i, (a, b) in enumerate(zip(pts, pts[1:])):
+            for t in (.25, .5, .75):
+                expanded.append(_lerp(a, b, t))
+                radii.append(values[i])
+            expanded.append(b)
+            radii.append((values[i]+values[i+1])/2 if i+1 < len(values) else values[i])
+        pts = expanded
+        radii = [v*3/(2+math.cos(2*math.pi/n)) for v in radii]
+    if thickness is not None:
+        wall = _positive(thickness, "thickness")
+        outer = min(diameters)/2 if diameters is not None else r
+        _fail(wall < outer, "thickness: must be less than outer radius")
     rings, x = [], None
     previous = None
     for i, p in enumerate(pts):
@@ -264,9 +282,11 @@ def form_pipe(path, radius=1, sides=8):
             if sine > 1e-12:
                 x = _rotate(x, _mul(axis, 1/sine), math.atan2(sine, cosine))
         y = _cross(z, x)
-        rings.append([_add(p, _add(_mul(x, r*math.cos(2*math.pi*j/n)), _mul(y, r*math.sin(2*math.pi*j/n)))) for j in range(n)])
+        current = r if radii is None else radii[i]
+        rings.append([_add(p, _add(_mul(x, current*math.cos(2*math.pi*j/n)), _mul(y, current*math.sin(2*math.pi*j/n)))) for j in range(n)])
         previous = z
-    return _rings(rings)
+    cage = _rings(rings)
+    return cage if thickness is None else form_modify(cage, "thicken", thickness=-wall)
 
 
 def form_face(points):
@@ -897,6 +917,11 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         ids = set(_selected(c, p))
         c["frozen"] = sorted(set(c["frozen"]) | ids if command == "freeze" else set(c["frozen"])-ids)
     elif command in ("crease", "uncrease"):
+        if "weight" in p:
+            weight = p["weight"]
+            _fail(type(weight) in (int, float) and math.isfinite(weight) and 0 <= weight <= 1,
+                  "weight: must be in [0,1]")
+            _fail(weight == (1 if command == "crease" else 0), "weight: must match binary crease operation")
         _fail(bool(p.get("edges")), "edges: selection required")
         edges = {_edge(c, e) for e in p["edges"]}
         current = {tuple(e) for e in c["creases"]}
@@ -1087,6 +1112,9 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
             o, normal = _vec(plane["origin"]), _unit(plane["normal"])
         _move(c, {i: _sub(vs[i], _mul(normal, _dot(_sub(vs[i], o), normal))) for i in ids})
     elif command == "interpolate":
+        if "curve" in p:
+            _path(p["curve"])
+            raise TSplineError("interpolate: curve guides are not supported")
         iterations = _integer(p.get("iterations", 5), 1, 100, "iterations")
         mode = p.get("mode", "surface_to_control")
         _fail(mode in ("control_to_surface", "surface_to_control"), "interpolate: unknown mode")
@@ -1115,6 +1143,9 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         _fail(isinstance(points, (list, tuple)) and len(points) == len(ids), "match: sampler count mismatch")
         _move(c, dict(zip(ids, points)))
     elif command == "pull":
+        if "direction" in p:
+            _unit(p["direction"])
+            raise TSplineError("pull: directional projection is not supported")
         ids = _ids(c, p.get("vertex_ids"))
         _fail(callable(projector), "pull: surface projector required")
         pull_type = p.get("pull_type", "control_points")
@@ -1253,6 +1284,8 @@ def form_modify(cage, command, *, other=None, edge_sampler=None, projector=None,
         raise TSplineError(f"modify: unknown command {command}")
     residual = c.pop("interpolation_residual", None)
     result = _compact(c)
+    if command == "bevel_edge":
+        _check_surface_intersections(result)
     if residual is not None and report is not None:
         report["residual"] = residual
     return result

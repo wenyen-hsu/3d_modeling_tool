@@ -5883,6 +5883,7 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
     tri_face_ids: list[int] = []
     face_frames: list[dict] = []
     face_surfaces: list[dict] = []
+    reference_center = None
     mesh_edges = TopTools_IndexedMapOfShape()
     edge_polylines: dict[int, list[float]] = {}
     exp = TopExp_Explorer(src.raw, TopAbs_FACE)
@@ -5936,7 +5937,9 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
         face_frames.append(
             {"id": face_id, "centroid": [cx, cy, cz], "normal": list(normal)}
         )
-        face_surfaces.append(_surface_descriptor(face, face_id, _body_reference_center(src)))
+        if reference_center is None:
+            reference_center = _body_reference_center(src)
+        face_surfaces.append(_surface_descriptor(face, face_id, reference_center))
         face_id += 1
         exp.Next()
 

@@ -3,12 +3,21 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import viewer
 
 
 class NativeBrepCompatibilityTests(unittest.TestCase):
+    def test_tessellation_shares_one_reference_center_across_faces(self):
+        safe = viewer.SESSION.dag.safe
+        body = safe.box(length=10, width=10, height=10)
+        with patch.object(safe, "_body_reference_center", wraps=safe._body_reference_center) as center:
+            mesh = safe.tessellate(body)
+        self.assertEqual(center.call_count, 1)
+        self.assertEqual(len(mesh["face_surfaces"]), 6)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

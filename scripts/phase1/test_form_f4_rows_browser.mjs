@@ -15,17 +15,19 @@ import View from "./static/view-display.js";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PYTHON = process.env.FORM_PYTHON || path.join(ROOT, ".venv/bin/python");
+const RECIPE_FILE = process.env.FORM_F4_RECIPE_FILE || "scripts/phase1/test_form_f4_rows.py";
 const ROWS = JSON.parse(execFileSync(PYTHON, ["-c",
-  "import json,runpy; print(json.dumps(runpy.run_path('scripts/phase1/test_form_f4_rows.py')['ROW_TESTS']))"], { cwd: ROOT }));
-assert.equal(Object.keys(ROWS).length, 40);
-assert.equal(new Set(Object.values(ROWS)).size, 40);
+  "import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1])['ROW_TESTS']))", RECIPE_FILE], { cwd: ROOT }));
+const expectedRows = process.env.FORM_F4_RECIPE_FILE ? 22 : 40;
+assert.equal(Object.keys(ROWS).length, expectedRows);
+assert.equal(new Set(Object.values(ROWS)).size, expectedRows);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const q = JSON.stringify;
 
 // Run the existing literal recipes and independent numerical oracles against
 // browser-generated requests. No Form request can take the HTTP fixture path.
 const RECIPE_DRIVER = String.raw`
-import base64, inspect, json, math, runpy, sys
+import base64, inspect, json, math, os, runpy, sys
 def pack(value):
     if isinstance(value, bytes): return {"$bytes": base64.b64encode(value).decode()}
     if isinstance(value, float) and not math.isfinite(value): return {"$float": str(value)}
@@ -41,7 +43,7 @@ def api(path, data=None, *, raw_response=False):
     answer = json.loads(sys.stdin.readline())
     if "error" in answer: raise AssertionError(answer["error"])
     return answer["status"], unpack(answer["payload"])
-module = runpy.run_path("scripts/phase1/test_form_f4_rows.py")
+module = runpy.run_path(os.environ.get("FORM_F4_RECIPE_FILE", "scripts/phase1/test_form_f4_rows.py"))
 module[sys.argv[1]](api)
 `;
 
@@ -561,6 +563,20 @@ async function viaPanel(row, request, rejected) {
 }
 
 async function fixtureOrDocument(endpoint, data) {
+  if (endpoint === "/api/step/export") {
+    await select("#export-step-scope", "active");
+    const began = browser.event("Browser.downloadWillBegin");
+    const completed = browser.event("Browser.downloadProgress", (event) => event.state === "completed");
+    try {
+      await click("#export-step");
+      const download = await began.promise;
+      assert.match(download.suggestedFilename, /\.step$/i);
+      assert.equal((await completed.promise).guid, download.guid);
+      const bytes = await readFile(path.join(directory, "downloads", download.guid));
+      assert.ok(bytes.length > 0);
+      return {status: 200, payload: null, bytes};
+    } finally { began.cancel(); completed.cancel(); }
+  }
   if (endpoint === "/api/document/save") return save();
   if (endpoint === "/api/document/open") {
     assert.ok(lastDownload);
@@ -593,6 +609,7 @@ async function fixtureOrDocument(endpoint, data) {
     return result;
   }
   if (endpoint === "/api/session/undo") return generated(endpoint, () => click("#undo"));
+  if (endpoint === "/api/session/replay") return generated("/api/parameters", () => click("#replay"));
   if (endpoint === "/api/session/edit") {
     const selector = `#history li[data-id="${data.id}"]`;
     for (const [key, value] of Object.entries(data.params)) await type(`${selector} [data-field="${key}"]`, JSON.stringify(value));
@@ -678,7 +695,7 @@ test("Viewer display controls, preset poses, persistence and responsive layout b
 });
 
 for (const [index, [row, functionName]] of Object.entries(ROWS).entries()) {
-  test(`${row} browser`, { timeout: 600000 }, async (t) => {
+  test(`${row}${process.env.FORM_F4_RECIPE_FILE ? " r2" : ""} browser`, { timeout: 600000 }, async (t) => {
     await ready();
     browserErrors.length = 0;
     const reset = await generated("/api/session/reset", () => click("#reset"));
