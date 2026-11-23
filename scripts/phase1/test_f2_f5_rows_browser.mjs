@@ -370,20 +370,26 @@ async function workPlanePoint(z, point = [0, 0]) {
   await waitHistory("sketch", state.history.filter((n) => n.op === "sketch").length + 1);
   const sketch = await historyNode("sketch");
   const previous = Object.keys(sketch.params.points || {});
-  await click('.sketch-menu:has([data-sketch-tool="sketch_point"]) > summary');
-  await click('.sketch-menu .sketch-flyout > details:has([data-sketch-tool="sketch_point"]) > summary');
-  let previousBox;
-  const pointButton = await until(async () => {
-    const box = await cdp.evaluate(`(() => {
-      const e=document.querySelector('[data-sketch-tool="sketch_point"]'), r=e.getBoundingClientRect();
-      const x=r.x+r.width/2,y=r.y+r.height/2;
-      return r.width && r.height && e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
-    })()`);
-    const stable = box && previousBox && box.x === previousBox.x && box.y === previousBox.y;
-    previousBox = box;
-    return stable && box;
-  }, "point tool flyout settled and hit-testable");
-  await clickAt(pointButton.x, pointButton.y);
+  async function settledClick(selector) {
+    let previousBox;
+    const target = await until(async () => {
+      const box = await cdp.evaluate(`(() => {
+        const e=document.querySelector(${JSON.stringify(selector)});
+        e.scrollIntoView({block:'nearest',inline:'nearest'});
+        const r=e.getBoundingClientRect(), x=r.x+r.width/2,y=r.y+r.height/2;
+        return r.width && r.height && e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+      })()`);
+      const stable = box && previousBox && box.x === previousBox.x && box.y === previousBox.y;
+      previousBox = box;
+      return stable && box;
+    }, `settled sketch menu control ${selector}`);
+    await clickAt(target.x, target.y);
+  }
+  for (const menu of ['.sketch-menu:has([data-sketch-tool="sketch_point"])', '.sketch-menu .sketch-flyout > details:has([data-sketch-tool="sketch_point"])']) {
+    if (!await cdp.evaluate(`document.querySelector(${JSON.stringify(menu)}).open`)) await settledClick(`${menu} > summary`);
+    await until(() => cdp.evaluate(`document.querySelector(${JSON.stringify(menu)}).open`), "sketch submenu open");
+  }
+  await settledClick('[data-sketch-tool="sketch_point"]');
   await until(() => cdp.evaluate(`!document.querySelector('.sketch-menu:has([data-sketch-tool="sketch_point"])').open`), "point tool activated");
   await type("#sketch-tool-points", JSON.stringify([point]));
   await click("#sketch-tool-apply");
