@@ -6,6 +6,7 @@ import io
 import itertools
 import json
 import math
+import os
 import sys
 import tempfile
 import threading
@@ -533,29 +534,71 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_components_and_hierarchy_external_component(self):
         data = self.link_fixture()
-        for reference in ("DOC-MISSING", "", None):
+        root = self.saved.parent
+        outside = tempfile.TemporaryDirectory(prefix=root.name + "-outside-", dir=root.parent)
+        self.addCleanup(outside.cleanup)
+        raw = json.dumps(data["source"]).encode()
+        outside_path = Path(outside.name) / "outside.cadworkbench.json"
+        outside_path.write_bytes(raw)
+        escaped_link = root / "escaped.cadworkbench"
+        escaped_link.symlink_to(outside_path)
+        corrupt = root / "corrupt.cadworkbench"
+        corrupt.write_bytes(b"CONFIDENTIAL_CORRUPT_SOURCE_CONTENT")
+        bad_integrity = root / "bad-integrity.cadworkbench"
+        changed = copy.deepcopy(data["source"])
+        changed["name"] = "CONFIDENTIAL_INTEGRITY_CONTENT"
+        bad_integrity.write_bytes(json.dumps(changed).encode())
+        bad_history = root / "bad-history.cadworkbench"
+        changed["history"][0]["op"] = "CONFIDENTIAL_HISTORY_CONTENT"
+        changed["integrity"]["digest"] = viewer._document_content_digest(changed)
+        bad_history.write_bytes(json.dumps(changed).encode())
+        oversized = root / "oversized.cadworkbench"
+        with oversized.open("wb") as source:
+            source.truncate(viewer.MAX_DOCUMENT_BYTES + 1)
+        directory = root / "directory.cadworkbench"
+        directory.mkdir()
+        invalid = [
+            ("DOC-MISSING", None), ("missing.cadworkbench", None), ("", None), (None, None),
+            (os.path.relpath(outside_path, root), outside_path), (str(outside_path), outside_path),
+            (str(escaped_link), outside_path), (str(corrupt), corrupt),
+            (str(bad_integrity), bad_integrity), (str(bad_history), bad_history),
+            (str(oversized), None), (str(directory), None),
+        ]
+        for suffix in (".txt", ".json"):
+            path = root / ("non-workbench" + suffix)
+            path.write_bytes(raw)
+            invalid.append((str(path), path))
+        if hasattr(os, "mkfifo"):
+            fifo = root / "pipe.cadworkbench"
+            os.mkfifo(fifo)
+            invalid.append((str(fifo), None))
+        for reference, path in invalid:
             with self.subTest(source=reference):
+                contents = path.read_bytes() if path else None
                 result = self.reject_request("/api/assembly", {
                     "action": "external_component", **data, "source": reference},
                     f"external source {reference!r} could not be resolved")
                 self.assertEqual(result["code"], "external_source_unresolved")
+                if contents:
+                    self.assertNotIn(contents.decode(), result["error"])
+                    self.assertEqual(path.read_bytes(), contents)
+                for marker in ("CONFIDENTIAL_CORRUPT_SOURCE_CONTENT", "CONFIDENTIAL_INTEGRITY_CONTENT",
+                               "CONFIDENTIAL_HISTORY_CONTENT"):
+                    self.assertNotIn(marker, result["error"])
                 self.assertNotIn("C2", self.session.components)
-        path = self.saved.parent / "published-source.cadworkbench.json"
-        path.write_bytes(b"{")
-        result = self.reject_request("/api/assembly", {
-            "action": "external_component", **data, "source": str(path)},
-            "document JSON is invalid or truncated")
-        self.assertEqual(result["code"], "invalid_json")
-        self.assertEqual(path.read_bytes(), b"{")
-        self.assertNotIn("C2", self.session.components)
-        raw = json.dumps(data["source"]).encode()
-        path.write_bytes(raw)
-        self.request("/api/assembly", {"action": "external_component", **data, "source": str(path)})
-        self.assertEqual(self.session.components["C2"]["external"]["source_id"], data["source"]["link_source_id"])
-        self.assertEqual(path.read_bytes(), raw)
-        props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.session.component_bodies["C2"].raw, props)
-        self.assertAlmostEqual(props.Mass(), 1000, delta=1e-6)
+        for index, filename in enumerate(("published-source.cadworkbench.json", "source.cadworkbench",
+                                           "SOURCE.CADWORKBENCH.JSON")):
+            path = root / filename
+            path.write_bytes(raw)
+            ident = "C2" if index == 0 else f"C_EXTENSION_{index}"
+            reference = filename if index != 1 else str(path)
+            self.request("/api/assembly", {"action": "external_component", **data,
+                                           "id": ident, "source": reference})
+            self.assertEqual(self.session.components[ident]["external"]["source_id"], data["source"]["link_source_id"])
+            self.assertEqual(path.read_bytes(), raw)
+            props = GProp_GProps()
+            BRepGProp.VolumeProperties_s(self.session.component_bodies[ident].raw, props)
+            self.assertAlmostEqual(props.Mass(), 1000, delta=1e-6)
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_components_and_hierarchy_insert_component(self):
         data = self.link_fixture()

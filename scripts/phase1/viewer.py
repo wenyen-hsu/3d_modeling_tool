@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import tempfile
 import threading
@@ -2620,16 +2621,34 @@ class Session:
 
         doc = data.get("source")
         if doc is None or isinstance(doc, str):
+            source_reference = doc
             try:
                 if not doc:
                     raise ValueError("empty source reference")
-                with Path(doc).expanduser().open("rb") as source:
+                suffixes = (".cadworkbench", ".cadworkbench.json")
+                root = Path(os.path.realpath(self.document_backup_path.parent))
+                path = Path(doc).expanduser()
+                if not path.name.lower().endswith(suffixes):
+                    raise ValueError("unsupported source suffix")
+                path = Path(os.path.realpath(path if path.is_absolute() else root / path))
+                if (not path.is_relative_to(root) or not path.name.lower().endswith(suffixes)
+                        or not path.is_file()):
+                    raise ValueError("source is outside the document directory or is not a document file")
+                with path.open("rb") as source:
+                    metadata = os.fstat(source.fileno())
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_DOCUMENT_BYTES:
+                        raise ValueError("source is not a bounded regular file")
                     raw = source.read(MAX_DOCUMENT_BYTES + 1)
-            except (OSError, ValueError) as exc:
+                doc = _parse_document_bytes(raw)
+                version, _ = _validate_document_envelope(doc)
+                if version == LEGACY_DOCUMENT_VERSION:
+                    raise ValueError("source has no integrity block")
+                validator = Session(document_backup_path=self.document_backup_path)
+                validator.load_document(doc)
+            except Exception:
                 raise DocumentError(
-                    "external_source_unresolved", f"external source {doc!r} could not be resolved"
-                ) from exc
-            doc = _parse_document_bytes(raw)
+                    "external_source_unresolved", f"external source {source_reference!r} could not be resolved"
+                ) from None
         version, revision = _validate_document_envelope(doc)
         _validate_document_shapes(doc)
         if version == LEGACY_DOCUMENT_VERSION or doc.get("units") != "mm" or "link_source_id" not in doc:
