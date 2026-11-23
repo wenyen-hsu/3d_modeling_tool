@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test, { before, after } from "node:test";
 import Form from "./static/form.js";
+import View from "./static/view-display.js";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PYTHON = process.env.FORM_PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -344,7 +345,8 @@ function boundaryLoops(mesh) {
   return { loops, vertices: [...adjacency.keys()].map((i) => mesh.positions.slice(3 * i, 3 * i + 3)) };
 }
 
-function bevelAngle(mesh) {
+function bevelAngle(form) {
+  const mesh=form.mesh,corner=form.cage.vertices[0];
   const points = Array.from({ length: mesh.positions.length / 3 }, (_, i) => mesh.positions.slice(3 * i, 3 * i + 3));
   const sub = (a, b) => a.map((x, k) => x - b[k]);
   const dot = (a, b) => a.reduce((sum, x, k) => sum + x * b[k], 0);
@@ -363,7 +365,7 @@ function bevelAngle(mesh) {
   for (const [edge, faces] of uses) {
     const [a, b] = edge.split(":").map((id) => points[Number(id)]);
     const m = a.map((x, k) => (x + b[k]) / 2), v = sub(a, b);
-    if (faces.length === 2 && m[1] > 2.5 && m[1] < 7.5 && Math.max(m[0], m[2]) < 5 &&
+    if (faces.length === 2 && m[1] > 2.5 && m[1] < 7.5 && Math.max(Math.abs(m[0]-corner[0]), Math.abs(m[2]-corner[2])) < 5 &&
         Math.abs(v[1]) > Math.max(Math.abs(v[0]), Math.abs(v[2]))) {
       angles.push(Math.acos(Math.max(-1, Math.min(1, dot(normals[faces[0]], normals[faces[1]])))) * 180 / Math.PI);
     }
@@ -389,26 +391,47 @@ async function viewportScreenshot(row, state) {
   return result.data;
 }
 
-async function shadeCandidate(png) {
+async function edgeShade(png, edge) {
+  const projected = await cdp.evaluate(`window.WorkbenchView.project(${q(edge)})`);
   return cdp.evaluate(`(async () => {
     const image = new Image(); image.src = 'data:image/png;base64,' + ${q(png)}; await image.decode();
     const canvas = new OffscreenCanvas(image.width, image.height), ctx = canvas.getContext('2d');
     ctx.drawImage(image,0,0); const data = ctx.getImageData(0,0,image.width,image.height).data;
-    const purple = (x,y) => { const i=4*(y*image.width+x); return data[i]>data[i+1]+8 && data[i+2]>data[i]+6; };
+    const edge=${q(projected)},profiles=Array.from({length:97},()=>[]);
     const luminance = (x,y) => {const i=4*(y*image.width+x); return .2126*data[i]+.7152*data[i+1]+.0722*data[i+2];};
-    let left=image.width, right=0, top=image.height, bottom=0, pixels=0;
-    for(let y=0;y<image.height;y++) for(let x=0;x<image.width;x++) if(purple(x,y)) {
-      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);pixels++;
+    for(let j=0;j<100;j++) {
+      const index=(j+.5)/100*(edge.length-1),segment=Math.floor(index),t=index-segment;
+      const a=edge[segment],b=edge[segment+1],dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
+      const normal=[-dy/length,dx/length],c=[a[0]+dx*t,a[1]+dy*t];
+      for(let k=-48;k<=48;k++){
+        const x=Math.round(c[0]+normal[0]*k),y=Math.round(c[1]+normal[1]*k);
+        if(x<0||y<0||x>=image.width||y>=image.height)continue;
+        const i=4*(y*image.width+x);
+        if(!(data[i]>data[i+1]+8 && data[i+2]>data[i]+6))continue;
+        profiles[k+48].push(luminance(x,y));
+      }
     }
-    if(!pixels) return {max_step:null,pairs:0,reason:'No isolated purple surface pixels'};
-    const roi = [Math.round(left+.35*(right-left)), Math.round(top+.25*(bottom-top)),
-      Math.round(left+.65*(right-left)), Math.round(top+.75*(bottom-top))];
-    let max_step=0,pairs=0;
-    for(let y=roi[1];y<=roi[3];y++) for(let x=roi[0];x<roi[2];x++) if(purple(x,y)&&purple(x+1,y)) {
-      max_step=Math.max(max_step,Math.abs(luminance(x+1,y)-luminance(x,y)));pairs++;
-    }
-    return {max_step: pairs >= 50 ? max_step : null,pairs,roi,purple_pixels:pixels};
+    const means=profiles.map(ps=>ps.length===100?ps.reduce((a,b)=>a+b,0)/ps.length:null);
+    const steps=means.slice(1).flatMap((v,i)=>v!==null&&means[i]!==null?[Math.abs(v-means[i])]:[]);
+    return {max_step:Math.max(...steps),pairs:steps.length,raw_pairs:steps.length*100,projected_edge:edge};
   })()`);
+}
+
+function evaluatedE01(form) {
+  // Match the rendered limit surface to the central half of the original cage
+  // edge. Cage endpoints themselves lie outside the evaluated surface.
+  const [a,b]=form.cage.vertices,ps=Array.from({length:form.mesh.positions.length/3},(_,i)=>form.mesh.positions.slice(3*i,3*i+3));
+  const chain=[];
+  for(let j=0;j<=20;j++){
+    const t=.25+.5*j/20,target=a.map((v,i)=>v+(b[i]-v)*t);
+    const point=ps.reduce((best,p)=>{
+      const distance=q=>q.reduce((sum,v,i)=>sum+(v-target[i])**2,0);
+      return distance(p)<distance(best)?p:best;
+    });
+    if(!chain.length||point.some((v,i)=>v!==chain.at(-1)[i]))chain.push(point);
+  }
+  assert.ok(chain.length>=3,"Non-vacuous evaluated E01 surface correspondence");
+  return chain;
 }
 
 async function hideResetBody() {
@@ -429,18 +452,11 @@ async function hideResetBody() {
   await click("#parameters-panel > summary");
 }
 
-async function orbitEdge() {
-  const r = await cdp.evaluate(`(() => {
-    const r = document.querySelector('#view canvas').getBoundingClientRect();
-    return {x:r.x, y:r.y, width:r.width, height:r.height};
-  })()`);
-  const x = r.x + r.width / 4, y = r.y + r.height / 2;
-  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-  for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchMouseEvent", {
-    type: "mouseMoved", x: x + r.height / 2 * i / 12, y, button: "left", buttons: 1,
-  });
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + r.height / 2, y, button: "left", buttons: 0, clickCount: 1 });
-  await cdp.evaluate("new Promise(resolve => { let frames=180; const next=()=>--frames ? requestAnimationFrame(next) : resolve(); requestAnimationFrame(next); })");
+async function cleanEdgeView() {
+  if(!await cdp.evaluate("document.querySelector('#view-display').open"))await click("#view-display > summary");
+  for(const key of ["grid","planes","cage"])if((await snapshot("#view-"+key)).checked)await click("#view-"+key);
+  await click("#view-iso");await click("#view-fit");await click("#view-display > summary");
+  await cdp.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
 }
 
 async function viaPanel(row, request, rejected) {
@@ -477,12 +493,15 @@ async function viaPanel(row, request, rejected) {
   }
   const bevel = command === "bevel_edge" && !rejected;
   const bevelSource = bevel ? (await http("/api/session")).payload.forms.find((f) => f.id === params.form_id) : null;
-  let shadeBefore;
+  let shadeBefore,edge;
   // Observational evidence only: cage/point overlays cross the shaded edge and
   // show() auto-fits the camera. A gradient difference is not a smoothness oracle.
   if (bevel) {
-    if (bevelSource.cage.creases.length) await orbitEdge();
-    shadeBefore = await shadeCandidate(await viewportScreenshot(row, "before"));
+    if (bevelSource.cage.creases.length) {
+      await cleanEdgeView();
+      edge=evaluatedE01(bevelSource);
+      shadeBefore = await edgeShade(await viewportScreenshot(row, "before"),edge);
+    }
   }
   const result = await generated("/api/form", action);
   assert.deepEqual(result.request, JSON.parse(JSON.stringify(request)), "Trusted inputs must build the literal recipe request");
@@ -523,19 +542,19 @@ async function viaPanel(row, request, rejected) {
     await screenshot(row, "success");
     if (bevel) {
       const form = result.payload.forms.find((f) => f.id === params.form_id);
-      const angles = { before: bevelAngle(bevelSource.mesh), after: bevelAngle(form.mesh), threshold_degrees: 40,
+      const angles = { before: bevelAngle(bevelSource), after: bevelAngle(form), threshold_degrees: 40,
         control: bevelSource.cage.creases.length ? "sharp-edge" : "original-smooth" };
       if (angles.control === "sharp-edge") {
         assert.ok(angles.before > 60 && angles.after < Math.min(angles.before, angles.threshold_degrees));
       }
       console.log("BEVEL_NORMAL_ANGLE " + JSON.stringify(angles));
-      const shadeAfter = await shadeCandidate(await viewportScreenshot(row, "after"));
-      const controls = await cdp.evaluate(`Array.from(document.querySelectorAll('button,input[type=checkbox],select'))
-        .map(e => ({id:e.id,label:e.getAttribute('aria-label') || e.title || e.textContent}))
-        .filter(e => /show.*(grid|cage|plane)|hide.*(grid|cage|plane)|isometric|front view/i.test(e.id+' '+e.label))`);
-      console.log("BEVEL_PIXEL_ROI " + JSON.stringify({ before: shadeBefore, after: shadeAfter, controls,
-        body_visibility: "Reset body hidden via configuration Hide bodies UI", control: angles.control,
-        reason: "Candidate central purple-surface ROI only, not a certified E01 correspondence. Real canvas orbit was tried on the sharp control. No grid/cage/plane visibility toggles or preset view controls exist; overlays remain, so pixel smoothness is not asserted." }));
+      if(edge){
+        const shadeAfter = await edgeShade(await viewportScreenshot(row, "after"),evaluatedE01(form));
+        console.log("BEVEL_PIXEL_ROI " + JSON.stringify({before:shadeBefore,after:shadeAfter,margin_fraction:.15,
+          profile:"Mean of 100 longitudinal cross-sections, one-pixel adjacent steps across projected E01"}));
+        assert.ok(shadeBefore.pairs>=50&&shadeAfter.pairs>=50,"At least 50 adjacent cross-edge pixel pairs in both captures");
+        assert.ok(shadeAfter.max_step<shadeBefore.max_step*.85,"Maximum cross-edge luma step drops by at least 15%");
+      }
     }
   }
   return result;
@@ -595,6 +614,68 @@ async function fixtureOrDocument(endpoint, data) {
   if (data !== null && data !== undefined) { assert.equal(result.status, 200, result.payload.error); await navigate(true); }
   return result;
 }
+
+test("Viewer display controls, preset poses, persistence and responsive layout browser", {timeout:180000}, async()=>{
+  await generated("/api/session/reset",()=>click("#reset"));
+  await viaPanel("VIEW-DISPLAY",{action:"apply",op:"form_plane",params:{length:10,width:10,divisions:[1,1]}},false);
+  const before=await save(),session=(await http("/api/session")).payload;
+  await click("#view-display > summary");
+  for(const key of ["grid","planes","cage"])if(!(await snapshot("#view-"+key)).checked)await click("#view-"+key);
+  const visible=await viewportScreenshot("VIEW-DISPLAY","visible");
+  for(const key of ["grid","planes","cage"])await click("#view-"+key);
+  const hidden=await viewportScreenshot("VIEW-DISPLAY","hidden");
+  const diff=await cdp.evaluate(`(async()=>{
+    const read=async(data)=>{const image=new Image();image.src='data:image/png;base64,'+data;await image.decode();
+      const c=new OffscreenCanvas(image.width,image.height),ctx=c.getContext('2d');ctx.drawImage(image,0,0);return {data:ctx.getImageData(0,0,image.width,image.height).data,w:image.width,h:image.height};};
+    const a=await read(${q(visible)}),b=await read(${q(hidden)});let pixels=0;
+    for(let y=320;y<a.h;y++)for(let x=0;x<a.w;x++){const i=4*(y*a.w+x);if(Math.max(...[0,1,2].map(k=>Math.abs(a.data[i+k]-b.data[i+k])))>5)pixels++;}
+    return pixels;})()`);
+  assert.ok(diff>1000,"Grid/planes disappear in viewport pixels, excluding the display-control UI");
+  let state=await cdp.evaluate("window.WorkbenchView.snapshot()");
+  assert.ok(state.objects.cage.length>=3);
+  for(const key of ["grid","planes","cage"]){assert.equal(state[key],false);assert.ok(state.objects[key].every(v=>v===false));}
+  const near=(actual,expected)=>actual.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-8,`${v} != ${expected[i]}`));
+  for(const preset of ["front","top","right","iso"]){
+    await click("#view-"+preset);
+    const observed=await cdp.evaluate("({state:window.WorkbenchView.snapshot(),bounds:window.WorkbenchView.bounds(),width:document.querySelector('#view canvas').width,height:document.querySelector('#view canvas').height})");
+    const expected=View.pose(observed.bounds,preset,observed.width/observed.height);
+    for(const key of ["position","target","up"])near(observed.state.camera[key],expected[key]);
+    const projected=await cdp.evaluate(`window.WorkbenchView.project(${q([observed.bounds.min,observed.bounds.max])})`);
+    for(const p of projected)assert.ok(p[0]>=0&&p[0]<=observed.width&&p[1]>=0&&p[1]<=observed.height&&p[2]>-1&&p[2]<1);
+  }
+  await click("#view-fit");state=await cdp.evaluate("window.WorkbenchView.snapshot()");
+  await select("#workbench-locale","zh-TW");
+  await navigate(true);
+  const reloaded=await cdp.evaluate("window.WorkbenchView.snapshot()");
+  for(const key of ["grid","planes","cage"])assert.equal(reloaded[key],false);
+  for(const key of ["position","target","up"])near(reloaded.camera[key],state.camera[key]);
+  for(const locale of ["en","zh-TW"]){
+    await select("#workbench-locale",locale);
+    assert.equal((await snapshot("#view-display > summary")).text,View.LABELS.settings[locale==="en"?0:1]);
+    if(!await cdp.evaluate("document.querySelector('#view-display').open"))await click("#view-display > summary");
+    for(const [key,labels]of Object.entries(View.LABELS).filter(([key])=>key!=="settings")){
+      const text=await cdp.evaluate(`(()=>{const e=document.querySelector('#view-'+${q(key)});return e.tagName==='INPUT'?e.closest('label').textContent.trim():e.textContent;})()`);
+      assert.equal(text,labels[locale==="en"?0:1]);
+    }
+    for(const width of [1024,1440,1920]){
+      await cdp.send("Emulation.setDeviceMetricsOverride",{width,height:1080,deviceScaleFactor:1,mobile:false});
+      await cdp.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+      assert.equal(await cdp.evaluate(`(()=>{
+        const root=document.querySelector('#view').getBoundingClientRect(),panel=document.querySelector('#view-display').getBoundingClientRect();
+        const buttons=Array.from(document.querySelectorAll('#view-display button')).map(e=>e.getBoundingClientRect());
+        return panel.left>=root.left&&panel.right<=root.right&&panel.top>=root.top&&panel.bottom<=root.bottom&&
+          buttons.every(b=>b.width>=20&&b.height>=20&&b.left>=panel.left&&b.right<=panel.right)&&
+          buttons.every((a,i)=>buttons.slice(i+1).every(b=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top));
+      })()`),true,`Display controls fit without overlapping at ${locale} ${width}`);
+    }
+  }
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:1440,height:1080,deviceScaleFactor:1,mobile:false});
+  assert.deepEqual((await http("/api/session")).payload,session);
+  const after=await save();assert.deepEqual(after.bytes,before.bytes);assert.equal(sha(after.bytes),sha(before.bytes));
+  console.log("VIEW_DISPLAY_PIXELS "+JSON.stringify({changed_pixels:diff,persistence:true,geometry_and_save_bytes_unchanged:true,layout_widths:[1024,1440,1920]}));
+  for(const key of ["grid","planes","cage"])await click("#view-"+key);
+  await click("#view-display > summary");
+});
 
 for (const [index, [row, functionName]] of Object.entries(ROWS).entries()) {
   test(`${row} browser`, { timeout: 600000 }, async (t) => {
