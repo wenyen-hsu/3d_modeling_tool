@@ -190,9 +190,10 @@ async function clickAt(x, y, modifiers = 0) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 0, clickCount: 1, x, y, modifiers });
 }
 async function click(selector, modifiers = 0) {
-  const box = await cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
-    if(!e) return null; e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();
-    return {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height};})()`);
+  const box = await until(() => cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
+    if(!e || document.querySelector('#document-name')?.disabled) return null;
+    e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();
+    return r.width && r.height ? {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height} : null;})()`), `visible idle control ${selector}`);
   assert.ok(box?.w > 0 && box.h > 0, `Control not visible: ${selector}`);
   await clickAt(box.x, box.y, modifiers);
 }
@@ -221,6 +222,7 @@ async function choose(selector, value) {
   assert.equal((await dom(selector)).value, value);
 }
 async function check(selector, checked) {
+  await until(async () => !(await dom(selector)).disabled, `enabled checkbox ${selector}`);
   if ((await dom(selector)).checked !== checked) await click(selector);
   await until(async () => {
     const control = await dom(selector);
