@@ -6,6 +6,7 @@ requests are submitted by product event handlers after Playwright input.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -65,6 +66,12 @@ class BrowserControls:
             content_type="application/javascript",
         ))
         self.page = self.context.new_page()
+        self.cdp = self.context.new_cdp_session(self.page)
+        self.addCleanup(self.cdp.detach)
+        self.cdp.send("Page.enable")
+        self.mesh_responses = []
+        self.cdp.on("Fetch.requestPaused", self.capture_mesh_response)
+        self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/mesh/import*", "requestStage": "Response"}]})
         self.page.set_default_timeout(10000)
         self.page.on("dialog", lambda dialog: dialog.accept())
         self.load()
@@ -85,6 +92,49 @@ class BrowserControls:
     def raw_request(self, path, body=None, status=200):
         return ledger.F7HTTPTests.request(self, path, body, status)
 
+    def capture_mesh_response(self, event):
+        try:
+            raw = self.cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
+            body = base64.b64decode(raw["body"]) if raw["base64Encoded"] else raw["body"]
+            self.mesh_responses.append({"url": event["request"]["url"], "status": event["responseStatusCode"],
+                                        "body": json.loads(body)})
+        finally:
+            self.cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
+
+    def cdp_click(self, selector):
+        control = self.page.locator(selector)
+        control.scroll_into_view_if_needed()
+        expect(control).to_be_visible()
+        expect(control).to_be_enabled()
+        box = control.bounding_box()
+        self.assertIsNotNone(box)
+        position = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+        self.cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", **position})
+        for event in ("mousePressed", "mouseReleased"):
+            self.cdp.send("Input.dispatchMouseEvent", {"type": event, **position, "button": "left", "clickCount": 1})
+
+    def cdp_choose_file(self, trigger, filename, raw):
+        target = self.root / filename
+        target.write_bytes(raw)
+        choosers = []
+        opened = self.cdp._loop.create_future()
+        def listener(event):
+            choosers.append(event)
+            if not opened.done():
+                opened.set_result(event)
+        self.cdp.on("Page.fileChooserOpened", listener)
+        try:
+            self.cdp.send("Page.setInterceptFileChooserDialog", {"enabled": True})
+            self.cdp_click(trigger)
+            self.cdp._sync(asyncio.wait_for(opened, timeout=10))
+            self.assertEqual(len(choosers), 1, "mouse click did not open a real file chooser")
+            self.assertEqual(choosers[0]["mode"], "selectSingle")
+            self.cdp.send("DOM.setFileInputFiles", {"backendNodeId": choosers[0]["backendNodeId"],
+                                                    "files": [str(target)]})
+        finally:
+            self.cdp.send("Page.setInterceptFileChooserDialog", {"enabled": False})
+            self.cdp.remove_listener("Page.fileChooserOpened", listener)
+
     def perform(self, route, gesture, readout, status=200, button=None, local=False):
         requests = []
         listener = lambda request: requests.append(request) if request.method == "POST" and urlsplit(request.url).path == urlsplit(route).path else None
@@ -100,7 +150,14 @@ class BrowserControls:
                                                urlsplit(response.url).path == urlsplit(route).path) as pending:
                     gesture()
                 response = pending.value
-                result = response.json()
+                if urlsplit(route).path == "/api/mesh/import":
+                    self.assertEqual(len(self.mesh_responses), 1)
+                    observed = self.mesh_responses.pop()
+                    self.assertEqual(observed["url"], response.url)
+                    self.assertEqual(observed["status"], response.status)
+                    result = observed["body"]
+                else:
+                    result = response.json()
                 self.assertEqual(response.status, status, result.get("error", str(result)[:500]))
                 if button:
                     expect(self.page.locator(button)).to_be_enabled()
@@ -144,21 +201,37 @@ class BrowserControls:
             else:
                 expect(self.page.locator("#export-result")).to_have_class("readout error")
             return result
-        if route in {"/api/exchange/open", "/api/step/import", "/api/mesh/import"}:
+        if route == "/api/mesh/import":
+            query = parse_qs(urlsplit(path).query)
+            filename, units = query["filename"][0], query["units"][0]
+            self.cdp_choose_file("#insert-mesh", filename, body)
+            self.cdp_click("#mesh-units")
+            self.page.keyboard.press("End" if units == "file" else "Home")
+            self.page.keyboard.press("Enter")
+            expect(self.page.locator("#mesh-units")).to_have_value(units)
+            self.cdp_click("#mesh-scale")
+            self.page.keyboard.press("Control+A")
+            self.page.keyboard.type(query.get("scale", ["1"])[0])
+            result = self.perform(path, lambda: self.cdp_click("#mesh-import-apply"), "#mesh-import-status", status)
+            if status == 200:
+                document = self.raw_request("/api/document")
+                self.assertEqual(document["history"][-1]["op"], "mesh_insert")
+                self.assertEqual(document["history"][-1]["id"], result["imported_mesh_id"])
+                expect(self.page.locator("#mesh-import-status")).to_contain_text(filename)
+            else:
+                expect(self.page.locator("#mesh-import-status")).to_contain_text(re.compile("failed|rejected|error", re.I))
+                expect(self.page.locator("#mesh-import-status")).to_contain_text(result["error"])
+            expect(self.page.locator("#mesh-file-input")).to_be_enabled()
+            print(f"CDP INSERT {filename}: intercepted chooser + mouse submit; HTTP {status}; document observed via API", flush=True)
+            return result
+        if route in {"/api/exchange/open", "/api/step/import"}:
             query = parse_qs(urlsplit(path).query)
             filename = query.get("filename", ["cube-step-open.step"])[0]
-            if route == "/api/mesh/import":
-                control, readout = "#mesh-file-input", "#mesh-import-status"
-                self.page.select_option("#mesh-units", query["units"][0])
-                self.page.fill("#mesh-scale", query.get("scale", ["1"])[0])
-            else:
-                control, readout = ("#open-step" if route == "/api/step/import" else "#open-document"), "#status-text"
+            control, readout = ("#open-step" if route == "/api/step/import" else "#open-document"), "#status-text"
             def choose_file():
                 self.page.set_input_files(control, {
                     "name": filename, "mimeType": "application/octet-stream", "buffer": body,
                 })
-                if route == "/api/mesh/import":
-                    self.page.click("#mesh-import-apply")
             result = self.perform(path, choose_file, readout, status, control)
             if status == 200:
                 expect(self.page.locator(readout)).to_contain_text("Opened STEP" if route == "/api/step/import" else filename)
@@ -166,11 +239,19 @@ class BrowserControls:
                 expect(self.page.locator(readout)).to_contain_text(re.compile("failed|rejected|error", re.I))
             return result
         if route in {"/api/insert/svg", "/api/insert/dxf"}:
-            self.page.set_input_files("#insert-file", {"name": body["name"], "mimeType": "application/octet-stream",
-                                                      "buffer": base64.b64decode(body["content"])})
-            self.page.fill("#insert-scale", str(body.get("scale_mm_per_unit", "")))
-            self.page.select_option("#insert-plane", body.get("plane", "world-xy"))
-            return self.perform(path, lambda: self.page.click("#insert-submit"), "#insert-result", status, "#insert-submit")
+            self.cdp_choose_file("#insert-file", body["name"], base64.b64decode(body["content"]))
+            expect(self.page.locator("#insert-scale")).to_have_value("")
+            expect(self.page.locator("#insert-plane")).to_have_value(body.get("plane", "world-xy"))
+            result = self.perform(path, lambda: self.cdp_click("#insert-submit"), "#insert-result", status, "#insert-submit")
+            if status == 200:
+                document = self.raw_request("/api/document")
+                self.assertEqual(document["history"][-1]["op"], "insert_" + route.rsplit("/", 1)[1])
+                self.assertEqual(document["history"][-1]["params"]["source_base64"], body["content"])
+            else:
+                expect(self.page.locator("#insert-result")).to_contain_text(result["code"])
+                expect(self.page.locator("#insert-result")).to_contain_text(result["error"])
+            print(f"CDP INSERT {body['name']}: intercepted chooser + mouse submit; HTTP {status}; document observed via API", flush=True)
+            return result
         result = self.raw_request(path, body, status)
         if route in {"/api/session/apply", "/api/document/open", "/api/parameters"}:
             self.load()

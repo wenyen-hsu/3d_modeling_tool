@@ -116,6 +116,7 @@ class F7HTTPTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), digest)
         self.assertEqual(self.backup.read_bytes(), saved_bytes)
         self.assertEqual(self.request("/api/document"), saved)
+        return response
 
     def reject(self, action, **arguments):
         self.reject_request("/api/assembly", {"action": "kin_" + action, **arguments})
@@ -896,27 +897,66 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         _, raw = self.export("sketch-dxf", "sketch-export.dxf", sketch)
         self.dxf(raw, ("LINE", "CIRCLE"))
 
+    def saved_insert(self, operation):
+        self.request("/api/document/save", {})
+        raw = self.backup.read_bytes()
+        document = json.loads(raw)
+        self.assertEqual(document["units"], "mm")
+        node = next(node for node in reversed(document["history"]) if node["op"] == operation)
+        return document, node, hashlib.sha256(raw).hexdigest()
+
+    def inserted_dxf(self, filename):
+        target = self.root / filename
+        F7HTTPTests.request(self, "/api/export", {"format": "dxf", "path": str(target)})
+        return target.read_bytes()
+
+    def reject_insert(self, path, body, code, message):
+        response = self.reject_request(path, body)
+        self.assertEqual(response["code"], code)
+        self.assertEqual(response["error"], message)
+
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_svg(self):
         raw = b'<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><rect id="outline" width="10" height="10"/><circle id="hole" cx="5" cy="5" r="2"/></svg>'
         source = ET.fromstring(raw)
         rect, circle_source = list(source)
         self.assertEqual((float(rect.attrib["width"]), float(rect.attrib["height"]), float(circle_source.attrib["r"])), (10, 10, 2))
         result = self.request("/api/insert/svg", {"name": "fixture.svg", "content": base64.b64encode(raw).decode()})
-        sketch = self.session.dag.current_sketch()
+        document, node, _ = self.saved_insert("insert_svg")
+        self.assertEqual(base64.b64decode(node["params"]["source_base64"]), raw)
+        reopened = viewer.Session(self.root / "svg-reopened.json")
+        reopened.load_document(document)
+        sketch = reopened.dag.current_sketch()
         self.assertEqual(len(sketch["lines"]), 4)
         self.assertEqual(len(sketch["circles"]), 1)
         endpoints = []
         for line in sketch["lines"].values():
             endpoints.extend(line["points"] if isinstance(line, dict) else line)
             self.assertEqual(line["source"]["file_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual((line["source"]["element"], line["source"]["tag"]), ("outline", "rect"))
         self.assertEqual(len(set(endpoints)), 4)
         self.assertTrue(all(endpoints.count(p) == 2 for p in set(endpoints)))
         points = np.array(list(sketch["points"].values()))
         np.testing.assert_allclose(points.max(axis=0) - points.min(axis=0), [10, 10], atol=1e-9, rtol=0)
         circle, = sketch["circles"].values()
+        self.assertEqual(circle["source"], {"file_sha256": hashlib.sha256(raw).hexdigest(),
+                                           "element": "hole", "tag": "circle"})
         self.assertEqual(circle["r"], 2)
         np.testing.assert_allclose(sketch["points"][circle["center"]], [5, -5], atol=1e-9, rtol=0)
-        self.reject_request("/api/insert/svg", {"name": "broken.svg", "content": base64.b64encode(b"<svg>").decode()})
+        exported = ezdxf.read(io.StringIO(self.inserted_dxf("insert-svg.dxf").decode()))
+        self.assertEqual(exported.units, 4)
+        lines = list(exported.modelspace().query("LINE"))
+        self.assertEqual(len(exported.modelspace()), 5)
+        self.assertEqual(len(lines), 4)
+        corners = {(0, 0, 0), (10, 0, 0), (10, -10, 0), (0, -10, 0)}
+        np.testing.assert_allclose(sorted(tuple(line.dxf.start) for line in lines), sorted(corners), atol=1e-9, rtol=0)
+        np.testing.assert_allclose(sorted(tuple(line.dxf.end) for line in lines), sorted(corners), atol=1e-9, rtol=0)
+        for line in lines:
+            np.testing.assert_allclose((line.dxf.end - line.dxf.start).magnitude, 10, atol=1e-9, rtol=0)
+        exported_circle, = exported.modelspace().query("CIRCLE")
+        np.testing.assert_allclose(exported_circle.dxf.center, [5, -5, 0], atol=1e-9, rtol=0)
+        self.assertEqual(exported_circle.dxf.radius, 2)
+        self.reject_insert("/api/insert/svg", {"name": "broken.svg", "content": base64.b64encode(b"<svg>").decode()},
+                           "insert_failed", "no element found: line 1, column 5")
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_dxf(self):
         doc = ezdxf.new("R2010")
@@ -935,10 +975,16 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.assertAlmostEqual(np.linalg.norm(b - a), 20)
         self.assertAlmostEqual(2 * math.pi * circle["r"], 4 * math.pi)
         self.assertEqual((line["layer"], circle["layer"]), ("CUT", "HOLE"))
-        self.reject_request("/api/insert/dxf", {"name": "broken.dxf", "content": base64.b64encode(b"corrupt").decode()})
+        _, node, _ = self.saved_insert("insert_dxf")
+        self.assertEqual(base64.b64decode(node["params"]["source_base64"]), raw)
+        self.dxf(self.inserted_dxf("insert-dxf.dxf"), ("CUT", "HOLE"), (10, 5, 0))
+        self.reject_insert("/api/insert/dxf", {"name": "broken.dxf", "content": base64.b64encode(b"corrupt").decode()},
+                           "insert_failed", "corrupt DXF group codes")
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_insert_tools_supplier_content_insert_mesh(self):
         original = trimesh.Trimesh([[0, 0, 0], [10, 0, 0], [0, 10, 0]], [[0, 1, 2]], process=False)
+        manifest = {"author": "original local open-triangle mock", "reader": "trimesh",
+                    "reader_version": trimesh.__version__, "fixtures": []}
         for format in ("obj", "stl", "3mf"):
             with self.subTest(format=format):
                 raw = original.export(file_type=format)
@@ -963,8 +1009,31 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                 self.assertEqual(mesh["selected_units"], units)
                 vertices = np.array(mesh["vertices"])
                 np.testing.assert_allclose([vertices.min(axis=0), vertices.max(axis=0)], independent.bounds, atol=1e-6, rtol=0)
+                _, saved, digest = self.saved_insert("mesh_insert")
+                self.assertEqual(saved["id"], result["imported_mesh_id"])
+                params = saved["params"]
+                self.assertEqual(params["selected_units"], units)
+                self.assertEqual(params["scale"], 1)
+                persisted = trimesh.Trimesh(params["vertices"], params["triangles"], process=False)
+                np.testing.assert_allclose(persisted.bounds, independent.bounds, atol=1e-6, rtol=0)
+                np.testing.assert_allclose(persisted.area, independent.area, atol=1e-6, rtol=0)
+                self.assertFalse(persisted.is_watertight)
+                self.assertEqual(len(persisted.faces), len(independent.faces))
+                manifest["fixtures"].append({
+                    "filename": "open." + format, "sha256": hashlib.sha256(raw).hexdigest(),
+                    "selected_units": units, "source_units": params["source_units"], "scale": params["scale"],
+                    "topology_warnings": params["topology_warnings"], "saved_native_sha256": digest,
+                    "bounds_mm": persisted.bounds.tolist(), "area_mm2": persisted.area,
+                })
                 bad = b"v 0 0 0\nf 1 2 99\n" if format == "obj" else raw[:20]
-                self.reject_request(route, bad)
+                message = {"obj": "OBJ face position at line 2 is out of range",
+                           "stl": "ASCII STL must begin with solid",
+                           "3mf": "3MF archive is malformed or truncated"}[format]
+                self.reject_insert(route, bad, "invalid_mesh", message)
+        target = self.root / "insert-mesh-fixtures.json"
+        target.write_text(json.dumps(manifest, sort_keys=True, indent=2))
+        self.assertEqual(json.loads(target.read_bytes()), manifest)
+        print("MESH FIXTURE MANIFEST " + json.dumps(manifest, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
