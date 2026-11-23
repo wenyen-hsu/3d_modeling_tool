@@ -35,6 +35,10 @@ class Handler(viewer.Handler):
                          "BACKUP": BACKUP, "HOME": Path(os.environ["HOME"]), "out": {}}
                 exec(data["code"], scope)
                 out = scope["out"]
+            elif self.path == "/__f1/recompute":
+                dag = viewer.SESSION.dag
+                out = {"recomputed": list(dag.recomputed), "evaluations": dict(dag.node_evaluations),
+                       "ops": {nid: dag.nodes[nid].op for nid in dag.order}}
             elif self.path == "/__f1/glyphs":
                 texts = viewer.SESSION.payload()["sketch"]["texts"]
                 out = {tid: rows.glyph_frames(row) for tid, row in texts.items() if row.get("mode") == "path"}

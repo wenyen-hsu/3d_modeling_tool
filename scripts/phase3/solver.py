@@ -183,6 +183,14 @@ class ConstraintSystem:
             self.circles[cid]["r"] = float(x[i])
             i += 1
 
+    def _require(self, kind: str, want: str, *ids: str) -> None:
+        for eid in ids:
+            have = next((name for name, rows in (("point", self.points), ("line", self.lines), ("circle", self.circles),
+                                                 ("arc", self.arcs), ("spline", self.splines)) if eid in rows), None)
+            if have is not None and have != want:
+                article = "an" if have[0] in "aeiou" else "a"
+                raise SolverError(f"{kind} requires {want} references; {eid!r} is {article} {have}")
+
     def _pt(self, x: list[float], index: dict[str, int], pid: str) -> tuple[float, float]:
         if pid not in self.points:
             raise SolverError(f"constraint references missing point {pid!r}")
@@ -343,6 +351,7 @@ class ConstraintSystem:
             return [radius - target if kind == "radius" else 2.0 * radius - target]
 
         if kind == "parallel" or kind == "perpendicular":
+            self._require(kind, "line", a, b)
             _a1, _b1, _ax, _ay, _bx, _by, ux, uy, lu = self._line(x, index, a)
             _a2, _b2, _cx, _cy, _dx, _dy, vx, vy, lv = self._line(x, index, b)
             value = _cross2(ux, uy, vx, vy) if kind == "parallel" else _dot2(ux, uy, vx, vy)
@@ -404,6 +413,7 @@ class ConstraintSystem:
             return [ax - bx, ay - by]
 
         if kind == "collinear":
+            self._require(kind, "line", a, b)
             _p1, _p2, ax, ay, _bx, _by, ux, uy, lu = self._line(x, index, a)
             _p3, _p4, cx, cy, _dx, _dy, vx, vy, lv = self._line(x, index, b)
             return [_cross2(ux, uy, vx, vy) / (lu * lv), _cross2(ux, uy, cx - ax, cy - ay) / lu]
@@ -455,6 +465,9 @@ class ConstraintSystem:
             return [_wrap_pi(measured - target)]
 
         if kind == "curvature":
+            self._require(kind, "spline", a)
+            if b not in self.lines and b not in self.circles and b not in self.arcs:
+                self._require(kind, "spline", b)
             endpoint = con.get("endpoint")
             pos1, tangent1, curvature1 = self._spline_kinematics(a, endpoint, x, index)
             vx1, vy1 = tangent1

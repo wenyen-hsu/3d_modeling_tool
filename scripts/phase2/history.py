@@ -766,6 +766,7 @@ NATIVE_CREATE_OPS = ("sphere", "torus", "native_extrude", "native_compound", "na
 NATIVE_MODIFY_OPS = ("draft", "scale", "offset_face", "split_face", "split_body", "align", "move_copy", "rib", "web", "emboss")
 NATIVE_OPEN_CREATE_OPS = ("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_patch", "ruled_surface", "project_to_surface")
 NATIVE_CREATE_OPS += NATIVE_OPEN_CREATE_OPS
+MEMO_OPS = ("box", "cylinder", "sphere", "torus")
 NATIVE_MODIFY_OPS += ("remove_faces", "replace_face", "draft_parting_line", "silhouette_split")
 CREATE_OPS += NATIVE_CREATE_OPS
 BODY_CREATE_OPS += NATIVE_CREATE_OPS
@@ -1992,6 +1993,10 @@ class HistoryDAG:
         self.last_error: str | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
+        self.incremental_rebuild = True
+        self._node_memo: dict[str, tuple] = {}
+        self.node_evaluations: dict[str, int] = {}
+        self.recomputed: list[str] = []
         self.canvases: dict[str, dict] = {}
         self.sheet_metal = _sheet.empty_state()
         self.sheet_metal_payload = {"rules": {}, "tables": {}, "sheets": [], "flat_patterns": []}
@@ -2414,8 +2419,20 @@ class HistoryDAG:
         forms[node.id] = cage
         return None, node.id
 
+    def _node_memo_key(self, node, resolved: dict, target_body) -> str | None:
+        """Input fingerprint of a standalone primitive node, whose result depends only on its own resolved
+        parameters (not on upstream bodies or work features). Other nodes always re-execute."""
+        if node.op not in MEMO_OPS or target_body is not None or not self.incremental_rebuild:
+            return None
+        inputs = {k: v for k, v in resolved.items() if k != "projection_context"}
+        try:
+            return json.dumps([id(self.safe), node.op, node.params, node.query, inputs], sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError):
+            return None
+
     def rebuild(self) -> dict:
         self._validate_source_sketch_references()
+        self.recomputed = []
         parameters = self.document_parameters()
         overrides = self._feature_overrides()
         aspects = self.active_aspects()
@@ -2655,15 +2672,28 @@ class HistoryDAG:
                         raise HistoryReplayError("projection references a missing sketch line")
                     used = sk.get("plane") or works.plane
                     resolved["project_points"] = [self.safe.plane_point_uv(used, *sk["points"][pid]) for pid in endpoints]
-                result, pre_fillet = run_node(
-                    self.safe,
-                    replay_node,
-                    resolved,
-                    target_body,
-                    pre_fillets.get(target_id) if target_id is not None else None,
-                    works,
-                    bodies=bodies,
-                )
+                memo_key = self._node_memo_key(replay_node, resolved, target_body)
+                memo = self._node_memo.get(nid)
+                if memo_key is not None and memo is not None and memo[0] == memo_key:
+                    # Reuse the node's cached exact result, decoded fresh so no display mesh carries over.
+                    result, pre_fillet = self.safe.decode_native_solid(memo[1]), None
+                    result.native_exact = memo[2]
+                else:
+                    result, pre_fillet = run_node(
+                        self.safe,
+                        replay_node,
+                        resolved,
+                        target_body,
+                        pre_fillets.get(target_id) if target_id is not None else None,
+                        works,
+                        bodies=bodies,
+                    )
+                    self.recomputed.append(nid)
+                    self.node_evaluations[nid] = self.node_evaluations.get(nid, 0) + 1
+                    if memo_key is None or pre_fillet is not None or getattr(result, "backend", None) != "occt":
+                        self._node_memo.pop(nid, None)
+                    else:
+                        self._node_memo[nid] = (memo_key, self.safe.encode_native_solid(result), result.native_exact)
                 if node.op in PLANAR_SKETCH_OPS:
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params

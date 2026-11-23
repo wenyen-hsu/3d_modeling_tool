@@ -468,6 +468,7 @@ def _fixed_snapshot(sk: dict, entity: str, target=None) -> dict:
 
 def _capture_curvature_orientation(sk: dict, row: dict) -> None:
     system = to_system(sk)
+    system._require("curvature", "spline", row["a"])
     _names, index = system._var_index()
     pos1, tangent1, _curv1 = system._spline_kinematics(
         row["a"], row["endpoint"], system._pack(), index

@@ -928,8 +928,11 @@ class F1LedgerSketchToolRows(RowHarness):
         for c in sk["constraints"]:
             c.update({"DL": {"expression": "p"}, "DM": {"expression": "p / 2"}}.get(c.get("id"), {}))
         self.session.apply("sketch", sk)
-        box_node = self.session.dag.order[0]
+        dag = self.session.dag
+        box_node = next(n for n in dag.order if dag.nodes[n].op == "box")
+        sketch_node = next(n for n in dag.order if dag.nodes[n].op == "sketch")
         box_before = self.occt_box_readback()
+        counters = dict(dag.node_evaluations)
         # Record every parameter expression the rebuild evaluates (the evaluation set).
         import viewer
         sketch_module = viewer._hist._sketch
@@ -954,6 +957,26 @@ class F1LedgerSketchToolRows(RowHarness):
         self.assertNotIn("expression", next(c for c in sk["constraints"] if c.get("id") == "DN"))
         self.assertFalse([v for v in self.session.dag.nodes[box_node].params.values() if isinstance(v, str) and "p" in v.split()])
         self.assertEqual(self.occt_box_readback(), box_before)
+        # Dependency-limited recompute: the linked sketch node re-executes, the unlinked box node is reused.
+        self.assertIn(sketch_node, dag.recomputed)
+        self.assertNotIn(box_node, dag.recomputed)
+        self.assertEqual(dag.node_evaluations[sketch_node], counters[sketch_node] + 1)
+        self.assertEqual(dag.node_evaluations[box_node], counters[box_node])
+        # The incremental result is identical to a full rebuild: document digest, saved bytes, native solid bytes.
+        def evidence():
+            self.session.save_document_to_backup()
+            return (_document_content_digest(self.session.save_document()), self.saved_hash(),
+                    {bid: hashlib.sha256(dag.safe.encode_native_solid(b)).hexdigest() for bid, b in dag.bodies.items()},
+                    self.occt_box_readback(), json.dumps(self.current(), sort_keys=True, default=str))
+        incremental = evidence()
+        dag.incremental_rebuild = False
+        try:
+            dag.rebuild()
+            self.assertIn(box_node, dag.recomputed)
+            full = evidence()
+        finally:
+            dag.incremental_rebuild = True
+        self.assertEqual(incremental, full)
         # Invalid: p becomes an angle, which the linked length expressions cannot consume.
         message = self.assert_rejected_unchanged(lambda: self.session.parameters_action("replace", {"rows": [row("12", "deg")]}))
         self.assertRegex(message, "incompatible units")

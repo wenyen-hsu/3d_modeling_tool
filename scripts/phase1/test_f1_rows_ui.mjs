@@ -63,12 +63,12 @@ const CONSTRAINTS = [
     "parallel", "LA LB", {}, (s) => {
       const [a, b, c, d] = ["A", "B", "C", "D"].map((k) => s.points[k]); const la = dist(a, b), lb = dist(c, d);
       near(la, 10); near(lb, 5); assert.ok(Math.abs(((b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])) / (la * lb)) <= 1e-6);
-    }, { kind: "parallel", ids: "LA K", error: /constraint references missing line 'K'/ }],
+    }, { kind: "parallel", ids: "LA K", error: /^parallel requires line references; 'K' is a circle$/ }],
   ["SKETCH_CONSTRAINTS_PERPENDICULAR", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [4, 8], O: [20, 20], Q: [30, 20] }, { LA: ["A", "B"], LB: ["C", "D"] }, { K1: ["O", 2], K2: ["Q", 3] }, {}, ["A", "B", "C"]),
     "perpendicular", "LA LB", {}, (s) => {
       const [a, b, c, d] = ["A", "B", "C", "D"].map((k) => s.points[k]);
       near(s.points.D[0], 0); assert.ok(Math.abs(((b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1])) / (dist(a, b) * dist(c, d))) <= 1e-6);
-    }, { kind: "perpendicular", ids: "K1 K2", error: /constraint references missing line 'K1'/ }],
+    }, { kind: "perpendicular", ids: "K1 K2", error: /^perpendicular requires line references; 'K1' is a circle$/ }],
   ["SKETCH_CONSTRAINTS_FIX_UNFIX", sketch({ A: [1, 2], B: [11, 2] }, { L: ["A", "B"] }),
     "fix", "L", {}, (s) => assert.ok(s.constraints.some((c) => c.kind === "fix" && c.a === "L")),
     { setup: sketch({ A: [1, 2], B: [11, 2], G0: [20, 0], G1: [25, 0] }, { L: ["A", "B"], G: ["G0", "G1"] }), remove: ["G"],
@@ -82,7 +82,7 @@ const CONSTRAINTS = [
     "collinear", "A B", {}, (s) => {
       for (const k of ["A0", "A1", "B0", "B1"]) near(s.points[k][1], 0);
       near(dist(s.points.A0, s.points.A1), 10); near(dist(s.points.B0, s.points.B1), 5);
-    }, { kind: "collinear", ids: (fx) => "K " + fx.text, error: /constraint references missing line 'K'/ }],
+    }, { kind: "collinear", ids: (fx) => "K " + fx.text, error: /^collinear requires line references; 'K' is a circle$/ }],
   ["SKETCH_CONSTRAINTS_SYMMETRY", sketch({ P: [-4, 3], Q: [7, 5], X0: [1, -10], X1: [1, 10] }, { AX: ["X0", "X1"] }, {}, {}, ["P", "AX"]),
     "symmetry", "P Q", { axis: "AX" }, (s) => near(dist(s.points.Q, [6, 3]), 0),
     // A zero-length line cannot be stored in a sketch, so the axis is collapsed to zero length through the UI.
@@ -91,7 +91,7 @@ const CONSTRAINTS = [
   ["SKETCH_CONSTRAINTS_CURVATURE", sketch({ a0: [0, 0], a1: [3, 0], a2: [6, 1], a3: [9, 3], b0: [9, 3], b1: [12, 5], b2: [16, 5], b3: [20, 4], m0: [0, 10], m1: [10, 10], m2: [0, 20], m3: [10, 20] },
     { LA: ["m0", "m1"], LB: ["m2", "m3"] }, {},
     { S1: BEZ(["a0", "a1", "a2", "a3"]), S2: BEZ(["b0", "b1", "b2", "b3"]) }, [], "h.constrain('coincident', a='a3', b='b0')"),
-    "curvature", "S1 S2", { endpoint: "end", other: "start" }, (s) => assert.ok(s.constraints.some((c) => c.kind === "curvature")), { kind: "curvature", ids: "LA LB", endpoint: "end", other: "start", error: /constraint references missing spline 'LA'/ }],
+    "curvature", "S1 S2", { endpoint: "end", other: "start" }, (s) => assert.ok(s.constraints.some((c) => c.kind === "curvature")), { kind: "curvature", ids: "LA LB", endpoint: "end", other: "start", error: /^curvature requires spline references; 'LA' is a line$/ }],
 ];
 
 // Viewport clicks: [row suffix, enabled kind, click target, expected selection, invalid click target, entity the filter must not return].
@@ -287,6 +287,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
   const CHANGE_PARAMETERS = [
     "row = lambda e, unit='mm': {'name': 'p', 'type': 'number', 'unit': unit, 'expression': e}",
     "h.session.parameters_action('replace', {'rows': [row('10')]})",
+    "h.session.apply('box', {'origin': [40, 0, 0], 'length': 10, 'width': 10, 'height': 10})",  // unlinked node
     "skmod = rows.skmod",
     "sk = skmod.empty_sketch(h.session.dag.plane)",
     "sk['points'].update({'A': [0.0, 0.0], 'B': [10.0, 0.0], 'C': [0.0, 5.0], 'D': [5.0, 5.0], 'E': [0.0, 9.0], 'F': [3.0, 9.0]})",
@@ -304,10 +305,21 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     if (!await page.evaluate(() => document.getElementById("parameters-panel").open)) await page.click("#parameters-panel > summary");
     const prow = page.locator("#user-parameter-rows tr").first();
     assert.equal(await prow.locator('[data-field="name"]').inputValue(), "p");
+    const recompute = async () => (await page.request.post(base + "/__f1/recompute", { data: {} })).json();
+    const before = await recompute();
+    const nodeOf = (op) => Object.keys(before.ops).find((n) => before.ops[n] === op);
+    const [boxNode, sketchNode] = [nodeOf("box"), nodeOf("sketch")];
+    const occtBefore = await (await page.request.post(base + "/__f1/occt", { data: {} })).json();
     await prow.locator('[data-field="expression"]').fill("12");
     accepted(await press("#parameter-apply", "/api/parameters"));
     const sk = (await session()).sketch;
     near(length(sk, "L"), 12); near(length(sk, "M"), 6); near(length(sk, "N"), 3);
+    // Dependency-limited recompute: the linked sketch node re-executes once, the unlinked box is reused.
+    const after = await recompute();
+    assert.ok(after.recomputed.includes(sketchNode) && !after.recomputed.includes(boxNode), JSON.stringify(after));
+    assert.equal(after.evaluations[sketchNode], before.evaluations[sketchNode] + 1);
+    assert.equal(after.evaluations[boxNode], before.evaluations[boxNode]);
+    assert.deepEqual(await (await page.request.post(base + "/__f1/occt", { data: {} })).json(), occtBefore);
     // Invalid: p becomes an angle, which the linked length expressions cannot consume.
     await prow.locator('[data-field="unit"]').selectOption("deg");
     await rejectsUnchanged(async () => {
