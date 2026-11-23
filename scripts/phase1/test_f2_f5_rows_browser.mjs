@@ -284,7 +284,11 @@ async function replay(node) { await click(`#history li[data-id="${node.id}"] .re
 async function waitHistory(op, count) {
   return until(async () => {
     const state = await request("/api/session");
-    return state.history.filter((node) => node.op === op).length === count && state;
+    const nodes = state.history.filter((node) => node.op === op);
+    if (nodes.length !== count) return false;
+    const row = `#history li[data-id="${nodes.at(-1).id}"]`;
+    const ready = await cdp.evaluate(`!!document.querySelector(${JSON.stringify(row)}) && !document.querySelector('[data-op="hole"]').disabled`);
+    return ready && state;
   }, `${op} history count ${count}`);
 }
 
@@ -322,6 +326,7 @@ async function openHole(point = [3, 3, 10], target = [10, 10, 10]) {
   const dot = (a, b) => a.reduce((sum, n, i) => sum + n*b[i], 0);
   await type("#hole-offset-u", dot(delta, surface.x_axis));
   await type("#hole-offset-v", dot(delta, surface.y_axis));
+  await until(async () => !(await dom("#hole-apply")).disabled, "hole face selection rendered");
   return selection;
 }
 
