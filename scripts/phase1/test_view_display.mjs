@@ -7,6 +7,26 @@ import Form from "./static/form.js";
 
 const vector = (values) => ({values:[...values],toArray(){return [...this.values];},fromArray(v){this.values=[...v];}});
 const bounds = {min:[0,0,0],max:[10,10,10]};
+const html = readFileSync(new URL("./static/index.html",import.meta.url),"utf8");
+const renderSource = html.match(/    function renderScene\([^]*?\n    \}/)[0];
+test("scene paint applies mounted display preferences before rendering",()=>{
+  const calls=[];
+  const context={displayUI:{update:()=>calls.push("display")},renderer:{render:()=>calls.push("paint")},scene:{},camera:{},sketchTextViews:[]};
+  vm.runInNewContext(`${renderSource}\nrenderScene();`,context);
+  assert.deepEqual(calls,["display","paint"]);
+});
+test("standalone scene paint does not require the optional display controller",()=>{
+  let paints=0;
+  const context={renderer:{render:()=>paints++},scene:{},camera:{},sketchTextViews:[]};
+  vm.runInNewContext(`${renderSource}\nrenderScene();`,context);
+  assert.equal(paints,1);
+});
+test("mounted display update errors remain visible to the caller",()=>{
+  const failure=Error("display failed");let paints=0;
+  const context={displayUI:{update(){throw failure;}},renderer:{render:()=>paints++},scene:{},camera:{},sketchTextViews:[]};
+  assert.throws(()=>vm.runInNewContext(`${renderSource}\nrenderScene();`,context),error=>error===failure);
+  assert.equal(paints,0);
+});
 function fixture(storage={getItem:()=>null,setItem(){}}) {
   const nodes=Object.fromEntries(Object.keys(View.LABELS).map(key=>["view-"+key,{listeners:{},addEventListener(k,fn){this.listeners[k]=fn;}}]));
   const document={getElementById:id=>nodes[id]};

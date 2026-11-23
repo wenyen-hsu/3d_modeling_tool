@@ -100,7 +100,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
   mkdirSync(evidence, { recursive: true });
   const isolated = mkdtempSync(join(evidence, "f1-ui-home-"));
   mkdirSync(join(isolated, "config"));
-  const server = spawn(process.env.PYTHON || "python3", ["-u", join(root, "f1_ui_server.py")], {
+  const server = spawn(process.env.PYTHON || "python3", ["-u", join(root, "smoke_f1_ui_server.py")], {
     cwd: resolve(root, "../.."), env: { ...process.env, HOME: isolated, XDG_CONFIG_HOME: join(isolated, "config") }, stdio: ["ignore", "pipe", "pipe"],
   });
   let log = "";

@@ -3381,7 +3381,7 @@
       box = formUI.bounds(box, mesh.forms);
       box = renderFlatPatterns(mesh, box);
       fit(box);
-      displayUI.sync();
+      if (typeof displayUI !== "undefined") displayUI.sync();
       renderSelectionReadout(mesh);
       renderThreadCallout(mesh);
       const pl = mesh.plane;
@@ -6339,7 +6339,7 @@
     });
     document.getElementById("mesh-import-apply").addEventListener("click", () => {
       const input = document.getElementById("mesh-file-input");
-      void insertMeshFile(input.files && input.files[0]);
+      return insertMeshFile(input.files && input.files[0]);
     });
 
     function createIndependentBody() {
@@ -8229,7 +8229,7 @@
     });
 
     function renderScene() {
-      displayUI.update();
+      if (typeof displayUI !== "undefined") displayUI.update();
       renderer.render(scene, camera);
       for (const [label, position] of sketchTextViews) {
         const point = position.clone().project(camera);

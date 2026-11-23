@@ -5,7 +5,7 @@ from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 
 from scripts.phase0 import safe
-from scripts.phase1.form_f4_fixtures import trimmed_solid, trim_boundary_errors
+from scripts.phase1.smoke_form_f4_fixtures import trimmed_solid, trim_boundary_errors
 from scripts.phase4 import tspline
 
 

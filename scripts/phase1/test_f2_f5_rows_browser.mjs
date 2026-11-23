@@ -98,7 +98,7 @@ async function start() {
     directory = await mkdtemp(join(artifacts, "run-"));
     await mkdir(join(directory, "backend-home"));
     await mkdir(join(directory, "backend-config"));
-    server = spawn(python, ["-u", "scripts/phase1/f2_f5_browser_support.py", directory], {
+    server = spawn(python, ["-u", "scripts/phase1/smoke_f2_f5_browser_support.py", directory], {
       cwd: root, env: { ...process.env, HOME: join(directory, "backend-home"),
         XDG_CONFIG_HOME: join(directory, "backend-config"), PYTHONDONTWRITEBYTECODE: "1" },
       stdio: ["ignore", "pipe", "pipe"], detached: true,
@@ -191,10 +191,17 @@ async function clickAt(x, y, modifiers = 0) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", buttons: 0, clickCount: 1, x, y, modifiers });
 }
 async function click(selector, modifiers = 0) {
-  const box = await until(() => cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
-    if(!e || document.querySelector('#document-name')?.disabled) return null;
-    e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();
-    return r.width && r.height ? {x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height} : null;})()`), `visible idle control ${selector}`);
+  let previous;
+  const box = await until(async () => {
+    const target = await cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});
+      if(!e || document.querySelector('#document-name')?.disabled) return null;
+      e.scrollIntoView({behavior:'instant',block:'center',inline:'center'});const r=e.getBoundingClientRect();
+      const x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
+      return r.width && r.height && (hit===e || e.contains(hit)) ? {x,y,w:r.width,h:r.height} : null;})()`);
+    const settled = target && JSON.stringify(target) === JSON.stringify(previous);
+    previous = target;
+    return settled ? target : null;
+  }, `visible idle control ${selector}`);
   assert.ok(box?.w > 0 && box.h > 0, `Control not visible: ${selector}`);
   await clickAt(box.x, box.y, modifiers);
 }

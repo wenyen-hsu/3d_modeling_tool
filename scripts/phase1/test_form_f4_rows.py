@@ -17,7 +17,7 @@ import pytest
 
 from scripts.phase4 import tspline
 from scripts.phase0 import safe
-from scripts.phase1.form_f4_fixtures import LIMIT_CROSSING_VERTICES, trimmed_solid, trim_boundary_errors
+from scripts.phase1.smoke_form_f4_fixtures import LIMIT_CROSSING_VERTICES, trimmed_solid, trim_boundary_errors
 
 ROOT = Path(__file__).resolve().parents[2]
 

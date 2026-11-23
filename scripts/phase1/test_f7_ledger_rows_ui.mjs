@@ -518,13 +518,17 @@ test(insertPrefix + "MESH", async () => {
     const raw = extension === "3mf" ? openTriangle3mf : readFileSync(new URL("./fixtures/" + (extension === "obj" ? "mesh-nonmanifold.obj" : "mesh-open-ascii.stl"), import.meta.url));
     const file = new File([raw], "open." + extension);
     const response = { ...payload(), imported_mesh_id: "M1", mesh_bodies: { M1: { id: "M1", source_name: file.name, triangle_count: 1, topology_warnings: [{ code: "open_surface" }], selected_units: h.get("mesh-units").value } } };
+    const requests = h.requests.length;
     h.response(response); h.get("mesh-file-input").files = [file]; await h.get("insert-mesh").click(); await h.get("mesh-file-input").emit("change");
+    assert.equal(h.requests.length, requests);
+    await h.get("mesh-import-apply").click();
     assert.deepEqual(h.requests.at(-1), { method: "POST", path: `/api/mesh/import?filename=open.${extension}&units=${h.get("mesh-units").value}&scale=1`, body: file, headers: { "Content-Type": "application/octet-stream" } });
     assert.deepEqual(h.shown.at(-1), response); assert.deepEqual(statuses.at(-1), ["workbench.mesh_imported", { name: file.name, triangles: 1 }]);
   }
   const invalidFile = new File(["v 0 0 0\nf 1 2 99\n"], "bad.obj");
   h.get("mesh-units").value = "mm"; h.get("mesh-file-input").files = [invalidFile];
   const before = snapshot(h), shown = h.shown.length; h.fail("Face index out of range"); await h.get("mesh-file-input").emit("change");
+  await h.get("mesh-import-apply").click();
   assert.deepEqual(h.requests.at(-1), { method: "POST", path: "/api/mesh/import?filename=bad.obj&units=mm&scale=1", body: invalidFile, headers: { "Content-Type": "application/octet-stream" } });
   assert.match(statuses.at(-1)[1].reason, /Face index/); assert.equal(h.shown.length, shown); assert.deepEqual(snapshot(h), before);
 });
