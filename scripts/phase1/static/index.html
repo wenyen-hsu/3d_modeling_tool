@@ -44,6 +44,8 @@
       white-space: nowrap;
     }
     #docbar > * { flex-shrink: 0; }
+    #view-display label { display:flex;align-items:center;gap:6px;margin:8px 0; }
+    #view-display input[type="checkbox"] { width:auto;margin:0; }
     #docbar .mark {
       width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto;
     }
@@ -1517,6 +1519,17 @@
       <ol id="history" data-parametric-only></ol>
     </section>
     <div id="view">
+      <details id="view-display" style="position:absolute;right:12px;top:12px;z-index:20;background:#292e35;padding:8px;border-radius:6px;max-width:230px">
+        <summary data-i18n="view.settings">Display settings</summary>
+        <label><input id="view-grid" type="checkbox" checked /> <span data-i18n="view.grid">Grid</span></label>
+        <label><input id="view-planes" type="checkbox" checked /> <span data-i18n="view.planes">Origin / construction planes</span></label>
+        <label><input id="view-cage" type="checkbox" checked /> <span data-i18n="view.cage">Form cage overlay</span></label>
+        <div style="display:flex;flex-wrap:wrap;gap:4px">
+          <button id="view-front" data-i18n="view.front">Front</button><button id="view-top" data-i18n="view.top">Top</button>
+          <button id="view-right" data-i18n="view.right">Right</button><button id="view-iso" data-i18n="view.iso">Iso</button>
+          <button id="view-fit" data-i18n="view.fit">Fit / Look at</button>
+        </div>
+      </details>
       <div id="sketch-text-overlay" aria-hidden="true"></div>
       <section id="sketch-tool-panel" hidden aria-labelledby="sketch-tool-title">
         <h3 id="sketch-tool-title"></h3>
@@ -1548,6 +1561,7 @@
   <script src="/static/brep-features.js" defer></script>
   <script src="/static/brep-analysis.js" defer></script>
   <script src="/static/form.js"></script>
+  <script src="/static/view-display.js"></script>
   <script src="/static/sheet-metal.js"></script>
   <!-- workbench-modules -->
   <script type="module">
@@ -1650,6 +1664,7 @@
           current.selection_filters = filterState;
           current.filtered_selection = filteredSelection;
           showSelectionOverlays(current);
+          displayUI.refresh();
           document.querySelectorAll("#history li").forEach((row) => {
             row.dataset.featureSelectable = String(filterState.enabled_kinds.includes("feature"));
           });
@@ -2414,6 +2429,15 @@
 
     const formUI = window.FormTools.mount({ THREE, scene, post, show,
       getBusy: () => workbenchBusy, setBusy: setWorkbenchBusy, ui: workbenchUI });
+    let viewStorage;
+    try { viewStorage = window.localStorage; } catch (_) { /* Optional local view preferences. */ }
+    function visibleViewBounds() {
+      return window.ViewDisplay.visibleBounds(current);
+    }
+    const displayUI = window.ViewDisplay.mount({document,ui:workbenchUI,storage:viewStorage,camera,controls,
+      getObjects:()=>({grid:[grid],planes:[axes,planeHelper,workGroup,...selectionOverlayGroup.children.filter(o=>o.userData.selectionKind==="work_geometry"&&o.userData.selectionId?.startsWith("planes:"))].filter(Boolean),cage:formUI.overlays()}),getBounds:visibleViewBounds,setCageVisible:formUI.setOverlayVisible});
+    window.WorkbenchView = Object.freeze({snapshot:()=>displayUI.snapshot(), bounds:visibleViewBounds,
+      project:points=>{camera.updateMatrixWorld();return points.map(p=>{const v=new THREE.Vector3(...p).project(camera);return [(v.x+1)*view.clientWidth/2,(1-v.y)*view.clientHeight/2,v.z];});}});
 
     function resize() {
       const w = view.clientWidth, h = view.clientHeight;
@@ -2608,7 +2632,8 @@
       selectionOverlayGroup = new THREE.Group();
       const enabled = new Set(filterState.enabled_kinds);
       if (!mesh.assembly && enabled.has("body_vertex")) {
-        (mesh.bodies || []).forEach((body) => (body.mesh.vertex_frames || []).forEach((vertex) => {
+        const hidden = new Set(mesh.configuration_aspects?.active?.hidden || []);
+        (mesh.bodies || []).filter(body=>!hidden.has(body.id)).forEach((body) => (body.mesh.vertex_frames || []).forEach((vertex) => {
           addSelectionMarker(selectionOverlayGroup, "body_vertex", vertex.id, vertex.xyz, 0xe5acff);
         }));
       }
@@ -2685,7 +2710,7 @@
             owner: data.bodyId, localId: data.edgeId, distance: hit.distance, occludes: false });
         }
       });
-      const overlayObjects = [...selectionOverlayGroup.children, ...(workGroup?.children || []), ...(sketchGroup?.children || [])];
+      const overlayObjects = [...selectionOverlayGroup.children, ...(workGroup?.visible ? workGroup.children : []), ...(sketchGroup?.children || [])].filter(o=>o.visible!==false);
       raycaster.intersectObjects(overlayObjects, false).forEach((hit) => {
         const data = hit.object.userData;
         if (data.sketchId) hits.push({ kind: data.sketchKind === "point" ? "sketch_point" : "sketch_curve",
@@ -3348,6 +3373,7 @@
       box = formUI.bounds(box, mesh.forms);
       box = renderFlatPatterns(mesh, box);
       fit(box);
+      displayUI.sync();
       renderSelectionReadout(mesh);
       renderThreadCallout(mesh);
       const pl = mesh.plane;
@@ -8163,7 +8189,7 @@
     });
 
     function renderScene() {
-      controls.update();
+      displayUI.update();
       renderer.render(scene, camera);
       for (const [label, position] of sketchTextViews) {
         const point = position.clone().project(camera);

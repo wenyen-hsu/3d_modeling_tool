@@ -1021,6 +1021,7 @@ def mesh_normals(form):
 def bevel_angle(form):
     """Maximum triangle dihedral along the middle half of the Y-directed E01 strip."""
     ps = points(form)
+    corner = form["cage"]["vertices"][0]
     normals = mesh_normals(form)
     triangles = [form["mesh"]["indices"][i:i+3] for i in range(0, len(form["mesh"]["indices"]), 3)]
     assert len(normals) == len(triangles), "no degenerate rendered triangles"
@@ -1028,7 +1029,7 @@ def bevel_angle(form):
     for (a, b), incident in indexed_edges(triangles).items():
         midpoint = [(x+y)/2 for x, y in zip(ps[a], ps[b])]
         direction = [x-y for x, y in zip(ps[a], ps[b])]
-        if (len(incident) == 2 and 2.5 < midpoint[1] < 7.5 and max(midpoint[0], midpoint[2]) < 5
+        if (len(incident) == 2 and 2.5 < midpoint[1] < 7.5 and max(abs(midpoint[0]-corner[0]), abs(midpoint[2]-corner[2])) < 5
                 and abs(direction[1]) > max(abs(direction[0]), abs(direction[2]))):
             dot = sum(x*y for x, y in zip(normals[incident[0][0]], normals[incident[1][0]]))
             values.append(math.degrees(math.acos(max(-1, min(1, dot)))))
@@ -1092,7 +1093,9 @@ def test_CMD_SU_CMDP_SU_SURFACE_FORM_MESH_FORM_T_SPLINE_MODIFY_BEVEL_EDGE(api):
     # measures smoothing, rather than claiming every bevel lowers curvature.
     status, payload = api("/api/session/undo", {})
     assert status == 200 and active(payload)["cage"] == form["cage"]
-    sharp = modify(api, active(payload), "crease", edges=[[0, 1]])
+    oriented = modify(api, active(payload), "edit_form", vertex_ids=list(range(8)),
+                      rotate_deg=180, axis_dir=[0, 1, 0], pivot=[5, 5, 5])
+    sharp = modify(api, oriented, "crease", edges=[[0, 1]])
     beveled = modify(api, sharp, "bevel_edge", edges=[[0, 1]], position=.1, edge_count=2)
     assert bevel_angle(sharp) > 60
     assert bevel_angle(beveled) < min(40, bevel_angle(sharp))

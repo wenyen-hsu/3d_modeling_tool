@@ -107,6 +107,47 @@
     return [...result.values()];
   }
 
+  function renderMesh(form) {
+    const mesh = form.mesh;
+    if (!form.cage.creases.length) return mesh;
+    const key = (a,b) => [a,b].sort((x,y)=>x-y).join("-");
+    let faces=form.cage.faces, count=form.cage.vertices.length;
+    let sharp=new Set(form.cage.creases.map(([a,b])=>key(a,b)));
+    for(let level=0;count<mesh.positions.length/3&&level<5;level++) {
+      const edges=edgesOf({faces}), mids=new Map(edges.map(({edge},i)=>[key(...edge),count+i]));
+      const nextSharp=new Set();
+      for(const edge of sharp){const [a,b]=edge.split("-").map(Number),mid=mids.get(edge);nextSharp.add(key(a,mid));nextSharp.add(key(b,mid));}
+      const next=[];
+      faces.forEach((face,fi)=>face.forEach((v,i)=>next.push([v,mids.get(key(v,face[(i+1)%face.length])),count+edges.length+fi,mids.get(key(face[(i+face.length-1)%face.length],v))])));
+      count+=edges.length+faces.length;faces=next;sharp=nextSharp;
+    }
+    if(count!==mesh.positions.length/3)return mesh;
+    const triangles=Array.from({length:mesh.indices.length/3},(_,i)=>mesh.indices.slice(i*3,i*3+3));
+    const incident=Array.from({length:count},()=>[]),neighbors=Array.from({length:count},()=>new Map()),uses=new Map();
+    const normals=triangles.map((tri,fi)=>{
+      tri.forEach(v=>{incident[v].push(fi);neighbors[v].set(fi,[]);});
+      tri.forEach((v,i)=>{const e=key(v,tri[(i+1)%3]);uses.set(e,[...(uses.get(e)||[]),fi]);});
+      const [a,b,c]=tri.map(v=>mesh.positions.slice(v*3,v*3+3)),u=b.map((x,i)=>x-a[i]),v=c.map((x,i)=>x-a[i]);
+      return [u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+    });
+    for(const [edge,owners]of uses)if(!sharp.has(edge))for(const v of edge.split("-").map(Number)){
+      for(const fi of owners.slice(1)){neighbors[v].get(owners[0]).push(fi);neighbors[v].get(fi).push(owners[0]);}
+    }
+    const positions=[],smoothNormals=[],indices=mesh.indices.slice();
+    // A normal fan may cross smooth triangle edges, never a declared crease.
+    incident.forEach((owners,v)=>{
+      const remaining=new Set(owners);
+      while(remaining.size){
+        const pending=[remaining.values().next().value],fan=[],normal=[0,0,0];
+        while(pending.length){const fi=pending.pop();if(!remaining.delete(fi))continue;fan.push(fi);normals[fi].forEach((x,k)=>normal[k]+=x);pending.push(...neighbors[v].get(fi));}
+        const index=positions.length/3,length=Math.hypot(...normal)||1;
+        positions.push(...mesh.positions.slice(v*3,v*3+3));smoothNormals.push(...normal.map(x=>x/length));
+        for(const fi of fan)indices[3*fi+triangles[fi].indexOf(v)]=index;
+      }
+    });
+    return {positions,indices,normals:smoothNormals};
+  }
+
   function defaults(command, state = {}) {
     const cage = (state.forms || []).find((f) => f.id === state.active_form_id)?.cage
       || { vertices: [[14, 0, 0], [24, 0, 0], [24, 10, 0], [14, 10, 0]], faces: [[0, 1, 2, 3]] };
@@ -299,7 +340,7 @@
     reopen.addEventListener("click", () => { choose("form_edit"); void execute(); }); fieldset.append(reopen);
     const status = el("div", "ready", "form-status"); status.className = "readout"; status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); panel.append(status);
     const legend = el("div", "legend"); legend.className = "hint"; panel.append(legend);
-    let state = {}, command = "form_box", schema = {}, pending = false, group = null;
+    let state = {}, command = "form_box", schema = {}, pending = false, group = null, overlayVisible = true;
     let statusState = { key: "ready", params: {} };
     let surfaces = [], pointClouds = [];
     const say = (key, params = {}) => {
@@ -378,7 +419,9 @@
       for (const form of state.forms || []) {
         const cage = form.cage, isActive = form.id === state.active_form_id;
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute("position", new THREE.Float32BufferAttribute(form.mesh.positions, 3)); geometry.setIndex(form.mesh.indices); geometry.computeVertexNormals();
+        const display = renderMesh(form);
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(display.positions, 3)); geometry.setIndex(display.indices);
+        if(display.normals)geometry.setAttribute("normal",new THREE.Float32BufferAttribute(display.normals,3));else geometry.computeVertexNormals();
         const surface = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: isActive ? 0xb383ed : 0x956cb8, roughness: .5, metalness: .05, side: THREE.DoubleSide }));
         surface.userData.formId = form.id; group.add(surface); surfaces.push(surface);
         const sharp = new Set(cage.creases.map((e) => e.slice().sort((a, b) => a - b).join("-")));
@@ -386,13 +429,13 @@
         for (const { edge } of edgesOf(cage)) wires[sharp.has(edge.slice().sort((a, b) => a - b).join("-")) ? 1 : 0].push(...cage.vertices[edge[0]], ...cage.vertices[edge[1]]);
         wires.forEach((positions, i) => {
           const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-          const line = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: i ? 0xff982e : 0xeee3c5, depthTest: false, transparent: true, opacity: i ? 1 : .65 })); line.renderOrder = 2; group.add(line);
+          const line = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: i ? 0xff982e : 0xeee3c5, depthTest: false, transparent: true, opacity: i ? 1 : .65 })); line.userData = {...line.userData,formOverlay:true}; line.visible = overlayVisible; line.renderOrder = 2; group.add(line);
         });
         const frozen = new Set(cage.frozen), colors = [];
         cage.vertices.forEach((_, i) => { const color = new THREE.Color(frozen.has(i) ? 0xff5050 : isActive && selected.includes(i) ? 0x329dff : 0xfff0c8); colors.push(color.r, color.g, color.b); });
         const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(cage.vertices.flat(), 3)); g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
         const points = new THREE.Points(g, new THREE.PointsMaterial({ size: 8, sizeAttenuation: false, vertexColors: true, depthTest: false }));
-        points.userData.formId = form.id; points.renderOrder = 3; group.add(points); pointClouds.push(points);
+        points.userData.formId = form.id; points.userData.formOverlay = true; points.visible = overlayVisible; points.renderOrder = 3; group.add(points); pointClouds.push(points);
       }
       scene.add(group);
     }
@@ -410,7 +453,7 @@
       if (getBusy() || pending) return filter.checked;
       const box = bounds(null, state.forms);
       raycaster.params.Points.threshold = box ? Math.hypot(...box.max.map((x, k) => x - box.min[k])) * .015 : .2;
-      const vertex = raycaster.intersectObjects(pointClouds, false)[0];
+      const vertex = raycaster.intersectObjects(pointClouds.filter(o=>o.visible!==false), false)[0];
       const surface = raycaster.intersectObjects(surfaces, false)[0];
       const hit = pickTarget(vertex, surface, solidDistance, filter.checked);
       if (!hit) {
@@ -430,8 +473,9 @@
     });
     loadFields();
     ui.applyTranslations();
-    return { render, pick, bounds, filterEnabled: () => filter.checked };
+    const overlays = () => (group?.children || []).filter(o=>o.userData?.formOverlay);
+    return { render, pick, bounds, overlays, setOverlayVisible: visible => {overlayVisible=visible;overlays().forEach(o=>o.visible=visible);}, filterEnabled: () => filter.checked };
   }
 
-  return Object.freeze({ CREATE, MODIFY, CONVERT, NAMES, LABELS, TEXT, defaults, ids, parseField, toggleVertex, pickTarget, edgesOf, bounds, mount });
+  return Object.freeze({ CREATE, MODIFY, CONVERT, NAMES, LABELS, TEXT, defaults, ids, parseField, toggleVertex, pickTarget, edgesOf, bounds, renderMesh, mount });
 });
