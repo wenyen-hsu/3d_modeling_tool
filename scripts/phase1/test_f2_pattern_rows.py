@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCP.TopAbs import TopAbs_FACE, TopAbs_EDGE
+from OCP.TopoDS import TopoDS
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -57,6 +64,24 @@ def mass(shape):
     props = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, props)
     return props.Mass()
+
+
+def shape_signature(body):
+    faces = []
+    for raw in safe._brep_features().subshapes(body.raw, TopAbs_FACE):
+        face = TopoDS.Face_s(raw)
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        bounds = Bnd_Box()
+        BRepBndLib.AddOptimal_s(face, bounds, False, False)
+        boundary = sorted(safe._feature_edge_reference(TopoDS.Edge_s(edge))
+                          for edge in safe._brep_features().subshapes(face, TopAbs_EDGE))
+        faces.append((str(BRepAdaptor_Surface(face).GetType()),
+                      round(props.Mass(), 7), tuple(round(v, 7) for v in props.CentreOfMass().Coord()),
+                      tuple(round(v, 7) for v in bounds.Get()), tuple(boundary)))
+    edges = sorted(safe._feature_edge_reference(TopoDS.Edge_s(edge))
+                   for edge in safe._brep_features().subshapes(body.raw, TopAbs_EDGE))
+    return {"faces": sorted(faces), "edges": edges}
 
 
 class PatternRowTests(unittest.TestCase):
@@ -197,6 +222,7 @@ class PatternRowTests(unittest.TestCase):
         self.assert_depths(support, (10, 12, 14))
         optimized = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "optimized"}))
         self.assertRegex(optimized.lower(), r"optimized.*unsupported")
+        self.assertRegex(optimized, r"fixed-distance termination.*use Adjust")
         self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "adjust")
         self.assert_depths(support, (10, 12, 14))
         self.session.edit(node_id, {"compute": "identical"})
@@ -206,6 +232,47 @@ class PatternRowTests(unittest.TestCase):
         self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "identical")
         self.assert_depths(support, (10, 10, 10))
         self.report(f"adjust depths10/12/14; identical10/10/10; prior mode/geometry retained; {optimized}", f"{error} / {error_identical}")
+
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_PATTERN_AND_MIRROR_PATTERN_COMPUTE_OPTIMIZED_IDENTICAL_ADJUST_fixed_tool(self):
+        """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-PATTERN-AND-MIRROR-PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: fixed tool batching and persistence"""
+        for feature in ("hole", "extrude"):
+            with self.subTest(feature=feature):
+                session = Session(document_backup_path=Path(self.directory.name) / f"{feature}.json")
+                session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 10})
+                if feature == "hole":
+                    session.apply("hole", {"origin": [0, 0, 10], "direction": [0, 0, -1], "diameter": 2, "depth": 6})
+                    expected = 5000 - 18 * math.pi
+                else:
+                    session.apply("extrude", {"origin": [-1, -1, 0], "direction": [0, 0, 1], "size_xy": [2, 2], "distance": 4, "operation": "cut"})
+                    expected = 5000 - 3 * 16
+                seed = session.dag.order[-1]
+                session.apply("pattern_feature", {"seed_feature_id": seed, "count": 3, "spacing": 20,
+                    "direction": [1, 0, 0], "compute": "identical"})
+                node = session.dag.order[-1]
+                signature = shape_signature(session.dag.body)
+                volume = session.dag.body.volume()
+                with patch.object(safe, "hole", wraps=safe.hole) as evaluate, patch.object(safe, "capture_feature_seed", wraps=safe.capture_feature_seed) as capture:
+                    session.edit(node, {"compute": "optimized"})
+                    self.assertEqual(capture.call_count, 1)
+                    self.assertEqual(evaluate.call_count, 1 if feature == "hole" else 0)
+                self.assertEqual(shape_signature(session.dag.body), signature)
+                self.assertAlmostEqual(session.dag.body.volume(), volume, places=9)
+                self.assertAlmostEqual(volume, expected, places=9)
+                if feature == "extrude":
+                    self.assertEqual(round(volume, 9), expected)
+                    self.assertEqual(round(session.dag.body.volume(), 9), expected)
+                self.assertTrue(BRepCheck_Analyzer(session.dag.body.raw).IsValid())
+                session.save_document_to_backup()
+                reopened = Session(document_backup_path=Path(self.directory.name) / f"{feature}-open.json")
+                reopened.load_document(json.loads(session.document_backup_path.read_bytes()))
+                reopened.replay()
+                self.assertEqual(reopened.dag.nodes[node].params["compute"], "optimized")
+                self.assertEqual(shape_signature(reopened.dag.body), signature)
+                self.assertAlmostEqual(reopened.dag.body.volume(), expected, places=9)
+                session.edit(node, {"count": 1})
+                self.assertAlmostEqual(session.dag.body.volume(), 5000 - (6 * math.pi if feature == "hole" else 16), places=9)
+                self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.edit(node, {"count": 3, "spacing": 0})), "no material effect")
+                self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.edit(node, {"count": 3, "spacing": 100})), "no material effect")
 
 
 if __name__ == "__main__":

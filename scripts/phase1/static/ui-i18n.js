@@ -147,7 +147,8 @@
     const reasons = ["edge_fingerprint_stale", "open_profile", "no_closed_regions", "invalid_region_selection", "invalid_compute",
       "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking"];
     const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
-    const values = { reason: { $message: `workbench.modeling_reason_${reason}`, params: {} } };
+    const values = { reason: params.reason_code === "optimized_termination" && typeof data.error === "string"
+      ? data.error : { $message: `workbench.modeling_reason_${reason}`, params: {} } };
     let key = keys[data.code];
     if (data.code === "feature_pattern_rejected" && Number.isInteger(params.instance) && params.instance > 0) {
       key = "modeling_feature_instance_rejected";
@@ -657,12 +658,13 @@
       construction_rotation_axis: "Rotation axis", construction_explicit_axis: "Use origin/direction inputs",
       construction_auto_direction: "Use seed normal / axis direction (points: +X)",
       construction_pattern_missing_seed: "Choose an existing construction plane, axis, or point.",
-      feature_pattern_scope: "Repeat an earlier same-body hole, cut/join extrusion, Press/Pull, fillet or chamfer. Count includes the seed; optimized is unsupported.",
+      feature_pattern_scope: "Repeat an earlier same-body hole, cut/join extrusion, Press/Pull, fillet or chamfer. Count includes the seed; Optimized requires fixed-distance termination.",
       feature_pattern_spacing: "Spacing (mm)", feature_pattern_direction: "Station direction",
       parameter_direction: "Direction",
       feature_pattern_compute: "Compute", compute_adjust: "Re-evaluate each instance", compute_identical: "Copy seed tool",
+      compute_optimized: "Optimized (fixed distance)",
       feature_pattern_missing_seed: "Choose an earlier supported feature on the active body.",
-      feature_pattern_invalid_compute: "Choose adjust or identical; optimized is unsupported.",
+      feature_pattern_invalid_compute: "Choose adjust, identical, or optimized.",
       hole_extent: "Hole extent", hole_distance: "Distance", hole_to_object: "To Object (plane)",
       hole_target_point: "Target plane point", hole_target_normal: "Target plane normal",
       solid_pattern_count_hint: "Pattern counts include the unchanged source body, with at most 100 total instances.",
@@ -1390,12 +1392,13 @@
       construction_rotation_axis: "旋轉軸", construction_explicit_axis: "使用原點／方向欄位",
       construction_auto_direction: "使用來源法線／軸線方向（點：+X）",
       construction_pattern_missing_seed: "請選擇既有的建構平面、軸線或點。",
-      feature_pattern_scope: "重複同一實體上較早的孔洞、切除／接合擠出、推拉、圓角或倒角。數量包含來源特徵；不支援最佳化模式。",
+      feature_pattern_scope: "重複同一實體上較早的孔洞、切除／接合擠出、推拉、圓角或倒角。數量包含來源特徵；最佳化模式需要固定距離終止條件。",
       feature_pattern_spacing: "間距（mm）", feature_pattern_direction: "站點方向",
       parameter_direction: "方向",
       feature_pattern_compute: "計算模式", compute_adjust: "逐例重新計算", compute_identical: "複製來源工具",
+      compute_optimized: "最佳化（固定距離）",
       feature_pattern_missing_seed: "請選取作用中實體上較早且受支援的特徵。",
-      feature_pattern_invalid_compute: "請選擇調整或相同模式；不支援最佳化模式。",
+      feature_pattern_invalid_compute: "請選擇調整、相同或最佳化模式。",
       hole_extent: "孔洞範圍", hole_distance: "距離", hole_to_object: "至物件（平面）",
       hole_target_point: "目標平面點", hole_target_normal: "目標平面法線",
       solid_pattern_count_hint: "陣列數量包含保持原位的來源實體，總實例最多為 100 個。",

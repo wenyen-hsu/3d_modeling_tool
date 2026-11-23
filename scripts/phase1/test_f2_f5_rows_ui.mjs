@@ -306,7 +306,7 @@ test(`${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: linked seed co
     controller.open("pattern_feature");
     await controller.apply(args);
     assert.deepEqual(calls.at(-1), expected);
-    for (const invalid of ["unknown", "optimized"]) {
+    for (const invalid of ["unknown"]) {
       controller.open("pattern_feature");
       const before = plain(calls);
       await assert.rejects(controller.apply({ ...args, compute: invalid }), /feature_pattern_invalid_compute/);
@@ -314,6 +314,31 @@ test(`${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: linked seed co
       assert.equal(controller.operation, "pattern_feature");
     }
   }
+  const blind = { seed_feature_id: "blind-seed", count: 3, spacing: 20, direction: [1, 0, 0], compute: "optimized" };
+  controller.open("pattern_feature");
+  await controller.apply(blind);
+  assert.deepEqual(calls.at(-1), { op: "pattern_feature", args: blind });
+  const h = harness(["apply", "surfaceFailure", "renderModelingFailure"]);
+  h.c.clearModelingFailures = () => {};
+  h.c.cancelPressPull = () => {};
+  h.c.cancelFeaturePanels = () => {};
+  h.c.setWorkbenchBusy = (busy) => { h.c.workbenchBusy = busy; };
+  h.c.modelingFailures = new Map();
+  const message = "Optimized compute requires a fixed-distance termination; instance terminations may differ — use Adjust";
+  h.c.post = async (url, body) => {
+    h.calls.push({ url, body: plain(body) });
+    throw Object.assign(new Error(message), { payload: { ok: false, error: message,
+      code: "feature_pattern_rejected", params: { reason_code: "optimized_termination" } } });
+  };
+  const before = plain(h.c.current);
+  const rejected = patterns.createSolidPatternController((op, args) => h.c.apply(op, args));
+  rejected.open("pattern_feature");
+  const args = { ...blind, seed_feature_id: "to-object-seed" };
+  await rejected.apply(args);
+  assert.deepEqual(h.calls, [{ url: "/api/session/apply", body: { op: "pattern_feature", args } }]);
+  assert.ok(h.get("solid-pattern-error").textContent.includes(message));
+  assert.deepEqual(plain(h.c.current), before);
+  assert.equal(rejected.operation, "pattern_feature");
 });
 
 const selectionPrefix = "CMD-CV-CMDP-CV-CONSTRUCTION-AND-SELECTION-SELECTION-FILTERS-";

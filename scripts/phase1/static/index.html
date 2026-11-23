@@ -924,7 +924,7 @@
             </div>
           </div>
           <div data-pattern-fields="pattern_feature" hidden>
-            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Repeat an earlier same-body feature. Count includes the seed; optimized is unsupported.</span></div>
+            <div class="hint"><span data-i18n="workbench.feature_pattern_scope">Repeat an earlier same-body feature. Count includes the seed; Optimized requires fixed-distance termination.</span></div>
             <label><span data-i18n="workbench.feature_seed_type">Seed type</span><select id="feature-pattern-type">
               <option value="all" data-i18n-option="workbench.feature_seed_all">All supported features</option>
               <option value="hole" data-i18n-option="workbench.hole">Hole</option>
@@ -954,6 +954,7 @@
             <label><span data-i18n="workbench.feature_pattern_compute">Compute</span><select id="feature-pattern-compute">
               <option value="adjust" data-i18n-option="workbench.compute_adjust">Re-evaluate each instance</option>
               <option value="identical" data-i18n-option="workbench.compute_identical">Copy seed tool</option>
+              <option value="optimized" data-i18n-option="workbench.compute_optimized">Optimized (fixed distance)</option>
             </select></label>
           </div>
           <div data-pattern-fields="pattern_rect" hidden>
@@ -4307,7 +4308,7 @@
             if (["result_mode", "compute", "extent", "seed_kind", "path_source", "orientation", "layout", "banking"].includes(key)) {
               input = document.createElement("select");
               const options = key === "compute"
-                ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"]]
+                ? [["adjust", "workbench.compute_adjust"], ["identical", "workbench.compute_identical"], ["optimized", "workbench.compute_optimized"]]
                 : key === "banking" ? [["minimal", "workbench.banking_minimal"], ["frenet", "workbench.banking_frenet"], ["fixed_up", "workbench.banking_fixed_up"]]
                 : key === "path_source"
                   ? [["segment", "workbench.path_segment"], ["edge", "workbench.path_edge"], ["sketch", "workbench.path_sketch"]]
