@@ -308,6 +308,21 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertEqual(self.signature(), before)
         self.assertEqual(self.backup.read_bytes(), saved)
 
+    def test_native_rejection_codes_preserve_surface_host_identity(self):
+        solid = self.op("box")
+        with self.assertRaises(base.HistoryReplayError) as caught:
+            self.session.apply("surface_reverse_normal", {"source_body_ids": [solid]})
+        details = self.session.dag.safe.modeling_error_details(caught.exception, "surface_reverse_normal")
+        self.assertRegex(details["params"].pop("node_id"), r"^n\d+$")
+        self.assertEqual(details, {"code": "native_feature_rejected", "params": {
+            "operation": "surface_reverse_normal", "reason_code": "surface_body_required",
+            "entity_id": solid, "body_kind": "solid"}})
+        for operation in ("surface_scale", "native_extrude", "fillet"):
+            fallback = self.session.dag.safe.modeling_error_details(ValueError("invalid geometry"), operation)
+            self.assertEqual(fallback["code"], "native_feature_rejected")
+            self.assertEqual(fallback["params"]["reason_code"], "invalid_geometry")
+        self.assertEqual(self.session.dag.safe.modeling_error_details(ValueError(""), None), {})
+
     def test_scale(self):
         self.sheet()
         self.rejected(lambda: self.session.apply("surface_scale", {"factor": 0}))

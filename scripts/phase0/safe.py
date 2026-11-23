@@ -140,11 +140,13 @@ def modeling_error_details(exc, operation):
     cause, seen = exc, set()
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
-        if getattr(cause, "code", None) in codes.values():
+        if getattr(cause, "code", None) in {*codes.values(), "native_feature_rejected"}:
             return {"code": cause.code, "params": dict(cause.params)}
         if cause.__cause__ is None:
             break
         cause = cause.__cause__
+    if isinstance(operation, str) and operation in brep_feature_schemas():
+        codes.setdefault(operation, "native_feature_rejected")
     if not isinstance(operation, str) or operation not in codes:
         return {}
     if operation == "sketch_arc":

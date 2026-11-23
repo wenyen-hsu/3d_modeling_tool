@@ -633,7 +633,10 @@ def build(op, p, shapes, kinds):
     allow_solid = op in ("surface_unstitch", "surface_split")
     for i in ids:
         if kinds[i] == "curve" or (kinds[i] == "solid" and not allow_solid):
-            raise ValueError(f"{op} requires surface bodies; {i} is a {kinds[i]}")
+            error = ValueError(f"{op} requires surface bodies; {i} is a {kinds[i]}")
+            error.code = "native_feature_rejected"
+            error.params = {"operation": op, "reason_code": "surface_body_required", "entity_id": i, "body_kind": kinds[i]}
+            raise error
     multi = op in ("surface_stitch", "surface_merge", "surface_fillet", "surface_chamfer")
     if not multi and len(ids) != 1:
         raise ValueError(f"{op} takes exactly one source body")

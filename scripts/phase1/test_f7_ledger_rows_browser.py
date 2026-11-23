@@ -416,6 +416,111 @@ class F7SelectionBrowser(BrowserControls, ledger.F7SelectionLedgerRows):
 
 
 class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
+    def assert_sidebar_layout(self, selector):
+        failures = self.page.locator(selector).evaluate("""panel => {
+            const visible = e => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden';
+            const failures = [];
+            for (const e of [panel, ...panel.querySelectorAll('label, label > span, input, select, button, [role=status], .error, .hint, .readout, #link-components li')].filter(visible)) {
+                if (e.tagName === 'INPUT' && !['file','color','date','datetime-local','month','week','time','number','range','button','submit','reset','image'].includes(e.type)) continue;
+                if (e.clientWidth > 0 && e.scrollWidth > e.clientWidth) failures.push({id:e.id, text:e.textContent, client:e.clientWidth, scroll:e.scrollWidth});
+                if (e.tagName === 'SELECT') {
+                    const style = getComputedStyle(e), probe = document.createElement('span');
+                    Object.assign(probe.style, {position:'fixed', visibility:'hidden', whiteSpace:'pre', font:style.font, letterSpacing:style.letterSpacing});
+                    document.body.append(probe);
+                    const available = e.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (e.multiple || style.appearance === 'none' ? 0 : 20);
+                    for (const option of [...e.options].filter(o => e.multiple || o.selected)) {
+                        probe.textContent = option.textContent;
+                        if (probe.getBoundingClientRect().width > available) failures.push({id:e.id, text:option.textContent, available, width:probe.getBoundingClientRect().width});
+                    }
+                    probe.remove();
+                }
+            }
+            return failures;
+        }""")
+        self.assertEqual(failures, [], f"clipping in {selector}: {failures}")
+
+    def visual_clipping(self, locale):
+        self.page.set_viewport_size({"width": 1280, "height": 1000})
+        self.page.locator("#workbench-locale").select_option(locale)
+        self.page.locator("#mesh-file-input").set_input_files({"name": "layout.obj", "mimeType": "text/plain",
+                                                            "buffer": b"v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n"})
+        self.perform("/api/mesh/import", lambda: self.page.locator("#mesh-import-apply").click(), "#mesh-import-status")
+        self.page.wait_for_function("document.querySelector('#mesh-command').options.length > 0")
+        hidden = self.page.evaluate("""() => {
+            const elements = [...document.querySelectorAll('.workbench-panel[hidden], .workbench-panel [hidden]')];
+            elements.forEach((e,i) => {e.dataset.layoutHidden=i; e.hidden=false;}); return elements.length;
+        }""")
+        panels = self.page.locator(".workbench-panel")
+        states = panels.count()
+        for i in range(states):
+            panels.nth(i).evaluate("e => {e.dataset.layoutPanel='current';}")
+            self.assert_sidebar_layout('[data-layout-panel="current"]')
+            panels.nth(i).evaluate("e => {delete e.dataset.layoutPanel;}")
+        self.page.evaluate("""() => document.querySelectorAll('[data-layout-hidden]').forEach(e => {e.hidden=true;delete e.dataset.layoutHidden;})""")
+        self.assertGreater(hidden, 0)
+        for ident in ("native-brep-op", "native-analysis-op", "mesh-command", "form-create", "form-modify", "form-convert"):
+            picker = self.page.locator("#" + ident)
+            initial = picker.input_value()
+            values = picker.locator("option").evaluate_all("es => es.map(e => e.value).filter(Boolean)")
+            for value in values:
+                picker.select_option(value)
+                panel = "#form-panel" if ident.startswith("form-") else "#mesh-tools-panel" if ident == "mesh-command" else "#native-brep-panel" if ident == "native-brep-op" else "#native-analysis-panel"
+                self.assert_sidebar_layout(panel)
+                states += 1
+            picker.select_option(initial)
+        self.assertEqual(states, 152)
+
+        self.raw_request("/api/session/reset", {})
+        self.load()
+        self.page.locator("#workbench-locale").select_option(locale)
+        solid = self.session.dag.active_body_id
+        self.page.locator("#native-brep-op").select_option("surface_reverse_normal")
+        self.page.locator("#native-brep-source_body_ids").fill(json.dumps([solid]))
+        result = self.perform("/api/session/apply", lambda: self.page.locator('#native-brep-panel button[type=submit]').click(),
+                              '#native-brep-panel [role=status]', 400)
+        self.assertEqual(result["code"], "native_feature_rejected")
+        expect(self.page.locator('#native-brep-panel [role=status]')).to_contain_text(solid)
+        expect(self.page.locator('#native-brep-panel [role=status]')).to_contain_text("需要曲面本體" if locale == "zh-TW" else "Requires surface bodies")
+        self.assert_sidebar_layout("#native-brep-panel")
+
+        self.raw_request("/api/session/reset", {})
+        for op, args in [("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20}),
+                         ("planar_cut", {"point": [0, 0, 10], "normal": [.1, 0, -1]}),
+                         ("hole", {"origin": [0, 0, 10], "direction": [0, 0, -1], "diameter": 2, "extent": "to_object", "target_point": [0, 0, 0], "target_normal": [0, 0, 1]})]:
+            self.raw_request("/api/session/apply", {"op": op, "args": args})
+        seed = self.session.dag.order[-1]
+        self.load()
+        self.page.locator("#workbench-locale").select_option(locale)
+        self.page.locator('[data-op="pattern_feature"]').click()
+        self.page.locator("#feature-pattern-seed").select_option(seed)
+        self.page.locator("#feature-pattern-compute").select_option("optimized")
+        result = self.perform("/api/session/apply", lambda: self.page.locator("#solid-pattern-apply").click(), "#solid-pattern-error", 400)
+        self.assertEqual(result["params"]["reason_code"], "optimized_termination")
+        expect(self.page.locator("#solid-pattern-error")).to_contain_text("固定距離" if locale == "zh-TW" else "fixed-distance")
+        self.assert_sidebar_layout("#solid-pattern-panel")
+
+        self.raw_request("/api/session/reset", {})
+        self.raw_request("/api/session/apply", {"op": "box", "args": {"length": 30, "width": 30, "height": 25}})
+        self.raw_request("/api/session/apply", {"op": "hole", "args": {"origin": [15, 10, 25], "direction": [0, 0, -1], "diameter": 6.4, "depth": 25}})
+        hole = self.session.dag.order[-1]
+        self.raw_request("/api/assembly", {"action": "capture_component", "id": "HOST"})
+        self.load()
+        self.page.locator("#workbench-locale").select_option(locale)
+        for ident, value in {"link-component": "SCREW", "catalog-host": "HOST", "catalog-hole": hole, "link-x": "0", "link-y": "0", "link-z": "0"}.items():
+            self.page.locator("#" + ident).fill(value)
+        self.page.locator("#catalog-entry").select_option("ISO-4017-M6x20")
+        self.perform("/api/assembly", lambda: self.page.locator("#catalog-insert").click(), "#catalog-result")
+        expect(self.page.locator("#link-components")).to_contain_text("未連結的目錄快照" if locale == "zh-TW" else "Unlinked catalog snapshot")
+        expect(self.page.locator("#link-components")).not_to_contain_text("連結已中斷" if locale == "zh-TW" else "Link broken")
+        self.assert_sidebar_layout('[aria-labelledby="external-component-heading"]')
+        print(f"VISUAL_CLIPPING locale={locale} baseline_states={states} additional_states=3 failures=0", flush=True)
+
+    def test_visual_clipping_english_errors_and_catalog(self):
+        self.visual_clipping("en")
+
+    def test_visual_clipping_zh_tw_errors_and_catalog(self):
+        self.visual_clipping("zh-TW")
+
     def test_cmd_f7_format_export_step(self):
         _, raw = self.export("step", "cube-step-export.step")
         self.cube_points(*ledger.read_step_vertices(raw))

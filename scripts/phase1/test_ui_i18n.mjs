@@ -104,6 +104,68 @@ test("native file and numeric controls reserve full-width tracks for browser-own
   }
 });
 
+test("Form checkboxes cancel native margins and catalog identifiers wrap inside the sidebar", () => {
+  assert.match(indexSource, /#form-panel input\[type=checkbox\]\s*\{ width: auto; margin: 0; justify-self: start;/);
+  assert.match(indexSource, /#link-components li, #link-identity\s*\{ white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0;/);
+  assert.match(indexSource, /ref.catalog && !ref.linked \? "catalog_snapshot" : ref.linked \? "active_link" : "broken_link"/);
+  const { ui } = loadWorkbench();
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale);
+    assert.notEqual(ui.t("workbench.catalog_snapshot"), ui.t("workbench.broken_link"));
+    assert.equal(ui.t("workbench.catalog_snapshot"), locale === "en" ? "Unlinked catalog snapshot" : "未連結的目錄快照");
+  }
+});
+
+test("catalog snapshots, broken links and active links render distinctly in both locales", () => {
+  const { ui } = loadWorkbench();
+  const fields = new Map();
+  const field = (id) => {
+    if (!fields.has(id)) fields.set(id, { selectedOptions: [], value: "", textContent: "", replaceChildren(...children) { this.children = children; } });
+    return fields.get(id);
+  };
+  const context = vm.createContext({ field, workbenchUI: ui, decimal: (value) => value,
+    document: { createElement: () => ({ textContent: "" }) }, Option: function (text) { this.textContent = text; } });
+  vm.runInContext(declaration(indexSource, "function renderLinkAndStackPanels(mesh) {"), context);
+  const parts = [
+    { id: "CAT", external: { catalog: {}, linked: false, source_id: "a".repeat(64), body_id: "n42", revision: "rev" } },
+    { id: "BROKEN", external: { linked: false, source_id: "source", body_id: "n1", revision: "rev" } },
+    { id: "LIVE", external: { linked: true, source_id: "source", body_id: "n2", revision: "rev" } },
+  ];
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale);
+    context.renderLinkAndStackPanels({ document: { components: parts } });
+    const rows = field("link-components").children.map((row) => row.textContent);
+    assert.ok(rows[0].includes(ui.t("workbench.catalog_snapshot")));
+    assert.ok(rows[0].includes("a".repeat(64)));
+    assert.ok(rows[1].includes(ui.t("workbench.broken_link")));
+    assert.ok(rows[2].includes(ui.t("workbench.active_link")));
+  }
+  context.renderLinkAndStackPanels({});
+  assert.equal(field("link-components").children.length, 0);
+});
+
+test("native and Optimized rejection codes localize reasons, preserve entity ids and safely handle unknown metadata", () => {
+  const { ui } = loadWorkbench();
+  for (const locale of ["en", "zh-TW"]) {
+    ui.setLocale(locale);
+    for (const [code, params] of [
+      ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n42", body_kind: "solid" }],
+      ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n9", body_kind: "curve" }],
+      ["feature_pattern_rejected", { reason_code: "optimized_termination" }],
+      ["native_feature_rejected", { reason_code: "invalid_number" }],
+      ["native_feature_rejected", { reason_code: "unrecognized" }],
+      ["native_feature_rejected", null],
+    ]) {
+      const message = ui.modelingFailureMessage({ code, params, error: "Do not display this English backend diagnostic" });
+      const text = ui.t(message.key, message.params);
+      assert.ok(!/undefined|\[object Object\]|Do not display/.test(text));
+      if (params?.entity_id) assert.ok(text.includes(params.entity_id));
+      if (locale === "zh-TW") assert.ok(!/[A-Za-z]{3,}/.test(text), text);
+      if (params?.reason_code === "optimized_termination") assert.ok(text.includes(locale === "en" ? "fixed-distance" : "固定距離"));
+    }
+  }
+});
+
 test("construction commands and parameter dialogs resolve in both locales", () => {
   const { ui } = loadWorkbench();
   const commands = ["axis_normal", "axis_analytic", "point_vertex", "point_edges", "point_planes", "point_center", "point_edge_plane", "point_path", "ucs"];

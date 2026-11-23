@@ -176,6 +176,9 @@
     #form-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     #form-panel label { grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 6px; }
     #form-panel input, #form-panel textarea, #form-panel select { width: 100%; box-sizing: border-box; }
+    #form-panel input[type=checkbox] { width: auto; margin: 0; justify-self: start; }
+    #link-components { padding-inline-start: 16px; }
+    #link-components li, #link-identity { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
     #form-panel textarea { resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--hair); font: 11px monospace; }
     #form-panel .form-filter { display: flex; align-items: center; gap: 6px; }
     #form-panel .form-filter input { width: auto; }
@@ -1261,9 +1264,11 @@
         <ul id="link-components"></ul>
         <p class="hint" data-i18n="workbench.exchange_catalog_hint">Local dimension samples and mock geometry only; no external supplier item is claimed.</p>
         <label><span data-i18n="workbench.exchange_catalog">Local catalog entry</span> <select id="catalog-entry">
-          <option value="ISO-4017-M6x20" data-i18n="workbench.exchange_fastener_sample">ISO-4017-M6x20 — standard-dimension sample (not supplier content)</option>
-          <option value="SUP-PLATE-001" data-i18n="workbench.exchange_mock_plate">SUP-PLATE-001 — local mock plate</option>
+          <option value="ISO-4017-M6x20">ISO-4017-M6x20</option>
+          <option value="SUP-PLATE-001">SUP-PLATE-001</option>
         </select></label>
+        <p class="hint" data-i18n="workbench.exchange_fastener_sample">ISO-4017-M6x20 — standard-dimension sample (not supplier content)</p>
+        <p class="hint" data-i18n="workbench.exchange_mock_plate">SUP-PLATE-001 — local mock plate</p>
         <label><span data-i18n="workbench.exchange_catalog_host">Host component ID (fastener)</span> <input id="catalog-host" /></label>
         <label><span data-i18n="workbench.exchange_catalog_hole">Host hole feature ID (fastener)</span> <input id="catalog-hole" /></label>
         <button id="catalog-insert" type="button" data-i18n="workbench.exchange_catalog_insert">Insert local catalog component</button>
@@ -5355,7 +5360,7 @@
         modelingFailures.set(nodeId, message);
         renderHistory(current?.history || current?.log || []);
       }
-      const panelId = data.code === "sketch_arc_rejected" || data.params?.editor === "sketch_arc" ? "arc" : data.code === "sketch_region_rejected" ? "profile" : data.code === "sketch_pattern_rejected" ? "sketch-pattern" : "solid-pattern";
+      const panelId = data.code === "native_feature_rejected" ? "native-brep" : data.code === "sketch_arc_rejected" || data.params?.editor === "sketch_arc" ? "arc" : data.code === "sketch_region_rejected" ? "profile" : data.code === "sketch_pattern_rejected" ? "sketch-pattern" : "solid-pattern";
       const panel = document.getElementById(`${panelId}-panel`);
       const error = document.getElementById(panelId === "sketch-pattern" ? "skpat-error" : `${panelId}-error`);
       if (panel && !panel.hidden) setText(error, message.key, message.params);
@@ -6606,7 +6611,7 @@
         const pose = mesh.assembly?.parts?.find((row) => row.id === part.id);
         const bbox = pose?.bbox;
         const span = bbox ? ` · X: ${decimal(bbox.min[0])}…${decimal(bbox.max[0])} mm` : "";
-        item.textContent = `${part.id}: ${workbenchUI.t("workbench." + (ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
+        item.textContent = `${part.id}: ${workbenchUI.t("workbench." + (ref.catalog && !ref.linked ? "catalog_snapshot" : ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
         return item;
       }));
       for (const id of ["stack-bolt", "stack-layers"]) {

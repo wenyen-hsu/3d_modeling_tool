@@ -163,6 +163,12 @@ class ThreadRowTests(unittest.TestCase):
     def report(self, invariant, error):
         print(f"ROW {self._testMethodDoc} invariant: {invariant} ; invalid rejected: {error}")
 
+    def test_unsupported_planar_thread_host_rejected_transactionally(self):
+        self.session.apply("box", {"length": 10, "width": 10, "height": 10, "new_body": True})
+        self.pick(self.session.dag.active_body_id, "plane")
+        error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply("thread", thread_args("cosmetic")))
+        self.assertIn("cylindrical face", error)
+
     def test_cmd_so_cmdp_so_solid_create_modify_pattern_hole_and_thread_thread(self):
         """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-HOLE-AND-THREAD-THREAD"""
         selected = self.session.dag.selection["id"]

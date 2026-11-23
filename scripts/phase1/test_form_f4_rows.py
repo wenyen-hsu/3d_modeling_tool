@@ -387,6 +387,7 @@ def test_CMD_SU_FORM_BOX(api):
 
 
 def test_CMD_SU_FORM_PLANE(api):
+    """A planar open Form reports null (no closed volume), not a zero-volume solid."""
     form = open_patch(api)
     assert_rejected(api, "form_plane", {"length": 10, "width": 10, "divisions": [0, 2]},
                     error="divisions: integer 1..32 required")
@@ -395,6 +396,7 @@ def test_CMD_SU_FORM_PLANE(api):
     assert len(topology(form, closed=False, loops=1)) == 8
     assert_bbox(bbox(form["cage"]["vertices"]), [[0, 0, 0], [10, 10, 0]])
     assert all(p[2] == 0 for p in points(form))
+    assert form["stats"]["limit_volume"] is None, "An open plane has no closed-volume measurement"
 
 
 def test_CMD_SU_FORM_CYLINDER(api):

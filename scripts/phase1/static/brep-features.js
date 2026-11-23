@@ -190,7 +190,10 @@
             detail: { op: picker.value, args, resolve, reject },
           })));
           setStatus("done");
-        } catch (error) { setStatus("failed", { reason: error.message }); }
+        } catch (error) {
+          const message = ui.modelingFailureMessage?.(error.payload);
+          setStatus("failed", { reason: message ? { $message: message.key, params: message.params } : error.message });
+        }
         finally { busy = false; apply.disabled = picker.disabled = false; }
       });
       renderFields();
