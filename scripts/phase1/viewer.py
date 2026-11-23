@@ -1829,7 +1829,7 @@ class Session:
             "ground", "add_origin", "delete_origin", "delete_component", "add_joint",
             "as_built", "constrain_components", "rigid_group", "move_group", "move_component",
             "drive", "animate", "edit_joint", "lock_joint", "suppress_joint", "add_motion_link",
-            "add_contact_set", "measure_dof", "contact_distances", "set_coordinates",
+            "add_contact_set", "measure_dof", "contact_distances", "set_coordinates", "transaction",
         }
         if action not in methods | {"add_component", "unground", "fixture", "components_fixture", "create_internal_component"}:
             raise ValueError(f"unknown kinematics action {action!r}")
@@ -1909,7 +1909,7 @@ class Session:
                 result = proposed.kinematics.set_coordinates(arguments["jid"], **arguments["coordinates"])
             else:
                 try:
-                    result = getattr(proposed.kinematics, action)(**arguments)
+                    result = getattr(proposed.kinematics, "apply_transaction" if action == "transaction" else action)(**arguments)
                 except TypeError as exc:
                     raise ValueError(f"invalid {action} arguments: {exc}") from exc
             if action == "delete_component":

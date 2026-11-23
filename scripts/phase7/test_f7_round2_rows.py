@@ -103,12 +103,24 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
         before_bytes = self.saved.read_bytes()
         before_sha = hashlib.sha256(before_bytes).hexdigest()
         signature = self.session.document_signature()
+        assembly = self.session.kinematics
+        model, data, stage = assembly.model, assembly.data, assembly.stage
+        stage_text = stage.GetRootLayer().ExportToString()
+        snapshot = assembly.snapshot()
+        q = assembly.q.copy()
         definition = copy.deepcopy(self.session.kinematics.definition())
         dimensions = (self.session.kinematics.model.nq, self.session.kinematics.model.nv)
         points = {cid: self.geometry(cid)["points"] for cid in self.session.kinematics.components}
         result = self.request("/api/assembly", {"action": "kin_" + action, **arguments}, status=400)
         self.assertIs(result["ok"], False)
         self.assertEqual(result["error"], error)
+        self.assertIs(self.session.kinematics, assembly)
+        self.assertIs(assembly.model, model)
+        self.assertIs(assembly.data, data)
+        self.assertIs(assembly.stage, stage)
+        self.assertEqual(stage.GetRootLayer().ExportToString(), stage_text)
+        self.assertEqual(assembly.snapshot(), snapshot)
+        np.testing.assert_array_equal(assembly.q, q)
         self.assertEqual(self.session.document_signature(), signature)
         self.assertEqual(self.saved.read_bytes(), before_bytes)
         self.assertEqual(hashlib.sha256(self.saved.read_bytes()).hexdigest(), before_sha)
@@ -425,12 +437,38 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
         np.testing.assert_array_equal(self.geometry()["points"], edit_start)
         self.reject("lock_joint", "suppression and locking are mutually exclusive", jid="joint")
         self.reject("drive", "joint is rigid, locked, or suppressed", jid="joint", coordinate="angle", start=0, end=45)
+        operations = [{"action": "lock_joint", "jid": "joint"},
+                      {"action": "drive", "jid": "joint", "coordinate": "angle", "start": 0, "end": 45, "steps": 1}]
+        self.reject("transaction", "joint 'joint' is suppressed; cannot be locked or driven", operations=operations)
         self.kin("suppress_joint", jid="joint", suppressed=False)
+        assembly = self.session.kinematics
+        lock = viewer._kinematics.Assembly.lock_joint
+        applied = []
+
+        def observe_lock(candidate, **arguments):
+            result = lock(candidate, **arguments)
+            applied.append((candidate is not assembly, candidate.joints["joint"]["locked"]))
+            return result
+
+        with patch.object(viewer._kinematics.Assembly, "lock_joint", new=observe_lock):
+            self.reject("transaction", "joint is rigid, locked, or suppressed", operations=operations)
+        self.assertEqual(applied, [(True, True)])
+        self.assertFalse(self.session.kinematics.joints["joint"]["locked"])
+        for invalid in ([], None):
+            self.reject("transaction", "transaction requires 1..100 operations", operations=invalid)
+        self.reject("transaction", "unsupported transaction action 'fixture'", operations=[{"action": "fixture"}])
+        self.reject("transaction", "transaction operations must be objects", operations=[None])
         animation_start = self.geometry()["points"]
         frames = self.kin("animate", jid="joint", coordinate="angle", start=0, end=45, steps=1, restore=True)["frames"]
         for sample, angle in zip(frames, (0, 45)):
             self.assert_geometry(rotation(2, angle), pose=sample["components"]["LINK"]["pose"])
         np.testing.assert_array_equal(self.geometry()["points"], animation_start)
+        result = self.kin("transaction", operations=[
+            {"action": "edit_joint", "jid": "joint", "limits": {"angle": [-45, 60]}},
+            {"action": "drive", "jid": "joint", "coordinate": "angle", "start": 0, "end": 45, "steps": 1}])
+        self.assertEqual(len(result["result"]), 2)
+        self.assertEqual(self.session.kinematics.joints["joint"]["limits"]["angle"], [-45, 60])
+        self.assert_geometry(rotation(2, 45))
 
 
     def open_fixture(self, fixture):
