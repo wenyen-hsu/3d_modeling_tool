@@ -7,11 +7,13 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 PACKAGE_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = PACKAGE_DIR.parents[1]
+sys.path.insert(0, str(PACKAGE_DIR))
+from bundle_data import project_script_datas  # noqa: E402
 SITE_PACKAGES = Path(sys.prefix) / "lib" / "python3.12" / "site-packages"
 CMEEL_PREFIX = SITE_PACKAGES / "cmeel.prefix"
 
 datas = [
-    (str(REPO_ROOT / "scripts"), "project/scripts"),
+    *project_script_datas(REPO_ROOT),
     (str(PACKAGE_DIR / "vendor"), "vendor"),
     (str(PACKAGE_DIR / "THIRD_PARTY_MANIFEST.json"), "metadata"),
     (str(PACKAGE_DIR / "PROJECT_MODULES.json"), "metadata"),

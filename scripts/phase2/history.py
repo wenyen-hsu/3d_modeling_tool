@@ -2325,9 +2325,15 @@ class HistoryDAG:
             }),
             "last_error": self.last_error,
             "canvases": copy.deepcopy(self.canvases),
+            "node_memo": dict(self._node_memo),
+            "node_evaluations": dict(self.node_evaluations),
+            "recomputed": list(getattr(self, "recomputed", [])),
         }
 
     def _restore(self, snap: dict) -> None:
+        self._node_memo = dict(snap.get("node_memo", self._node_memo))
+        self.node_evaluations = dict(snap.get("node_evaluations", self.node_evaluations))
+        self.recomputed = list(snap.get("recomputed", getattr(self, "recomputed", [])))
         self.nodes = snap["nodes"]
         self.order = snap["order"]
         self._next_id = snap["next_id"]
@@ -2431,6 +2437,17 @@ class HistoryDAG:
             return None
 
     def rebuild(self) -> dict:
+        memo, evaluations = dict(self._node_memo), dict(self.node_evaluations)
+        recomputed = list(getattr(self, "recomputed", []))
+        try:
+            result = self._rebuild_nodes()
+        except Exception:
+            self._node_memo, self.node_evaluations, self.recomputed = memo, evaluations, recomputed
+            raise
+        self._node_memo = {nid: entry for nid, entry in self._node_memo.items() if nid in self.nodes}
+        return result
+
+    def _rebuild_nodes(self) -> dict:
         self._validate_source_sketch_references()
         self.recomputed = []
         parameters = self.document_parameters()
@@ -3172,6 +3189,25 @@ class HistoryDAG:
             raise
         return None
 
+    def reorder_feature(self, node_id, index: int):
+        if node_id not in self.nodes or node_id == PARAMETER_NODE:
+            raise HistoryReplayError("unknown feature to reorder")
+        order = [ident for ident in self.order if ident != node_id]
+        floor = 1 if order and order[0] == PARAMETER_NODE else 0
+        if type(index) is not int or not floor <= index <= len(order):
+            raise HistoryReplayError("feature reorder index is out of range")
+        order.insert(index, node_id)
+        snap = self._snapshot()
+        try:
+            self.order = order
+            for position, ident in enumerate(self.order):
+                self.nodes[ident].parents = [self.order[position - 1]] if position else []
+            self.rebuild()
+        except Exception:
+            self._restore(snap)
+            raise
+        return None
+
     def edit(self, node_id: str, params: dict, query: dict | None = None) -> dict:
         if node_id not in self.nodes or node_id == PARAMETER_NODE:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
@@ -3533,6 +3569,9 @@ class HistoryDAG:
         self.mesh = empty_mesh()
         self._pre_fillet = None
         self.last_error = None
+        self._node_memo = {}
+        self.node_evaluations = {}
+        self.recomputed = []
         self.add("box")
         return self.mesh or empty_mesh()
 

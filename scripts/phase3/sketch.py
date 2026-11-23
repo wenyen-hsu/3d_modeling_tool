@@ -931,9 +931,23 @@ def apply_solved(sk: dict, solved: dict) -> dict:
     return sk
 
 
+LINE_COLLAPSE_TOL = 1e-6
+
+
+def _reject_collapsed_lines(sk: dict, out: dict) -> dict:
+    if not out.get("ok"):
+        return out
+    points = {**sk["points"], **out.get("points", {})}
+    for lid, row in sk.get("lines", {}).items():
+        a, b = line_points(row)
+        if math.dist(points[a], points[b]) <= LINE_COLLAPSE_TOL:
+            return {**out, "ok": False, "status": "failed", "diagnosis": f"line {lid!r} would collapse to zero length"}
+    return out
+
+
 def solve(sk: dict) -> dict:
     sys_ = to_system(sk)
-    out = sys_.solve()
+    out = _reject_collapsed_lines(sk, sys_.solve())
     if out["ok"]:
         apply_solved(sk, out)
         _refresh_driven(sk)
@@ -942,7 +956,7 @@ def solve(sk: dict) -> dict:
 
 def drag(sk: dict, pid: str, u: float, v: float) -> dict:
     sys_ = to_system(sk)
-    out = sys_.drag(pid, u, v)
+    out = _reject_collapsed_lines(sk, sys_.drag(pid, u, v))
     if out["ok"]:
         apply_solved(sk, out)
         _refresh_driven(sk)

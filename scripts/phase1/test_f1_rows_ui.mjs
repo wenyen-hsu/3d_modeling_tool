@@ -779,6 +779,53 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
       await rejectsUnchanged(async () => { const r = await runTool(bad); assert.match(errorText(r), message); return r; });
     });
   }
+  // Mirror / Symmetry / Text on Path against a zero-length line, axis or path: every entry point rejects it.
+  const ZERO_LENGTH = [
+    ["CMD_SK_SKETCH_MIRROR", "h.act('mirror', params={'entities': ['S'], 'axis_ref': 'ZX'})"],
+    [SK + "SKETCH_CONSTRAINTS_SYMMETRY", "h.constrain('symmetry', a='P', b='Q', line='ZX')"],
+    [SK + "SKETCH_TEXT_TEXT_ON_PATH", "h.act('text_on_path', text='AB', path='ZX', height=1)"],
+  ];
+  const ZERO_DOCS = "import copy\ndoc = h.session.save_document()\n"
+    + "def collapse(history):\n    history = copy.deepcopy(history)\n    for node in history:\n"
+    + "        if node['op'] == 'sketch':\n            node['params']['points']['Z1'] = list(node['params']['points']['Z0'])\n    return history\n"
+    + "def seal(d):\n    d['integrity']['digest'] = viewer._document_content_digest(d)\n    return d\n"
+    + "out['crafted'] = seal({**copy.deepcopy(doc), 'history': collapse(doc['history'])})\n"
+    + "for stack in ('undo', 'redo'):\n    d = copy.deepcopy(doc)\n    d['undo_redo'][stack].append(collapse(doc['history']))\n    out[stack] = seal(d)\n";
+  async function openFile(doc) {
+    const response = page.waitForResponse((r) => r.url().endsWith("/api/document/import") && r.request().method() === "POST", { timeout: 0 });
+    await page.setInputFiles("#open-document", { name: "zero.cadworkbench.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
+    const r = await response;
+    let body = {}; try { body = await r.json(); } catch (_) { /* non-JSON error */ }
+    return { status: r.status(), body };
+  }
+  const api = async (path, data) => { const r = await page.request.post(base + path, { data }); return { status: r.status(), body: await r.json() }; };
+  for (const [name, op] of ZERO_LENGTH) {
+    await t.test(name + "_ZERO_LENGTH_ENTRY_POINTS", async () => {
+      const fx = await setup(sketch({ P: [-4, 3], Q: [6, 3], S0: [2, 1], S1: [6, 1], Z0: [1, 0], Z1: [1, 5] }, { S: ["S0", "S1"], ZX: ["Z0", "Z1"] }, {}, {}, [], op + "\n" + ZERO_DOCS));
+      const sk = (await session()).sketch;
+      near(len(sk, "ZX"), 5);
+      const crafted = fx.crafted.history.find((n) => n.op === "sketch").params.points;
+      assert.deepEqual(crafted.Z1, crafted.Z0);
+      const degenerate = /^line 'ZX' is degenerate$/, collapsed = /^line 'ZX' would collapse to zero length$/;
+      const expect = async (drive, pattern) => { let r; await rejectsUnchanged(async () => (r = await drive())); assert.match(why(r), pattern); return r; };
+      // (a) open the crafted native file through the Open control
+      await expect(() => openFile(fx.crafted), degenerate);
+      // (b) create a zero-length line with the Line tool
+      await expect(() => runTool({ action: "line", points: [[1, 0], [1, 0]] }), /^line 'l\d+' is degenerate$|^line endpoints coincide$/);
+      // (c) edit: a coincident constraint that collapses the axis/path
+      await expect(() => constrainUI("coincident", "Z0 Z1", {}), collapsed);
+      // (d) the HTTP API: open, line create and drag
+      await expect(() => api("/api/document/open", { document: fx.crafted }), degenerate);
+      await expect(() => api("/api/sketch", { action: "line", a: [1, 0], b: [1, 0] }), /^line 'l\d+' is degenerate$/);
+      await expect(() => api("/api/sketch", { action: "drag", id: "Z1", u: sk.points.Z0[0], v: sk.points.Z0[1] }), collapsed);
+      // (e) replay: Undo / Redo rebuild a stored history holding the zero-length entity
+      for (const stack of ["undo", "redo"]) {
+        accepted(await openFile(fx[stack]));
+        await expect(() => press("#" + stack, "/api/session/" + stack), degenerate);
+        await expect(() => api("/api/session/" + stack, {}), degenerate);
+      }
+    });
+  }
   await t.test("CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_ON_PATH", async () => {
     await setup(SEED);
     let before = (await session()).sketch;

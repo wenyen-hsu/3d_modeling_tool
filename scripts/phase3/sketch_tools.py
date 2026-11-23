@@ -1216,6 +1216,9 @@ def refresh_three_point_arcs(sk):
 def validate_entities(sk):
     try:
         refresh_three_point_arcs(sk)
+        for lid in sk.get("lines", {}):
+            if math.dist(*line_points(sk, lid)) <= EPS:
+                raise SolverError(f"line {lid!r} is degenerate")
         for row in sk.get("arcs", {}).values():
             c, a, b = [xy(sk, row[key]) for key in ("center", "start", "end")]
             positive(math.dist(c, a), "arc radius")

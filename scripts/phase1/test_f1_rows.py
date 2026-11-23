@@ -1054,6 +1054,217 @@ class F1LedgerSketchToolRows(RowHarness):
         for shipped in ("backend.py", "ModelingBackend.spec", "ModelingToolLauncher.swift", "build.sh", "Info.plist"):
             self.assertNotIn(hooks.TEST_HOOKS_ENV, (packaging / shipped).read_text())
 
+    ZERO_LENGTH_OPS = {
+        "mirror": ("mirror", {"params": {"entities": ["S"], "axis_ref": "ZX"}}, "mirror axis must be a line of non-zero length"),
+        "symmetry": ("constrain", {"kind": "symmetry", "a": "P", "b": "Q", "line": "ZX"}, "line 'ZX' is degenerate"),
+        "text": ("text_on_path", {"text": "AB", "path": "ZX", "height": 1}, "path length must be finite and positive"),
+    }
+
+    def http_post(self, path: str, body: dict) -> dict:
+        import threading
+        import urllib.error
+        import urllib.request
+        import viewer
+
+        with mock.patch.object(viewer, "SESSION", self.session):
+            server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_port}{path}", data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as response:
+                        return {"status": response.status, **json.loads(response.read())}
+                except urllib.error.HTTPError as error:
+                    return {"status": error.code, "ok": False, **json.loads(error.read())}
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def assert_zero_length_entry_points(self, op: str):
+        """Every route to a zero-length line/axis/path is rejected with the document and saved bytes unchanged."""
+        import viewer
+
+        action, data, function_error = self.ZERO_LENGTH_OPS[op]
+        points = {"P": (-4, 3), "Q": (6, 3), "S0": (2, 1), "S1": (6, 1), "Z0": (1, 0), "Z1": (1, 5)}
+        lines = {"S": ["S0", "S1"], "ZX": ["Z0", "Z1"]}
+        # Function level: the real Mirror / Symmetry / Text-on-Path code with an in-memory zero-length entity.
+        zero = skmod.empty_sketch()
+        zero["points"].update({k: [float(x), float(y)] for k, (x, y) in points.items()})
+        zero["lines"].update(copy.deepcopy(lines))
+        zero["points"]["Z1"] = [1.0, 0.0]
+        self.assertEqual(math.dist(*(zero["points"][pid] for pid in zero["lines"]["ZX"])), 0.0)
+        before = copy.deepcopy(zero)
+        tools = skmod._tools()
+        call = {"mirror": lambda: tools.mirror(zero, ["S"], "ZX"),
+                "symmetry": lambda: skmod.add_constraint(zero, "symmetry", a="P", b="Q", line="ZX"),
+                "text": lambda: tools.text_on_path(zero, "AB", "ZX", 1)}[op]
+        with self.assertRaises(Exception) as caught:
+            call()
+        self.assertEqual((type(caught.exception).__name__, str(caught.exception)), ("SolverError", function_error))
+        self.assertEqual(zero, before)
+        # Valid fixture: the operation succeeds against the 5 mm axis/path.
+        self.sketch(points, lines)
+        self.act(action, **copy.deepcopy(data))
+        stored = self.current()
+        self.assertAlmostEqual(math.dist(*(stored["points"][pid] for pid in stored["lines"]["ZX"])), 5.0, delta=1e-9)
+        self.assertTrue({"mirror": stored.get("patterns"), "text": stored.get("texts"),
+                         "symmetry": [c for c in stored["constraints"] if c.get("kind") == "symmetry"]}[op])
+        document = self.session.save_document()
+
+        def collapse(history):
+            history = copy.deepcopy(history)
+            for node in history:
+                if node["op"] == "sketch":
+                    node["params"]["points"]["Z1"] = list(node["params"]["points"]["Z0"])
+            return history
+
+        def seal(doc):
+            doc["integrity"]["digest"] = viewer._document_content_digest(doc)
+            return doc
+
+        crafted = seal({**copy.deepcopy(document), "history": collapse(document["history"])})
+        sketch_node = next(n for n in crafted["history"] if n["op"] == "sketch")["params"]
+        self.assertEqual(sketch_node["points"]["Z0"], sketch_node["points"]["Z1"])
+        degenerate = "line 'ZX' is degenerate"
+        collapsed = "line 'ZX' would collapse to zero length"
+        # (a) open a crafted native file (integrity digest valid) containing the zero-length entity.
+        self.assertEqual(self.assert_rejected_unchanged(lambda: self.session.load_document(copy.deepcopy(crafted))), degenerate)
+        # (b) create a zero-length line.
+        self.assertRegex(self.assert_rejected_unchanged(
+            lambda: self.session.sketch_action("line", {"a": [1, 0], "b": [1, 0]})), r"^line 'l\d+' is degenerate$")
+        # (c) edit: a coincident constraint or a drag that collapses the existing axis/path.
+        self.assertEqual(self.assert_rejected_unchanged(
+            lambda: self.session.sketch_action("constrain", {"kind": "coincident", "a": "Z0", "b": "Z1"})), collapsed)
+        z0 = self.current()["points"]["Z0"]
+        self.assertEqual(self.assert_rejected_unchanged(
+            lambda: self.session.sketch_action("drag", {"id": "Z1", "u": z0[0], "v": z0[1]})), collapsed)
+        # (d) the HTTP API: open, line create and drag.
+        for path, body, expected in (
+            ("/api/document/open", {"document": crafted}, degenerate),
+            ("/api/sketch", {"action": "line", "a": [1, 0], "b": [1, 0]}, None),
+            ("/api/sketch", {"action": "drag", "id": "Z1", "u": z0[0], "v": z0[1]}, collapsed),
+        ):
+            response = {}
+            message = self.assert_rejected_unchanged(lambda: response.update(self.http_post(path, body)) or response)
+            self.assertEqual(response["status"], 400)
+            if expected:
+                self.assertEqual(message, expected)
+            else:
+                self.assertRegex(message, r"^line 'l\d+' is degenerate$")
+        # (e) replay: undo/redo snapshots holding the zero-length entity are rebuilt and rejected.
+        for stack, travel, route in (("undo", self.session.undo, "/api/session/undo"),
+                                     ("redo", self.session.redo, "/api/session/redo")):
+            replay = copy.deepcopy(document)
+            replay["undo_redo"][stack].append(collapse(document["history"]))
+            self.session.load_document(seal(replay))
+            self.assertEqual(self.assert_rejected_unchanged(travel), degenerate)
+            response = {}
+            self.assertEqual(self.assert_rejected_unchanged(
+                lambda: response.update(self.http_post(route, {})) or response), degenerate)
+            self.assertEqual(response["status"], 400)
+
+    def test_CMD_SK_SKETCH_MIRROR_ZERO_LENGTH_ENTRY_POINTS(self):
+        self.assert_zero_length_entry_points("mirror")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_CONSTRAINTS_SYMMETRY_ZERO_LENGTH_ENTRY_POINTS(self):
+        self.assert_zero_length_entry_points("symmetry")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_ON_PATH_ZERO_LENGTH_ENTRY_POINTS(self):
+        self.assert_zero_length_entry_points("text")
+
+    def memo_fixture(self):
+        s, dag = self.session, self.session.dag
+        s.parameters_action("replace", {"rows": [{"name": "p", "type": "number", "unit": "mm", "expression": "10"}]})
+        s.apply("box", {"origin": [0, 0, 0], "length": "p", "width": 10, "height": 10})
+        s.apply("cylinder", {"origin": [30, 0, 0], "radius": "p - 7", "height": 8, "new_body": True})
+        prims = [n for n in dag.order if dag.nodes[n].op in ("box", "cylinder")]
+        self.assertEqual([dag.nodes[n].op for n in prims], ["box", "cylinder"])
+        dag.rebuild()
+        # The first box stands alone and is memoised; the new-body cylinder replays against the active body, so it never is.
+        self.assertIn(prims[0], dag._node_memo)
+        self.assertNotIn(prims[1], dag._node_memo)
+        return s, dag, prims
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_DELETE(self):
+        s, dag = self.session, self.session.dag
+        box_params = {"origin": [0, 0, 0], "length": 10, "width": 10, "height": 10}
+        s.apply("box", box_params)
+        box = dag.order[-1]
+        self.assertIn(box, dag._node_memo)
+        s.apply("delete_feature", {"feature_id": box})
+        self.assertNotIn(box, dag.nodes)
+        self.assertNotIn(box, dag._node_memo)
+        self.assertEqual(set(dag._node_memo) - set(dag.nodes), set())
+        self.assert_incremental_matches_full()
+        # The same box added again is a new node: it is evaluated, never served from the deleted node's entry.
+        s.apply("box", box_params)
+        again = dag.order[-1]
+        self.assertNotEqual(again, box)
+        self.assertIn(again, dag.recomputed)
+        self.assertEqual(dag.node_evaluations[again], 1)
+        self.assertEqual(set(dag._node_memo) - set(dag.nodes), set())
+        self.assert_incremental_matches_full()
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_RESET(self):
+        s, dag, prims = self.memo_fixture()
+        s.reset()
+        self.assertEqual(set(dag._node_memo) - set(dag.nodes), set())
+        self.assertEqual(set(dag.node_evaluations) - set(dag.nodes), set())
+        self.assertEqual(set(dag.recomputed), set(dag.nodes) - {"parameters"} if "parameters" in dag.nodes else set(dag.nodes))
+        for nid in prims:
+            if nid in dag.nodes:
+                self.assertEqual(dag.node_evaluations[nid], 1)
+        self.assert_incremental_matches_full()
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_REORDER(self):
+        s, dag, (box, cylinder) = self.memo_fixture()
+        counters = dict(dag.node_evaluations)
+        # Moving the box after the cylinder makes it replay against an upstream body: its memo entry is dropped and it re-executes.
+        dag.reorder_feature(box, dag.order.index(cylinder))
+        self.assertEqual(dag.order[-2:], [cylinder, box])
+        self.assertIn(box, dag.recomputed)
+        self.assertEqual(dag.node_evaluations[box], counters[box] + 1)
+        self.assertNotIn(box, dag._node_memo)
+        self.assert_incremental_matches_full()
+        # Moving it back makes it standalone again: it re-executes once and is memoised afresh.
+        counters = dict(dag.node_evaluations)
+        dag.reorder_feature(box, dag.order.index(cylinder))
+        self.assertEqual(dag.order[-2:], [box, cylinder])
+        self.assertEqual(dag.node_evaluations[box], counters[box] + 1)
+        self.assertIn(box, dag._node_memo)
+        self.assert_incremental_matches_full()
+        with self.assertRaises(Exception) as caught:
+            dag.reorder_feature(box, 99)
+        self.assertEqual(str(caught.exception), "feature reorder index is out of range")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_FAILED_REBUILD(self):
+        s, dag, prims = self.memo_fixture()
+        memo, counters, recomputed = dict(dag._node_memo), dict(dag.node_evaluations), list(dag.recomputed)
+        history = sys.modules[type(dag).__module__]
+        real_run_node = history.run_node
+
+        def failing_cylinder(safe, node, *args, **kwargs):
+            if node.op == "cylinder":
+                raise history.HistoryReplayError("cylinder replay failed")
+            return real_run_node(safe, node, *args, **kwargs)
+
+        # HistoryDAG.edit box length 11: the box re-executes and rewrites its memo entry, then the cylinder replay fails mid-rebuild.
+        # p = 7 (cylinder radius p - 7 = 0) is rejected by parameter validation before any memo write.
+        cases = ((lambda: dag.edit(prims[0], {"length": 11}), "cylinder replay failed", 1, failing_cylinder),
+                 (lambda: s.parameters_action("replace", {"rows": [{"name": "p", "type": "number", "unit": "mm", "expression": "7"}]}),
+                  "invalid radius", 0, real_run_node))
+        for action, error, writes, runner in cases:
+            with mock.patch.object(history, "run_node", runner), \
+                    mock.patch.object(dag.safe, "encode_native_solid", wraps=dag.safe.encode_native_solid) as memo_writes:
+                self.assertEqual(self.assert_rejected_unchanged(action), error)
+            self.assertGreaterEqual(memo_writes.call_count, writes)
+            self.assertEqual(dag._node_memo, memo)
+            self.assertEqual(dag.node_evaluations, counters)
+            self.assertEqual(dag.recomputed, recomputed)
+        self.assert_incremental_matches_full()
+
     def assert_incremental_matches_full(self):
         dag = self.session.dag
 
