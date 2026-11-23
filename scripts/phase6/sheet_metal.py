@@ -705,6 +705,9 @@ def sm_update_flat_pattern(model, flat_id):
     require_sheet(model)
     if flat_id not in model.flat_patterns or model.flat_patterns[flat_id]["source_body_id"] != model.id:
         raise ValueError("flat pattern source sheet no longer exists")
+    revision = model.flat_patterns[flat_id]["snapshot"].get("source_revision")
+    if type(revision) is not str or not re.fullmatch(r"[0-9a-f]{64}", revision):
+        raise ValueError("flat pattern source model version is missing or invalid")
     result = copy.deepcopy(model)
     result.flat_patterns[flat_id]["snapshot"] = flat_snapshot(model)
     return validate_model(result)

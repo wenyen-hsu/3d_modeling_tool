@@ -92,6 +92,7 @@ class ThreadRowTests(unittest.TestCase):
         before = session.document_signature()
         digest = lambda data: hashlib.sha256(data).hexdigest()
         saved_sha = digest(session.document_backup_path.read_bytes())
+        saved_bytes = session.document_backup_path.read_bytes()
         doc_sha = digest(session._document_bytes()[1])
         bodies = {ident: brep_sha(body) for ident, body in session.dag.bodies.items()}
         with self.assertRaises((HistoryReplayError, ValueError, safe.KernelAssertError)) as caught:
@@ -100,6 +101,10 @@ class ThreadRowTests(unittest.TestCase):
         self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
         self.assertEqual(digest(session._document_bytes()[1]), doc_sha)
         self.assertEqual({ident: brep_sha(body) for ident, body in session.dag.bodies.items()}, bodies)
+        session.save_document_to_backup()
+        self.assertEqual(session.document_backup_path.read_bytes(), saved_bytes)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
+        self.assertEqual(session.document_signature(), before)
         return str(caught.exception)
 
     def apply_thread(self, mode, length=6, full_length=False):
@@ -119,6 +124,9 @@ class ThreadRowTests(unittest.TestCase):
         callout = self.session.dag.body_meshes[body_id]["thread_callouts"][-1]
         self.assertEqual((callout["surface_diameter"], callout["pitch"], callout["length"]), (10, 1.5, length))
         self.assertAlmostEqual(callout["length"] / callout["pitch"], length / 1.5, places=6)
+        expected_turns = {6: 4, 10: 20 / 3}[length]
+        self.assertEqual(node.params["length"] / node.params["pitch"], expected_turns)
+        self.assertEqual(callout["length"] / callout["pitch"], expected_turns)
 
     def unchanged(self, body_id):
         before, after = self.blanks[body_id], self.session.dag.bodies[body_id]
@@ -168,6 +176,7 @@ class ThreadRowTests(unittest.TestCase):
         selected = self.session.dag.selection["id"]
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "thread", {**thread_args("cosmetic", 10, True), "pitch": 0}))
+        self.assertIn("thread pitch must be a finite positive number", error)
         node = self.apply_thread("cosmetic", 10, True)
         self.attributes(node, self.ids[0], 10, "cosmetic")
         self.assertEqual(node.query["surface"]["id"], selected)
@@ -176,10 +185,25 @@ class ThreadRowTests(unittest.TestCase):
         self.attributes(self.session.dag.nodes[node.id], self.ids[0], 6, "cosmetic")
         self.report("diameter10/pitch1.5/length10, +z, selected cylinder query; 20/3 and 4 stored turns", error)
 
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_HOLE_AND_THREAD_THREAD_planar_host_atomic(self):
+        self.pick(self.ids[0], "plane")
+        self.assertEqual(self.session.dag.selection["surface"]["kind"], "plane")
+        error = self.assert_rejected_unchanged(self.session, lambda: self.apply_thread("cosmetic"))
+        self.assertIn("thread requires a cylindrical face", error)
+        self.assertFalse(any(node.op == "thread" for node in self.session.dag.nodes.values()))
+        for ident in self.ids:
+            body = self.session.dag.bodies[ident]
+            self.assertTrue(BRepCheck_Analyzer(body.raw).IsValid())
+            self.assertAlmostEqual(body.volume(), 250 * math.pi, places=6)
+            self.assertEqual(shape_count(body, TopAbs_FACE), 3)
+            self.assertEqual(shape_count(body, TopAbs_EDGE), 3)
+            self.assertEqual(self.session.dag.body_meshes[ident].get("thread_callouts", []), [])
+
     def test_cmd_so_cmdp_so_solid_create_modify_pattern_hole_and_thread_cosmetic_thread(self):
         """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-HOLE-AND-THREAD-COSMETIC-THREAD"""
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "thread", thread_args("cosmetic", 11)))
+        self.assertIn("thread length is outside the selected cylinder", error)
         node = self.apply_thread("cosmetic")
         self.attributes(node, self.ids[0], 6, "cosmetic")
         for ident in self.ids:
@@ -190,6 +214,7 @@ class ThreadRowTests(unittest.TestCase):
         """CMD-SO-CMDP-SO-SOLID-CREATE-MODIFY-PATTERN-HOLE-AND-THREAD-MODELED-THREAD"""
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "thread", {**thread_args("modeled"), "pitch": 0}))
+        self.assertIn("thread pitch must be a finite positive number", error)
         node = self.apply_thread("modeled")
         self.attributes(node, self.ids[0], 6, "modeled")
         self.metrology(self.ids[0], 6)
@@ -221,6 +246,7 @@ class ThreadRowTests(unittest.TestCase):
             first = self.apply_thread(mode)
             self.pick(self.ids[1], "plane")
             errors.append(self.assert_rejected_unchanged(self.session, lambda: self.session.apply("thread", {"repeat": True})))
+            self.assertIn("thread requires a cylindrical face", errors[-1])
             self.pick(self.ids[1])
             self.session.apply("thread", {"repeat": True})
             second = self.session.dag.nodes[self.session.dag.order[-1]]
@@ -248,6 +274,10 @@ class ThreadRowTests(unittest.TestCase):
         self.metrology(self.ids[0], 10)
         self.attributes(node, self.ids[0], 10, "modeled")
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node.id, {"pitch": 0}))
+        self.assertIn("thread pitch must be a finite positive number", error)
+        interval_error = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(
+            node.id, {"full_length": False, "length": 11}))
+        self.assertIn("thread length is outside the selected cylinder", interval_error)
         self.session.edit(node.id, {"full_length": False, "length": 6})
         self.attributes(self.session.dag.nodes[node.id], self.ids[0], 6, "modeled")
         self.metrology(self.ids[0], 6)

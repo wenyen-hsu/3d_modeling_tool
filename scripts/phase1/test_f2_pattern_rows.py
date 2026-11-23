@@ -164,6 +164,7 @@ class PatternRowTests(unittest.TestCase):
         before = session.document_signature()
         digest = lambda data: hashlib.sha256(data).hexdigest()
         saved_sha = digest(session.document_backup_path.read_bytes())
+        saved_bytes = session.document_backup_path.read_bytes()
         doc_sha = digest(session._document_bytes()[1])
         geometry = {ident: (brep_sha(body), body.volume()) for ident, body in session.dag.bodies.items()}
         with self.assertRaises((HistoryReplayError, ValueError, safe.KernelAssertError)) as caught:
@@ -172,6 +173,10 @@ class PatternRowTests(unittest.TestCase):
         self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
         self.assertEqual(digest(session._document_bytes()[1]), doc_sha)
         self.assertEqual({ident: (brep_sha(body), body.volume()) for ident, body in session.dag.bodies.items()}, geometry)
+        session.save_document_to_backup()
+        self.assertEqual(session.document_backup_path.read_bytes(), saved_bytes)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
+        self.assertEqual(session.document_signature(), before)
         return str(caught.exception)
 
     def vector(self, actual, expected):
@@ -196,6 +201,7 @@ class PatternRowTests(unittest.TestCase):
                 "dir_u": [1, 0, 0], "dir_v": [0, 1, 0], "result_mode": "separate"}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "pattern_rect", {**args, "count_u": 1.5}))
+        self.assertIn("pattern_rectangular count_u must be a positive integer", error)
         self.bodies(1, 1000)
         self.session.apply("pattern_rect", args)
         self.bodies(3, 3000)
@@ -241,6 +247,7 @@ class PatternRowTests(unittest.TestCase):
         args = {"point": [0, 0, 0], "normal": [1, 0, 0], "result_mode": "separate", "keep_original": True}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.apply(
             "mirror", {**args, "normal": [0, 0, 0]}))
+        self.assertIn("mirror normal must be non-zero", error)
         self.bodies(1, 1000)
         self.session.apply("mirror", args)
         self.bodies(2, 2000)
@@ -287,6 +294,7 @@ class PatternRowTests(unittest.TestCase):
         node_id = self.session.dag.order[-1]
         self.assert_depths(support, (10, 12, 14))
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "unknown"}))
+        self.assertIn("feature compute must be adjust, identical, or optimized", error)
         self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "adjust")
         self.assert_depths(support, (10, 12, 14))
         optimized = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "optimized"}))
@@ -298,6 +306,7 @@ class PatternRowTests(unittest.TestCase):
         self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "identical")
         self.assert_depths(support, (10, 10, 10))
         error_identical = self.assert_rejected_unchanged(self.session, lambda: self.session.edit(node_id, {"compute": "unknown"}))
+        self.assertIn("feature compute must be adjust, identical, or optimized", error_identical)
         self.assertEqual(self.session.dag.nodes[node_id].params["compute"], "identical")
         self.assert_depths(support, (10, 10, 10))
         self.report(f"adjust depths10/12/14; identical10/10/10; prior mode/geometry retained; {optimized}", f"{error} / {error_identical}")
