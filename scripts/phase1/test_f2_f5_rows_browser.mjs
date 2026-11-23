@@ -623,7 +623,17 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
   assert.deepEqual((await dom(`#history li[data-id="${node.id}"] [data-field="compute"]`)).options.map((o) => o.value), ["adjust", "identical"]);
   t.diagnostic(`valid screenshot: ${await screenshot("compute-valid")}`);
-  t.skip("NOT SATISFIABLE in full: both creation and history-edit compute selectors offer only adjust/identical; optimized and invalid unknown cannot be entered through real controls. Valid modes only exercised, no fabricated invalid dispatch.");
+  await click('[data-op="pattern_feature"]');
+  await choose("#feature-pattern-type", "extrude");
+  assert.deepEqual((await dom("#feature-pattern-seed")).options, [], "no eligible extrusion seed in the wedge fixture");
+  const before = await savedSnapshot();
+  await click("#solid-pattern-apply");
+  await until(async () => /choose an earlier supported feature/i.test((await dom("#solid-pattern-error")).text), "empty feature-seed rejection");
+  await unchanged(before);
+  assert.equal((await historyNode("pattern_feature")).params.compute, "identical");
+  vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
+  t.diagnostic(`invalid screenshot: ${await screenshot("compute-invalid")}`);
+  t.diagnostic("COVERAGE: Adjust/Identical and missing-seed UI rejection exercised. Optimized is unsupported; Optimized/unknown compute rejection remains Python-only because neither selector offers those values. To Object seed is product-loaded setup, not interactive hole creation.");
 });
 
 async function filterOnly(kind) {
@@ -677,7 +687,27 @@ for (const [suffix, kind] of [["MESH-BODIES", "mesh_body"], ["MESH-FACE-GROUPS",
     assert.deepEqual(selected.history, before.history, "selection performs no geometry/repair command");
     assert.deepEqual((await native()).bodies, nativeBefore, "selection leaves native geometry unchanged");
     t.diagnostic(`valid screenshot: ${await screenshot(`${suffix}-valid`)}`);
-    t.skip(`NOT SATISFIABLE in full: viewport only emits existing ${kind} hits; no arbitrary pick-ID field exists to submit ${kind === "mesh_body" ? "a form/T-spline ID as mesh_body" : kind === "mesh_face_group" ? "G99" : "a G_TOP group-shaped ID as mesh_face"}. Valid selection only exercised; invalid endpoint calls are deliberately not substituted.`);
+    await filterOnly("body");
+    await pickPoint([5, 5, 10]);
+    await until(async () => {
+      const hit = (await request("/api/session")).filtered_selection;
+      return hit?.kind === "body" && hit.id === "BODY_A";
+    }, "wrong-kind target is a real selectable B-Rep body, not empty canvas");
+    await filterOnly(kind);
+    const selectionBefore = await request("/api/session");
+    assert.equal(selectionBefore.filtered_selection, null);
+    assert.equal((await dom("#filtered-selection-readout")).text, "Nothing selected");
+    const invalidBefore = await savedSnapshot();
+    await pickPoint([5, 5, 10]);
+    await until(async () => /Selection rejected:/.test((await dom("#filtered-selection-error")).text), "wrong-kind B-Rep viewport pick rejected by mesh-only filter");
+    assert.equal((await dom("#filtered-selection-readout")).text, "Nothing selected");
+    const rejected = await request("/api/session");
+    assert.deepEqual(rejected.filtered_selection, selectionBefore.filtered_selection);
+    assert.deepEqual(rejected.selection, selectionBefore.selection);
+    assert.deepEqual(rejected.selection_filters, selectionBefore.selection_filters);
+    await unchanged(invalidBefore);
+    t.diagnostic(`invalid screenshot: ${await screenshot(`${suffix}-invalid`)}`);
+    t.diagnostic(`COVERAGE: real wrong-kind B-Rep viewport pick rejected. Arbitrary-ID clause ${kind === "mesh_body" ? "form/T-spline ID as mesh_body" : kind === "mesh_face_group" ? "G99" : "G_TOP group ID as mesh_face"} remains Python-only; no arbitrary-ID input exists.`);
   });
 
 async function upload(path) {
@@ -779,7 +809,15 @@ for (const [suffix, command] of [["COMBINE-FACE-GROUPS", "mesh_combine_face_grou
     t.diagnostic(`valid screenshot: ${await screenshot(`${suffix}-valid`)}`);
     if (command === "mesh_combine_face_groups") {
       assert.ok(!(await dom("#mesh-param-group_ids")).options.some((o) => o.value === "G99"));
-      t.skip("NOT SATISFIABLE in full: group IDs come from an existing-groups-only multiple select; G99 has no real input path. Valid combine checked; no synthetic option or direct server mutation used.");
+      await click('#mesh-param-group_ids option[value="G_JOINED"]');
+      assert.deepEqual((await dom("#mesh-param-group_ids")).options.filter((o) => o.selected).map((o) => o.value), ["G_JOINED"]);
+      const before = await savedSnapshot();
+      await click("#mesh-operation-apply");
+      await until(async () => /at least two distinct existing face groups/i.test((await dom("#mesh-operation-status")).text), "one-group combine rejection");
+      await unchanged(before);
+      assert.deepEqual((await request("/api/session")).mesh_bodies[body.id].face_groups, after.face_groups);
+      t.diagnostic(`invalid screenshot: ${await screenshot(`${suffix}-invalid`)}`);
+      t.diagnostic("COVERAGE: one-group Combine rejected through the real panel. Arbitrary G99 clause remains Python-only; the multiple select only offers existing groups.");
     } else {
       const before = await savedSnapshot();
       await type("#mesh-param-triangle_ids", "t99");
