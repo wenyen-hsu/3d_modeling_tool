@@ -603,5 +603,504 @@ class FXSelectionDocument(unittest.TestCase):
             self.assertEqual(opened.save_document_to_backup(), raw, "Save after Open differs from the committed file")
 
 
+def bezier_point(controls, t):
+    pts = [list(p) for p in controls]
+    while len(pts) > 1:
+        pts = [[(1 - t) * a[k] + t * b[k] for k in (0, 1)] for a, b in zip(pts, pts[1:])]
+    return pts[0]
+
+
+def shoelace(loop) -> float:
+    return abs(sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(loop, loop[1:] + loop[:1]))) / 2
+
+
+def bezier_end_differential(controls, at_start: bool):
+    """Unit tangent and curvature vector of a Bezier at t=0 or t=1 (parametrisation-independent)."""
+    n = len(controls) - 1
+    p = controls if at_start else controls[::-1]
+    d1 = [n * (p[1][k] - p[0][k]) for k in (0, 1)]
+    d2 = [n * (n - 1) * (p[2][k] - 2 * p[1][k] + p[0][k]) for k in (0, 1)]
+    if not at_start:
+        d1 = [-v for v in d1]
+    speed = math.hypot(*d1)
+    tangent = (d1[0] / speed, d1[1] / speed)
+    kappa = (d1[0] * d2[1] - d1[1] * d2[0]) / speed ** 3
+    return p[0], tangent, (-tangent[1] * kappa, tangent[0] * kappa), speed
+
+
+class F1LedgerSketchToolRows(RowHarness):
+    """F1-017..F1-028 ledger recipes with exact fixtures, analytic/OCCT oracles and native-byte-invariant invalid cases."""
+
+    SEED = {"seed": (-100, -100)}  # far from every recipe so new points never merge with it
+
+    def blank(self) -> dict:
+        return self.sketch(dict(self.SEED))
+
+    def tool(self, action: str, **data) -> tuple[dict, dict]:
+        before = self.current()
+        after = self.act(action, **data)
+        added = {key: {k: v for k, v in (after.get(key) or {}).items() if k not in (before.get(key) or {})}
+                 for key in ("points", "lines", "circles", "arcs", "splines", "ellipses", "conics", "texts")}
+        return after, added
+
+    def reject_tool(self, action: str, pattern: str, **data) -> str:
+        message = self.assert_rejected_unchanged(lambda: self.session.sketch_action(action, data))
+        self.assertRegex(message, pattern)
+        return message
+
+    def samples(self, collection: str, eid: str) -> list:
+        return self.session.payload()["sketch"][collection][eid]["samples_uv"]
+
+    def pt(self, sk, pid):
+        return sk["points"][pid]
+
+    def assertPoint(self, actual, expected, tol=TOL):
+        self.assertLessEqual(math.dist(actual, expected), tol, f"{actual} != {expected}")
+
+    def assertPointSet(self, actual, expected, tol=TOL):
+        self.assertEqual(len(actual), len(expected), actual)
+        for e in expected:
+            self.assertLessEqual(min(math.dist(a, e) for a in actual), tol, f"{e} missing from {actual}")
+
+    def line_xy(self, sk, lid):
+        return [sk["points"][q] for q in skmod.line_points(sk["lines"][lid])]
+
+    def corner(self):
+        return self.sketch({"A": (0, 0), "B": (10, 0), "C": (10, 10)}, {"H": ["A", "B"], "V": ["B", "C"]})
+
+    def triangle(self):
+        return self.sketch({"A": (0, 0), "B": (2, 0), "C": (0, 1)}, {"L1": ["A", "B"], "L2": ["B", "C"], "L3": ["C", "A"]})
+
+    # F1-017
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_SOLIDS_FROM_SKETCHES_REVOLVE(self):
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        self.session.dag.load_definitions([])
+        self.assertIs(self.session.apply("revolve", {"inner": 10, "outer": 20, "height": 10}).get("ok", True), True)
+        shape = self.session.dag.bodies[self.session.dag.active_body_id].raw
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, props)
+        self.assertAlmostEqual(props.Mass(), math.pi * (20 ** 2 - 10 ** 2) * 10, delta=1e-6 * 3000 * math.pi)
+        box = Bnd_Box()
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+        lo, hi = box.CornerMin(), box.CornerMax()
+        self.assertPoint([lo.X(), lo.Y(), lo.Z()], [-20, -20, 0], 1e-6)
+        self.assertPoint([hi.X(), hi.Y(), hi.Z()], [20, 20, 10], 1e-6)
+        # Invalid: the XZ profile x in [-5, 20] crosses the +Z revolve axis.
+        message = self.assert_rejected_unchanged(lambda: self.session.apply("revolve", {"inner": -5, "outer": 20, "height": 10}))
+        self.assertRegex(message, "inner|axis")
+
+    # F1-018
+    def test_CMD_SK_CONTROL_POINT_SPLINE(self):
+        controls = [[0, 0], [3, 6], [7, 6], [10, 0]]
+        self.blank()
+        sk, added = self.tool("spline_control", points=controls)
+        (sid, row), = added["splines"].items()
+        self.assertEqual(row["kind"], "control")
+        self.assertEqual([sk["points"][p] for p in row["points"]], [[float(x), float(y)] for x, y in controls])
+        samples = self.samples("splines", sid)
+        for i, s in enumerate(samples):
+            self.assertPoint(s, bezier_point(controls, i / (len(samples) - 1)), 1e-9)
+        self.assertPoint(samples[0], (0, 0))
+        self.assertPoint(samples[-1], (10, 0))
+        _, t0, _, _ = bezier_end_differential(controls, True)
+        _, t1, _, _ = bezier_end_differential(controls, False)
+        self.assertPoint(t0, (3 / math.hypot(3, 6), 6 / math.hypot(3, 6)))
+        self.assertPoint(t1, (3 / math.hypot(3, 6), -6 / math.hypot(3, 6)))
+        self.reject_tool("spline_control", "end tangent is zero", points=[[0, 0], [0, 0], [7, 6], [10, 0]])
+
+    def test_CMD_SK_FIT_POINT_SPLINE(self):
+        fits = [[0, 0], [5, 5], [10, 0]]
+        self.blank()
+        sk, added = self.tool("spline_fit", points=fits)
+        (sid, row), = added["splines"].items()
+        self.assertEqual(row["kind"], "fit")
+        samples = self.samples("splines", sid)
+        for f in fits:
+            self.assertLessEqual(min(math.dist(s, f) for s in samples), 1e-6, f)
+        self.assertPoint(samples[0], fits[0])
+        self.assertPoint(samples[-1], fits[-1])
+        self.reject_tool("spline_fit", "points", points=[])
+
+    # F1-019
+    def test_CMD_SK_SKETCH_CIRCULAR_PATTERN(self):
+        self.blank()
+        _, added = self.tool("circle_center_diameter", center=[10, 0], diameter=2)
+        (cid, _), = added["circles"].items()
+        sk, added = self.tool("pattern_circular", ids=[cid], center=[0, 0], count=4)
+        circles = {**{cid: sk["circles"][cid]}, **added["circles"]}
+        self.assertEqual(len(circles), 4)
+        self.assertPointSet([sk["points"][c["center"]] for c in circles.values()], [(10, 0), (0, 10), (-10, 0), (0, -10)])
+        for c in circles.values():
+            self.assertAlmostEqual(c["r"], 1, delta=TOL)
+        self.reject_tool("pattern_circular", "pattern radius must be nonzero", ids=[cid], center=[10, 0], count=4)
+
+    def test_CMD_SK_SKETCH_MIRROR(self):
+        self.blank()
+        _, added = self.tool("line", a=[2, 1], b=[6, 1])
+        (src, _), = added["lines"].items()
+        _, added = self.tool("centerline", a=[0, -5], b=[0, 5])
+        (axis, _), = added["lines"].items()
+        sk, added = self.tool("mirror", ids=[src], axis=axis)
+        (mirrored, _), = added["lines"].items()
+        self.assertPointSet(self.line_xy(sk, mirrored), [(-2, 1), (-6, 1)])
+        self.assertPointSet(self.line_xy(sk, src), [(2, 1), (6, 1)])
+        # Invalid: a zero-length mirror axis, both as the axis itself and as a mirror reference.
+        self.reject_tool("centerline", "coincide", a=[0, 3], b=[0, 3])
+        _, added = self.tool("sketch_point", p=[0, 3])
+        (zero_axis, _), = added["points"].items()
+        self.reject_tool("mirror", ".", ids=[src], axis=zero_axis)
+
+    def test_CMD_SK_SKETCH_RECTANGULAR_PATTERN(self):
+        self.blank()
+        _, added = self.tool("circle_center_diameter", center=[0, 0], diameter=2)
+        (cid, _), = added["circles"].items()
+        sk, added = self.tool("pattern_rectangular", ids=[cid], nx=3, ny=1, dx=5, dy=0)
+        circles = {**{cid: sk["circles"][cid]}, **added["circles"]}
+        self.assertPointSet([sk["points"][c["center"]] for c in circles.values()], [(0, 0), (5, 0), (10, 0)])
+        for c in circles.values():
+            self.assertAlmostEqual(c["r"], 1, delta=TOL)
+        # The ledger names no invalid recipe; zero spacing would stack coincident copies.
+        self.reject_tool("pattern_rectangular", "spacing must be nonzero", ids=[cid], nx=3, ny=1, dx=0, dy=0)
+
+    # F1-020
+    def test_CMD_SK_SKETCH_CREATE_MODIFY_ELLIPSE(self):
+        self.blank()
+        sk, added = self.tool("ellipse", center=[0, 0], major=[10, 0], minor=[0, 5])
+        (eid, row), = added["ellipses"].items()
+        a = math.dist(sk["points"][row["center"]], sk["points"][row["major"]])
+        b = a * row["minor_ratio"]
+        self.assertAlmostEqual(a, 10, delta=TOL)
+        self.assertAlmostEqual(b, 5, delta=TOL)
+        samples = self.samples("ellipses", eid)
+        for x, y in samples:
+            self.assertAlmostEqual((x / 10) ** 2 + (y / 5) ** 2, 1, delta=1e-9)
+        self.assertAlmostEqual(math.pi * a * b, 50 * math.pi, delta=TOL)
+        self.assertAlmostEqual(shoelace(samples), 50 * math.pi, delta=50 * math.pi * 1e-3)
+        self.reject_tool("ellipse", "minor radius", center=[0, 0], major=[10, 0], minor=[0, 0])
+
+    def test_CMD_SK_SKETCH_CREATE_MODIFY_SKETCH_POINT(self):
+        self.blank()
+        sk, added = self.tool("sketch_point", p=[3, 4])
+        self.assertEqual(list(added["points"].values()), [[3.0, 4.0]])
+        self.assertFalse(any(added[k] for k in added if k != "points"), added)
+        self.reject_tool("sketch_point", "must be number", p=[float("nan"), 4])
+
+    # F1-021
+    def rectangle_oracle(self, added, corners, edges):
+        self.assertEqual(len(added["lines"]), 4)
+        sk = self.current()
+        loop, lid = [], next(iter(added["lines"]))
+        for _ in range(4):
+            a, b = skmod.line_points(sk["lines"][lid])
+            loop.append(sk["points"][a])
+            lid = next(k for k, v in added["lines"].items() if skmod.line_points(v)[0] == b)
+        self.assertEqual(skmod.line_points(sk["lines"][lid])[0], skmod.line_points(sk["lines"][next(iter(added["lines"]))])[0])
+        self.assertPointSet(loop, corners)
+        self.assertEqual(sorted(round(math.dist(*self.line_xy(sk, l)), 9) for l in added["lines"]), sorted(edges))
+        self.assertAlmostEqual(shoelace(loop), 200, delta=TOL)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_2_POINT_RECTANGLE(self):
+        self.blank()
+        _, added = self.tool("rectangle_two_point", a=[0, 0], b=[20, 10])
+        self.rectangle_oracle(added, [(0, 0), (20, 0), (20, 10), (0, 10)], [10, 10, 20, 20])
+        self.reject_tool("rectangle_two_point", "finite and positive", a=[0, 0], b=[0, 0])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_3_POINT_RECTANGLE(self):
+        self.blank()
+        _, added = self.tool("rectangle_three_point", a=[0, 0], b=[20, 0], third=[20, 10])
+        self.rectangle_oracle(added, [(0, 0), (20, 0), (20, 10), (0, 10)], [10, 10, 20, 20])
+        self.reject_tool("rectangle_three_point", "height must be finite and positive", a=[0, 0], b=[20, 0], third=[30, 0])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_RECTANGLE_CENTER_RECTANGLE(self):
+        self.blank()
+        _, added = self.tool("rectangle_center", center=[5, 5], corner=[15, 10])
+        self.rectangle_oracle(added, [(-5, 0), (15, 0), (15, 10), (-5, 10)], [10, 10, 20, 20])
+        self.reject_tool("rectangle_center", "finite and positive", center=[5, 5], corner=[5, 5])
+
+    # F1-022 Curvature: curvature-vector half of the FX-G2-CURVATURE oracle (the rest is
+    # F1ConstraintRows.test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_CONSTRAINTS_CURVATURE).
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_CONSTRAINTS_CURVATURE_VECTOR(self):
+        bezier = lambda ids: {"points": ids, "closed": False, "kind": "bezier"}
+        self.sketch({"a0": (0, 0), "a1": (3, 0), "a2": (6, 1), "a3": (9, 3),
+                     "b0": (9, 3), "b1": (12, 5), "b2": (16, 5), "b3": (20, 4)},
+                    splines={"S1": bezier(["a0", "a1", "a2", "a3"]), "S2": bezier(["b0", "b1", "b2", "b3"])})
+        self.constrain("coincident", a="a3", b="b0")
+        sk = self.constrain("curvature", a="S1", b="S2", endpoint="end", other_endpoint="start")
+        ctrl = lambda sid: [sk["points"][q] for q in sk["splines"][sid]["points"]]
+        pa, ta, ka, _ = bezier_end_differential(ctrl("S1"), False)
+        pb, tb, kb, _ = bezier_end_differential(ctrl("S2"), True)
+        self.assertLessEqual(math.dist(pa, pb), 1e-6)
+        self.assertLessEqual(abs(math.atan2(ta[0] * tb[1] - ta[1] * tb[0], ta[0] * tb[0] + ta[1] * tb[1])), 1e-4)
+        self.assertLessEqual(math.dist(ka, kb), 1e-5)
+        for sid in ("S1", "S2"):  # the returned control points are the geometry the payload renders
+            samples = self.samples("splines", sid)
+            for i, s in enumerate(samples):
+                self.assertPoint(s, bezier_point(ctrl(sid), i / (len(samples) - 1)), 1e-9)
+
+    # F1-024
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BLEND_CURVE(self):
+        self.sketch({"A": (0, 0), "B": (10, 0), "C": (20, 0), "D": (30, 0)}, {"L1": ["A", "B"], "L2": ["C", "D"]})
+        sk, added = self.tool("blend_curve", first="L1", second="L2", first_endpoint="end", second_endpoint="start")
+        (sid, row), = added["splines"].items()
+        controls = [sk["points"][q] for q in row["points"]]
+        samples = self.samples("splines", sid)
+        for i, s in enumerate(samples):
+            self.assertPoint(s, bezier_point(controls, i / (len(samples) - 1)), 1e-9)
+        self.assertEqual((min(s[0] for s in samples), max(s[0] for s in samples)), (10.0, 20.0))
+        p0, t0, k0, v0 = bezier_end_differential(controls, True)
+        p1, t1, k1, v1 = bezier_end_differential(controls, False)
+        line_t, line_k = (1.0, 0.0), (0.0, 0.0)  # both source lines: direction +X, zero curvature
+        for p, t, k, v, joint in ((p0, t0, k0, v0, (10, 0)), (p1, t1, k1, v1, (20, 0))):
+            self.assertLessEqual(math.dist(p, joint), 1e-6)
+            self.assertGreater(v, 0)
+            self.assertLessEqual(abs(math.atan2(t[0] * line_t[1] - t[1] * line_t[0], t[0] * line_t[0] + t[1] * line_t[1])), 1e-4)
+            self.assertLessEqual(math.dist(k, line_k), 1e-5)
+        # Invalid: L2 is deleted, then the blend still references its endpoint.
+        self.sketch({"A": (0, 0), "B": (10, 0), "C": (20, 0), "D": (30, 0)}, {"L1": ["A", "B"]})
+        self.reject_tool("blend_curve", "unsupported curve L2", first="L1", second="L2", first_endpoint="end", second_endpoint="start")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BREAK(self):
+        self.sketch({"A": (0, 0), "B": (10, 0)}, {"L": ["A", "B"]})
+        sk, added = self.tool("break_curve", entity_id="L", at=[4, 0])
+        self.assertNotIn("L", sk["lines"])
+        pieces = sorted(added["lines"], key=lambda l: math.dist(*self.line_xy(sk, l)))
+        self.assertEqual(len(pieces), 2)
+        lengths = [math.dist(*self.line_xy(sk, l)) for l in pieces]
+        self.assertAlmostEqual(lengths[0], 4, delta=TOL)
+        self.assertAlmostEqual(lengths[1], 6, delta=TOL)
+        self.assertAlmostEqual(sum(lengths), 10, delta=TOL)
+        shared = set(skmod.line_points(sk["lines"][pieces[0]])) & set(skmod.line_points(sk["lines"][pieces[1]]))
+        self.assertEqual(len(shared), 1)
+        self.assertPoint(sk["points"][shared.pop()], (4, 0))
+        self.reject_tool("break_curve", "not on the curve", entity_id=pieces[1], at=[7, 3])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS(self):
+        row = lambda expression, unit="mm": {"name": "p", "type": "number", "unit": unit, "expression": expression}
+        self.session.parameters_action("replace", {"rows": [row("10")]})
+        sk = skmod.empty_sketch(self.session.dag.plane)
+        sk["points"].update({"A": [0.0, 0.0], "B": [10.0, 0.0], "C": [0.0, 5.0], "D": [5.0, 5.0], "E": [0.0, 9.0], "F": [3.0, 9.0]})
+        sk["lines"].update({"L": ["A", "B"], "M": ["C", "D"], "N": ["E", "F"]})
+        for kind, a in (("fix", "A"), ("fix", "C"), ("fix", "E"), ("horizontal", "L"), ("horizontal", "M"), ("horizontal", "N")):
+            skmod.add_constraint(sk, kind, a=a)
+        skmod.add_constraint(sk, "distance", a="L", value=10.0, id="DL")
+        skmod.add_constraint(sk, "distance", a="M", value=5.0, id="DM")
+        skmod.add_constraint(sk, "distance", a="N", value=3.0, id="DN")  # not linked to p
+        for c in sk["constraints"]:
+            c.update({"DL": {"expression": "p"}, "DM": {"expression": "p / 2"}}.get(c.get("id"), {}))
+        self.session.apply("sketch", sk)
+        result = self.session.parameters_action("replace", {"rows": [row("12")]})
+        self.assertIs(result.get("ok", True), True, result)
+        sk = self.current()
+        self.assertAlmostEqual(math.dist(*self.line_xy(sk, "L")), 12, delta=TOL)
+        self.assertAlmostEqual(math.dist(*self.line_xy(sk, "M")), 6, delta=TOL)
+        self.assertAlmostEqual(math.dist(*self.line_xy(sk, "N")), 3, delta=TOL)
+        # Invalid: p becomes an angle, which the linked length expressions cannot consume.
+        message = self.assert_rejected_unchanged(lambda: self.session.parameters_action("replace", {"rows": [row("12", "deg")]}))
+        self.assertRegex(message, "incompatible units")
+
+    def chamfer_oracle(self, sk, added, trims, length):
+        (cid, _), = added["lines"].items()
+        ends = self.line_xy(sk, cid)
+        self.assertPointSet(ends, trims)
+        self.assertAlmostEqual(math.dist(*ends), length, delta=TOL)
+        self.assertPointSet(self.line_xy(sk, "H"), [(0, 0), trims[0]])
+        self.assertPointSet(self.line_xy(sk, "V"), [trims[1], (10, 10)])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_DISTANCE_AND_ANGLE_CHAMFER(self):
+        self.corner()
+        sk, added = self.tool("chamfer_distance_angle", first="H", second="V", distance=2, angle=45)
+        self.chamfer_oracle(sk, added, [(8, 0), (10, 2)], 2 * math.sqrt(2))
+        self.corner()
+        self.reject_tool("chamfer_distance_angle", "angle", first="H", second="V", distance=2, angle=0)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_EQUAL_DISTANCE_CHAMFER(self):
+        self.corner()
+        sk, added = self.tool("chamfer_equal", first="H", second="V", distance=2)
+        self.chamfer_oracle(sk, added, [(8, 0), (10, 2)], 2 * math.sqrt(2))
+        self.corner()
+        self.reject_tool("chamfer_equal", "exceeds line length", first="H", second="V", distance=11)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_EXTEND(self):
+        self.sketch({"A": (0, 0), "B": (5, 0), "C": (10, -5), "D": (10, 5)}, {"L": ["A", "B"], "X": ["C", "D"]})
+        sk, _ = self.tool("extend", entity_id="L", endpoint="end")
+        self.assertPoint(self.pt(sk, "A"), (0, 0))
+        self.assertPoint(self.pt(sk, "B"), (10, 0))
+        self.assertAlmostEqual(math.dist(*self.line_xy(sk, "L")), 10, delta=TOL)
+        self.sketch({"A": (0, 0), "B": (5, 0)}, {"L": ["A", "B"]})
+        self.reject_tool("extend", "no curve intersects", entity_id="L", endpoint="end")
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_FILLET(self):
+        self.corner()
+        sk, added = self.tool("fillet", first="H", second="V", radius=2)
+        (aid, arc), = added["arcs"].items()
+        center, start, end = (sk["points"][arc[k]] for k in ("center", "start", "end"))
+        self.assertPoint(center, (8, 2))
+        self.assertPointSet([start, end], [(8, 0), (10, 2)])
+        for p, leg in ((start, (1, 0)), (end, (0, 1))):
+            self.assertAlmostEqual(math.dist(center, p), 2, delta=TOL)
+            self.assertAlmostEqual((p[0] - center[0]) * leg[0] + (p[1] - center[1]) * leg[1], 0, delta=TOL)  # tangency
+        # The ledger's r=6 is geometrically valid at a 90 degree corner (trim 6 < 10 mm); r=11 is the over-long trim.
+        self.corner()
+        sk, added = self.tool("fillet", first="H", second="V", radius=6)
+        (aid, arc), = added["arcs"].items()
+        self.assertPoint(sk["points"][arc["center"]], (4, 6))
+        self.corner()
+        self.reject_tool("fillet", "exceeds line length", first="H", second="V", radius=11)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_MOVE_COPY(self):
+        ids = ["L1", "L2", "L3"]
+        self.triangle()
+        sk, added = self.tool("move_copy", ids=ids, translation=[5, 3])
+        self.assertFalse(any(added.values()))
+        self.assertEqual([self.pt(sk, p) for p in "ABC"], [[5.0, 3.0], [7.0, 3.0], [5.0, 4.0]])
+        self.triangle()
+        sk, added = self.tool("move_copy", ids=ids, translation=[5, 3], copy=True)
+        self.assertEqual([self.pt(sk, p) for p in "ABC"], [[0.0, 0.0], [2.0, 0.0], [0.0, 1.0]])
+        self.assertEqual(len(added["lines"]), 3)
+        self.assertPointSet(list(added["points"].values()), [(5, 3), (7, 3), (5, 4)])
+        self.reject_tool("move_copy", "translation must be number", ids=ids, translation=[float("inf"), 3])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_OFFSET(self):
+        square = {"A": (0, 0), "B": (10, 0), "C": (10, 10), "D": (0, 10)}
+        lines = {"L1": ["A", "B"], "L2": ["B", "C"], "L3": ["C", "D"], "L4": ["D", "A"]}
+        self.sketch(square, lines)
+        # Product sign convention: positive offsets to the left of the counter-clockwise loop (inward); outward is -2.
+        sk, added = self.tool("offset", ids=list(lines), distance=-2)
+        loop = list(added["points"].values())
+        self.assertPointSet(loop, [(-2, -2), (12, -2), (12, 12), (-2, 12)])
+        for lid in added["lines"]:
+            a, b = self.line_xy(sk, lid)
+            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            self.assertAlmostEqual(min(abs(mid[0] - 0), abs(mid[0] - 10), abs(mid[1] - 0), abs(mid[1] - 10)), 2, delta=TOL)
+        self.assertAlmostEqual(shoelace([sk["points"][skmod.line_points(sk["lines"][l])[0]] for l in added["lines"]]), 196, delta=TOL)
+        self.assertEqual([self.pt(sk, p) for p in "ABCD"], [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
+        self.reject_tool("offset", "nonzero", ids=list(lines), distance=0)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_SKETCH_SCALE(self):
+        ids = ["L1", "L2", "L3"]
+        self.triangle()
+        sk, _ = self.tool("scale", ids=ids, center=[0, 0], factor=2)
+        loop = [self.pt(sk, p) for p in "ABC"]
+        self.assertEqual(loop, [[0.0, 0.0], [4.0, 0.0], [0.0, 2.0]])
+        self.assertAlmostEqual(shoelace([(0, 0), (2, 0), (0, 1)]), 1, delta=TOL)
+        self.assertAlmostEqual(shoelace(loop), 4, delta=TOL)
+        self.reject_tool("scale", "scale factor must be finite and positive", ids=ids, center=[0, 0], factor=0)
+
+    # F1-025
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_TRIM(self):
+        self.sketch({"H0": (0, 5), "H1": (10, 5), "V0": (5, 0), "V1": (5, 10), "I0": (20, 20), "I1": (30, 20)},
+                    {"H": ["H0", "H1"], "V": ["V0", "V1"], "I": ["I0", "I1"]})
+        sk, added = self.tool("trim", entity_id="H", pick=[2, 5])
+        self.assertNotIn("H", sk["lines"])
+        (piece, _), = added["lines"].items()
+        self.assertPointSet(self.line_xy(sk, piece), [(5, 5), (10, 5)])
+        self.assertEqual(self.line_xy(sk, "V"), [[5.0, 0.0], [5.0, 10.0]])
+        self.reject_tool("trim", "no intersections", entity_id="I", pick=[25, 20])
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_TWO_DISTANCE_CHAMFER(self):
+        self.corner()
+        sk, added = self.tool("chamfer_two_distance", first="H", second="V", distance1=2, distance2=3)
+        self.chamfer_oracle(sk, added, [(8, 0), (10, 3)], math.sqrt(13))
+        self.corner()
+        self.reject_tool("chamfer_two_distance", "exceeds line length", first="H", second="V", distance1=11, distance2=3)
+
+    # F1-027
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_IN_FRAME(self):
+        self.blank()
+        sk, added = self.tool("text_frame", text="A1", frame=[[0, 0], [20, 10]], height=4)
+        (tid, row), = added["texts"].items()
+        self.assertEqual((row["text"], row["mode"], row["height"]), ("A1", "frame", 4.0))
+        self.assertNotIn("path", row)
+        a, b = (sk["points"][p] for p in row["frame"])
+        self.assertEqual((abs(b[0] - a[0]), abs(b[1] - a[1])), (20.0, 10.0))
+        outline = [p for loop in self.session.payload()["sketch"]["texts"][tid]["outlines_uv"] for p in loop]
+        self.assertTrue(all(-TOL <= x <= 20 + TOL and -TOL <= y <= 10 + TOL for x, y in outline))
+        # The ledger names no invalid recipe; a zero-width frame cannot hold text.
+        self.reject_tool("text_frame", "frame width must be finite and positive", text="A1", frame=[[0, 0], [0, 10]], height=4)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_TEXT_TEXT_ON_PATH(self):
+        self.blank()
+        sk, added = self.tool("arc_center_point", center=[0, 0], start=[10, 0], end_angle_point=[-10, 0])
+        (aid, arc), = added["arcs"].items()
+        self.assertPointSet([sk["points"][arc[k]] for k in ("start", "end")], [(10, 0), (-10, 0)])
+        arc_samples = self.samples("arcs", aid)
+        self.assertTrue(all(abs(math.hypot(*s) - 10) <= 1e-9 and s[1] >= -1e-9 for s in arc_samples))  # upper semicircle
+        sk, added = self.tool("text_on_path", text="AB", path=aid, height=2)
+        (tid, row), = added["texts"].items()
+        self.assertEqual((row["text"], row["mode"], row["path"]), ("AB", "path", aid))
+        outline = [p for loop in self.session.payload()["sketch"]["texts"][tid]["outlines_uv"] for p in loop]
+        radii = [math.hypot(*p) for p in outline]
+        # Baseline on the r=10 arc: glyphs rise toward the left of the CCW path (the centre) by at most the text
+        # height, and only round-glyph overshoot (< 5% of height) crosses the baseline.
+        self.assertGreaterEqual(min(radii), 10 - 2)
+        self.assertLessEqual(max(radii), 10 + 0.05 * 2)
+        self.assertTrue(all(p[1] >= 0 for p in outline))
+        _, added = self.tool("sketch_point", p=[0, -20])
+        (zero, _), = added["points"].items()
+        self.reject_tool("text_on_path", "text path must be a line, arc, or spline", text="AB", path=zero, height=2)
+
+    # F1-028
+    def arc_slot_oracle(self, sk, added):
+        self.assertEqual(len(added["arcs"]), 4)
+        rows = [(sk["points"][a["center"]], math.dist(sk["points"][a["center"]], sk["points"][a["start"]]), a) for a in added["arcs"].values()]
+        main = sorted((r for r in rows if math.dist(r[0], (0, 0)) <= 1e-9), key=lambda r: r[1])
+        caps = [r for r in rows if math.dist(r[0], (0, 0)) > 1e-9]
+        self.assertEqual([round(r[1], 9) for r in main], [8.0, 12.0])
+        self.assertPointSet([r[0] for r in caps], [(10, 0), (0, 10)])
+        for c in caps:
+            self.assertAlmostEqual(c[1], 2, delta=TOL)
+            self.assertAlmostEqual(math.dist(c[0], (0, 0)), 10, delta=TOL)
+        for _, r, a in main:
+            s, e = sk["points"][a["start"]], sk["points"][a["end"]]
+            sweep = abs(math.atan2(s[0] * e[1] - s[1] * e[0], s[0] * e[0] + s[1] * e[1]))
+            self.assertAlmostEqual(sweep, math.pi / 2, delta=1e-9)
+
+    def straight_slot_oracle(self, sk, added, caps, radius, bounds):
+        self.assertEqual((len(added["lines"]), len(added["arcs"])), (2, 2))
+        arcs = list(added["arcs"].values())
+        self.assertPointSet([sk["points"][a["center"]] for a in arcs], caps)
+        for a in arcs:
+            self.assertAlmostEqual(math.dist(sk["points"][a["center"]], sk["points"][a["start"]]), radius, delta=TOL)
+            self.assertAlmostEqual(math.dist(sk["points"][a["center"]], sk["points"][a["end"]]), radius, delta=TOL)
+        xs = [p[0] for a in arcs for p in [sk["points"][a["center"]]] for p in [(p[0] - radius, 0), (p[0] + radius, 0)]]
+        ys = [sk["points"][q][1] for l in added["lines"] for q in skmod.line_points(sk["lines"][l])]
+        self.assertEqual(([min(xs), max(xs)], [min(ys), max(ys)]), bounds)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_POINT_ARC_SLOT(self):
+        self.blank()
+        sk, added = self.tool("slot_arc_center", center=[0, 0], start=[10, 0], end=[0, 10], width=4)
+        self.arc_slot_oracle(sk, added)
+        self.reject_tool("slot_arc_center", "finite and positive", center=[0, 0], start=[0, 0], end=[0, 10], width=4)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_POINT_SLOT(self):
+        self.blank()
+        sk, added = self.tool("slot_center_point", center=[0, 0], end_center=[10, 0], width=6)
+        self.straight_slot_oracle(sk, added, [(-10, 0), (10, 0)], 3, ([-13.0, 13.0], [-3.0, 3.0]))
+        self.reject_tool("slot_center_point", "finite and positive", center=[0, 0], end_center=[0, 0], width=0)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_CENTER_TO_CENTER_SLOT(self):
+        self.blank()
+        sk, added = self.tool("slot_center_to_center", a=[-10, 0], b=[10, 0], width=6)
+        self.straight_slot_oracle(sk, added, [(-10, 0), (10, 0)], 3, ([-13.0, 13.0], [-3.0, 3.0]))
+        self.reject_tool("slot_center_to_center", "width must be finite and positive", a=[-10, 0], b=[10, 0], width=0)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_OVERALL_SLOT(self):
+        self.blank()
+        sk, added = self.tool("slot_overall", a=[0, 3], b=[20, 3], width=6)
+        self.straight_slot_oracle(sk, added, [(3, 3), (17, 3)], 3, ([0.0, 20.0], [0.0, 6.0]))
+        # The ledger names no invalid recipe; an overall length equal to the width leaves no straight segment.
+        self.reject_tool("slot_overall", "straight slot length must be finite and positive", a=[0, 3], b=[6, 3], width=6)
+
+    def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SLOT_THREE_POINT_ARC_SLOT(self):
+        self.blank()
+        r = math.sqrt(50)
+        sk, added = self.tool("slot_arc_three_point", start=[10, 0], through=[r, r], end=[0, 10], width=4)
+        self.arc_slot_oracle(sk, added)
+        # The ledger names no invalid recipe; width 20 would give the inner offset a negative radius.
+        self.reject_tool("slot_arc_three_point", "inner radius must be finite and positive", start=[10, 0], through=[r, r], end=[0, 10], width=20)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
