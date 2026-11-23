@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import sys
 import tempfile
@@ -8,9 +9,11 @@ import unittest
 from pathlib import Path
 
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
+from OCP.Bnd import Bnd_Box
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
@@ -70,6 +73,61 @@ def surfaces(body, kind):
 
 
 class HoleRowTests(unittest.TestCase):
+    def test_CMD_SO_HOLE_PLACEMENT_FROM_SKETCH_To_multiple_points_and_cut_target_anchor(self):
+        session = self.session
+        session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 25})
+        session.apply("sketch", {"plane": dict(session.dag.plane), "points": {"a": [5, 5], "b": [15, 5]}, "lines": {}, "circles": {}, "constraints": []})
+        params = {"sketch_id": session.dag.order[-1], "sketch_entity_ids": ["a", "b"], "diameter": 2, "extent": "to_object",
+                  "target_point": [5, 5, 0], "target_normal": [0, 0, -1], "target_face_point": [5, 5, 0]}
+        self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.apply("hole", {**params, "sketch_entity_ids": []})), "selected sketch")
+        session.apply("hole", params)
+        self.assertAlmostEqual(self.support.volume() - session.dag.body.volume(), 20 * math.pi, places=6)
+        session.apply("pattern_feature", {"seed_feature_id": session.dag.order[-1], "count": 2, "spacing": 10, "direction": [0, 1, 0], "compute": "adjust"})
+        self.assertAlmostEqual(self.support.volume() - session.dag.body.volume(), 40 * math.pi, places=6)
+        self.assertTrue(BRepCheck_Analyzer(session.dag.body.raw).IsValid())
+
+    def test_CMD_SO_HOLE_PLACEMENT_FROM_SKETCH_To_sloped_exit_and_unreachable_targets(self):
+        session = Session(document_backup_path=Path(self.directory.name) / "to.json")
+        session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})
+        session.apply("planar_cut", {"point": [0, 0, 10], "normal": [-.1, 0, 1]})
+        support = session.dag.body.copy()
+        session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 25})
+        plane = dict(session.dag.plane)
+        session.apply("sketch", {"plane": plane, "points": {"p1": [0, 0], "miss": [80, 0]}, "lines": {}, "circles": {}, "constraints": []})
+        sketch_id = session.dag.order[-1]
+        params = {"sketch_id": sketch_id, "sketch_entity_ids": ["p1"], "diameter": 2,
+                  "extent": "to_object", "target_point": [3, 2, 10.3], "target_normal": [-.1, 0, 1], "target_face_point": [3, 2, 10.3]}
+        session.apply("hole", params)
+        before_mass, after_mass = GProp_GProps(), GProp_GProps()
+        BRepGProp.VolumePropertiesGK_s(support.raw, before_mass, 1e-12)
+        BRepGProp.VolumePropertiesGK_s(session.dag.body.raw, after_mass, 1e-12)
+        self.assertAlmostEqual(before_mass.Mass() - after_mass.Mass(), 10 * math.pi, places=6)
+        entry, axis, depth = safe.hole_to_object_parameters(support, [0, 0, 25], [0, 0, -1], params["target_point"], params["target_normal"])
+        self.assertEqual(entry, (0, 0, 20))
+        self.assertEqual(axis, (0, 0, -1))
+        self.assertEqual(depth, 10)
+        cylindrical_faces = surfaces(session.dag.body, GeomAbs_Cylinder)
+        self.assertEqual(len(cylindrical_faces), 1)
+        face, surface = cylindrical_faces[0]
+        self.assertEqual(surface.Cylinder().Axis().Direction().Coord(), (0, 0, -1))
+        bounds = Bnd_Box()
+        BRepBndLib.AddOptimal_s(face, bounds, False, False)
+        self.assertAlmostEqual(bounds.Get()[2], 9.9, places=7)
+        self.assertAlmostEqual(bounds.Get()[5], 20, places=7)
+        self.assertTrue(BRepCheck_Analyzer(session.dag.body.raw).IsValid())
+        self.assertEqual(session.dag.nodes[sketch_id].params["plane_ref"], plane["ref"])
+        session.save_document_to_backup()
+        reopened = Session(document_backup_path=Path(self.directory.name) / "to-open.json")
+        reopened.load_document(json.loads(session.document_backup_path.read_bytes()))
+        reopened.replay()
+        self.assertAlmostEqual(reopened.dag.body.volume(), session.dag.body.volume(), places=8)
+        self.assertEqual(reopened.dag.nodes[session.dag.order[-1]].params["target_face_point"], params["target_face_point"])
+        self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.apply("hole", {**params, "sketch_entity_ids": ["miss"]})), "unreachable")
+        session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": -5})
+        session.apply("sketch", {"plane": dict(session.dag.plane), "points": {"p1": [0, 0]}, "lines": {}, "circles": {}, "constraints": []})
+        below = session.dag.order[-1]
+        self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.apply("hole", {**params, "sketch_id": below})), "behind.*unreachable")
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)

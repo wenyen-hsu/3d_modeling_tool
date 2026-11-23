@@ -1108,7 +1108,7 @@
           <label><span data-i18n="workbench.hole_depth">Depth (mm)</span><input id="hole-depth" type="number" step="any" value="10" /></label>
           <label><span data-i18n="workbench.hole_drill_tip_angle">Drill tip angle (degrees, optional)</span><input id="hole-drill-tip-angle" type="number" step="any" /></label>
           <label><span data-i18n="workbench.hole_sketch_id">Sketch ID (optional, replaces face placement)</span><input id="hole-sketch-id" type="text" /></label>
-          <label><span data-i18n="workbench.hole_sketch_entities">Circle IDs (comma separated)</span><input id="hole-sketch-entities" type="text" /></label>
+          <label><span data-i18n="workbench.hole_sketch_entities">Circle / point IDs (comma separated)</span><input id="hole-sketch-entities" type="text" /></label>
           <div class="field-row">
             <label><span data-i18n="workbench.hole_offset_u">Placement U (mm)</span><input id="hole-offset-u" type="number" step="any" value="0" /></label>
             <label><span data-i18n="workbench.hole_offset_v">Placement V (mm)</span><input id="hole-offset-v" type="number" step="any" value="0" /></label>
@@ -1119,10 +1119,16 @@
             <option value="countersink" data-i18n-option="workbench.hole_countersink">Countersink</option>
             <option value="tapped" data-i18n-option="workbench.hole_tapped">Tapped</option>
           </select></label>
-          <label><span data-i18n="workbench.hole_depth_mode">Depth mode</span><select id="hole-depth-mode">
-            <option value="blind" data-i18n-option="workbench.hole_blind">Blind</option>
-            <option value="through_all" data-i18n-option="workbench.hole_through_all">Through all</option>
+          <label><span data-i18n="workbench.hole_extent">Extent</span><select id="hole-depth-mode">
+            <option value="blind" data-i18n-option="workbench.hole_extent_distance">Distance</option>
+            <option value="to_object" data-i18n-option="workbench.hole_extent_to">To</option>
+            <option value="through_all" data-i18n-option="workbench.hole_extent_all">All</option>
           </select></label>
+          <div id="hole-target-fields" hidden>
+            <button id="hole-target-pick" type="button"><span data-i18n="workbench.hole_termination_face">Termination face</span></button>
+            <div id="hole-target-readout" class="readout" role="status" aria-live="polite"></div>
+            <p class="hint"><span data-i18n="workbench.hole_to_scope">To supports simple holes with planar termination faces.</span></p>
+          </div>
           <div id="hole-counterbore-fields">
             <label><span data-i18n="workbench.hole_counterbore_diameter">Counterbore diameter (mm)</span><input id="hole-counterbore-diameter" type="number" step="any" value="8" /></label>
             <label><span data-i18n="workbench.hole_counterbore_depth">Counterbore depth (mm)</span><input id="hole-counterbore-depth" type="number" step="any" value="2" /></label>
@@ -1682,6 +1688,8 @@
     let threadRepeatMode = false;
     let threadRepeatAvailable = true;
     let featureSelectionInFlight = false;
+    let holeTarget = null;
+    let holeTargetPicking = false;
     let featureOperationInFlight = false;
     let holeError = null;
     let threadError = null;
@@ -4902,6 +4910,7 @@
 
     function holeFormValues() {
       return {
+        termination_face: holeTarget,
         drill_tip_angle: document.getElementById("hole-drill-tip-angle").value,
         sketch_id: document.getElementById("hole-sketch-id").value,
         sketch_entity_ids: document.getElementById("hole-sketch-entities").value,
@@ -4977,6 +4986,14 @@
 
     function renderHolePanel() {
       if (!holePanel) return;
+      const toFace = document.getElementById("hole-depth-mode").value === "to_object";
+      if (!toFace) holeTargetPicking = false;
+      document.getElementById("hole-target-fields").hidden = !toFace;
+      document.getElementById("hole-depth").disabled = toFace;
+      document.getElementById("hole-drill-tip-angle").disabled = toFace;
+      setText(document.getElementById("hole-target-readout"), holeTargetPicking
+        ? "workbench.hole_pick_termination" : holeTarget ? "workbench.hole_target_selected" : "workbench.hole_target_missing",
+        { id: holeTarget?.id });
       const selection = current && current.selection;
       const kind = selection && selection.surface && selection.surface.kind;
       if (assemblyDisplayed) setText(holeFaceReadout, "workbench.feature_assembly_unsupported");
@@ -5070,6 +5087,7 @@
       const cancelledHole = holePending;
       const cancelledThread = threadPending;
       holePending = false;
+      holeTargetPicking = false;
       threadPending = false;
       threadRepeatMode = false;
       threadRepeatAvailable = true;
@@ -5106,6 +5124,8 @@
       cancelPressPull(false);
       cancelFeaturePanels(false);
       holePending = !assemblyDisplayed;
+      holeTarget = null;
+      holeTargetPicking = false;
       holeError = null;
       if (current) {
         current.selection = null;
@@ -7126,6 +7146,13 @@
     document.querySelector('button[data-op="hole"]').addEventListener("click", openHole);
     document.querySelector('button[data-op="thread"]').addEventListener("click", () => openThread(false));
     document.getElementById("hole-cancel").addEventListener("click", () => cancelFeaturePanels(true));
+    document.getElementById("hole-target-pick").addEventListener("click", () => {
+      if (!holePending || workbenchBusy) return;
+      holeTarget = null;
+      holeTargetPicking = true;
+      holeError = null;
+      renderHolePanel();
+    });
     document.getElementById("thread-cancel").addEventListener("click", () => cancelFeaturePanels(true));
     threadRepeatButton.addEventListener("click", () => openThread(true));
     holeForm.addEventListener("submit", (event) => { event.preventDefault(); void applyPendingFeature("hole"); });
@@ -8037,6 +8064,19 @@
         }
         const faceHit = raycaster.intersectObject(faceMesh, false)[0];
         const facePick = holeThreadTools.facePickFromHit(faceHit, current, current.active_body_id);
+        if (holePending && holeTargetPicking) {
+          const surface = facePick && current.face_surfaces[facePick.id];
+          if (!surface || surface.kind !== "plane") {
+            holeError = { key: "workbench.hole_target_planar" };
+          } else {
+            holeTarget = { ...facePick, normal: [...surface.normal] };
+            holeTargetPicking = false;
+            holeError = null;
+            paintSelection(holeTarget);
+          }
+          renderHolePanel();
+          return;
+        }
         if (!facePick) {
           await clearPendingFace();
           return;

@@ -85,6 +85,54 @@ def shape_signature(body):
 
 
 class PatternRowTests(unittest.TestCase):
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_PATTERN_AND_MIRROR_PATTERN_COMPUTE_OPTIMIZED_IDENTICAL_ADJUST_sketch_point_to_seed(self):
+        legacy = Session()
+        support, _ = fx_f2_patterns(legacy, "wedge")
+        session = self.session
+        session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})
+        session.apply("planar_cut", {"point": [0, 0, 10], "normal": [.1, 0, -1]})
+        session.apply("plane_offset", {"reference_mode": "plane", "plane_ref": "world-xy", "distance": 25})
+        session.apply("sketch", {"plane": dict(session.dag.plane), "points": {"p1": [0, 0]}, "lines": {}, "circles": {}, "constraints": []})
+        sketch = session.dag.order[-1]
+        session.apply("hole", {"sketch_id": sketch, "sketch_entity_ids": ["p1"], "diameter": 2, "extent": "to_object",
+                               "target_point": [3, 2, 0], "target_normal": [0, 0, -1], "target_face_point": [3, 2, 0]})
+        seed = session.dag.order[-1]
+        self.assertEqual(shape_signature(session.dag.body), shape_signature(legacy.dag.body))
+        session.apply("pattern_feature", {"seed_feature_id": seed, "count": 3, "spacing": 20, "direction": [1, 0, 0], "compute": "adjust"})
+        pattern = session.dag.order[-1]
+        self.assert_depths(support, (10, 12, 14))
+        session.edit(pattern, {"compute": "identical"})
+        self.assert_depths(support, (10, 10, 10))
+        session.save_document_to_backup()
+        reopened = Session()
+        reopened.load_document(json.loads(session.document_backup_path.read_bytes()))
+        reopened.replay()
+        self.assertEqual(shape_signature(reopened.dag.body), shape_signature(session.dag.body))
+        self.assertRegex(self.assert_rejected_unchanged(session, lambda: session.edit(pattern, {"compute": "optimized"})), "fixed-distance termination.*use Adjust")
+
+    def test_CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_PATTERN_AND_MIRROR_PATTERN_COMPUTE_OPTIMIZED_IDENTICAL_ADJUST_boolean_count(self):
+        before = safe.box((0, 0, 0), 80, 10, 10)
+        params = {"origin": [5, 5, 10], "direction": [0, 0, -1], "diameter": 2, "depth": 3}
+        after = safe.hole(before, **params)
+        seed = safe.capture_feature_seed(before, after, "hole", params, {})
+        layout = {"layout": "linear", "count": 3, "spacing": 20, "direction": [1, 0, 0], "compute": "optimized"}
+        with patch.object(safe, "boolean_difference", wraps=safe.boolean_difference) as cut, patch.object(safe, "boolean_union", wraps=safe.boolean_union) as join:
+            result = safe.pattern_feature(after, seed, layout)
+        self.assertEqual((cut.call_count, join.call_count), (1, 0))
+        self.assertAlmostEqual(before.volume() - result.volume(), 9 * math.pi, places=8)
+
+        base = safe.boolean_union(safe.box((0, 0, 0), 10, 10, 10), safe.box((10, 0, 0), 10, 5, 10))
+        rounded = safe.fillet_own_edges(base, radius=.5)
+        mixed = safe.capture_feature_seed(base, rounded, "fillet", {"radius": .5}, {})
+        self.assertEqual({action for action, tool in mixed["deltas"]}, {"cut", "join"})
+        body = safe.boolean_union(rounded, safe.box((0, -2, 0), 80, 2, 10))
+        for x in (30, 60):
+            body = safe.boolean_union(body, safe.translate(base, (x, 0, 0)))
+        with patch.object(safe, "boolean_difference", wraps=safe.boolean_difference) as cut, patch.object(safe, "boolean_union", wraps=safe.boolean_union) as join:
+            result = safe.pattern_feature(body, mixed, {**layout, "spacing": 30})
+        self.assertEqual((cut.call_count, join.call_count), (1, 1))
+        self.assertTrue(BRepCheck_Analyzer(result.raw).IsValid())
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)

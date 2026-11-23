@@ -99,7 +99,7 @@ function harness(names) {
     current: { active_body_id: "plate", selection: null, history: [], mesh_bodies: {} },
     workbenchBusy: false, assemblyDisplayed: false, featureSelectionInFlight: false,
     featureOperationInFlight: false, holePending: true, threadPending: true,
-    threadRepeatMode: false, threadRepeatAvailable: true, holeError: null, threadError: null,
+    threadRepeatMode: false, threadRepeatAvailable: true, holeError: null, threadError: null, holeTarget: null, holeTargetPicking: false,
     holePanel: {}, threadPanel: {}, holeFaceReadout: get("hole-face-readout"),
     holeApplyButton: get("hole-apply"), holeErrorReadout: get("hole-error"),
     threadFaceReadout: get("thread-face-readout"), threadApplyButton: get("thread-apply"),
@@ -168,6 +168,39 @@ async function locallyReject(h, kind) {
   assert.deepEqual(plain(h.c.current), before);
   assert.equal(h.get(`${kind}-error`).attributes["data-i18n"], "workbench.feature_invalid_typed_edit");
 }
+
+test("CMD-SO-HOLE-PLACEMENT-FROM-SKETCH: To fields, point placement and transactional server errors", async () => {
+  const h = feature("hole", { "sketch-id": "sketch1", "sketch-entities": "p1", "depth-mode": "to_object" });
+  h.c.current.selection = null;
+  await locallyReject(h, "hole");
+  h.c.holeTarget = { id: 2, body_id: "plate", point: [3, 2, 10.3], normal: [-.1, 0, 1] };
+  const args = { ...holeArgs, depth: 1, sketch_id: "sketch1", sketch_entity_ids: ["p1"], extent: "to_object",
+    target_point: [3, 2, 10.3], target_normal: [-.1, 0, 1], target_face_point: [3, 2, 10.3] };
+  await dispatchFeature(h, "hole", args);
+  assert.equal(h.get("hole-target-fields").hidden, false);
+  assert.match(h.get("hole-target-readout").textContent, /Termination face 2/);
+  for (const reason of ["To termination face is unreachable", "To termination face is behind the origin"]) {
+    await serverReject(h, "hole", args, reason);
+    assert.equal(h.c.holeTarget.id, 2);
+  }
+  h.c.holeTargetPicking = true;
+  h.get("hole-depth-mode").value = "blind";
+  h.c.renderHolePanel();
+  assert.equal(h.c.holeTargetPicking, false);
+  assert.equal(h.get("hole-target-fields").hidden, true);
+  assert.equal(h.get("hole-depth").disabled, false);
+  h.get("hole-depth-mode").value = "to_object";
+  h.c.renderHolePanel();
+  assert.equal(h.get("hole-depth").disabled, true);
+  h.c.holeTarget.body_id = "other";
+  await locallyReject(h, "hole");
+  for (const [locale, labels] of [["en", ["Distance", "To", "All", "Termination face"]], ["zh-TW", ["距離", "至", "全部", "終止面"]]]) {
+    h.c.workbenchUI.setLocale(locale);
+    for (const [i, key] of ["hole_extent_distance", "hole_extent_to", "hole_extent_all", "hole_termination_face"].entries()) {
+      assert.equal(h.c.workbenchUI.t(`workbench.${key}`), labels[i]);
+    }
+  }
+});
 
 test("CMD-SO-HOLE-PLACEMENT-AT-POINT: picked point and outside-face server rejection", async () => {
   const h = feature("hole");

@@ -332,6 +332,113 @@ async function openHole(point = [3, 3, 10], target = [10, 10, 10]) {
   return selection;
 }
 
+async function orbitBelow(below = true) {
+  async function position() {
+    const prototype = await cdp.send("Runtime.evaluate", { expression: "import('three').then(m=>m.PerspectiveCamera.prototype)", awaitPromise: true, objectGroup: "orbit-read" });
+    const cameras = await cdp.send("Runtime.queryObjects", { prototypeObjectId: prototype.result.objectId, objectGroup: "orbit-read" });
+    const result = await cdp.send("Runtime.callFunctionOn", { objectId: cameras.objects.objectId,
+      functionDeclaration: "function(){return Array.from(this).find(c=>c.isPerspectiveCamera && c.fov===45 && c.aspect!==1).position.toArray()}", returnByValue: true });
+    await cdp.send("Runtime.releaseObjectGroup", { objectGroup: "orbit-read" });
+    return result.result.value;
+  }
+  if (((await position())[2] < 0) === below) return;
+  const rect = await cdp.evaluate(`(() => {const r=document.querySelector('#view canvas').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()`);
+  const x = rect.x + rect.w * .8, y = rect.y + rect.h * .4;
+  await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved", x: x - rect.h * .5 * i / 12, y, button: "left", buttons: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x - rect.h * .5, y, button: "left", buttons: 0, clickCount: 1 });
+  let previous = await position();
+  await until(async () => {
+    const next = await position(), stable = Math.hypot(...next.map((v, i) => v - previous[i])) < .001;
+    previous = next;
+    return stable && ((next[2] < 0) === below);
+  }, "camera orbit settles on the selected side");
+}
+
+async function workPlanePoint(z, point = [0, 0]) {
+  const state = await request("/api/session");
+  await click("#construction-plane-open-panel");
+  await choose("#construction-plane-method", "plane_offset");
+  await choose('[data-plane-field="reference_mode"]', "plane");
+  await choose('[data-plane-field="plane_ref"]', "world-xy");
+  await type('[data-plane-field="distance"]', z);
+  await click("#construction-plane-create");
+  await waitHistory("plane_offset", state.history.filter((n) => n.op === "plane_offset").length + 1);
+  await click('[data-op="sketch"]');
+  await waitHistory("sketch", state.history.filter((n) => n.op === "sketch").length + 1);
+  const sketch = await historyNode("sketch");
+  const previous = Object.keys(sketch.params.points || {});
+  await click('.sketch-menu:has([data-sketch-tool="sketch_point"]) > summary');
+  await click('.sketch-menu .sketch-flyout > details:has([data-sketch-tool="sketch_point"]) > summary');
+  let previousBox;
+  const pointButton = await until(async () => {
+    const box = await cdp.evaluate(`(() => {
+      const e=document.querySelector('[data-sketch-tool="sketch_point"]'), r=e.getBoundingClientRect();
+      const x=r.x+r.width/2,y=r.y+r.height/2;
+      return r.width && r.height && e.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    })()`);
+    const stable = box && previousBox && box.x === previousBox.x && box.y === previousBox.y;
+    previousBox = box;
+    return stable && box;
+  }, "point tool flyout settled and hit-testable");
+  await clickAt(pointButton.x, pointButton.y);
+  await until(() => cdp.evaluate(`!document.querySelector('.sketch-menu:has([data-sketch-tool="sketch_point"])').open`), "point tool activated");
+  await type("#sketch-tool-points", JSON.stringify([point]));
+  await click("#sketch-tool-apply");
+  const updated = await until(async () => {
+    const n = await historyNode("sketch");
+    return Object.keys(n.params.points || {}).some((id) => !previous.includes(id)) && n;
+  }, "sketch point created through precision UI");
+  const id = Object.keys(updated.params.points).find((id) => !previous.includes(id));
+  vector(updated.params.points[id], point);
+  assert.equal(updated.params.plane_ref, (await historyNode("plane_offset")).params.name || `plane:${(await historyNode("plane_offset")).id}`);
+  return { sketch: updated.id, point: id };
+}
+
+async function sketchToHole(placement, target, below = true) {
+  await click('[data-op="hole"]');
+  await type("#hole-sketch-id", placement.sketch);
+  await type("#hole-sketch-entities", placement.point);
+  await type("#hole-diameter", 2);
+  await choose("#hole-depth-mode", "to_object");
+  await orbitBelow(below);
+  await click("#hole-target-pick");
+  await pickPoint(target);
+  await until(async () => /Termination face \d+/.test((await dom("#hole-target-readout")).text), "termination face shown");
+  await until(async () => !(await dom("#hole-apply")).disabled, "To command ready");
+}
+
+test("browser: CMD-SO-HOLE-PLACEMENT-FROM-SKETCH: To sloped termination, unreachable and behind targets", async (t) => {
+  await load("to-sloped");
+  const support = Object.values((await native()).bodies)[0];
+  const placement = await workPlanePoint(25);
+  await sketchToHole(placement, [3, 2, 10.3]);
+  await click("#hole-apply");
+  await waitHistory("hole", 1);
+  near(support.volume - Object.values((await native()).bodies)[0].volume, 10 * Math.PI);
+  assert.equal((await historyNode("hole")).params.extent, "to_object");
+  t.diagnostic(`valid screenshot: ${await screenshot("hole-to-sloped-valid")}`);
+  await orbitBelow(false);
+  const miss = await workPlanePoint(25, [80, 0]);
+  await sketchToHole(miss, [3, 2, 10.3]);
+  let before = await savedSnapshot();
+  await click("#hole-apply");
+  await until(async () => /unreachable/i.test((await dom("#hole-error")).text), "unreachable To rejection");
+  await unchanged(before);
+  t.diagnostic(`invalid screenshot: ${await screenshot("hole-to-unreachable")}`);
+  await click("#hole-cancel");
+  await orbitBelow(false);
+  const behind = await workPlanePoint(-5);
+  await sketchToHole(behind, [3, 2, 20], false);
+  before = await savedSnapshot();
+  await click("#hole-apply");
+  await until(async () => /behind/i.test((await dom("#hole-error")).text), "behind To rejection");
+  await unchanged(before);
+  t.diagnostic(`invalid screenshot: ${await screenshot("hole-to-behind")}`);
+});
+
 const holeRows = [
   ["CMD-SO-HOLE-PLACEMENT-AT-POINT", "point", 40 * Math.PI],
   ["CMD-SO-HOLE-PLACEMENT-FROM-SKETCH", "sketch", 80 * Math.PI],
@@ -641,7 +748,14 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   assert.deepEqual(optimized.shape_signature, identical.shape_signature);
   assert.equal((await dom(`#history li[data-id="${blindNode.id}"] [data-field="compute"]`)).value, "optimized");
   t.diagnostic(`valid screenshot: ${await screenshot("compute-optimized-valid")}`);
-  await load("wedge");
+  await load("wedge-support");
+  const toPlacement = await workPlanePoint(25);
+  await sketchToHole(toPlacement, [3, 2, 0]);
+  await click("#hole-apply");
+  await waitHistory("hole", 1);
+  const uiSeed = Object.values((await native()).bodies)[0], referenceSeed = await request("/test-observation/wedge-reference");
+  near(uiSeed.volume, referenceSeed.volume);
+  assert.deepEqual(uiSeed.shape_signature, referenceSeed.shape_signature, "UI seed exactly preserves the original row geometry");
   await click('[data-op="pattern_feature"]');
   await choose("#feature-pattern-layout", "linear");
   await type('#feature-pattern-linear [data-pattern-number="count"]', 3);
@@ -675,7 +789,7 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   await unchanged(beforeOptimized);
   vector((await request("/test-observation/depths")).depths, [10, 10, 10]);
   t.diagnostic(`invalid screenshot: ${await screenshot("compute-optimized-invalid")}`);
-  t.diagnostic("COVERAGE: Optimized equals Identical on a UI-created blind hole; variable To Object termination and missing-seed actions reject transactionally. Unknown compute stays Python/VM-only (no arbitrary selector values). To Object seed remains product-loaded: the hole form only offers Blind/Through All depth modes, with no target point/face picker.");
+  t.diagnostic("COVERAGE: Optimized equals Identical on a UI-created blind hole; To Object seed uses a UI-created work plane and sketch point with a picked flat bottom, preserving wedge geometry and depths. Unknown compute stays Python/VM-only (no arbitrary selector values).");
 });
 
 async function filterOnly(kind) {

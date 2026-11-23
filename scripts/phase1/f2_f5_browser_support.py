@@ -33,7 +33,7 @@ def fixtures(directory):
     def save(name, session):
         documents[name] = session.save_document(include_replay=True)
 
-    for name in ("holes", "sketch", "thread", "rectangular", "circular", "mirror", "wedge", "blind", "empty"):
+    for name in ("holes", "sketch", "thread", "rectangular", "circular", "mirror", "wedge", "wedge-support", "to-sloped", "blind", "empty"):
         session = viewer.Session(document_backup_path=directory / f"{name}-backup.json")
         if name in ("holes", "sketch"):
             fx_f2_holes(session)
@@ -50,6 +50,9 @@ def fixtures(directory):
             session.select_body(first)
         elif name == "blind":
             session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 10})
+        elif name in ("wedge-support", "to-sloped"):
+            session.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})
+            session.apply("planar_cut", {"point": [0, 0, 10], "normal": [.1, 0, -1] if name == "wedge-support" else [-.1, 0, 1]})
         elif name != "empty":
             fx_f2_patterns(session, name)
         save(name, session)
@@ -126,6 +129,10 @@ class ObservedHandler(viewer.Handler):
             self._json(200, viewer.SESSION.document_signature())
         elif path == "/test-observation/native":
             self._json(200, native_observations())
+        elif path == "/test-observation/wedge-reference":
+            reference = viewer.Session(document_backup_path=directory / "reference-backup.json")
+            fx_f2_patterns(reference, "wedge")
+            self._json(200, {"volume": reference.dag.body.volume(), "shape_signature": shape_signature(reference.dag.body)})
         elif path == "/test-observation/depths":
             support = viewer.Session(document_backup_path=directory / "probe-backup.json")
             support.apply("box", {"origin": [-5, -5, 0], "length": 50, "width": 10, "height": 20})

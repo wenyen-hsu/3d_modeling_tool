@@ -1437,16 +1437,24 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             sketch = resolved.get("projection_context", {}).get("sketches", {}).get(p["sketch_id"])
             ids = p.get("sketch_entity_ids")
             if (sketch is None or not isinstance(ids, list) or not ids
-                    or any(not isinstance(ident, str) or ident not in sketch["circles"] for ident in ids)
+                    or any(not isinstance(ident, str) or ident not in sketch["circles"] and ident not in sketch["points"] for ident in ids)
                     or len(set(ids)) != len(ids)):
-                raise HistoryReplayError("hole placement requires selected sketch circles")
+                raise HistoryReplayError("hole placement requires selected sketch circles or points")
+            resolved["hole_seeds"] = []
+            placement_reference = body
             for ident in ids:
-                circle = sketch["circles"][ident]
+                circle = sketch["circles"].get(ident)
                 params = {key: value for key, value in p.items() if key not in ("sketch_id", "sketch_entity_ids")}
-                params["origin"] = safe.plane_point_uv(sketch["plane"], *sketch["points"][circle["center"]])
+                params["origin"] = safe.plane_point_uv(sketch["plane"], *sketch["points"][circle["center"] if circle else ident])
                 params["direction"] = [-value for value in sketch["plane"]["normal"]]
-                child = HistoryNode(node.id, "hole", params)
-                body, pre_fillet = run_node(safe, child, {}, body, pre_fillet, works, bodies=bodies)
+                child_params = dict(params)
+                if params.get("extent") == "to_object" and params.get("target_face_point") is not None:
+                    safe.hole_to_object_parameters(placement_reference, params["origin"], params["direction"],
+                                                   params["target_point"], params["target_normal"], child_params.pop("target_face_point"))
+                child = HistoryNode(node.id, "hole", child_params)
+                child_resolved = {}
+                body, pre_fillet = run_node(safe, child, child_resolved, body, pre_fillet, works, bodies=bodies)
+                resolved["hole_seeds"].append({"params": params, **child_resolved})
             return body, pre_fillet
         origin = p.get("origin", [10.0, 10.0, 0.0])
         direction = p.get("direction", [0.0, 0.0, 1.0])
@@ -1463,11 +1471,9 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if extent == "to_object":
             if p.get("style", "simple") != "simple" or p.get("depth_mode", "blind") != "blind":
                 raise HistoryReplayError("To Object currently supports simple holes only")
-            return safe.hole_to_object(
-                body, origin, direction, diameter=p.get("diameter", 4.0),
-                target_point=p.get("target_point", [0, 0, 0]),
-                target_normal=p.get("target_normal", [0, 0, 1]),
-            ), pre_fillet
+            tool, entry = safe.hole_feature_tool(body, {**p, "origin": origin, "direction": direction})
+            resolved["feature_tool"], resolved["feature_entry"] = tool, entry
+            return safe.apply_feature_tool(body, tool, "cut"), pre_fillet
         if extent != "distance":
             raise HistoryReplayError("hole extent must be distance or to_object")
         return (
