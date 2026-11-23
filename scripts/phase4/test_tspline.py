@@ -17,6 +17,25 @@ PROFILE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 0]]
 REVOLVE_PROFILE = [[2, 0, 0], [3, 0, 0], [3, 0, 1], [2, 0, 1], [2, 0, 0]]
 
 
+@pytest.mark.parametrize("other,intersects", [
+    ([[.2, .2, -1], [.2, .2, 1], [.8, .2, 0]], True),
+    ([[.2, .2, 0], [.8, .2, 0], [.2, .8, 0]], True),
+    ([[2, 2, 0], [3, 2, 0], [2, 3, 0]], False),
+    ([[0, 0, 1e-5], [1, 0, 1e-5], [0, 1, 1e-5]], False),
+])
+def test_evaluated_triangle_intersection(other, intersects):
+    positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]+other
+    mesh = {"positions": sum(positions, []), "indices": [0, 1, 2, 3, 4, 5]}
+    assert (t._mesh_intersection(mesh) is not None) == intersects
+
+
+def test_intersection_ignores_shared_vertices_and_empty_mesh():
+    assert t._mesh_intersection({"positions": [], "indices": []}) is None
+    mesh = {"positions": [0, 0, 0, 1, 0, 0, 0, 1, 0, .2, .2, -1, .2, .2, 1],
+            "indices": [0, 1, 2, 0, 3, 4]}
+    assert t._mesh_intersection(mesh) is None
+
+
 CREATES = [
     (t.form_box, {}, {"length": 0}, "length: must be positive"),
     (t.form_cylinder, {}, {"sides": 2}, "sides: integer 3..128 required"),

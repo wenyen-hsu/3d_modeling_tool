@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from scripts.phase4 import tspline
+from scripts.phase0 import safe
+from scripts.phase1.form_f4_fixtures import LIMIT_CROSSING_VERTICES, trimmed_solid, trim_boundary_errors
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -611,6 +613,64 @@ def test_CMD_SU_CONVERT_BREP_FACE_TO_T_SPLINE(api):
             all(abs(form["cage"]["vertices"][v][1]) < 1e-9 for v in (a, b)) or \
             all(abs(sum(form["cage"]["vertices"][v][:2])-10) < 1e-9 for v in (a, b))
     assert form["stats"]["limit_area"] == pytest.approx(50, abs=1e-9)
+    for kind in ("disk", "annulus", "cylinder"):
+        native, face_id = trimmed_solid(kind)
+        # Exact curved/holed trim fixtures cannot be authored in the Form panel.
+        status, payload = api("/api/session/apply", {"op": "import_step", "args": {
+            "brep": safe.serialize_native_brep(native), "units": "mm", "new_body": True}})
+        assert status == 200, payload
+        body_id = payload["active_body_id"]
+        if kind == "disk":
+            # Sampling a full periodic cylinder at only two U stations collapses
+            # its quad; the converter must reject that zero-area result atomically.
+            assert_rejected(api, "form_from_brep_face", {"body_id": body_id, "face_id": 0, "nu": 2, "nv": 2},
+                            error="face: degenerate polygon")
+        form = create(api, "form_from_brep_face", body_id=body_id, face_id=face_id, nu=8, nv=8)
+        errors = trim_boundary_errors(form["mesh"], kind)
+        assert errors["loops"] == (1 if kind == "disk" else 2), errors
+        # Bidirectional sampled Hausdorff bound in mm, not an exact trim claim.
+        assert errors["to_trim"] < .1 and errors["from_trim"] < .1, errors
+        if kind == "annulus":
+            assert errors["min_radius"] > 2.9, "hole stays open"
+        if kind != "cylinder":
+            area = math.pi*(100-(9 if kind == "annulus" else 0))
+            assert form["stats"]["limit_area"] == pytest.approx(area, rel=.01)
+        assert_rejected(api, "form_from_brep_face", {"body_id": body_id, "face_id": 999},
+                        error="face sampler: face_uv_grid: face index out of range")
+
+
+def limit_crossing_form(api):
+    form = closed_cube(api)
+    for index, target in enumerate(LIMIT_CROSSING_VERTICES):
+        delta = [a-b for a, b in zip(target, form["cage"]["vertices"][index])]
+        form = modify(api, form, "edit_form", vertex_ids=[index], translate=delta)
+    cage = form["cage"]
+    tspline._check_cage_intersections(cage)
+    triangles = [v for face in cage["faces"] for i in range(1, len(face)-1) for v in (face[0], face[i], face[i+1])]
+    assert tspline._mesh_intersection({"positions": sum(cage["vertices"], []), "indices": triangles}) is None
+    mesh = tspline.display_mesh(cage, level=4)
+    witness = tspline._mesh_intersection(mesh)
+    assert witness is not None
+    ps = [mesh["positions"][i:i+3] for i in range(0, len(mesh["positions"]), 3)]
+    triangles = [[ps[v] for v in mesh["indices"][3*i:3*i+3]] for i in witness]
+    crossings = []
+    # Independent segment/triangle barycentrics disprove a mere BVH/SAT near-hit.
+    for a, b in (triangles, triangles[::-1]):
+        e1, e2 = tspline._sub(b[1], b[0]), tspline._sub(b[2], b[0])
+        for i in range(3):
+            origin, direction = a[i], tspline._sub(a[(i+1)%3], a[i])
+            h = tspline._cross(direction, e2)
+            determinant = tspline._dot(e1, h)
+            if abs(determinant) < 1e-15:
+                continue
+            s = tspline._sub(origin, b[0])
+            q = tspline._cross(s, e1)
+            u, v = tspline._dot(s, h)/determinant, tspline._dot(direction, q)/determinant
+            t = tspline._dot(e2, q)/determinant
+            if 1e-5 < t < 1-1e-5 and min(u, v, 1-u-v) > 1e-5:
+                crossings.append((t, u, v))
+    assert crossings, "strict interior intersection, not tolerance contact"
+    return form
 
 
 def test_CMD_SU_CONVERT_QUAD_MESH_TO_T_SPLINE(api):
@@ -627,6 +687,9 @@ def test_CMD_SU_CONVERT_QUAD_MESH_TO_T_SPLINE(api):
 
 def test_CMD_SU_CONVERT_T_SPLINE_TO_BREP(api):
     invalid = crossed_cube(api)
+    assert_rejected(api, "form_to_brep", {"form_id": invalid["id"]},
+                    error="form: self-intersecting surface")
+    invalid = limit_crossing_form(api)
     assert_rejected(api, "form_to_brep", {"form_id": invalid["id"]},
                     error="form: self-intersecting surface")
     form = creased_cube(api)
@@ -653,6 +716,9 @@ def test_CMD_SU_FINISH_FORM(api):
     assert finished["stats"] == edited["stats"]
     assert finished["mesh"] == edited["mesh"]
     invalid = crossed_cube(api)
+    assert_rejected(api, "form_finish", {"form_id": invalid["id"]},
+                    error="form: self-intersecting surface")
+    invalid = limit_crossing_form(api)
     assert_rejected(api, "form_finish", {"form_id": invalid["id"]},
                     error="form: self-intersecting surface")
     assert edited["stats"]["bbox"][1][2] == pytest.approx(12, abs=1e-9)

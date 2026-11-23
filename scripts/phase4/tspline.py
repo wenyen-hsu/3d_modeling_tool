@@ -561,7 +561,7 @@ def _call(label, function, *args, **kwargs):
         raise TSplineError(f"{label}: {exc}") from exc
 
 
-def _check_surface_intersections(c):
+def _check_cage_intersections(c):
     vertices, faces = c["vertices"], c["faces"]
     for fi, face in enumerate(faces):
         for a, b in zip(face, face[1:]+face[:1]):
@@ -586,6 +586,73 @@ def _check_surface_intersections(c):
                     t = _dot(e2, cross)/determinant
                     _fail(not (1e-9 < t < 1-1e-9 and u > 1e-9 and v > 1e-9 and u+v < 1-1e-9),
                           "form: self-intersecting surface")
+
+
+def _mesh_intersection(mesh):
+    if not mesh["indices"]:
+        return None
+    ps = [mesh["positions"][i:i+3] for i in range(0, len(mesh["positions"]), 3)]
+    triangles = [tuple(mesh["indices"][i:i+3]) for i in range(0, len(mesh["indices"]), 3)]
+    boxes = [(tuple(min(ps[v][k] for v in tri) for k in range(3)),
+              tuple(max(ps[v][k] for v in tri) for k in range(3))) for tri in triangles]
+    eps = 1e-10 * max(1., max(max(p[k] for p in ps)-min(p[k] for p in ps) for k in range(3)))
+
+    def overlap(a, b):
+        return all(a[0][k] <= b[1][k]+eps and b[0][k] <= a[1][k]+eps for k in range(3))
+
+    def tree(ids):
+        box = (tuple(min(boxes[i][0][k] for i in ids) for k in range(3)),
+               tuple(max(boxes[i][1][k] for i in ids) for k in range(3)))
+        if len(ids) <= 8:
+            return box, ids, None
+        axis = max(range(3), key=lambda k: box[1][k]-box[0][k])
+        ids.sort(key=lambda i: boxes[i][0][axis]+boxes[i][1][axis])
+        mid = len(ids)//2
+        return box, None, (tree(ids[:mid]), tree(ids[mid:]))
+
+    def intersects(i, j):
+        if set(triangles[i]) & set(triangles[j]) or not overlap(boxes[i], boxes[j]):
+            return False
+        a, b = [[ps[v] for v in triangles[k]] for k in (i, j)]
+        ea = [_sub(a[(k+1)%3], a[k]) for k in range(3)]
+        eb = [_sub(b[(k+1)%3], b[k]) for k in range(3)]
+        na, nb = _cross(ea[0], ea[1]), _cross(eb[0], eb[1])
+        axes = [na, nb] + [_cross(x, y) for x in ea for y in eb]
+        # In-plane edge normals are also needed for coplanar triangles.
+        axes += [_cross(na, edge) for edge in ea] + [_cross(nb, edge) for edge in eb]
+        for axis in axes:
+            length = math.sqrt(_dot(axis, axis))
+            if length <= 1e-20:
+                continue
+            pa, pb = [[_dot(p, axis)/length for p in tri] for tri in (a, b)]
+            if max(pa) < min(pb)-eps or max(pb) < min(pa)-eps:
+                return False
+        return True
+
+    def pairs(a, b, same=False):
+        if not overlap(a[0], b[0]):
+            return None
+        if a[1] is not None and b[1] is not None:
+            for i in a[1]:
+                for j in b[1]:
+                    if (not same or i < j) and intersects(i, j):
+                        return i, j
+            return None
+        if same:
+            left, right = a[2]
+            return pairs(left, left, True) or pairs(left, right) or pairs(right, right, True)
+        if a[2] is not None:
+            return pairs(a[2][0], b) or pairs(a[2][1], b)
+        return pairs(a, b[2][0]) or pairs(a, b[2][1])
+
+    root = tree(list(range(len(triangles))))
+    return pairs(root, root, True)
+
+
+def _check_surface_intersections(c):
+    _check_cage_intersections(c)
+    level = 4 if all(len(f) == 4 for f in c["faces"]) else 5
+    _fail(_mesh_intersection(display_mesh(c, level=level)) is None, "form: self-intersecting surface")
 
 
 def form_finish(cage):

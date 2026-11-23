@@ -315,9 +315,47 @@ async function panelCounts(session) {
   }
 }
 
+function boundaryLoops(mesh) {
+  const uses = new Map();
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const triangle = mesh.indices.slice(i, i + 3);
+    for (let j = 0; j < 3; j++) {
+      const edge = [triangle[j], triangle[(j + 1) % 3]].sort((a, b) => a - b).join(":");
+      uses.set(edge, (uses.get(edge) || 0) + 1);
+    }
+  }
+  const adjacency = new Map();
+  for (const [key, count] of uses) if (count === 1) {
+    const [a, b] = key.split(":").map(Number);
+    for (const [x, y] of [[a, b], [b, a]]) adjacency.set(x, [...(adjacency.get(x) || []), y]);
+  }
+  for (const neighbours of adjacency.values()) assert.equal(neighbours.length, 2);
+  const pending = new Set(adjacency.keys());
+  let loops = 0;
+  while (pending.size) {
+    loops++;
+    const stack = [pending.values().next().value];
+    while (stack.length) {
+      const vertex = stack.pop();
+      if (!pending.delete(vertex)) continue;
+      stack.push(...adjacency.get(vertex));
+    }
+  }
+  return { loops, vertices: [...adjacency.keys()].map((i) => mesh.positions.slice(3 * i, 3 * i + 3)) };
+}
+
 async function screenshot(row, state) {
   const result = await cdp.send("Page.captureScreenshot", { format: "png" });
   await writeFile(path.join(directory, "screenshots", `${row}.${state}.png`), Buffer.from(result.data, "base64"));
+}
+
+async function viewportScreenshot(row, state) {
+  const clip = await cdp.evaluate(`(() => {
+    const r = document.querySelector('#view canvas').getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height, scale: 1 };
+  })()`);
+  const result = await cdp.send("Page.captureScreenshot", { format: "png", clip });
+  await writeFile(path.join(directory, "screenshots", `${row}.viewport-${state}.png`), Buffer.from(result.data, "base64"));
 }
 
 async function viaPanel(row, request, rejected) {
@@ -351,6 +389,10 @@ async function viaPanel(row, request, rejected) {
       action = () => click("#form-apply");
     }
   }
+  const bevel = command === "bevel_edge" && !rejected;
+  // Observational evidence only: cage/point overlays cross the shaded edge and
+  // show() auto-fits the camera. A gradient difference is not a smoothness oracle.
+  if (bevel) await viewportScreenshot(row, "before");
   const result = await generated("/api/form", action);
   assert.deepEqual(result.request, JSON.parse(JSON.stringify(request)), "Trusted inputs must build the literal recipe request");
   await waitFor(`document.querySelector('#form-status').textContent && !document.querySelector('#form-apply').disabled`);
@@ -374,7 +416,21 @@ async function viaPanel(row, request, rejected) {
     assert.equal(result.status, 200, result.payload.error);
     assert.deepEqual((await http("/api/session")).payload, result.payload);
     await panelCounts(result.payload);
+    if (request.op === "form_from_brep_face") {
+      const source = result.payload.bodies.find((body) => body.id === params.body_id);
+      if (source?.op === "import_step") {
+        const face = source.mesh.face_surfaces.find((face) => face.id === params.face_id);
+        const form = result.payload.forms.find((form) => form.id === result.payload.active_form_id);
+        const boundary = boundaryLoops(form.mesh);
+        assert.equal(boundary.loops, face.kind === "plane" ? face.wire_count : 2);
+        for (const p of boundary.vertices) {
+          const radius = Math.hypot(p[0], p[1]);
+          assert.ok(Math.min(Math.abs(radius - 10), face.wire_count === 2 ? Math.abs(radius - 3) : Infinity) < .1);
+        }
+      }
+    }
     await screenshot(row, "success");
+    if (bevel) await viewportScreenshot(row, "after");
   }
   return result;
 }
@@ -403,10 +459,11 @@ async function fixtureOrDocument(endpoint, data) {
   }
   // The Form panel cannot author exact named sketch entities (p0/l0 etc.),
   // import raw mesh fixture bytes, or delete fixture history nodes. Only these
-  // fixture operations use HTTP; all Form recipes, native plane creation,
+  // fixture operations and exact analytic trimmed-solid BReps use HTTP;
+  // the Form panel cannot author curved/holed native trim wires. All Form recipes, native plane creation,
   // target replay, Undo, Save/download and Open exercise the real browser UI.
   assert.ok(endpoint === "/api/session" || endpoint.startsWith("/api/mesh/import?") ||
-    (endpoint === "/api/session/apply" && ["sketch", "delete_feature"].includes(data.op)), `Unmapped browser operation ${endpoint}`);
+    (endpoint === "/api/session/apply" && ["sketch", "delete_feature", "import_step"].includes(data.op)), `Unmapped browser operation ${endpoint}`);
   const result = await http(endpoint, data);
   if (data !== null && data !== undefined) { assert.equal(result.status, 200, result.payload.error); await navigate(true); }
   return result;
