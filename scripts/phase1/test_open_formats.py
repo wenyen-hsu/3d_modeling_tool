@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -28,6 +29,11 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "open-formats"
 HASHES = {name: digest for digest, name in
           (line.split() for line in (FIXTURES / "SHA256SUMS").read_text().splitlines())}
 BOX = ((0, 0, 0), (10, 10, 10))
+RHINO_NATIVE = "rhino-native-extrusion.3dm"
+RHINO_NATIVE_BOUNDS = (
+    (-3.246634926293533, 7.788436453029977, 0),
+    (27.571272238194595, 26.367123577779594, 9.48573685526484),
+)
 
 # Filename -> (exact, bounds in mm, volume in mm³, (vertices, edges, faces), cylindrical faces)
 CASES = {
@@ -38,6 +44,10 @@ CASES = {
         math.pi * (6.35**2 - 3.175**2) * 12.7, (4, 6, 4), 2,
     ),
     "rhino-mesh.3dm": (False, BOX, 1000, (8, 18, 12), 0),
+    RHINO_NATIVE: (
+        True, RHINO_NATIVE_BOUNDS,
+        math.prod(hi - lo for lo, hi in zip(*RHINO_NATIVE_BOUNDS, strict=True)), (8, 12, 6), 0,
+    ),
     "sat-open.sat": (True, BOX, 1000, (8, 12, 6), 0),
     "fbx-open.fbx": (False, BOX, 1000, (8, 18, 12), 0),
 }
@@ -124,9 +134,51 @@ class OpenFormatsTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "requires rhino3dm")
     def test_open_rhino(self):
-        for name in (name for name in CASES if name.endswith(".3dm")):
+        for name in (name for name in CASES if name.endswith(".3dm") and name != RHINO_NATIVE):
             with self.subTest(name=name):
                 self.check_open(name)
+
+    @unittest.skipUnless(importlib.util.find_spec("rhino3dm"), "requires rhino3dm")
+    def test_open_rhino_native_sample(self):
+        self.check_open(RHINO_NATIVE)
+
+    @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_CADMPEG"), "requires cadmpeg 0.6.12")
+    def test_open_rhino_independent_cube(self):
+        name = "rhino-open.3dm"
+        source_bytes(name)
+        source = str(FIXTURES / name)
+        reader = os.environ["CAD_WORKBENCH_CADMPEG"]
+
+        def run(*args):
+            result = subprocess.run([reader, *args], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        ir_path = Path(temporary) / "cube.cadir.json"
+        run("dump", source, "-o", str(ir_path))
+        model = json.loads(ir_path.read_text(encoding="utf-8"))
+        self.assertEqual(model["source"]["attributes"]["millimeters_per_unit"], "1")
+        self.assertEqual(model["units"]["length"], "millimeter")
+        report = json.loads(run("measure", source, "--json"))
+        self.assertEqual(report["generator"], "cadmpeg 0.6.12+g9d7592c64b11")
+        self.assertEqual(report["status"], "ok")
+        body, = report["measure"]["bodies"]
+        self.assertEqual(body["kind"], "solid")
+        self.assertEqual((body["vertices"], body["edges"], body["faces"]), (8, 12, 6))
+        shell, = body["shells"]
+        self.assertTrue(shell["closed"])
+        bounds = body["bbox"]
+        self.assertEqual((bounds["status"], bounds["unit"]), ("measured", "mm"))
+        for corner, expected in zip(("min", "max"), BOX, strict=True):
+            for axis, coordinate in zip("xyz", expected, strict=True):
+                self.assertAlmostEqual(bounds[corner][axis], coordinate, places=6)
+        volume = body["volume"]
+        self.assertEqual((volume["status"], volume["unit"]), ("measured", "mm3"))
+        self.assertAlmostEqual(volume["value"], 1000, places=6)
+        print(f"INDEPENDENT {report['generator']}: {name}; 1 mm/unit, "
+              f"8 vertices, 12 edges, 6 faces, {volume['value']:.6f} mm³, sha256={HASHES[name]}",
+              flush=True)
 
     @unittest.skipUnless(importlib.util.find_spec("ezdxf"), "requires ezdxf")
     def test_open_sat(self):
@@ -140,11 +192,42 @@ class OpenFormatsTests(unittest.TestCase):
         records[first] = b" ".join(fields) + b"\n"
         self.check_open("sat-open.sat", extra_invalid=(b"".join(records),))
 
+    def test_open_sat_independent_solid(self):
+        from cq_acis import (
+            BodyEntity, EdgeEntity, FaceEntity, LumpEntity, ShellEntity, VertexEntity,
+            convert_model_occt, parse_sat_model,
+        )
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_SOLID
+
+        name = "sat-open.sat"
+        model = parse_sat_model(source_bytes(name))
+        self.assertEqual(model.metadata.units_mm, 1)
+        self.assertEqual(model.metadata.save_version, 700)
+        for kind, count in ((BodyEntity, 1), (LumpEntity, 1), (ShellEntity, 1),
+                            (VertexEntity, 8), (EdgeEntity, 12), (FaceEntity, 6)):
+            self.assertEqual(sum(isinstance(entity, kind) for entity in model.entities), count, kind)
+        solid, = convert_model_occt(model)
+        self.assertEqual(solid.ShapeType(), TopAbs_SOLID)
+        self.assertTrue(BRepCheck_Analyzer(solid).IsValid())
+        bounds = Bnd_Box()
+        BRepBndLib.AddOptimal_s(solid, bounds, False, False)
+        for actual, coordinate in zip(bounds.Get(), BOX[0] + BOX[1], strict=True):
+            self.assertAlmostEqual(actual, coordinate, places=6)
+        volume = GProp_GProps()
+        BRepGProp.VolumeProperties_s(solid, volume)
+        self.assertAlmostEqual(volume.Mass(), 1000, places=6)
+        print(f"INDEPENDENT cq-acis {version('cq-acis')}: {name}; 1 mm/unit, "
+              f"8 vertices, 12 edges, 6 faces, 1000 mm³, sha256={HASHES[name]}", flush=True)
+
     @unittest.skipUnless(os.environ.get("CAD_WORKBENCH_ASSIMP"), "requires Assimp CLI")
     def test_open_fbx(self):
         self.check_open("fbx-open.fbx")
 
-    @unittest.skipUnless(importlib.util.find_spec("ufbx"), "optional independent ufbx reader")
     def test_open_fbx_independent_scene(self):
         import numpy as np
         import ufbx
