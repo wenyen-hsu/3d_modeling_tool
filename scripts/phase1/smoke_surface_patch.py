@@ -23,11 +23,17 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_surface_patch import DEGENERATE_RULED, INTERIOR_PATCH, ROWS, VALIDATION_FIXTURES  # noqa: E402
-from test_construction_planes_app import _canvas_pixel  # noqa: E402
 
 
 def sq(x0, y0, x1, y1, z=0):
     return {"edges": [[[x0, y0, z], [x1, y0, z]], [[x1, y0, z], [x1, y1, z]], [[x1, y1, z], [x0, y1, z]], [[x0, y1, z], [x0, y0, z]]]}
+
+
+def _canvas_pixel(page, point):
+    rect = page.locator("#view canvas").bounding_box()
+    x, y, z = page.evaluate("point => window.WorkbenchView.project([point])[0]", point)
+    assert 0 <= x < rect["width"] and 0 <= y < rect["height"] and -1 < z < 1, (point, x, y, z)
+    return rect["x"] + x, rect["y"] + y
 
 
 SHEET = ("surface_patch", sq(0, 0, 10, 10))
