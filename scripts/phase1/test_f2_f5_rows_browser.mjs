@@ -755,7 +755,7 @@ test(`browser: ${patternPrefix}PATTERN-COMPUTE-OPTIMIZED-IDENTICAL-ADJUST: actua
   await waitHistory("hole", 1);
   const uiSeed = Object.values((await native()).bodies)[0], referenceSeed = await request("/test-observation/wedge-reference");
   near(uiSeed.volume, referenceSeed.volume);
-  assert.deepEqual(uiSeed.shape_signature, referenceSeed.shape_signature, "UI seed exactly preserves the original row geometry");
+  assert.equal(JSON.stringify(uiSeed.shape_signature), JSON.stringify(referenceSeed.shape_signature), "UI seed exactly preserves the original row geometry");
   await click('[data-op="pattern_feature"]');
   await choose("#feature-pattern-layout", "linear");
   await type('#feature-pattern-linear [data-pattern-number="count"]', 3);
