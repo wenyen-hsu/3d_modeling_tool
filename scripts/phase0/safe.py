@@ -1368,78 +1368,13 @@ def _solid_from_polygons(polygons, *, native_exact=False) -> Solid:
     return Solid("occt", solid, native_exact=native_exact)
 
 
-def _ordered_polygon(edges):
-    graph = {}
-    for start, end in edges:
-        if start == end:
-            raise ValueError("boundary has a degenerate edge")
-        graph.setdefault(start, set()).add(end)
-        graph.setdefault(end, set()).add(start)
-    if len(graph) < 3 or any(len(neighbors) != 2 for neighbors in graph.values()):
-        raise ValueError("face requires one closed polygon boundary")
-    start = next(iter(graph))
-    points = [start]
-    previous, current = start, min(graph[start])
-    while current != start and len(points) < len(graph):
-        points.append(current)
-        previous, current = current, next(iter(graph[current] - {previous}))
-    if current != start or len(points) != len(graph):
-        raise ValueError("face has multiple boundaries")
-    return tuple(points)
-
-
-def _rhino_polygons(source: bytes):
-    try:
-        import rhino3dm
-    except ImportError as exc:
-        raise ValueError("Rhino import requires the optional rhino3dm reader") from exc
-
-    model = rhino3dm.File3dm.FromByteArray(source)
-    if (
-        model is None or len(model.Objects) != 1
-        or model.Settings.ModelUnitSystem != rhino3dm.UnitSystem.Millimeters
-    ):
-        raise ValueError("Rhino import requires one object in millimetres")
-    brep = model.Objects[0].Geometry
-    if not isinstance(brep, rhino3dm.Brep) or not (brep.IsValid and brep.IsSolid and brep.IsManifold):
-        raise ValueError("Rhino import requires a closed manifold B-Rep")
-    for face in brep.Faces:
-        if not face.IsPlanar():
-            raise ValueError("Rhino import requires planar faces")
-        copied = face.DuplicateFace(False)
-        edges = []
-        for edge in copied.Edges:
-            if not edge.IsLinear():
-                raise ValueError("Rhino face edges must be straight")
-            p, q = edge.PointAtStart, edge.PointAtEnd
-            edges.append(((p.X, p.Y, p.Z), (q.X, q.Y, q.Z)))
-        yield _ordered_polygon(edges)
-
-
-def _sat_polygons(source: bytes):
-    try:
-        from ezdxf.acis.api import load, mesh_from_body
-    except ImportError as exc:
-        raise ValueError("SAT import requires the optional ezdxf ACIS reader") from exc
-
-    lines = source.decode("ascii").splitlines()
-    if len(lines) < 4 or lines[-1].strip() != "End-of-ACIS-data":
-        raise ValueError("SAT is missing End-of-ACIS-data")
-    if float(lines[2].split()[0]) != 1:
-        raise ValueError("SAT import requires millimetre units")
-    body, = load(lines)
-    lump, = body.lumps()
-    shell, = lump.shells()
-    if not shell.subshell.is_none or not shell.wire.is_none:
-        raise ValueError("SAT import requires one shell without wires or subshells")
-    faces = list(shell.faces())
-    if any(face.surface.type != "plane-surface" or len(list(face.loops())) != 1 for face in faces):
-        raise ValueError("SAT import requires planar faces with one boundary each")
-    mesh, = mesh_from_body(body)
-    if len(mesh.faces) != len(faces):
-        raise ValueError("SAT import requires straight closed face boundaries")
-    for face in mesh.faces:
-        yield tuple(tuple(mesh.vertices[i]) for i in face)
+@lru_cache(maxsize=2)
+def _solid_format_reader(module_name):
+    path = Path(__file__).with_name(f"{module_name}.py")
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _assimp_environment(reader: str) -> dict[str, str]:
@@ -1589,9 +1524,14 @@ def import_exchange_solid(suffix: str, source: bytes) -> Solid:
     if suffix == "obj":
         solid = _solid_from_polygons(_obj_triangles(source))
     elif suffix == "3dm":
-        solid = _solid_from_polygons(_rhino_polygons(source), native_exact=True)
+        shape, exact = _solid_format_reader("rhino_import").read(
+            source, sew_triangles=lambda faces: _solid_from_polygons(faces).raw,
+            max_faces=MAX_EXCHANGE_TRIANGLES,
+        )
+        solid = Solid("occt", shape, native_exact=exact)
     elif suffix == "sat":
-        solid = _solid_from_polygons(_sat_polygons(source), native_exact=True)
+        faces = _solid_format_reader("sat_import").polygons(source, max_faces=MAX_EXCHANGE_TRIANGLES)
+        solid = _solid_from_polygons(faces, native_exact=True)
     else:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / f"source.{suffix}"
