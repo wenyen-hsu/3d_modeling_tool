@@ -12,7 +12,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import GeomAbs_Cylinder
-from OCP.TopAbs import TopAbs_WIRE
+from OCP.TopAbs import TopAbs_REVERSED, TopAbs_WIRE
 from OCP.gp import gp_Pnt, gp_Vec
 
 HERE = Path(__file__).resolve().parent
@@ -50,6 +50,11 @@ def square(x0, y0, x1, y1, z=0):
 
 # The crossed rulings have parallel U/V derivatives at the parametric midpoint.
 DEGENERATE_RULED = {"points": [[0, 0, 0], [10, 0, 0]], "second_points": [[10, 10, 0], [0, 10, 0]]}
+INTERIOR_PATCH = {
+    "edges": [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]],
+    "rails": [[[x, 0, 0], [x, 5, 1], [x, 10, 0]] for x in (2.5, 7.5)],
+    "points": [[5, 5, 2], [5, 2.5, 1]],
+}
 
 
 class SurfacePatchRowTests(unittest.TestCase):
@@ -323,12 +328,24 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_reverse_normal(self):
         source = self.sheet()
         sm = self.session.dag.safe._brep_features().surface_modify
+
         def boundary(body_id):
             return {frozenset(sm._edge_ends(edge)) for edge in sm._edges(self.native_shape(body_id))}
+
+        def normal(body_id):
+            face, = self.native_faces(body_id)
+            surface = BRepAdaptor_Surface(face)
+            u = (surface.FirstUParameter() + surface.LastUParameter()) / 2
+            v = (surface.FirstVParameter() + surface.LastVParameter()) / 2
+            tangent = surface.DN(u, v, 1, 0).Crossed(surface.DN(u, v, 0, 1)).Normalized()
+            return tangent.Reversed().Coord() if face.Orientation() == TopAbs_REVERSED else tangent.Coord()
+
         before = boundary(source)
         self.assertEqual(self.report()["faces"][0]["normal"], [0, 0, 1])
+        self.assertEqual(normal(source), (0, 0, 1))
         ident = self.op("surface_reverse_normal")
         self.assertEqual([round(x, 12) + 0 for x in self.report(ident)["faces"][0]["normal"]], [0, 0, -1])
+        self.assertEqual(normal(ident), (0, 0, -1))
         self.close(self.props(ident)["area_mm2"], 100)
         self.bbox([0, 0, 0], [10, 10, 0], ident)
         self.close(self.props(ident)["free_boundary_length_mm"], 40)
@@ -512,13 +529,9 @@ class SurfacePatchRowTests(unittest.TestCase):
 
         from OCP.GeomAPI import GeomAPI_PointsToBSpline
         from OCP.TColgp import TColgp_Array1OfPnt
-        from OCP.gp import gp_Pnt
-
         self.setUp()
-        edges = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]]
-        rails = [[[x, 0, 0], [x, 5, 1], [x, 10, 0]] for x in (2.5, 7.5)]
-        points = [[5, 5, 2], [5, 2.5, 1]]
-        params = {"edges": edges, "rails": rails, "points": points}
+        params = INTERIOR_PATCH
+        edges, rails, points = (params[key] for key in ("edges", "rails", "points"))
         patch = self.op("surface_patch_interior", **params)
         face, = self.native_faces(patch)
         self.assertEqual(self.kinds(), {patch: "sheet"})

@@ -603,9 +603,21 @@ def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str
             _loc(page, "#construction-plane-create").click()
         response = result.value
         assert not response.ok or response.json().get("ok") is False
+        expected_error = {
+            "plane_angle": "zero-length direction",
+            "plane_tangent": "point is off the selected face",
+            "plane_midplane": "midplane references must be parallel",
+            "plane_perpendicular": "zero-length direction",
+            "plane_two_edges": "two-edge references are skew",
+            "plane_points": "zero-length direction",
+            "plane_along_path": "path segment must have nonzero length",
+        }[method]
+        assert expected_error in response.json()["error"], response.json()
     _loc(page, "#construction-plane-cancel").click()
     assert api.strict_snapshot() == before
-    assert _save_download(page, output_dir, f"{method}-after-invalid").read_bytes() == before_bytes
+    after_bytes = _save_download(page, output_dir, f"{method}-after-invalid").read_bytes()
+    assert after_bytes == before_bytes
+    assert hashlib.sha256(after_bytes).digest() == hashlib.sha256(before_bytes).digest()
     return {"operation": method, "plane": plane, "deleted_ref_not_offered": deleted_ref is not None}
 
 
@@ -634,9 +646,25 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
         payload = response.json()
         if check is None:
             assert not response.ok or payload.get("ok") is False, payload
+            expected_error = {
+                "axis_analytic": "expected cylinder, cone or torus",
+                "axis_normal": "expected a planar face",
+                "axis_planes": "axis_from_planes: planes are parallel",
+                "axis_points": "zero-length direction",
+                "axis_edge": "axis through edge requires an edge selection",
+                "point_vertex": "point_vertex needs a part",
+                "point_edges": "edges are skew",
+                "point_planes": "axis_from_planes: planes are parallel",
+                "point_center": "selected topology has no supported unique center",
+                "point_edge_plane": "point_axis_plane: axis is parallel to plane",
+                "point_path": "distance is outside path",
+                "ucs": "zero-length direction",
+            }[op]
+            assert expected_error in payload["error"], payload
             assert api.strict_snapshot() == before, "rejected construction input changed the document"
             after_bytes = _save_download(page, output_dir, f"{op}-after-invalid").read_bytes()
             assert before_bytes == after_bytes, "rejected construction input changed saved bytes"
+            assert hashlib.sha256(before_bytes).digest() == hashlib.sha256(after_bytes).digest()
         else:
             assert response.ok and payload.get("ok"), payload
             assert payload["history"][-1]["op"] == op
@@ -783,7 +811,7 @@ def _run_compute_all_case(page, api, output_dir: Path) -> dict[str, Any]:
     _wait_until(lambda: any(p["name"] == "width" for p in api.get("/api/session")["parameters"]["user"]))
     panel = _loc(page, "#parameters-panel")
     if panel.get_attribute("open") is None:
-        panel.locator("summary").click()
+        panel.locator(":scope > summary").click()
     width = _loc(page, "#user-parameter-rows tr").first
     assert width.locator('input[data-field="name"]').input_value() == "width"
     expression = width.locator('input[data-field="expression"]')
@@ -801,8 +829,8 @@ def _run_compute_all_case(page, api, output_dir: Path) -> dict[str, Any]:
     payload = response.json()
     p1, p2 = (payload["sketch"]["points"][p] for p in ("p1", "p2"))
     assert abs(math.dist(p1, p2) - 12) <= 1e-6
-    bounds = next(item["mesh"]["bbox"] for item in payload["bodies"] if item["id"] == extrusion)
-    assert abs((bounds["max"][0] - bounds["min"][0]) * (bounds["max"][1] - bounds["min"][1]) - 288) <= 1e-4
+    body = next(item["physical"] for item in payload["bodies"] if item["id"] == extrusion)
+    assert body["available"] and abs(body["volume_mm3"] / 10 - 288) <= 1e-4
     assert payload["sketch"]["ok"]
     node = next(n for n in payload["history"] if n["id"] == extrusion)
     assert node["params"]["source_sketch_id"] == sketch

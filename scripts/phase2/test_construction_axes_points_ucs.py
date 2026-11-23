@@ -9,6 +9,10 @@ import sys
 import tempfile
 import unittest
 
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
+from OCP.TopAbs import TopAbs_FACE
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
 from viewer import HistoryReplayError, Session, _hist
@@ -25,6 +29,7 @@ class ConstructionTests(unittest.TestCase):
         self.directory.cleanup()
 
     def vector(self, actual, expected):
+        self.assertEqual(len(actual), len(expected))
         for a, b in zip(actual, expected):
             self.assertAlmostEqual(a, b, places=6)
 
@@ -133,6 +138,8 @@ class ConstructionTests(unittest.TestCase):
         plane = self.apply("plane_tangent", point=[5, 0, 5]).plane
         self.vector(plane["origin"], (5, 0, 5))
         self.vector(plane["normal"], (1, 0, 0))
+        self.assertAlmostEqual(math.hypot(*plane["origin"][:2]), 5)
+        self.vector(plane["normal"], tuple(v / 5 for v in plane["origin"][:2]) + (0,))
         self.session.select("face", face)
         self.reject(lambda: self.session.apply("plane_tangent", {"point": [6, 0, 5]}), "point is off the selected face")
 
@@ -189,9 +196,8 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["origin"][:2], (0, 0))
         self.vector(axis["direction"], (0, 0, 1))
         for z in (0, 10):
-            self.vector(self.safe._cross((0, 0, z), axis["direction"]), (0, 0, 0))
-            delta = tuple(p - o for p, o in zip((0, 0, z), axis["origin"]))
-            self.vector(self.safe._cross(delta, axis["direction"]), (0, 0, 0))
+            self.vector(tuple(o + (z - axis["origin"][2]) * d / axis["direction"][2]
+                              for o, d in zip(axis["origin"], axis["direction"])), (0, 0, z))
         self.reject(lambda: self.safe.axis_analytic(self.safe.sphere(), 0))
         self.vector(self.safe.axis_analytic(self.safe.torus(), 0)["direction"], (0, 0, 1))
         self.session.apply("sphere", {"new_body": True, "radius": 5})
@@ -199,8 +205,16 @@ class ConstructionTests(unittest.TestCase):
 
     def test_axis_perpendicular_to_face(self):
         body = self.box()
-        axis = self.apply("axis_normal", index=self.face(body, (5, 5, 10))).axis
+        centers = []
+        for face in self.safe._brep_features().subshapes(body.raw, TopAbs_FACE):
+            props = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, props)
+            centers.append(props.CentreOfMass().Coord())
+        top = max(centers, key=lambda center: center[2])
+        self.vector(top, (5, 5, 10))
+        axis = self.apply("axis_normal", index=self.face(body, top)).axis
         self.vector(axis["origin"], (5, 5, 10))
+        self.vector(axis["origin"], top)
         self.vector(axis["direction"], (0, 0, 1))
         self.reject(lambda: self.safe.axis_perpendicular_face(self.safe.cylinder(), 0))
         self.session.apply("cylinder", {"new_body": True})
@@ -212,6 +226,8 @@ class ConstructionTests(unittest.TestCase):
         self.vector(axis["origin"], (0, 0, 0))
         self.vector(axis["direction"], (0, 0, 1))
         self.reject(lambda: self.apply("axis_planes", a_ref="xy", b_ref="xy"), "axis_from_planes: planes are parallel")
+        self.reject(lambda: self.apply("axis_planes", a_ref="xy", b_ref=self.plane((0, 0, 10), (0, 0, 1))),
+                    "axis_from_planes: planes are parallel")
         a = self.plane((2, 0, 0), (1, 0, 0))
         b = self.plane((0, 3, 0), (1, 1, 0))
         axis = self.safe.axis_from_planes(a, b)
@@ -298,6 +314,9 @@ class ConstructionTests(unittest.TestCase):
         for plane in (a, b, c):
             self.assertLessEqual(abs(self.safe._dot3(tuple(point["origin"][i] - plane["origin"][i] for i in range(3)), plane["normal"])), 1e-6)
         self.reject(lambda: self.apply("point_planes", a_ref=a, b_ref=a, c_ref=c), "axis_from_planes: planes are parallel")
+        parallel = self.plane((3, 0, 0), (1, 0, 0))
+        self.reject(lambda: self.apply("point_planes", a_ref=a, b_ref=parallel, c_ref=c),
+                    "axis_from_planes: planes are parallel")
 
     def test_point_at_center_of_circle_sphere_torus(self):
         self.session.apply("cylinder", dict(origin=[2, 3, 0], radius=2, height=10))
@@ -327,7 +346,10 @@ class ConstructionTests(unittest.TestCase):
         body = self.box((5, 5, 0))
         edge = self.edge(body, (5, 5, 0), (5, 5, 10))
         plane = self.plane((0, 0, 3), (0, 0, 1))
-        self.vector(self.apply("point_edge_plane", index=edge, plane_ref=plane).point["origin"], (5, 5, 3))
+        point = self.apply("point_edge_plane", index=edge, plane_ref=plane).point["origin"]
+        self.vector(point, (5, 5, 3))
+        self.contains(plane, point)
+        self.assertAlmostEqual(math.dist((5, 5, 0), point) + math.dist(point, (5, 5, 10)), 10, places=6)
         other = self.safe.box((0, 0, 2))
         parallel = self.edge(other, (0, 0, 2), (10, 0, 2))
         self.reject(lambda: self.safe.point_edge_plane(other, parallel, self.safe.work_plane("xy")))
@@ -349,6 +371,8 @@ class ConstructionTests(unittest.TestCase):
         ucs = self.apply("ucs", origin=[1, 2, 3], x=[1, 0, 0], y=[0, 1, 0]).systems["test-feature"]
         self.vector(self.safe.ucs_to_world(ucs, (2, 3, 4)), (3, 5, 7))
         axes = [ucs[key] for key in ("xdir", "ydir", "zdir")]
+        self.vector(tuple(o + sum(i * v for i, v in zip((2, 3, 4), coords))
+                          for o, coords in zip(ucs["origin"], zip(*axes))), (3, 5, 7))
         for i in range(3):
             for j in range(3):
                 self.assertAlmostEqual(self.safe._dot3(axes[i], axes[j]), int(i == j))

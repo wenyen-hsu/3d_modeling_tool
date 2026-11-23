@@ -22,7 +22,7 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_surface_patch import DEGENERATE_RULED, ROWS  # noqa: E402
+from test_surface_patch import DEGENERATE_RULED, INTERIOR_PATCH, ROWS  # noqa: E402
 
 
 def sq(x0, y0, x1, y1, z=0):
@@ -77,7 +77,8 @@ CASES = {
                            {"source_body_ids": ["$deleted"], "continuity": "g0"}),
     "test_continuity_g1": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g1", "curvature": 0.04}, {"source_body_ids": ["$deleted"], "continuity": "g1"}),
     "test_continuity_g2": ([QUAD, G2], "analysis", "surface_continuity", {"body_id": "$0", "other_body_id": "$1"}, {"body_id": "$0", "other_body_id": "deleted-face-body"}),
-    "test_interior_rails_points": ([], "op", "surface_patch_interior", {"points": [[5, 5, 2], [5, 2.5, 1]]}, {"points": [[15, 5, 2], [5, 2.5, 1]]}),
+    "test_interior_rails_points": ([], "op", "surface_patch_interior", INTERIOR_PATCH,
+                                   dict(INTERIOR_PATCH, points=[[15, 5, 2], INTERIOR_PATCH["points"][1]])),
     "test_zebra_curvature_map_isocurve": ([QUAD, G2], "analysis", "environment_map_isocurve_zebra", {"body_id": "$1", "face_id": 0, "mode": "zebra"}, {"body_id": "$1", "face_id": 99, "mode": "zebra"}),
     "test_validate_model": ([BOX, ("remove_faces", {"face_ids": "$y10"})], "analysis", "surface_validate", {"body_ids": ["$1"]}, {"body_ids": ["$1"], "face_id": 98}),
 }
@@ -85,6 +86,11 @@ EXTRA_CASES = {
     "test_reverse_normal": {
         "degenerate": ([SHEET, ("ruled_surface", DEGENERATE_RULED)], "op", "surface_reverse_normal",
                        {"source_body_ids": ["$0"]}, {"source_body_ids": ["$1"]}),
+    },
+    "test_surface_offset": {
+        "self-intersection": ([SHEET, ("surface_revolve", {})], "op", "surface_offset",
+                              {"source_body_ids": ["$0"], "distance": 2},
+                              {"source_body_ids": ["$1"], "distance": -5}),
     },
     "test_continuity_g2": {
         "create": ([QUAD], "op", "surface_continuity_patch", {"source_body_ids": ["$0"], "continuity": "g2"},
