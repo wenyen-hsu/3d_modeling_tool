@@ -129,6 +129,27 @@ test("generic native panel renders fetched schemas, localizes without resetting 
   assert.match(status.textContent, /number is required/);
 });
 
+test("structured backend rejection stays localizable in the native panel", async () => {
+  const { root, host, listeners, setLocale } = mockWorkbench();
+  const original = root.WorkbenchUI.t;
+  root.WorkbenchUI.t = (key, args = {}) => original(key, Object.fromEntries(Object.entries(args).map(([name, value]) =>
+    [name, value?.$message ? root.WorkbenchUI.t(value.$message, value.params) : value])));
+  root.WorkbenchUI.registerMessages("testReason", { en: { rejected: "Requires surface bodies; {id} is a solid." }, "zh-TW": { rejected: "需要曲面本體；{id} 是實體。" } });
+  root.WorkbenchUI.modelingFailureMessage = (payload) => payload?.code === "native_feature_rejected"
+    ? { key: "testReason.rejected", params: { id: payload.params.entity_id } } : null;
+  await panel.mount(root);
+  listeners["native-brep:apply"] = ({ detail }) => detail.reject(Object.assign(new Error("English diagnostic"), {
+    payload: { code: "native_feature_rejected", params: { entity_id: "n42" } },
+  }));
+  await host.children[2].listeners.submit({ preventDefault() {} });
+  for (const locale of ["zh-TW", "en", "zh-TW"]) {
+    setLocale(locale); listeners["workbench:languagechange"]();
+    assert.ok(host.children[3].textContent.includes("n42"));
+    assert.ok(host.children[3].textContent.includes(locale === "en" ? "Requires surface bodies" : "需要曲面本體"));
+    assert.ok(!host.children[3].textContent.includes("English diagnostic"));
+  }
+});
+
 test("native schema load failure is visible and relocalizes; index connects Apply to the existing transaction path", async () => {
   const { root, host, listeners, setLocale } = mockWorkbench();
   root.fetch = async () => { throw new Error("offline"); };

@@ -17,6 +17,14 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 import ezdxf
+import numpy as np
+import ufbx
+from cq_acis import FaceEntity, convert_model_occt, parse_sat_model
+from OCP.Bnd import Bnd_Box
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
 from OCP.TopAbs import TopAbs_FACE
@@ -452,6 +460,20 @@ class F7FormatExchangeTests(unittest.TestCase):
             units = re.findall(r'P:\s*"UnitScaleFactor"[^\n]*,\s*([0-9.eE+-]+)', source.decode("ascii"))
             self.assertEqual(units, ["0.1"])
             scale_mm = float(units[0]) * 10
+            independent = ufbx.load_file(str(target))
+            independent_mesh, = independent.meshes
+            self.assertEqual(independent_mesh.num_triangles, 12)
+            points = np.array(list(independent_mesh.vertices)) * independent.settings.unit_meters * 1000
+            np.testing.assert_allclose(points.min(axis=0), bbox["min"], atol=1e-6)
+            np.testing.assert_allclose(points.max(axis=0), bbox["max"], atol=1e-6)
+            indices = list(independent_mesh.vertex_indices)
+            volume = 0
+            for face in independent_mesh.faces:
+                self.assertEqual(face.num_indices, 3)
+                a, b, c = points[indices[face.index_begin:face.index_begin + 3]]
+                volume += np.dot(a, np.cross(b, c)) / 6
+            self.assertAlmostEqual(volume, viewer.SESSION.dag.body.volume(), places=6)
+            print(f"INDEPENDENT EXPORT ufbx: triangles=12 volume={volume} bbox={points.min(axis=0)}..{points.max(axis=0)}", flush=True)
             reader = os.environ["CAD_WORKBENCH_ASSIMP"]
             result = subprocess.run(
                 [reader, "export", str(target), str(output), "-fassjson"],
@@ -540,6 +562,19 @@ class F7FormatExchangeTests(unittest.TestCase):
             self.assertEqual(status, 200, raw)
             self.assertEqual(json.loads(raw)["format"], "sat")
             source = target.read_bytes()
+            independent = parse_sat_model(source)
+            self.assertEqual(sum(isinstance(item, FaceEntity) for item in independent.entities), 6)
+            shape, = convert_model_occt(independent)
+            self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+            measured = GProp_GProps()
+            BRepGProp.VolumeProperties_s(shape, measured)
+            self.assertAlmostEqual(measured.Mass(), viewer.SESSION.dag.body.volume(), places=6)
+            bounds = Bnd_Box()
+            BRepBndLib.AddOptimal_s(shape, bounds, False, False)
+            expected = sum(viewer.SESSION.dag.body.bounding_box(), ())
+            for actual, wanted in zip(bounds.Get(), expected):
+                self.assertAlmostEqual(actual, wanted, places=6)
+            print(f"INDEPENDENT EXPORT cq-acis: faces=6 volume={measured.Mass()} bounds={bounds.Get()}", flush=True)
             lines = source.decode("ascii").splitlines()
             header, _ = parse_header(lines)
             self.assertEqual(header.version, 700)

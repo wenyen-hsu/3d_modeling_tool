@@ -54,6 +54,11 @@ test("local catalog controls label samples honestly and dispatch validated catal
   assert.match(index, /id="catalog-entry"/);
   assert.match(index, /standard-dimension sample \(not supplier content\)/);
   assert.match(index, /SUP-PLATE-001 — local mock plate/);
+  const options = index.match(/<select id="catalog-entry">([\s\S]*?)<\/select>/)[1];
+  assert.match(options, /<option value="ISO-4017-M6x20">ISO-4017-M6x20<\/option>/);
+  assert.match(options, /<option value="SUP-PLATE-001">SUP-PLATE-001<\/option>/);
+  assert.ok(!options.includes("data-i18n"));
+  assert.match(index, /<p class="hint" data-i18n="workbench.exchange_fastener_sample">/);
   const elements = new Map();
   const get = (id) => {
     if (!elements.has(id)) elements.set(id, {

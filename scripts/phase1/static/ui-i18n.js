@@ -141,14 +141,18 @@
   function modelingFailureMessage(data) {
     const keys = { feature_pattern_rejected: "modeling_feature_rejected", construction_pattern_rejected: "modeling_construction_rejected",
       sketch_region_rejected: "modeling_region_rejected", sketch_pattern_rejected: "modeling_sketch_rejected",
-      path_pattern_rejected: "modeling_path_rejected", sketch_arc_rejected: "modeling_arc_rejected" };
+      path_pattern_rejected: "modeling_path_rejected", sketch_arc_rejected: "modeling_arc_rejected",
+      native_feature_rejected: "modeling_native_rejected" };
     if (!data || typeof data.code !== "string" || !own(keys, data.code)) return null;
     const params = isPlainObject(data.params) ? data.params : {};
     const reasons = ["edge_fingerprint_stale", "open_profile", "no_closed_regions", "invalid_region_selection", "invalid_compute",
-      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking"];
+      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking", "optimized_termination", "surface_body_required"];
     const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
-    const values = { reason: params.reason_code === "optimized_termination" && typeof data.error === "string"
-      ? data.error : { $message: `workbench.modeling_reason_${reason}`, params: {} } };
+    const kinds = { solid: "body_kind_solid", sheet: "body_kind_sheet", curve: "body_kind_curve" };
+    const reasonParams = { operation: typeof params.operation === "string" ? params.operation : "—",
+      id: typeof params.entity_id === "string" ? params.entity_id : "—",
+      kind: { $message: `workbench.${own(kinds, params.body_kind) ? kinds[params.body_kind] : "body_kind_unknown"}` } };
+    const values = { reason: { $message: `workbench.modeling_reason_${reason}`, params: reasonParams } };
     let key = keys[data.code];
     if (data.code === "feature_pattern_rejected" && Number.isInteger(params.instance) && params.instance > 0) {
       key = "modeling_feature_instance_rejected";
@@ -642,6 +646,10 @@
       profile_missing_sketch: "Create or open a closed sketch first.",
       profile_open_contour: "Sketch has an open contour or zero-area profile.",
       modeling_feature_rejected: "Feature pattern rejected: {reason}",
+      modeling_native_rejected: "{reason}",
+      modeling_reason_surface_body_required: "{operation} requires surface bodies; {id} is a {kind}",
+      modeling_reason_optimized_termination: "Optimized compute requires a fixed-distance termination; instance terminations may differ — use Adjust",
+      body_kind_solid: "solid", body_kind_sheet: "surface", body_kind_curve: "curve", body_kind_unknown: "body",
       modeling_feature_instance_rejected: "Feature pattern instance {instance} ({feature}): {reason}",
       modeling_construction_rejected: "Construction pattern rejected: {reason}",
       modeling_region_rejected: "Sketch regions rejected: {reason}", modeling_sketch_rejected: "Sketch pattern rejected: {reason}",
@@ -649,9 +657,9 @@
       modeling_reason_open_profile: "The sketch has an open contour or zero-area profile.",
       modeling_reason_no_closed_regions: "The sketch has no closed profile regions.",
       modeling_reason_invalid_region_selection: "Select distinct, existing nonzero-area regions.",
-      modeling_reason_invalid_compute: "Choose Adjust or Identical; Optimized is unsupported.",
-      modeling_reason_invalid_count: "Pattern counts must be integers within the supported range.",
-      modeling_reason_invalid_number: "Pattern dimensions and angles must be finite numbers.",
+      modeling_reason_invalid_compute: "Choose Adjust, Identical, or Optimized (fixed-distance termination).",
+      modeling_reason_invalid_count: "Counts must be integers within the supported range.",
+      modeling_reason_invalid_number: "Dimensions and angles must be finite numbers.",
       modeling_reason_invalid_direction: "The axis or direction must be finite and nonzero.",
       modeling_reason_stale_path: "The path is missing, stale, or invalid.",
       modeling_reason_invalid_reference: "A required seed or reference is missing, ambiguous, or stale.",
@@ -867,6 +875,7 @@
       break_link: "Break link",
       active_link: "Linked",
       broken_link: "Link broken",
+      catalog_snapshot: "Unlinked catalog snapshot",
       link_file_error: "The source file exceeds 16 MiB.",
       choose_link_source: "Choose a saved source model.",
       link_updated: "External reference updated.",
@@ -1397,9 +1406,13 @@
       modeling_reason_open_profile: "草圖含有未封閉的輪廓或零面積的輪廓。",
       modeling_reason_no_closed_regions: "草圖沒有封閉的輪廓區域。",
       modeling_reason_invalid_region_selection: "請選取不重複、存在且面積不為零的區域。",
-      modeling_reason_invalid_compute: "請選擇「調整」或「相同」；尚不支援最佳化模式。",
-      modeling_reason_invalid_count: "陣列數量必須是支援範圍內的整數。",
-      modeling_reason_invalid_number: "陣列尺寸與角度必須是有限數值。",
+      modeling_native_rejected: "{reason}",
+      modeling_reason_surface_body_required: "需要曲面本體；{id} 是{kind}。",
+      modeling_reason_optimized_termination: "最佳化需要固定距離終止；各實例的終止位置可能不同。請使用「調整」。",
+      body_kind_solid: "實體", body_kind_sheet: "曲面", body_kind_curve: "曲線", body_kind_unknown: "本體",
+      modeling_reason_invalid_compute: "請選擇「調整」、「相同」或「最佳化」（固定距離終止）。",
+      modeling_reason_invalid_count: "數量必須是支援範圍內的整數。",
+      modeling_reason_invalid_number: "尺寸與角度必須是有限數值。",
       modeling_reason_invalid_direction: "軸線或方向必須為有限且非零的向量。",
       modeling_reason_stale_path: "路徑遺失、已失效或無效。",
       modeling_reason_invalid_reference: "必要的來源或參考遺失、不明確或已失效。",
@@ -1609,6 +1622,7 @@
       break_link: "中斷連結",
       active_link: "已連結",
       broken_link: "連結已中斷",
+      catalog_snapshot: "未連結的目錄快照",
       link_file_error: "來源檔超過 16 MiB。",
       choose_link_source: "請選擇已儲存的來源模型。",
       link_updated: "已更新外部參照。",
