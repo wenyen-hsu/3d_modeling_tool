@@ -56,7 +56,15 @@ mesh geometry/normals, filtered selection, and every native body's B-Rep hash.
   Saved-document frozen-source OCCT B-Rep readback flat lengths `50+BA`/`55+BA`,
   thickness, width and volume. Stale old snapshot with deleted source revision
   explicitly rejected by pure command and history preparation, preserving model,
-  native formed/flattened B-Reps. This is NOT a saved versionless-document test.
+  native formed/flattened B-Reps.
+- `test_CMD_HI_CMDP_HI_SHEET_METAL_PARAMETERS_TIMELINE_FLAT_PATTERN_UPDATE_FLAT_PATTERN_session_versionless_atomic`:
+  save a valid stale document and backup, then delete only the active Session's
+  flat snapshot source revision in memory. The normal Session update command
+  rejects specifically, retaining the post-setup full document signature,
+  live sheet state, payload, undo/redo, filtered selection, and OCCT-readback
+  formed/flat B-Rep hashes and volumes. Native saved bytes/SHA, backup bytes/SHA,
+  and a second product backup save remain unchanged. No persistence validation
+  is relaxed; the versionless state is explicitly in-memory test setup.
 
 ## Existing raw-CDP UI recipes
 
@@ -79,13 +87,6 @@ No production module is added; packaging manifest unchanged.
 
 ## Uncovered clauses (not passing claims)
 
-- Update Flat Pattern `invalid_expected`: saved-document byte/signature atomicity
-  for updating a versionless stale snapshot cannot be exercised: persisted flat
-  snapshots require `source_revision` (`sheet_metal.validate_model`, reached from
-  `history_adapter.frozen_model`). Such a document cannot be saved or opened.
-  Validation is deliberately not relaxed to manufacture this fixture. Pure-command
-  rejection and history-preparation rejection are covered, not Session saved-byte
-  atomicity for this exact malformed state.
 - Create Face Group `invalid_expected`: the phrase requiring disconnected members
   to reject contradicts its explicit valid disconnected t0/l0 recipe. Unknown-face
   rejection and saved-byte atomicity are covered; disconnected-membership rejection
