@@ -44,32 +44,52 @@ const CONSTRAINTS = [
     "distance", "L", { value: "12" }, (s) => near(dist(s.points.A, s.points.B), 12), { kind: "distance", ids: "L", value: "-1" }],
   ["SKETCH_DIMENSION_DRIVEN_DIMENSION", sketch({ A: [0, 0], B: [10, 0] }, { L: ["A", "B"] }, {}, {}, ["A", "B"]),
     "distance", "L", { driven: true }, (s) => { const c = s.constraints.find((r) => r.driven); assert.ok(c); near(c.value, 10); near(dist(s.points.B, [10, 0]), 0); },
-    { kind: "distance", ids: "A", driven: true }],
+    { kind: "distance", ids: "L", value: "12", editDriven: true, error: /driven dimension is a read-only measurement and cannot move geometry/ }],
   ["SKETCH_CONSTRAINTS_HORIZONTAL_VERTICAL", sketch({ A: [0, 0], B: [10, 3] }, { H: ["A", "B"] }, { C: ["A", 2] }, {}, ["A"]),
     "horizontal", "H", {}, (s) => near(s.points.B[1], 0), { kind: "horizontal", ids: "C" }],
   ["SKETCH_CONSTRAINTS_COINCIDENT", sketch({ Q: [7, 9], P: [2, 3], R: [0, 0] }, { L: ["R", "P"] }, {}, {}, ["Q"]),
-    "coincident", "P Q", {}, (s) => near(dist(s.points.P, [7, 9]), 0), { kind: "coincident", ids: "P NOPE" }],
+    "coincident", "P Q", {}, (s) => near(dist(s.points.P, [7, 9]), 0),
+    { setup: sketch({ Q: [7, 9], P: [2, 3], R: [0, 0] }, { L: ["R", "P"] }, {}, {}, ["Q"],
+      "h.session.apply('box', {'origin': [0, 0, 0], 'length': 10, 'width': 10, 'height': 10})\nout['faces'] = ' '.join('face:%s' % f['id'] for f in h.session.payload()['face_frames'][:2])\n"),
+      kind: "coincident", ids: (fx) => fx.faces, error: /coincident supports point-point, point-line, or point-circle/ }],
   ["SKETCH_CONSTRAINTS_TANGENT", sketch({ A: [-20, 6], B: [20, 6], O: [0, 0] }, { L: ["A", "B"] }, { C: ["O", 5] }, {}, ["A", "B"], "h.constrain('radius', a='C', value=5)"),
-    "tangent", "L C", {}, (s) => near(Math.abs(6 - s.points.O[1]), 5), { kind: "tangent", ids: "L A" }],
+    "tangent", "L C", {}, (s) => near(Math.abs(6 - s.points.O[1]), 5),
+    { setup: sketch({ A: [-20, 6], B: [20, 6], O: [0, 0] }, { L: ["A", "B"] }, { C: ["O", 5] }, {}, ["A", "B", "O"], "h.constrain('radius', a='C', value=5)"),
+      kind: "tangent", ids: "L C", error: /^Unsatisfied constraints: c1, c2, c3, c4, c5$/ }],
   ["SKETCH_CONSTRAINTS_EQUAL", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [15, 5] }, { L1: ["A", "B"], L2: ["C", "D"] }, {}, {}, ["A", "B"]),
     "equal", "L1 L2", {}, (s) => near(dist(s.points.C, s.points.D), 10), { kind: "equal", ids: "C L1" }],
-  ["SKETCH_CONSTRAINTS_PARALLEL", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [4, 8] }, { LA: ["A", "B"], LB: ["C", "D"] }, {}, {}, ["A", "B", "C"]),
-    "parallel", "LA LB", {}, (s) => near(s.points.D[1], 5), { kind: "parallel", ids: "LA C" }],
-  ["SKETCH_CONSTRAINTS_PERPENDICULAR", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [4, 8] }, { LA: ["A", "B"], LB: ["C", "D"] }, {}, {}, ["A", "B", "C"]),
-    "perpendicular", "LA LB", {}, (s) => near(s.points.D[0], 0), { kind: "perpendicular", ids: "LA A" }],
+  ["SKETCH_CONSTRAINTS_PARALLEL", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [4, 8], O: [20, 20] }, { LA: ["A", "B"], LB: ["C", "D"] }, { K: ["O", 2] }, {}, [],
+    "h.constrain('distance', a='LA', value=10)\nh.constrain('distance', a='LB', value=5)"),
+    "parallel", "LA LB", {}, (s) => {
+      const [a, b, c, d] = ["A", "B", "C", "D"].map((k) => s.points[k]); const la = dist(a, b), lb = dist(c, d);
+      near(la, 10); near(lb, 5); assert.ok(Math.abs(((b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])) / (la * lb)) <= 1e-6);
+    }, { kind: "parallel", ids: "LA K", error: /constraint references missing line 'K'/ }],
+  ["SKETCH_CONSTRAINTS_PERPENDICULAR", sketch({ A: [0, 0], B: [10, 0], C: [0, 5], D: [4, 8], O: [20, 20], Q: [30, 20] }, { LA: ["A", "B"], LB: ["C", "D"] }, { K1: ["O", 2], K2: ["Q", 3] }, {}, ["A", "B", "C"]),
+    "perpendicular", "LA LB", {}, (s) => {
+      const [a, b, c, d] = ["A", "B", "C", "D"].map((k) => s.points[k]);
+      near(s.points.D[0], 0); assert.ok(Math.abs(((b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1])) / (dist(a, b) * dist(c, d))) <= 1e-6);
+    }, { kind: "perpendicular", ids: "K1 K2", error: /constraint references missing line 'K1'/ }],
   ["SKETCH_CONSTRAINTS_FIX_UNFIX", sketch({ A: [1, 2], B: [11, 2] }, { L: ["A", "B"] }),
     "fix", "L", {}, (s) => assert.ok(s.constraints.some((c) => c.kind === "fix" && c.a === "L")), { kind: "fix", ids: "deleted" }],
   ["SKETCH_CONSTRAINTS_MIDPOINT", sketch({ A: [0, 0], B: [10, 10], M: [7, 5], O: [20, 0] }, { L: ["A", "B"] }, { K: ["O", 2] }, {}, ["A", "B"]),
     "midpoint", "M L", {}, (s) => near(dist(s.points.M, [5, 5]), 0), { kind: "midpoint", ids: "K L" }],
   ["SKETCH_CONSTRAINTS_CONCENTRIC", sketch({ O1: [0, 0], O2: [3, 4], A: [20, 0], B: [30, 0], P: [40, 4] }, { L: ["A", "B"] }, { K1: ["O1", 5], K2: ["O2", 2] }, {}, ["O1"]),
     "concentric", "K1 K2", {}, (s) => near(dist(s.points.O2, [0, 0]), 0), { kind: "concentric", ids: "L P" }],
-  ["SKETCH_CONSTRAINTS_COLLINEAR", sketch({ A0: [0, 0], A1: [10, 0], B0: [3, 4], B1: [8, 4] }, { A: ["A0", "A1"], B: ["B0", "B1"] }, {}, {}, ["A"]),
-    "collinear", "A B", {}, (s) => { near(s.points.B0[1], 0); near(s.points.B1[1], 0); }, { kind: "collinear", ids: "A NOPE" }],
+  ["SKETCH_CONSTRAINTS_COLLINEAR", sketch({ A0: [0, 0], A1: [10, 0], B0: [3, 4], B1: [8, 4], O: [20, 20] }, { A: ["A0", "A1"], B: ["B0", "B1"] }, { K: ["O", 2] }, {}, ["A"],
+    "h.constrain('distance', a='B', value=5)\nh.session.sketch_action('text_frame', {'text': 'T', 'frame': [[30, 6], [40, 12]], 'height': 2})\nout['text'] = next(iter(h.session.dag.current_sketch()['texts']))\n"),
+    "collinear", "A B", {}, (s) => {
+      for (const k of ["A0", "A1", "B0", "B1"]) near(s.points[k][1], 0);
+      near(dist(s.points.A0, s.points.A1), 10); near(dist(s.points.B0, s.points.B1), 5);
+    }, { kind: "collinear", ids: (fx) => "K " + fx.text, error: /constraint references missing line 'K'/ }],
   ["SKETCH_CONSTRAINTS_SYMMETRY", sketch({ P: [-4, 3], Q: [7, 5], X0: [1, -10], X1: [1, 10] }, { AX: ["X0", "X1"] }, {}, {}, ["P", "AX"]),
-    "symmetry", "P Q", { axis: "AX" }, (s) => near(dist(s.points.Q, [6, 3]), 0), { kind: "symmetry", ids: "P Q", axis: "NOPE" }],
-  ["SKETCH_CONSTRAINTS_CURVATURE", sketch({ a0: [0, 0], a1: [3, 0], a2: [6, 1], a3: [9, 3], b0: [9, 3], b1: [12, 5], b2: [16, 5], b3: [20, 4] }, {}, {},
+    "symmetry", "P Q", { axis: "AX" }, (s) => near(dist(s.points.Q, [6, 3]), 0),
+    // A zero-length line cannot be stored in a sketch, so the axis is collapsed to zero length through the UI.
+    { setup: sketch({ P: [-4, 3], Q: [7, 5], X0: [1, -10], X1: [1, 10] }, { AX: ["X0", "X1"] }, {}, {}, ["P"], "h.constrain('symmetry', a='P', b='Q', line='AX')"),
+      kind: "coincident", ids: "X0 X1", error: /^Unsatisfied constraints: c2, c3$/ }],
+  ["SKETCH_CONSTRAINTS_CURVATURE", sketch({ a0: [0, 0], a1: [3, 0], a2: [6, 1], a3: [9, 3], b0: [9, 3], b1: [12, 5], b2: [16, 5], b3: [20, 4], m0: [0, 10], m1: [10, 10], m2: [0, 20], m3: [10, 20] },
+    { LA: ["m0", "m1"], LB: ["m2", "m3"] }, {},
     { S1: BEZ(["a0", "a1", "a2", "a3"]), S2: BEZ(["b0", "b1", "b2", "b3"]) }, [], "h.constrain('coincident', a='a3', b='b0')"),
-    "curvature", "S1 S2", { endpoint: "end", other: "start" }, (s) => assert.ok(s.constraints.some((c) => c.kind === "curvature")), { kind: "curvature", ids: "S1 NOPE", endpoint: "end", other: "start" }],
+    "curvature", "S1 S2", { endpoint: "end", other: "start" }, (s) => assert.ok(s.constraints.some((c) => c.kind === "curvature")), { kind: "curvature", ids: "LA LB", endpoint: "end", other: "start", error: /constraint references missing spline 'LA'/ }],
 ];
 
 // Viewport clicks: [row suffix, enabled kind, click target, expected selection, invalid click target, entity the filter must not return].
@@ -207,6 +227,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
   });
 
   async function constrainUI(kind, ids, extra) {
+    if (extra.id) await page.locator(".sketch-constraint-row").filter({ hasText: extra.id + " · " }).getByRole("button").first().click();
     await page.selectOption("#sketch-constraint-kind", kind);
     await page.fill("#sketch-entity-ids", ids);
     if (extra.value !== undefined) await page.fill("#sketch-dimension-value", extra.value);
@@ -217,14 +238,73 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     }
     return press("#sketch-apply-constraint", "/api/sketch");
   }
+  const why = (r) => String(r.body.error || r.body.sketch_diagnostics || JSON.stringify(r.body));
   for (const [suffix, code, kind, ids, extra, check, invalid] of CONSTRAINTS) {
     await t.test(SK + suffix, async () => {
-      await setup(code);
+      const fx = await setup(code);
       accepted(await constrainUI(kind, ids, extra));
       check((await session()).sketch);
-      await rejectsUnchanged(() => constrainUI(invalid.kind, invalid.ids, invalid));
+      const bad = invalid.setup ? await setup(invalid.setup) : fx;
+      const badIds = typeof invalid.ids === "function" ? invalid.ids(bad) : invalid.ids;
+      const edit = invalid.editDriven ? { ...invalid, id: (await session()).sketch.constraints.find((c) => c.driven).id } : invalid;
+      await rejectsUnchanged(async () => {
+        const r = await constrainUI(invalid.kind, badIds, edit);
+        if (invalid.error) assert.match(why(r), invalid.error);
+        return r;
+      });
+      if (invalid.editDriven) { const { points } = (await session()).sketch; near(dist(points.A, points.B), 10); }
     });
   }
+
+  await t.test("CMD_SO_CMDP_SO_SOLID_CREATE_MODIFY_PATTERN_SOLIDS_FROM_SKETCHES_REVOLVE", async () => {
+    await setup("h.session.dag.load_definitions([])\n");
+    accepted(await press('button[data-op="revolve"]', "/api/session/apply"));
+    const row = '#history li[data-id="' + (await session()).history.at(-1).id + '"]';
+    for (const [field, value] of [["inner", 10], ["outer", 20], ["height", 10]]) await page.fill(row + ' [data-field="' + field + '"]', String(value));
+    accepted(await press(row + " .replay-one", "/api/session/edit"));
+    const occt = await (await page.request.post(base + "/__f1/occt", { data: {} })).json();
+    assert.ok(Math.abs(occt.volume - 3000 * Math.PI) <= 1e-6 * 3000 * Math.PI, "OCCT volume " + occt.volume);
+    occt.bbox[0].forEach((v, i) => near(v, [-20, -20, 0][i]));
+    occt.bbox[1].forEach((v, i) => near(v, [20, 20, 10][i]));
+    // Invalid: inner -5 makes the XZ profile x in [-5, 20] cross the revolve axis.
+    await page.fill(row + ' [data-field="inner"]', "-5");
+    await rejectsUnchanged(async () => {
+      const r = await press(row + " .replay-one", "/api/session/edit");
+      assert.match(why(r), /invalid inner/); return r;
+    });
+  });
+
+  const CHANGE_PARAMETERS = [
+    "row = lambda e, unit='mm': {'name': 'p', 'type': 'number', 'unit': unit, 'expression': e}",
+    "h.session.parameters_action('replace', {'rows': [row('10')]})",
+    "skmod = rows.skmod",
+    "sk = skmod.empty_sketch(h.session.dag.plane)",
+    "sk['points'].update({'A': [0.0, 0.0], 'B': [10.0, 0.0], 'C': [0.0, 5.0], 'D': [5.0, 5.0], 'E': [0.0, 9.0], 'F': [3.0, 9.0]})",
+    "sk['lines'].update({'L': ['A', 'B'], 'M': ['C', 'D'], 'N': ['E', 'F']})",
+    "for kind, a in (('fix', 'A'), ('fix', 'C'), ('fix', 'E'), ('horizontal', 'L'), ('horizontal', 'M'), ('horizontal', 'N')): skmod.add_constraint(sk, kind, a=a)",
+    "skmod.add_constraint(sk, 'distance', a='L', value=10.0, id='DL')",
+    "skmod.add_constraint(sk, 'distance', a='M', value=5.0, id='DM')",
+    "skmod.add_constraint(sk, 'distance', a='N', value=3.0, id='DN')",
+    "for c in sk['constraints']: c.update({'DL': {'expression': 'p'}, 'DM': {'expression': 'p / 2'}}.get(c.get('id'), {}))",
+    "h.session.apply('sketch', sk)",
+  ].join("\n") + "\n";
+  await t.test(SK + "SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS", async () => {
+    await setup(CHANGE_PARAMETERS);
+    const length = (sk, l) => { const [a, b] = Array.isArray(sk.lines[l]) ? sk.lines[l] : sk.lines[l].points; return dist(sk.points[a], sk.points[b]); };
+    if (!await page.evaluate(() => document.getElementById("parameters-panel").open)) await page.click("#parameters-panel > summary");
+    const prow = page.locator("#user-parameter-rows tr").first();
+    assert.equal(await prow.locator('[data-field="name"]').inputValue(), "p");
+    await prow.locator('[data-field="expression"]').fill("12");
+    accepted(await press("#parameter-apply", "/api/parameters"));
+    const sk = (await session()).sketch;
+    near(length(sk, "L"), 12); near(length(sk, "M"), 6); near(length(sk, "N"), 3);
+    // Invalid: p becomes an angle, which the linked length expressions cannot consume.
+    await prow.locator('[data-field="unit"]').selectOption("deg");
+    await rejectsUnchanged(async () => {
+      const r = await press("#parameter-apply", "/api/parameters");
+      assert.match(why(r), /incompatible units/); return r;
+    });
+  });
 
   // Filter controls are operated with real mouse clicks at each control's bounding-box centre.
   async function mouseClick(selector) {
@@ -588,7 +668,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     ["SKETCH_MIRROR", sketch({ A: [2, 1], B: [6, 1], X0: [0, -5], X1: [0, 5] }, { S: ["A", "B"], X: ["X0", "X1"] }), { action: "mirror", values: { ids: "S", axis: "X" } }, (sk, add) => {
       const [m] = Object.keys(add.lines);
       hasPoints(ends(sk, m), [[-2, 1], [-6, 1]]); hasPoints(ends(sk, "S"), [[2, 1], [6, 1]]);
-    }, { action: "mirror", values: { ids: "S", axis: "X0" } }, /./],
+    }, { action: "mirror", values: { ids: "S", axis: "X0" } }, /mirror axis must be a line of non-zero length/],
     ["SKETCH_RECTANGULAR_PATTERN", sketch({ c: [0, 0] }, {}, { C: ["c", 1] }), { action: "pattern_rectangular", values: { ids: "C", nx: 3, ny: 1, dx: 5, dy: 0 } }, (sk) => {
       hasPoints(centers(sk, sk.circles), [[0, 0], [5, 0], [10, 0]]);
     }, { action: "pattern_rectangular", values: { ids: "C", nx: 3, ny: 1, dx: 0, dy: 0 } }, /spacing must be nonzero/],

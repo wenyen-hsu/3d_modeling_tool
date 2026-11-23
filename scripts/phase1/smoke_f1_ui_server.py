@@ -35,6 +35,17 @@ class Handler(viewer.Handler):
                          "BACKUP": BACKUP, "HOME": Path(os.environ["HOME"]), "out": {}}
                 exec(data["code"], scope)
                 out = scope["out"]
+            elif self.path == "/__f1/occt":
+                from OCP.Bnd import Bnd_Box
+                from OCP.BRepBndLib import BRepBndLib
+                from OCP.BRepGProp import BRepGProp
+                from OCP.GProp import GProp_GProps
+                shape = viewer.SESSION.dag.bodies[viewer.SESSION.dag.active_body_id].raw
+                props, box = GProp_GProps(), Bnd_Box()
+                BRepGProp.VolumeProperties_s(shape, props)
+                BRepBndLib.AddOptimal_s(shape, box, False, False)
+                lo, hi = box.CornerMin(), box.CornerMax()
+                out = {"volume": props.Mass(), "bbox": [[lo.X(), lo.Y(), lo.Z()], [hi.X(), hi.Y(), hi.Z()]]}
             else:
                 h = harness()
                 if data.get("save"):

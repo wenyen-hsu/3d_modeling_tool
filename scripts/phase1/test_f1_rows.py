@@ -751,7 +751,7 @@ class F1LedgerSketchToolRows(RowHarness):
         self.reject_tool("centerline", "coincide", a=[0, 3], b=[0, 3])
         _, added = self.tool("sketch_point", p=[0, 3])
         (zero_axis, _), = added["points"].items()
-        self.reject_tool("mirror", ".", ids=[src], axis=zero_axis)
+        self.reject_tool("mirror", "mirror axis must be a line of non-zero length", ids=[src], axis=zero_axis)
 
     def test_CMD_SK_SKETCH_RECTANGULAR_PATTERN(self):
         self.blank()

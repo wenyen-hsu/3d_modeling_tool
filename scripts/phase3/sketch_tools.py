@@ -910,6 +910,8 @@ def scale(sk, ids, center, factor):
 
 @transactional
 def mirror(sk, ids, axis):
+    if axis not in sk["lines"] or math.dist(*line_points(sk, axis)) < EPS:
+        raise SolverError("mirror axis must be a line of non-zero length")
     a, b = line_points(sk, axis)
     u = unit(sub(b, a))
     original_points = list(dict.fromkeys(p for eid in ids for p in _refs(sk, eid)))

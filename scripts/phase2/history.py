@@ -275,7 +275,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "sphere": ("radius",),
     "loft": ("sections",),
     "extrude": ("distance",),
-    "revolve": ("outer", "height"),
+    "revolve": ("inner", "outer", "height"),
     "contour": ("distance",),
     "fillet": ("radius",),
     "chamfer": ("distance",),
