@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import copy
 import base64
+import errno
 import hashlib
 import io
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -647,23 +650,88 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.assertEqual(self.session.document_signature(), before)
         raw = target.read_bytes()
         print(f"EXPORT {filename} sha256={hashlib.sha256(raw).hexdigest()} metadata={metadata}")
+        if format == "step":
+            parent = self.root / "file.txt"
+            parent.write_bytes(b"regular-file parent must remain unchanged")
+            entries = set(self.root.iterdir())
+            self.reject_request("/api/export", {**arguments, "path": str(parent / filename)})
+            self.assertTrue(parent.is_file())
+            self.assertEqual(parent.read_bytes(), b"regular-file parent must remain unchanged")
+            self.assertFalse((parent / filename).exists())
+            self.assertEqual(set(self.root.iterdir()), entries)
+            print("UNWRITABLE STEP regular-file parent: HTTP 400; parent/document/backup unchanged", flush=True)
+        self.reject_unwritable_export(arguments)
+        return target, raw
+
+    def reject_unwritable_export(self, arguments):
         directory = self.root / "readonly"
         directory.mkdir()
-        existing = directory / filename
+        existing = directory / Path(arguments["path"]).name
+        mounted = False
+        immutable = []
+
+        def cleanup():
+            nonlocal mounted
+            if mounted:
+                subprocess.run(["umount", str(directory)], check=True, capture_output=True)
+                mounted = False
+            for path in reversed(immutable):
+                subprocess.run(["chattr", "-i", str(path)], check=True, capture_output=True)
+            directory.chmod(0o755)
+            if existing.exists():
+                existing.chmod(0o644)
+
+        self.addCleanup(cleanup)
+        if os.geteuid() == 0 and shutil.which("mount") and shutil.which("umount"):
+            result = subprocess.run(["mount", "-t", "tmpfs", "-o", "size=1m", "tmpfs", str(directory)],
+                                    capture_output=True, text=True)
+            mounted = result.returncode == 0
         existing.write_bytes(b"pre-existing target bytes")
         old = existing.read_bytes()
         digest = hashlib.sha256(old).hexdigest()
-        directory.chmod(0o555)
-        try:
-            if format == "step" and os.geteuid() == 0 and os.access(directory, os.W_OK):
-                self.skipTest("root can write to chmod 0o555 directory")
-            self.reject_request("/api/export", {**arguments, "path": str(existing)})
-        finally:
-            directory.chmod(0o755)
+        mechanism = "chmod directory=0555 file=0444"
+        if os.geteuid() == 0:
+            if mounted:
+                result = subprocess.run(["mount", "-o", "remount,ro", str(directory)], capture_output=True, text=True)
+                if result.returncode == 0:
+                    mechanism = "read-only tmpfs"
+                else:
+                    subprocess.run(["umount", str(directory)], check=True, capture_output=True)
+                    mounted = False
+                    existing.write_bytes(old)
+            if not mounted:
+                if not shutil.which("chattr"):
+                    self.fail("could not make target unwritable")
+                for path in (existing, directory):
+                    result = subprocess.run(["chattr", "+i", str(path)], capture_output=True, text=True)
+                    if result.returncode:
+                        self.fail("could not make target unwritable")
+                    immutable.append(path)
+                mechanism = "immutable target and directory"
+        else:
+            existing.chmod(0o444)
+            directory.chmod(0o555)
+        sibling = directory / ".write-probe"
+        for path, mode in ((existing, "ab"), (sibling, "xb")):
+            try:
+                with path.open(mode):
+                    pass
+            except OSError as error:
+                self.assertIn(error.errno, (errno.EACCES, errno.EPERM, errno.EROFS))
+            else:
+                if path == sibling:
+                    sibling.unlink()
+                self.fail("could not make target unwritable")
+        self.reject_request("/api/export", {**arguments, "path": str(existing)})
         self.assertEqual(existing.read_bytes(), old)
         self.assertEqual(hashlib.sha256(existing.read_bytes()).hexdigest(), digest)
         self.assertEqual(list(directory.iterdir()), [existing])
-        return target, raw
+        if arguments["format"] == "step":
+            self.reject_request("/api/export", {**arguments, "path": str(directory / "new.step")})
+            self.assertEqual(existing.read_bytes(), old)
+            self.assertEqual(list(directory.iterdir()), [existing])
+        print(f"UNWRITABLE {arguments['format']} euid={os.geteuid()} via {mechanism}: "
+              "append/create probes denied; HTTP 400; target/document/backup unchanged; no stray files", flush=True)
 
     def dxf(self, raw, layers, center=(5, 5, 0)):
         doc = ezdxf.read(io.StringIO(raw.decode()))
@@ -749,12 +817,6 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         for scope in ("unknown", None, []):
             with self.subTest(invalid_scope=scope):
                 self.reject_request("/api/export", {**arguments, "scope": scope})
-        self.assertEqual(target.read_bytes(), preserved)
-        target.chmod(0o444)
-        try:
-            self.reject_request("/api/export", arguments)
-        finally:
-            target.chmod(0o644)
         self.assertEqual(target.read_bytes(), preserved)
         self.assertEqual(set(self.root.iterdir()), files)
         session, backup = self.session, self.backup
