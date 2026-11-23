@@ -4021,6 +4021,7 @@
 
     function collectParams(li, node) {
       const params = {};
+      let valid = true;
       const schema = node.op === "hole" || node.op === "thread" ? node.editable_fields || {} : {};
       if (node.op === "hole" || node.op === "thread") {
         const values = {};
@@ -4051,6 +4052,11 @@
           params[key] = JSON.parse(li.querySelector('[data-field="sections"]').value);
           return;
         }
+        if (Array.isArray(node.params[key]) && (node.params[key].length !== 3 || node.params[key].some((value) => typeof value !== "number"))) {
+          try { params[key] = JSON.parse(li.querySelector(`[data-field="${key}"]`).value); }
+          catch (_) { valid = false; }
+          return;
+        }
         if (key === "offset" || key === "origin") {
           params[key] = ["dx", "dy", "dz"].map((axis) =>
             li.querySelector(`[data-field="${axis}"]`).valueAsNumber
@@ -4073,7 +4079,7 @@
           params[key] = raw && Number.isFinite(Number(raw)) ? Number(raw) : raw;
         }
       });
-      return params;
+      return valid ? params : null;
     }
 
     function appendFeatureEditorField(fields, node, key, definition) {
@@ -4242,13 +4248,15 @@
               appendFeatureEditorField(fields, node, key, definition);
               return;
             }
-            if (key === "sections") {
+            if (key === "sections" || (Array.isArray(node.params[key]) && (node.params[key].length !== 3 || node.params[key].some((value) => typeof value !== "number")))) {
               const label = document.createElement("label");
               const labelText = document.createElement("span");
-              setText(labelText, "workbench.loft_sections");
+              if (key === "sections") setText(labelText, "workbench.loft_sections");
+              else if (parameterMessages[key]) setText(labelText, parameterMessages[key]);
+              else labelText.textContent = key;
               const input = document.createElement("textarea");
               input.dataset.field = key;
-              input.value = JSON.stringify(node.params.sections ?? null);
+              input.value = JSON.stringify(node.params[key] ?? null);
               label.append(labelText, input);
               fields.appendChild(label);
               return;
