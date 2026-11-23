@@ -80,7 +80,7 @@ def fbx_fixture():
 
 
 if __name__ == "__main__":
-    names = sorted((*rhino_fixtures(), sat_fixture(), fbx_fixture()))
+    names = sorted((*rhino_fixtures(), "rhino-native-extrusion.3dm", sat_fixture(), fbx_fixture()))
     (HERE / "SHA256SUMS").write_text(
         "".join(f"{hashlib.sha256((HERE / name).read_bytes()).hexdigest()}  {name}\n" for name in names)
     )

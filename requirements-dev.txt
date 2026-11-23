@@ -2,3 +2,5 @@ playwright==1.52.0
 Pillow==13.0.0
 networkx==3.7
 lxml==6.1.3
+cq-acis==0.4.2
+ufbx==0.0.5
