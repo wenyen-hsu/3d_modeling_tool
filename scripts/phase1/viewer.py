@@ -3784,6 +3784,9 @@ class Session:
         elif action == "delete_constraint":
             skmod.remove_constraints(sk, cid=str(data.get("id") or ""))
             return commit(skmod.solve(sk))
+        elif action == "delete_entities":
+            skmod._tools().delete_entities(sk, data.get("ids"))
+            return commit(skmod.solve(sk))
         elif action in ("set_parameter", "update_parameter"):
             skmod.set_parameter(sk, str(data.get("name") or ""), data.get("expression"))
             return commit(skmod.solve(sk))

@@ -36,6 +36,16 @@ INTERNAL_DIR="$BACKEND_DIR/_internal"
 if [[ ! -d "$INTERNAL_DIR" ]]; then
   INTERNAL_DIR="$BACKEND_DIR"
 fi
+while IFS= read -r harness; do
+  if [[ -e "$INTERNAL_DIR/project/$harness" ]]; then
+    echo "Test-only harness is bundled: $harness" >&2
+    exit 1
+  fi
+done < <(PYTHONPATH="$SCRIPT_DIR" "$VENV/bin/python" -c 'import bundle_data; print("\n".join(bundle_data.TEST_HARNESS_FILES))')
+if grep -rlq "CADWORKBENCH_F1_TEST_HOOKS" "$INTERNAL_DIR/project"; then
+  echo "Bundled project files reference the F1 test-hook flag." >&2
+  exit 1
+fi
 for asset in \
   "$INTERNAL_DIR/vendor/three/build/three.module.js" \
   "$INTERNAL_DIR/vendor/three/examples/jsm/controls/OrbitControls.js" \

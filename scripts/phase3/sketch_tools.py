@@ -443,8 +443,11 @@ def spline_fit(sk, points, closed=False):
 def spline_control(sk, points):
     sid = s.add_spline(sk, points, samples=128)
     sk["splines"][sid]["kind"] = "control"
-    if len({tuple(xy(sk, p)) for p in sk["splines"][sid]["points"]}) < 2:
+    controls = [xy(sk, p) for p in sk["splines"][sid]["points"]]
+    if len({tuple(p) for p in controls}) < 2:
         raise SolverError("spline points coincide")
+    if math.dist(controls[0], controls[1]) < EPS or math.dist(controls[-1], controls[-2]) < EPS:
+        raise SolverError("control spline end tangent is zero")
     return sid
 
 
@@ -532,6 +535,16 @@ def profile_uv(sk):
     if math.dist(loop[0], loop[-1]) > 1e-7:
         raise SolverError("sketch profile is open")
     return loop[:-1]
+
+
+@transactional
+def delete_entities(sk, ids):
+    if not isinstance(ids, list) or not ids:
+        raise SolverError("delete needs at least one sketch entity id")
+    for eid in ids:
+        if not isinstance(eid, str) or not any(eid in sk[key] for key in s.ENTITY_COLLECTIONS):
+            raise SolverError(f"unknown sketch entity {eid!r}")
+    _delete(sk, ids)
 
 
 def _delete(sk, ids):
@@ -729,6 +742,8 @@ def trim(sk, eid, pick):
         upper = min((c for c in cuts if c > t), default=cuts[0]+1)
         result = [_piece(sk, eid, upper, lower+1)]
     else:
+        if not cuts:
+            raise SolverError("trim curve has no intersections")
         lower = max((c for c in cuts if c < t-EPS), default=0.)
         upper = min((c for c in cuts if c > t+EPS), default=1.)
         result = []
@@ -915,6 +930,8 @@ def scale(sk, ids, center, factor):
 
 @transactional
 def mirror(sk, ids, axis):
+    if axis not in sk["lines"] or math.dist(*line_points(sk, axis)) < EPS:
+        raise SolverError("mirror axis must be a line of non-zero length")
     a, b = line_points(sk, axis)
     u = unit(sub(b, a))
     original_points = list(dict.fromkeys(p for eid in ids for p in _refs(sk, eid)))
@@ -933,6 +950,8 @@ def mirror(sk, ids, axis):
 def pattern_rectangular(sk, ids, nx, ny, dx, dy):
     if int(nx) != nx or int(ny) != ny or nx < 1 or ny < 1:
         raise SolverError("pattern counts must be positive integers")
+    if any(math.hypot(i*dx, j*dy) < EPS for j in range(int(ny)) for i in range(int(nx)) if i or j):
+        raise SolverError("pattern spacing must be nonzero")
     result = []
     for j in range(int(ny)):
         for i in range(int(nx)):
@@ -945,6 +964,9 @@ def pattern_rectangular(sk, ids, nx, ny, dx, dy):
 def pattern_circular(sk, ids, center, count, total_angle=2*math.pi):
     if int(count) != count or count < 1:
         raise SolverError("pattern count must be a positive integer")
+    c = xy(sk, center)
+    if count > 1 and all(math.dist(xy(sk, p), c) < EPS for eid in ids for p in _refs(sk, eid)):
+        raise SolverError("pattern radius must be nonzero")
     step = total_angle/(count if abs(abs(total_angle)-2*math.pi) < EPS else max(1, count-1))
     result = []
     for i in range(1, int(count)):
@@ -1204,6 +1226,9 @@ def refresh_three_point_arcs(sk):
 def validate_entities(sk):
     try:
         refresh_three_point_arcs(sk)
+        for lid in sk.get("lines", {}):
+            if math.dist(*line_points(sk, lid)) <= EPS:
+                raise SolverError(f"line {lid!r} is degenerate")
         for row in sk.get("arcs", {}).values():
             c, a, b = [xy(sk, row[key]) for key in ("center", "start", "end")]
             positive(math.dist(c, a), "arc radius")
