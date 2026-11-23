@@ -22,6 +22,7 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_construction_planes_app import _view_preference  # noqa: E402
 from test_surface_patch import (DEGENERATE_RULED, INTERIOR_PATCH, ROWS, VALIDATION_FIXTURES,  # noqa: E402
                                 boundary_frame, joined_patch_fixture)
 
@@ -250,8 +251,6 @@ def main():
 
                 def pick_joined_boundary(ids, fixture, grades):
                     page.select_option("#native-brep-op", "surface_continuity_patch")
-                    page.locator("#view-top").click()
-                    page.locator("#view-fit").click()
                     refs = []
                     for ident, (_, _, start, end), grade in zip(ids, fixture, grades, strict=True):
                         item = page.locator("#body-list button").filter(has_text=re.compile(rf"\b{re.escape(ident)}\b"))
@@ -324,6 +323,8 @@ def main():
                         pick_reverse_target = op == "surface_reverse_normal" and case == "invalid"
                         if ids and op != "surface_untrim":
                             api("/api/session/active-body", {"body_id": ids[0] if pick_reverse_target else ids[-1]})
+                        if joined_fixture:
+                            _view_preference(page, {"position": [5, 5, 56], "target": [5, 5, 0], "up": [0, 1, 0]})
                         page.reload(wait_until="networkidle")
                         page.locator("#native-brep-op option").first.wait_for(state="attached")
                         page.locator("#native-analysis-op option").first.wait_for(state="attached")
@@ -427,6 +428,8 @@ def main():
                                         "opened_fixture": fixture.name if fixture else None,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
                         print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
+                        if joined_fixture:
+                            _view_preference(page, None)
                 browser.close()
         finally:
             process.terminate()

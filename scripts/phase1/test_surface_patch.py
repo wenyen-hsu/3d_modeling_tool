@@ -615,14 +615,14 @@ class SurfacePatchRowTests(unittest.TestCase):
     def test_joined_boundary_patch_g1_rejects_excessive_angle(self):
         grades = ("g1",) * 4
         refs, supports = self.joined_patch_refs(grades)
-        joined = self.op("surface_continuity_patch", boundary_edges=refs)
-        self.assert_joined_patch_boundary(joined, supports, (0,) * 4)
-        self.assertEqual(self.session.dag.nodes[joined].params["source_body_ids"], [ref["body_id"] for ref in refs])
         # Substitute only the inclined support into the same closed boundary.
         op, params, start, end = joined_patch_fixture(tilted=True)[-1]
         west_id = self.op(op, **params)
         frame = boundary_frame(self.session.dag.body_meshes[west_id], start, end)
         incompatible = [*refs[:-1], {"body_id": west_id, "edge_ref": frame["path_ref"], "continuity": "g1"}]
+        joined = self.op("surface_continuity_patch", boundary_edges=refs)
+        self.assert_joined_patch_boundary(joined, supports, (0,) * 4)
+        self.assertEqual(self.session.dag.nodes[joined].params["source_body_ids"], [ref["body_id"] for ref in refs])
         west, = self.native_faces(west_id)
         surface = BRepAdaptor_Surface(west)
         normal = surface.DN(0, 5, 1, 0).Crossed(surface.DN(0, 5, 0, 1))
