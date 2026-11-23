@@ -49,6 +49,9 @@
     axis_dir: ["Axis direction [x,y,z]", "軸線方向 [x,y,z]"], angle_deg: ["Angle (degrees)", "角度（度）"],
     segments: ["Segments", "分段數"], second_profile: ["Second profile (JSON; optional)", "第二輪廓（JSON；選填）"],
     offset: ["Offset [x,y,z]", "偏移 [x,y,z]"], scale: ["Scale", "比例"],
+    diameters: ["Segment diameters [mm]", "各路徑區段直徑 [mm]"],
+    weight: ["Binary crease weight (0 / 1)", "二元銳邊權重（0／1）"],
+    direction: ["Direction (JSON; optional)", "方向（JSON；選填）"],
     translate: ["Translation [x,y,z]", "位移 [x,y,z]"], rotate_deg: ["Rotation (degrees)", "旋轉角度（度）"],
     pivot: ["Pivot [x,y,z]", "旋轉中心 [x,y,z]"], edge: ["Edge a-b", "邊 a-b"],
     edges: ["Edges a-b, c-d", "邊 a-b, c-d"], face_ids: ["Face IDs", "面 ID"], t: ["t", "t"],
@@ -194,7 +197,7 @@
       form_finish: {}, form_edit: {},
     };
     const optional = {
-      form_cylinder: { caps: true }, form_pipe: { path_id: "" }, form_face: { point_ids: "" },
+      form_cylinder: { caps: true }, form_pipe: { path_id: "", diameters: "", thickness: "" }, form_face: { point_ids: "" },
       form_sketch_extrude: { profile_id: "", source_sketch_id: "" },
       form_sketch_revolve: { profile_id: "", source_sketch_id: "" },
       form_sketch_sweep: { profile_id: "", source_sketch_id: "", path_id: "" },
@@ -203,8 +206,9 @@
       insert_edge: { mode: "" }, insert_point: { mode: "", opposite_edge: "" },
       bevel_edge: { position: "", edge_count: "" }, cylindrify: { face_ids: "" },
       edit_by_curve: { fixed_vertex_ids: "" }, erase_fill: { mode: "" }, fill_hole: { boundary_edge: "" },
-      interpolate: { vertex_ids: "", surface_point_ids: "", mode: "" }, match: { associative: "" },
-      pull: { pull_type: "" }, smooth: { smoothing_rate: "" }, thicken: { preserve_boundary: "" },
+      crease: { weight: "" }, uncrease: { weight: "" },
+      interpolate: { vertex_ids: "", surface_point_ids: "", mode: "", curve: "" }, match: { associative: "" },
+      pull: { pull_type: "", direction: "" }, smooth: { smoothing_rate: "" }, thicken: { preserve_boundary: "" },
       weld: { selection_mode: "", weld_mode: "", window: "" },
     };
     if (!(command in specs)) throw new TypeError(`Unknown form command: ${command}`);
@@ -225,7 +229,7 @@
     if (["caps", "associative", "preserve_boundary"].includes(key)) {
       return JSON.parse(raw);
     }
-    if (["point_ids", "surface_point_ids", "window"].includes(key)) return JSON.parse(raw);
+    if (["point_ids", "surface_point_ids", "window", "diameters", "curve", "direction"].includes(key)) return JSON.parse(raw);
     if (["vertex_ids", "face_ids", "fixed_vertex_ids", "loop_a", "loop_b", "chain_a", "chain_b"].includes(key) && /[A-Za-z]/.test(raw)) {
       return raw.trim().startsWith("[") ? JSON.parse(raw) : raw.trim().split(/[\s,]+/);
     }

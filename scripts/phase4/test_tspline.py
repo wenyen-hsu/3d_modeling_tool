@@ -1,6 +1,7 @@
 """Core form commands, subdivision invariants, and native conversion contracts."""
 
 import copy
+import hashlib
 import json
 import math
 import sys
@@ -14,6 +15,53 @@ from scripts.phase4 import tspline as t
 
 
 PROFILE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 0]]
+
+
+def test_pipe_segment_diameters_and_uniform_byte_compatibility():
+    path = [[0, 0, 0], [0, 0, 40], [0, 0, 80]]
+    uniform = t.form_pipe(path, radius=3, sides=16)
+    encoded = json.dumps(uniform, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(encoded).hexdigest() == "793d45725a1782279647ac9fa3b892235323525012f04fc48fe0ec2556f21b05"
+    assert t.form_pipe(path, radius=3, sides=16, diameters=None) == uniform
+    before = copy.deepcopy(path)
+    cage = t.form_pipe(path, sides=16, diameters=[8, 12])
+    points = t.display_mesh(cage)["positions"]
+    for z, radius in ((20, 4), (60, 6)):
+        samples = [math.hypot(points[i], points[i+1]) for i in range(0, len(points), 3) if abs(points[i+2]-z) < 1e-8]
+        assert len(samples) >= 16 and max(abs(r-radius) for r in samples) < .1
+    for diameters, error in (([], "diameters: expected one value per path segment"),
+                             ([8], "diameters: expected one value per path segment"),
+                             ([0, 12], "diameters: must be positive"),
+                             ([-8, 12], "diameters: must be positive")):
+        with pytest.raises(t.TSplineError, match="^"+error+"$"):
+            t.form_pipe(path, sides=16, diameters=diameters)
+    assert t.stats(t.form_pipe(path, sides=8, diameters=[8, 12], thickness=.5))["closed"]
+    for wall in (-1, 0, 4, 5):
+        with pytest.raises(t.TSplineError, match="thickness: must be positive" if wall <= 0 else "thickness: must be less than outer radius"):
+            t.form_pipe(path, diameters=[8, 12], thickness=wall)
+    assert path == before
+
+
+def test_legacy_parameter_validation_does_not_mutate_cages():
+    cage = t.form_box()
+    sharp = t.form_modify(cage, "crease", edges=[[0, 1]], weight=1)
+    assert [0, 1] in sharp["creases"]
+    assert [0, 1] not in t.form_modify(sharp, "uncrease", edges=[[0, 1]], weight=0)["creases"]
+    for command, params, error in (
+        ("crease", dict(edges=[[0, 1]], weight=""), "weight: must be in [0,1]"),
+        ("uncrease", dict(edges=[[0, 1]], weight=2), "weight: must be in [0,1]"),
+        ("crease", dict(edges=[[0, 1]], weight=.5), "weight: must match binary crease operation"),
+        ("interpolate", dict(curve=[]), "path: requires at least two points"),
+        ("interpolate", dict(curve=[[0, 0, 0], [0, 0, 0]]), "path: consecutive points coincide"),
+        ("interpolate", dict(curve=[[0, 0, 0], [1, 0, 0]]), "interpolate: curve guides are not supported"),
+        ("pull", dict(direction=[0, 0, 0]), "direction: must be nonzero"),
+        ("pull", dict(direction=[0, 0, 1]), "pull: directional projection is not supported"),
+    ):
+        before = copy.deepcopy(cage)
+        with pytest.raises(t.TSplineError) as exc:
+            t.form_modify(cage, command, **params)
+        assert str(exc.value) == error
+        assert cage == before
 REVOLVE_PROFILE = [[2, 0, 0], [3, 0, 0], [3, 0, 1], [2, 0, 1], [2, 0, 0]]
 
 

@@ -18,7 +18,7 @@ const PYTHON = process.env.FORM_PYTHON || path.join(ROOT, ".venv/bin/python");
 const RECIPE_FILE = process.env.FORM_F4_RECIPE_FILE || "scripts/phase1/test_form_f4_rows.py";
 const ROWS = JSON.parse(execFileSync(PYTHON, ["-c",
   "import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1])['ROW_TESTS']))", RECIPE_FILE], { cwd: ROOT }));
-const expectedRows = process.env.FORM_F4_RECIPE_FILE ? 19 : 40;
+const expectedRows = process.env.FORM_F4_RECIPE_FILE ? 22 : 40;
 assert.equal(Object.keys(ROWS).length, expectedRows);
 assert.equal(new Set(Object.values(ROWS)).size, expectedRows);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -609,6 +609,7 @@ async function fixtureOrDocument(endpoint, data) {
     return result;
   }
   if (endpoint === "/api/session/undo") return generated(endpoint, () => click("#undo"));
+  if (endpoint === "/api/session/replay") return generated("/api/parameters", () => click("#replay"));
   if (endpoint === "/api/session/edit") {
     const selector = `#history li[data-id="${data.id}"]`;
     for (const [key, value] of Object.entries(data.params)) await type(`${selector} [data-field="${key}"]`, JSON.stringify(value));
