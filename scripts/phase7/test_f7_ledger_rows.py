@@ -553,6 +553,8 @@ class F7ConfigurationLedgerRows(F7HTTPTests):
 FIXTURES = Path(__file__).resolve().parents[1] / "phase1" / "fixtures" / "legal-import"
 LEGAL_HASHES = {
     "f7-061/two-entities-dxf-open.dxf": "88251e9e067ce25594ab87553ad5445ba49b9954a4c8efc96fee6dcc7662a4db",
+    "f7-062/cube-step-open.step": "c7005a7aa27f009feb27279f3da56c3b55be0d186728e6b3ded32f3f19fa7f33",
+    "f7-062/stl-open.stl": "d79b86ba444ce2f629880973df2108eec87c2bc5d71b95d3a6fb3b0142793aa0",
     "iges-open.igs": "c5878ca6ecdb6764fd994b698d03802725f17d2d99e75f8335774ff44cf39e51",
     "obj-open.obj": "82777bc3b5e0d1a6c2a8134e7486bf0e48d1312f4d3dec80609c5d176a60392b",
     "stl-open.stl": "fa23de20cd400b43da77099a900074409159f55b409e415665a14a7f1223af49",
@@ -616,6 +618,18 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), LEGAL_HASHES[filename])
         return raw
 
+    def authored_source(self, filename):
+        raw = self.fixture(filename)
+        manifest = json.loads((FIXTURES / "f7-062/provenance.json").read_bytes())["files"][Path(filename).name]
+        self.assertEqual(manifest["sha256"], LEGAL_HASHES[filename])
+        self.assertEqual(manifest["license"], "CC0-1.0")
+        self.assertEqual(manifest["units"], "mm")
+        self.assertEqual(manifest["geometry"], {"kind": "cube", "origin_mm": [0, 0, 0], "size_mm": [10, 10, 10]})
+        self.assertTrue(manifest["writer"]["name"])
+        self.assertTrue(manifest["native_version"])
+        print("OPEN SOURCE " + json.dumps({"filename": Path(filename).name, **manifest}, sort_keys=True), flush=True)
+        return raw, manifest
+
     def cube_points(self, points, count):
         self.assertEqual(count, 1)
         self.assertTrue(np.isfinite(points).all())
@@ -673,7 +687,19 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                                    [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(payload["volume"], 1000, delta=1e-6)
         bad = raw[:raw.rfind(b"\nf ")] if filename.endswith(".obj") else raw[:-80]
-        return self.reject_request(route, bad)
+        rejected = self.reject_request(route, bad)
+        self.assertEqual(rejected["code"], "invalid_exchange")
+        suffix = Path(filename).suffix[1:]
+        prefix = suffix.upper() + " import rejected: "
+        self.assertTrue(rejected["error"].startswith(prefix), rejected)
+        reasons = {"igs": "IGES is missing its termination record",
+                   "obj": "mesh must contain one closed manifold shell",
+                   "3dm": "Rhino archive is missing its end-of-file record or is truncated",
+                   "sat": "SAT is missing End-of-ACIS-data",
+                   "stl": "STL is truncated or has invalid framing"}
+        if suffix in reasons:
+            self.assertEqual(rejected["error"], prefix + reasons[suffix])
+        return rejected
 
     def export(self, format, filename, sketch=None):
         target = self.root / filename
@@ -807,10 +833,19 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         return result["sketch"]["node_id"]
 
     def test_cmd_f7_format_open_rhino(self):
-        self.check_open("rhino-open.3dm", open_format_source("rhino-open.3dm"), expected_exact=True)
+        raw = open_format_source("rhino-open.3dm")
+        self.assertTrue(raw.startswith(b"3D Geometry File Format       80"))
+        print(f"OPEN SOURCE rhino-open.3dm author=rhino3dm 8.35.0 / McNeel reference library (MIT); "
+              f"3DM v8; mm; CC0-1.0; sha256={hashlib.sha256(raw).hexdigest()}; NOT Rhino GUI-authored", flush=True)
+        self.check_open("rhino-open.3dm", raw, expected_exact=True)
 
     def test_cmd_f7_format_open_sat(self):
-        self.check_open("sat-open.sat", open_format_source("sat-open.sat"), expected_exact=True)
+        raw = open_format_source("sat-open.sat")
+        self.assertEqual(raw.splitlines()[0].split()[0], b"700")
+        self.assertIn(b"ezdxf", raw.splitlines()[1])
+        print(f"OPEN SOURCE sat-open.sat author=ezdxf 1.4.3 ACIS Builder (MIT); SAT 7.00; "
+              f"mm; CC0-1.0; sha256={hashlib.sha256(raw).hexdigest()}; NOT commercial ACIS CAD-authored", flush=True)
+        self.check_open("sat-open.sat", raw, expected_exact=True)
 
     def test_cmd_f7_format_open_fbx(self):
         raw = open_format_source("fbx-open.fbx")
@@ -823,8 +858,10 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.assertTrue(rejected["error"].startswith("FBX import rejected:"), rejected)
 
     def test_cmd_f7_format_open_iges(self):
-        raw = self.fixture("iges-open.igs")
-        self.cube_points(*read_iges_vertices(raw))
+        raw, manifest = self.authored_source("iges-open.igs")
+        self.assertIn(b"Open CASCADE IGES processor 7.9", raw)
+        self.assertEqual(manifest["writer"]["name"], "OCCT IGESControl_Writer")
+        self.solid_exchange(raw, "iges")
         self.check_open("iges-open.igs", raw)
 
     def test_cmd_f7_format_export_iges(self):
@@ -832,12 +869,21 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.solid_exchange(raw, "iges")
 
     def test_cmd_f7_format_open_step(self):
-        raw = self.request("/api/step/export?scope=active")
-        self.cube_points(*read_step_vertices(raw))
+        raw, manifest = self.authored_source("f7-062/cube-step-open.step")
+        self.assertEqual(manifest["writer"]["name"], "standalone OCCT STEPControl_Writer")
+        self.assertEqual(manifest["writer"]["kernel_version"], "7.9.3.1")
+        self.assertEqual(manifest["writer"]["binding_version"], "7.9.3.1.1")
+        self.assertEqual(manifest["native_version"]["schema"],
+                         re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'", raw)[1].decode())
+        self.solid_exchange(raw, "step")
         result = self.request("/api/step/import", raw)
+        self.assertEqual(result["document"]["units"], "mm")
+        self.assertEqual(len(result["bodies"]), 1)
         np.testing.assert_allclose([result["bbox"]["min"], result["bbox"]["max"]], [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(result["volume"], 1000, places=6)
-        self.reject_request("/api/step/import", raw[:100])
+        rejected = self.reject_request("/api/step/import", raw[:100])
+        self.assertEqual(rejected["code"], "invalid_step")
+        self.assertEqual(rejected["error"], "STEP parse failed")
 
     def test_cmd_f7_format_export_step(self):
         target, raw = self.export("step", "cube-step-export.step")
@@ -887,13 +933,22 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.assertEqual(target.read_bytes(), preserved)
 
     def test_cmd_f7_format_open_obj(self):
-        raw = self.fixture("obj-open.obj")
+        raw, manifest = self.authored_source("obj-open.obj")
+        self.assertTrue(raw.startswith(b"# Original fixture: coordinates in mm\n"))
+        self.assertEqual(manifest["writer"]["name"], "project original Python OBJ author")
         self.cube_mesh(trimesh.load(io.BytesIO(raw), file_type="obj", force="mesh", process=False))
+        self.reader_evidence("trimesh", trimesh.__version__, raw, units=manifest["units_policy"],
+                             scale_mm_per_unit=1, format_version=manifest["native_version"])
         self.check_open("obj-open.obj", raw)
 
     def test_cmd_f7_format_open_stl(self):
-        raw = self.fixture("stl-open.stl")
+        raw, manifest = self.authored_source("f7-062/stl-open.stl")
+        self.assertEqual(manifest["writer"]["name"], "ezdxf.addons.meshex.stl_dumps")
+        self.assertEqual(manifest["writer"]["version"], "1.4.3")
+        self.assertTrue(raw.startswith(b"solid STL generated by ezdxf 1.4.3\n"))
         self.cube_mesh(trimesh.load(io.BytesIO(raw), file_type="stl", force="mesh", process=False))
+        self.reader_evidence("trimesh", trimesh.__version__, raw, units=manifest["units_policy"],
+                             scale_mm_per_unit=1, format_version=manifest["native_version"])
         self.check_open("stl-open.stl", raw)
 
     def test_cmd_f7_format_export_obj(self):

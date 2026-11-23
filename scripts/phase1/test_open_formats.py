@@ -146,10 +146,15 @@ class OpenFormatsTests(unittest.TestCase):
         self.check_open(RHINO_NATIVE)
 
     def read_rhino_with_cadmpeg(self, name):
+        source_bytes(name)
+        model, report = self.read_with_cadmpeg(FIXTURES / name)
+        self.assertEqual(model["source"]["attributes"]["millimeters_per_unit"], "1")
+        return model["model"], report
+
+    def read_with_cadmpeg(self, source):
         reader = shutil.which(os.environ.get("CAD_WORKBENCH_CADMPEG", "cadmpeg"))
         self.assertIsNotNone(reader, "cadmpeg 0.6.12 is required; set CAD_WORKBENCH_CADMPEG")
-        source_bytes(name)
-        source = str(FIXTURES / name)
+        source = str(source)
 
         def run(*args):
             result = subprocess.run([reader, *args], capture_output=True, text=True, timeout=30)
@@ -160,13 +165,12 @@ class OpenFormatsTests(unittest.TestCase):
         ir_path = Path(temporary) / "rhino.cadir.json"
         run("dump", source, "-o", str(ir_path))
         model = json.loads(ir_path.read_text(encoding="utf-8"))
-        self.assertEqual(model["source"]["attributes"]["millimeters_per_unit"], "1")
         self.assertEqual(model["units"]["length"], "millimeter")
         report = json.loads(run("measure", source, "--json"))
         self.assertEqual(report["generator"], "cadmpeg 0.6.12+g9d7592c64b11")
         self.assertEqual(report["status"], "ok")
         self.assertTrue(report["decode_report"]["transfer"]["geometry_transferred"])
-        return model["model"], report
+        return model, report
 
     def assert_cadmpeg_bounds(self, measured, expected):
         self.assertEqual((measured["status"], measured["unit"]), ("measured", "mm"))
@@ -189,6 +193,31 @@ class OpenFormatsTests(unittest.TestCase):
         print(f"INDEPENDENT {report['generator']}: {name}; 1 mm/unit, "
               f"8 vertices, 12 edges, 6 faces, {volume['value']:.6f} mm³, sha256={HASHES[name]}",
               flush=True)
+
+    def test_open_step_independent_solid(self):
+        source = Path(__file__).resolve().parent / "fixtures/legal-import/f7-062/cube-step-open.step"
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        self.assertEqual(digest, "c7005a7aa27f009feb27279f3da56c3b55be0d186728e6b3ded32f3f19fa7f33")
+        manifest = json.loads(source.with_name("provenance.json").read_bytes())["files"][source.name]
+        self.assertEqual(manifest["sha256"], digest)
+        model, report = self.read_with_cadmpeg(source)
+        self.assertEqual(report["measure"]["input"], {"format": "step", "origin": "decoded", "decode_depth": "full"})
+        points = {point["id"]: point["position"] for point in model["model"]["points"]}
+        self.assertEqual({tuple(points[vertex["point"]][axis] for axis in "xyz")
+                          for vertex in model["model"]["vertices"]},
+                         {(x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)})
+        body, = report["measure"]["bodies"]
+        self.assertEqual(body["kind"], "solid")
+        self.assertEqual((body["vertices"], body["edges"], body["faces"]), (8, 12, 6))
+        shell, = body["shells"]
+        self.assertTrue(shell["closed"])
+        self.assertTrue(body["orientation"]["consistent"])
+        self.assert_cadmpeg_bounds(body["bbox"], BOX)
+        self.assertEqual((body["volume"]["status"], body["volume"]["unit"]), ("measured", "mm3"))
+        self.assertAlmostEqual(body["volume"]["value"], 1000, places=6)
+        print(f"INDEPENDENT {report['generator']}: {source.name}; mm, 1 closed solid, "
+              f"8 vertices, 12 edges, 6 faces, {body['volume']['value']:.6f} mm³, sha256={digest}", flush=True)
+        print("CADMPEG STEP DIAGNOSTICS " + json.dumps(report["decode_report"]["losses"], sort_keys=True), flush=True)
 
     def cadmpeg_extrusion_triangles(self, model, sweep, levels):
         arenas = {key: {entry["id"]: entry for entry in model[key]}

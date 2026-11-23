@@ -254,12 +254,7 @@ class BrowserControls:
             filename = query.get("filename", ["cube-step-open.step"])[0]
             control, readout = ("#open-step" if route == "/api/step/import" else "#open-document"), "#status-text"
             def choose_file():
-                if route == "/api/exchange/open":
-                    self.cdp_choose_file("label:has(#open-document)", filename, body)
-                else:
-                    self.page.set_input_files(control, {
-                        "name": filename, "mimeType": "application/octet-stream", "buffer": body,
-                    })
+                self.cdp_choose_file("label:has(" + control + ")", filename, body)
             result = self.perform(path, choose_file, readout, status, control)
             if status == 200:
                 expect(self.page.locator(readout)).to_contain_text("Opened STEP" if route == "/api/step/import" else filename)
@@ -271,8 +266,7 @@ class BrowserControls:
                 expect(self.page.locator(readout)).to_contain_text(re.compile("failed|rejected|error", re.I))
                 if route == "/api/exchange/open":
                     expect(self.page.locator(readout)).to_contain_text(result["error"])
-            if route == "/api/exchange/open":
-                print(f"CDP OPEN {filename}: mouse + intercepted chooser; HTTP {status}; API document observed", flush=True)
+            print(f"CDP OPEN {filename}: mouse + intercepted chooser; HTTP {status}; API document observed", flush=True)
             return result
         if route in {"/api/insert/svg", "/api/insert/dxf"}:
             self.cdp_choose_file("#insert-file", body["name"], base64.b64decode(body["content"]))
@@ -537,23 +531,11 @@ class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
         _, raw = self.export("step", "cube-step-export.step")
         self.solid_exchange(raw, "step")
 
-    def native_open(self, filename):
-        raw = ledger.open_format_source(filename)
-        route = "/api/exchange/open?filename=" + filename
-        result = self.request(route, raw)
-        self.assertEqual(result["document"]["units"], "mm")
-        self.assertEqual(len(result["bodies"]), 1)
-        self.assertAlmostEqual(result["volume"], 1000, delta=1e-6)
-        np.testing.assert_allclose([result["bbox"]["min"], result["bbox"]["max"]],
-                                   [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
-        self.reject_request(route, raw[:-80])
-        print(f"OPEN FORMAT {filename} sha256={hashlib.sha256(raw).hexdigest()}: hash-verified independent-reader fixture", flush=True)
-
     def test_cmd_f7_format_open_rhino(self):
-        self.native_open("rhino-open.3dm")
+        super().test_cmd_f7_format_open_rhino()
 
     def test_cmd_f7_format_open_sat(self):
-        self.native_open("sat-open.sat")
+        super().test_cmd_f7_format_open_sat()
 
     def test_cmd_f7_format_open_fbx(self):
         super().test_cmd_f7_format_open_fbx()
