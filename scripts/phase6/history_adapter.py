@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 
 import sheet_metal as sm
 
@@ -79,7 +80,11 @@ def prepare(op, params, state):
             if any(item["source_body_id"] == body_id for item in state["flat_patterns"].values()):
                 raise ValueError("only one flat pattern per body")
         else:
-            body_id = require_flat(state, params["flat_id"])["source_body_id"]
+            flat = require_flat(state, params["flat_id"])
+            revision = flat["snapshot"].get("source_revision")
+            if type(revision) is not str or not re.fullmatch(r"[0-9a-f]{64}", revision):
+                raise ValueError("flat pattern source model version is missing or invalid")
+            body_id = flat["source_body_id"]
         source = require_sheet(state, body_id)
         params["snapshot"] = sm.flat_snapshot(source)
         params["flat_source"] = source.source_definition()

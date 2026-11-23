@@ -729,6 +729,11 @@ def replay_mesh_operation(op: str, node_id: str, params: dict, mesh_bodies: dict
         creates = (op == "mesh_separate" or op == "mesh_move_copy" and params.get("copy", False)
                    or op == "mesh_plane_cut" and params.get("keep", "both") == "both")
         ids = [f"{node_id}-mesh-{index + 1}" for index in range(len(results))] if creates else [target_id]
+        if op == "mesh_separate":
+            outcome["source_components"] = {
+                ident: {"source_mesh_id": target_id, "component_index": index, "triangle_ids": triangles}
+                for index, (ident, triangles) in enumerate(zip(ids, _mesh_operations.connected_components(target)))
+            }
         if creates and any(body_id in mesh_bodies or body_id in bodies for body_id in ids):
             raise HistoryReplayError("generated mesh-body id already exists")
         if creates and op != "mesh_move_copy":

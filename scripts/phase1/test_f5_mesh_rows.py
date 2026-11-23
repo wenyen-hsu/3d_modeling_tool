@@ -9,11 +9,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
+import json
 import math
 import sys
 import tempfile
 import unittest
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -95,6 +97,32 @@ def normal(vertices, triangle):
     return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
 
 
+def saved_meshes(session):
+    session.save_document_to_backup()
+    reopened = Session()
+    reopened.load_document(json.loads(session.document_backup_path.read_bytes()))
+    return reopened
+
+
+def readback_metrics(mesh):
+    vertices, triangles = mesh["vertices"], mesh["triangles"]
+    edges, directions = Counter(), Counter()
+    area, volume = 0.0, 0.0
+    for triangle in triangles:
+        a, b, c = [vertices[index] for index in triangle]
+        cross = normal(vertices, triangle)
+        area += math.hypot(*cross) / 2
+        volume += sum(a[i] * (b[(i+1) % 3] * c[(i+2) % 3] - b[(i+2) % 3] * c[(i+1) % 3]) for i in range(3)) / 6
+        for start, end in zip(triangle, (*triangle[1:], triangle[0])):
+            edge = tuple(sorted((tuple(vertices[start]), tuple(vertices[end]))))
+            edges[edge] += 1
+            directions[edge] += 1 if tuple(vertices[start]) < tuple(vertices[end]) else -1
+    closed = bool(edges) and all(count == 2 for count in edges.values())
+    return {"vertices": len(vertices), "triangles": len(triangles), "area": area,
+            "watertight": closed, "oriented": all(value == 0 for value in directions.values()),
+            "volume": abs(volume) if closed else None}
+
+
 class MeshRowTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -128,6 +156,7 @@ class MeshRowTests(unittest.TestCase):
         selection = copy.deepcopy(session.filtered_selection)
         digest = lambda data: hashlib.sha256(data).hexdigest()
         saved_sha = digest(session.document_backup_path.read_bytes())
+        saved_bytes = session.document_backup_path.read_bytes()
         doc_sha = digest(session._document_bytes()[1])
         solids = {ident: brep_sha(body) for ident, body in session.dag.bodies.items()}
         with self.assertRaises((HistoryReplayError, ValueError, viewer._selection.SelectionRejected)) as caught:
@@ -138,7 +167,22 @@ class MeshRowTests(unittest.TestCase):
         self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
         self.assertEqual(digest(session._document_bytes()[1]), doc_sha)
         self.assertEqual({ident: brep_sha(body) for ident, body in session.dag.bodies.items()}, solids)
+        session.save_document_to_backup()
+        self.assertEqual(session.document_backup_path.read_bytes(), saved_bytes)
+        self.assertEqual(digest(session.document_backup_path.read_bytes()), saved_sha)
+        self.assertEqual(session.document_signature(), before)
         return str(caught.exception)
+
+    def assert_readback(self, mid, count, area, closed, volume=None):
+        restored = saved_meshes(self.session).dag.mesh_bodies[mid]
+        measured = readback_metrics(restored)
+        self.assertEqual(measured["triangles"], count)
+        self.assertAlmostEqual(measured["area"], area, delta=1e-6)
+        self.assertEqual(measured["watertight"], closed)
+        if closed:
+            self.assertTrue(measured["oriented"])
+            self.assertAlmostEqual(measured["volume"], volume, delta=1e-6)
+        return restored
 
     def report(self, invariant, error):
         print(f"ROW {self._testMethodDoc} invariant: {invariant} ; invalid rejected: {error}")
@@ -163,6 +207,9 @@ class MeshRowTests(unittest.TestCase):
             self.assertEqual(self.geometry(), before)
             self.assertEqual(self.session.document_signature(), signature)
         error = self.assert_rejected_unchanged(self.session, lambda: self.pick("mesh_body", form_id))
+        self.assertEqual(error, "entity_not_found")
+        self.assert_readback(ids["closed_cube.obj"], 12, 24, True, 8)
+        self.assert_readback(ids["open_patch.stl"], 2, 4, False)
         self.report("only mesh_body IDs via explicit picks/rays, 12/2 triangles; geometry/normals unchanged; actual form_box ID rejected", error)
 
     def test_cmd_cv_cmdp_cv_construction_and_selection_selection_filters_mesh_face_groups(self):
@@ -185,6 +232,8 @@ class MeshRowTests(unittest.TestCase):
             self.assertEqual({hit["id"] for hit in result["hits"]}, {ident})
             self.assertEqual(self.geometry(), before)
         error = self.assert_rejected_unchanged(self.session, lambda: self.pick("mesh_face_group", f"{mid}:mesh_face_group:G99"))
+        self.assertEqual(error, "entity_not_found")
+        self.assertEqual(self.assert_readback(mid, 12, 24, True, 8)["face_groups"]["G_TOP"], [0, 1])
         self.report("unique G_TOP, exactly t0/t1, both triangle ray hits return group not face/body; no merge", error)
 
     def test_cmd_cv_cmdp_cv_construction_and_selection_selection_filters_mesh_faces(self):
@@ -232,14 +281,19 @@ class MeshRowTests(unittest.TestCase):
                 self.assertEqual(self.session.components, components)
                 self.assertIsNone(self.session.assembly)
                 self.assertEqual({ident: brep_sha(body) for ident, body in self.session.dag.bodies.items()}, solids)
+                self.assert_readback(mid, len(triangles), 400 if name == "open" else 600, False)
         errors = []
         for extension in ("stl", "obj", "3mf"):
             errors.append(self.assert_rejected_unchanged(self.session, lambda: self.session.import_mesh(
                 b"corrupt syntax", f"bad.{extension}", "cm", 2)))
+            self.assertEqual(errors[-1], {"stl": "ASCII STL must begin with solid", "obj": "unsupported OBJ statement 'corrupt' at line 1",
+                                          "3mf": "3MF archive is malformed or truncated"}[extension])
         for extension in ("obj", "3mf"):
             invalid = mesh_file([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 99)], extension)
             errors.append(self.assert_rejected_unchanged(self.session, lambda: self.session.import_mesh(
                 invalid, f"out-of-range.{extension}", "cm", 2)))
+            self.assertEqual(errors[-1], {"obj": "OBJ face position at line 4 is out of range",
+                                          "3mf": "3MF object 1 has an out-of-range triangle index"}[extension])
         self.report("six local open/nonmanifold STL/OBJ/3MF imports; cm×2=20mm scaling; open_surface/nonmanifold_edges; no components or native edits", " / ".join(errors))
 
     def test_cmd_su_cmdp_su_surface_form_mesh_mesh_preparation_combine_face_groups(self):
@@ -276,6 +330,7 @@ class MeshRowTests(unittest.TestCase):
         args = {"target_mesh_id": mid, "triangle_ids": [aliases["t0"], aliases["l0"]], "group_id": "G_USER"}
         error = self.assert_rejected_unchanged(self.session, lambda: self.session.mesh_operation(
             "create_face_group", {**args, "triangle_ids": ["t99"]}))
+        self.assertIn("unknown t id t99", error)
         self.assertEqual(self.session.dag.mesh_bodies[mid]["face_groups"], before["face_groups"])
         first, second = [before["triangles"][int(aliases[key][1:])] for key in ("t0", "l0")]
         self.assertLess(len(set(first) & set(second)), 2)
@@ -292,6 +347,7 @@ class MeshRowTests(unittest.TestCase):
         self.assertEqual(mesh["vertices"], before["vertices"])
         self.assertEqual(mesh["triangles"], before["triangles"])
         self.report("G_USER exactly t0/l0 (product t0/t10), no shared edge; removed from old groups; complete disjoint partition; geometry unchanged", error)
+        self.assertEqual(self.assert_readback(mid, 12, 600, True, 1000)["face_groups"], mesh["face_groups"])
 
 
 if __name__ == "__main__":
