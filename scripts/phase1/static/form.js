@@ -226,7 +226,7 @@
       return JSON.parse(raw);
     }
     if (["point_ids", "surface_point_ids", "window"].includes(key)) return JSON.parse(raw);
-    if (["vertex_ids", "face_ids", "fixed_vertex_ids"].includes(key) && /[A-Za-z]/.test(raw)) {
+    if (["vertex_ids", "face_ids", "fixed_vertex_ids", "loop_a", "loop_b", "chain_a", "chain_b"].includes(key) && /[A-Za-z]/.test(raw)) {
       return raw.trim().startsWith("[") ? JSON.parse(raw) : raw.trim().split(/[\s,]+/);
     }
     if (["profile", "second_profile", "plane", "form_id_b"].includes(key) && !raw.trim()) return undefined;
