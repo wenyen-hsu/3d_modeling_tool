@@ -530,6 +530,23 @@ def _capture_tangent_side(sk: dict, row: dict, requested=None) -> None:
     row["line_side"] = _nearest_line_circle_side(system, *pair)
 
 
+def _measured_distance(sk: dict, row: dict) -> float:
+    a, b = row.get("a"), row.get("b")
+    if b is None and a in sk.get("lines", {}):
+        ends = [sk["points"][pid] for pid in line_points(sk["lines"][a])]
+    elif a in sk.get("points", {}) and b in sk.get("points", {}):
+        ends = [sk["points"][a], sk["points"][b]]
+    else:
+        raise SolverError("driven distance needs one line or two points")
+    return math.dist(ends[0], ends[1])
+
+
+def _refresh_driven(sk: dict) -> None:
+    for con in sk.get("constraints", []):
+        if con.get("driven"):
+            con["value"] = _measured_distance(sk, con)
+
+
 def _validate_candidate_constraint(sk: dict, row: dict) -> None:
     candidate = copy.deepcopy(sk)
     candidate.setdefault("constraints", []).append(copy.deepcopy(row))
@@ -556,7 +573,13 @@ def add_constraint(sk: dict, kind: str, **kwargs) -> dict:
     if kind == "fix" and "snapshot" not in row:
         row["snapshot"] = _fixed_snapshot(candidate, row.get("a"), row.get("target"))
         row.pop("target", None)
-    if kind in DIMENSION_KINDS:
+    if "driven" in row:
+        if row["driven"] is not True or kind != "distance":
+            raise SolverError("driven dimensions are distance annotations with driven=true")
+        if "value" in row or "expression" in row:
+            raise SolverError("driven dimensions are measured, not entered")
+        row["value"] = _measured_distance(candidate, row)
+    elif kind in DIMENSION_KINDS:
         row["value"] = _resolved_dimension(candidate, row)
     if kind == "curvature":
         if row.get("endpoint") not in ("start", "end"):
@@ -607,6 +630,9 @@ def to_system(sk: dict) -> ConstraintSystem:
             if key in spline:
                 sys_.splines[sid][key] = copy.deepcopy(spline[key])
     for con in sk["constraints"]:
+        if con.get("driven"):
+            _measured_distance(sk, con)
+            continue
         payload = copy.deepcopy({k: v for k, v in con.items() if k != "kind"})
         tangent_pair = _line_circle_pair(con, sys_.lines, sys_.rounds) if con["kind"] == "tangent" else None
         if con["kind"] == "tangent" and payload.get("mode") is None:
@@ -827,13 +853,17 @@ def update_constraint(sk: dict, cid: str, updates: dict) -> dict:
         key in updates and updates[key] != row.get(key) for key in ("a", "b", "line", "snapshot")
     ):
         raise SolverError("fixed geometry cannot be retargeted; delete and add a new fix constraint")
+    if row.get("driven") and any(key in updates for key in ("value", "expression", "driven")):
+        raise SolverError("driven dimension is a read-only measurement and cannot move geometry")
     references_changed = any(
         key in updates and updates[key] != row.get(key) for key in ("a", "b")
     )
     if "value" in updates and "expression" not in updates:
         row.pop("expression", None)
     row.update({key: copy.deepcopy(value) for key, value in updates.items() if key not in ("id", "kind")})
-    if row["kind"] in DIMENSION_KINDS:
+    if row.get("driven"):
+        row["value"] = _measured_distance(candidate, row)
+    elif row["kind"] in DIMENSION_KINDS:
         row["value"] = _resolved_dimension(candidate, row)
     if row["kind"] == "curvature":
         _capture_curvature_orientation(candidate, row)
@@ -905,6 +935,7 @@ def solve(sk: dict) -> dict:
     out = sys_.solve()
     if out["ok"]:
         apply_solved(sk, out)
+        _refresh_driven(sk)
     return out
 
 
@@ -913,6 +944,7 @@ def drag(sk: dict, pid: str, u: float, v: float) -> dict:
     out = sys_.drag(pid, u, v)
     if out["ok"]:
         apply_solved(sk, out)
+        _refresh_driven(sk)
     return out
 
 
