@@ -39,6 +39,7 @@ from OCP.TopoDS import TopoDS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "phase1"))
 import viewer
+from test_open_formats import source_bytes as open_format_source
 
 kernel = viewer._kinematics
 
@@ -754,17 +755,14 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         result = self.request("/api/sketch", {"action": "circle", "center": [5, 5], "radius": 2, "layer": "CIRCLE"})
         return result["sketch"]["node_id"]
 
-    @unittest.skipUnless(False, "No independent non-rhino3dm BRep reader; fixture is rhino3dm-authored, not McNeel Rhino")
     def test_cmd_f7_format_open_rhino(self):
-        pass
+        self.check_open("rhino-open.3dm", open_format_source("rhino-open.3dm"))
 
-    @unittest.skipUnless(False, "No independent non-ezdxf ACIS reader; fixture is ezdxf-authored, not licensed ACIS CAD")
     def test_cmd_f7_format_open_sat(self):
-        pass
+        self.check_open("sat-open.sat", open_format_source("sat-open.sat"))
 
-    @unittest.skipUnless(False, "No independent non-Assimp FBX reader; fixture is Assimp-authored, not Autodesk FBX application")
     def test_cmd_f7_format_open_fbx(self):
-        pass
+        self.check_open("fbx-open.fbx", open_format_source("fbx-open.fbx"))
 
     def test_cmd_f7_format_open_iges(self):
         raw = self.fixture("iges-open.igs")
