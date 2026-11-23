@@ -69,9 +69,12 @@ class BrowserControls:
         self.cdp = self.context.new_cdp_session(self.page)
         self.addCleanup(self.cdp.detach)
         self.cdp.send("Page.enable")
-        self.mesh_responses = []
-        self.cdp.on("Fetch.requestPaused", self.capture_mesh_response)
-        self.cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/mesh/import*", "requestStage": "Response"}]})
+        self.file_responses = []
+        self.cdp.on("Fetch.requestPaused", self.capture_file_response)
+        self.cdp.send("Fetch.enable", {"patterns": [
+            {"urlPattern": "*" + route + "*", "requestStage": "Response"}
+            for route in ("/api/mesh/import", "/api/exchange/open")
+        ]})
         self.page.set_default_timeout(10000)
         self.page.on("dialog", lambda dialog: dialog.accept())
         self.load()
@@ -92,11 +95,11 @@ class BrowserControls:
     def raw_request(self, path, body=None, status=200):
         return ledger.F7HTTPTests.request(self, path, body, status)
 
-    def capture_mesh_response(self, event):
+    def capture_file_response(self, event):
         try:
             raw = self.cdp.send("Fetch.getResponseBody", {"requestId": event["requestId"]})
             body = base64.b64decode(raw["body"]) if raw["base64Encoded"] else raw["body"]
-            self.mesh_responses.append({"url": event["request"]["url"], "status": event["responseStatusCode"],
+            self.file_responses.append({"url": event["request"]["url"], "status": event["responseStatusCode"],
                                         "body": json.loads(body)})
         finally:
             self.cdp.send("Fetch.continueRequest", {"requestId": event["requestId"]})
@@ -135,6 +138,22 @@ class BrowserControls:
             self.cdp.send("Page.setInterceptFileChooserDialog", {"enabled": False})
             self.cdp.remove_listener("Page.fileChooserOpened", listener)
 
+    def cdp_select(self, selector, value):
+        values = self.page.locator(selector + " option").evaluate_all("options => options.map(option => option.value)")
+        self.assertIn(value, values)
+        self.cdp_click(selector)
+        self.page.keyboard.press("Home")
+        for _ in range(values.index(value)):
+            self.page.keyboard.press("ArrowDown")
+        self.page.keyboard.press("Enter")
+        expect(self.page.locator(selector)).to_have_value(value)
+
+    def cdp_text(self, selector, value):
+        self.cdp_click(selector)
+        self.page.keyboard.press("Control+A")
+        self.page.keyboard.type(str(value))
+        expect(self.page.locator(selector)).to_have_value(str(value))
+
     def perform(self, route, gesture, readout, status=200, button=None, local=False):
         requests = []
         listener = lambda request: requests.append(request) if request.method == "POST" and urlsplit(request.url).path == urlsplit(route).path else None
@@ -150,9 +169,9 @@ class BrowserControls:
                                                urlsplit(response.url).path == urlsplit(route).path) as pending:
                     gesture()
                 response = pending.value
-                if urlsplit(route).path == "/api/mesh/import":
-                    self.assertEqual(len(self.mesh_responses), 1)
-                    observed = self.mesh_responses.pop()
+                if urlsplit(route).path in {"/api/mesh/import", "/api/exchange/open"}:
+                    self.assertEqual(len(self.file_responses), 1)
+                    observed = self.file_responses.pop()
                     self.assertEqual(observed["url"], response.url)
                     self.assertEqual(observed["status"], response.status)
                     result = observed["body"]
@@ -188,18 +207,24 @@ class BrowserControls:
                 "configure_column", "activate_configuration", "configure_aspects", "put_configuration_asset", "put_theme_variant"}:
             return self.parameter_controls(body, status)
         if route == "/api/export":
-            self.page.select_option("#export-format", body["format"])
-            self.page.fill("#export-path", body["path"])
+            document = self.raw_request("/api/document")
+            self.cdp_select("#export-format", body["format"])
+            self.cdp_text("#export-path", body["path"])
             if body["format"] == "step":
-                self.page.select_option("#export-step-scope", body.get("scope", "active"))
+                self.cdp_select("#export-step-scope", body.get("scope", "active"))
             if body.get("sketch"):
-                self.page.select_option("#export-sketch", body["sketch"])
-            result = self.perform(path, lambda: self.page.click("#export-submit"), "#export-result", status, "#export-submit")
+                self.cdp_select("#export-sketch", body["sketch"])
+            result = self.perform(path, lambda: self.cdp_click("#export-submit"), "#export-result", status, "#export-submit")
             if status == 200:
                 expect(self.page.locator("#export-result")).to_contain_text(result["sha256"])
                 expect(self.page.locator("#export-result")).to_contain_text(result["path"])
             else:
                 expect(self.page.locator("#export-result")).to_have_class("readout error")
+                expect(self.page.locator("#export-result")).to_contain_text(result["code"])
+                expect(self.page.locator("#export-result")).to_contain_text(result["error"])
+            self.assertEqual(self.raw_request("/api/document"), document)
+            print(f"CDP EXPORT {body['format']} {Path(body['path']).name}: mouse controls + keyboard; "
+                  f"HTTP {status}; document unchanged via API", flush=True)
             return result
         if route == "/api/mesh/import":
             query = parse_qs(urlsplit(path).query)
@@ -229,14 +254,25 @@ class BrowserControls:
             filename = query.get("filename", ["cube-step-open.step"])[0]
             control, readout = ("#open-step" if route == "/api/step/import" else "#open-document"), "#status-text"
             def choose_file():
-                self.page.set_input_files(control, {
-                    "name": filename, "mimeType": "application/octet-stream", "buffer": body,
-                })
+                if route == "/api/exchange/open":
+                    self.cdp_choose_file("label:has(#open-document)", filename, body)
+                else:
+                    self.page.set_input_files(control, {
+                        "name": filename, "mimeType": "application/octet-stream", "buffer": body,
+                    })
             result = self.perform(path, choose_file, readout, status, control)
             if status == 200:
                 expect(self.page.locator(readout)).to_contain_text("Opened STEP" if route == "/api/step/import" else filename)
+                document = self.raw_request("/api/document")
+                self.assertTrue(document["history"])
+                for field in ("name", "units", "material", "components"):
+                    self.assertEqual(document[field], result["document"][field])
             else:
                 expect(self.page.locator(readout)).to_contain_text(re.compile("failed|rejected|error", re.I))
+                if route == "/api/exchange/open":
+                    expect(self.page.locator(readout)).to_contain_text(result["error"])
+            if route == "/api/exchange/open":
+                print(f"CDP OPEN {filename}: mouse + intercepted chooser; HTTP {status}; API document observed", flush=True)
             return result
         if route in {"/api/insert/svg", "/api/insert/dxf"}:
             self.cdp_choose_file("#insert-file", body["name"], base64.b64decode(body["content"]))
@@ -499,7 +535,7 @@ class F7SelectionBrowser(BrowserControls, ledger.F7SelectionLedgerRows):
 class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
     def test_cmd_f7_format_export_step(self):
         _, raw = self.export("step", "cube-step-export.step")
-        self.cube_points(*ledger.read_step_vertices(raw))
+        self.solid_exchange(raw, "step")
 
     def native_open(self, filename):
         raw = ledger.open_format_source(filename)
@@ -520,7 +556,7 @@ class F7ExchangeBrowser(BrowserControls, ledger.F7ExchangeLedgerRows):
         self.native_open("sat-open.sat")
 
     def test_cmd_f7_format_open_fbx(self):
-        self.native_open("fbx-open.fbx")
+        super().test_cmd_f7_format_open_fbx()
 
 
 if __name__ == "__main__":

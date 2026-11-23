@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -551,6 +552,7 @@ class F7ConfigurationLedgerRows(F7HTTPTests):
 
 FIXTURES = Path(__file__).resolve().parents[1] / "phase1" / "fixtures" / "legal-import"
 LEGAL_HASHES = {
+    "f7-061/two-entities-dxf-open.dxf": "88251e9e067ce25594ab87553ad5445ba49b9954a4c8efc96fee6dcc7662a4db",
     "iges-open.igs": "c5878ca6ecdb6764fd994b698d03802725f17d2d99e75f8335774ff44cf39e51",
     "obj-open.obj": "82777bc3b5e0d1a6c2a8134e7486bf0e48d1312f4d3dec80609c5d176a60392b",
     "stl-open.stl": "fa23de20cd400b43da77099a900074409159f55b409e415665a14a7f1223af49",
@@ -630,6 +632,34 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         np.testing.assert_allclose(mesh.bounds, [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(mesh.volume, 1000, delta=1e-6)
 
+    def reader_evidence(self, name, release, raw, **details):
+        self.assertIsInstance(name, str)
+        self.assertTrue(name)
+        self.assertIsInstance(release, str)
+        self.assertTrue(release)
+        self.assertNotEqual(name, viewer._exchange.__name__)
+        print("READER " + json.dumps({"name": name, "version": release,
+              "sha256": hashlib.sha256(raw).hexdigest(), **details}, sort_keys=True), flush=True)
+
+    def solid_exchange(self, raw, format):
+        reader = read_step_vertices if format == "step" else read_iges_vertices
+        points, count = reader(raw)
+        self.cube_points(points, count)
+        self.assertEqual(points.shape, (8, 3))
+        text = raw.decode("ascii")
+        if format == "step":
+            schema = re.search(r"FILE_SCHEMA\s*\(\s*\(\s*'([^']+)'", text)[1]
+            self.assertTrue(schema.startswith("AUTOMOTIVE_DESIGN"), schema)
+            self.assertRegex(text, re.compile(r"FILE_DESCRIPTION\s*\(.*?'2;1'\s*\)", re.S))
+            format_version = {"envelope": "ISO-10303-21", "implementation_level": "2;1", "schema": schema}
+        else:
+            global_data = "".join(line[:72] for line in text.splitlines() if line[72] == "G")
+            self.assertEqual(global_data.split(",")[22].strip(), "11")
+            format_version = "IGES 5.3 (global version flag 11)"
+        self.reader_evidence(reader.__name__, "ledger-ascii-1", raw, units="mm", solids=count,
+                             vertices=len(points), distinct_corners=len(set(map(tuple, points))),
+                             format_version=format_version)
+
     def check_open(self, filename, raw, expected_exact=None):
         route = "/api/exchange/open?" + urlencode({"filename": filename})
         payload = self.request(route, raw)
@@ -643,7 +673,7 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                                    [[0, 0, 0], [10, 10, 10]], atol=1e-6, rtol=0)
         self.assertAlmostEqual(payload["volume"], 1000, delta=1e-6)
         bad = raw[:raw.rfind(b"\nf ")] if filename.endswith(".obj") else raw[:-80]
-        self.reject_request(route, bad)
+        return self.reject_request(route, bad)
 
     def export(self, format, filename, sketch=None):
         target = self.root / filename
@@ -655,12 +685,21 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         metadata = self.request("/api/export", arguments)
         self.assertEqual(self.session.document_signature(), before)
         raw = target.read_bytes()
+        self.assertEqual(metadata["path"], str(target))
+        self.assertEqual(metadata["size"], len(raw))
+        self.assertEqual(metadata["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(metadata["writer"]["module"], viewer._exchange.__name__)
+        self.assertEqual(metadata["writer"]["ocp_version"], version("cadquery-ocp-novtk"))
+        self.assertEqual(metadata["writer"]["unit"], "MM" if format == "iges" else "mm")
+        self.assertEqual(self.request("/api/document")["units"], "mm")
         print(f"EXPORT {filename} sha256={hashlib.sha256(raw).hexdigest()} metadata={metadata}")
         if format == "step":
             parent = self.root / "file.txt"
             parent.write_bytes(b"regular-file parent must remain unchanged")
             entries = set(self.root.iterdir())
-            self.reject_request("/api/export", {**arguments, "path": str(parent / filename)})
+            rejected = self.reject_request("/api/export", {**arguments, "path": str(parent / filename)})
+            self.assertEqual(rejected["code"], "export_failed")
+            self.assertRegex(rejected["error"], "File exists|Not a directory")
             self.assertTrue(parent.is_file())
             self.assertEqual(parent.read_bytes(), b"regular-file parent must remain unchanged")
             self.assertFalse((parent / filename).exists())
@@ -728,12 +767,19 @@ class F7ExchangeLedgerRows(F7HTTPTests):
                 if path == sibling:
                     sibling.unlink()
                 self.fail("could not make target unwritable")
-        self.reject_request("/api/export", {**arguments, "path": str(existing)})
+        rejected = self.reject_request("/api/export", {**arguments, "path": str(existing)})
+        self.assertEqual(rejected["code"], "export_failed")
+        if arguments["format"] == "step" and not os.access(existing, os.W_OK):
+            self.assertEqual(rejected["error"], f"destination file is not writable: {existing}")
+        else:
+            self.assertRegex(rejected["error"], "Permission denied|Operation not permitted|Read-only file system")
         self.assertEqual(existing.read_bytes(), old)
         self.assertEqual(hashlib.sha256(existing.read_bytes()).hexdigest(), digest)
         self.assertEqual(list(directory.iterdir()), [existing])
         if arguments["format"] == "step":
-            self.reject_request("/api/export", {**arguments, "path": str(directory / "new.step")})
+            rejected = self.reject_request("/api/export", {**arguments, "path": str(directory / "new.step")})
+            self.assertEqual(rejected["code"], "export_failed")
+            self.assertRegex(rejected["error"], "Permission denied|Operation not permitted|Read-only file system")
             self.assertEqual(existing.read_bytes(), old)
             self.assertEqual(list(directory.iterdir()), [existing])
         print(f"UNWRITABLE {arguments['format']} euid={os.geteuid()} via {mechanism}: "
@@ -767,7 +813,14 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.check_open("sat-open.sat", open_format_source("sat-open.sat"), expected_exact=True)
 
     def test_cmd_f7_format_open_fbx(self):
-        self.check_open("fbx-open.fbx", open_format_source("fbx-open.fbx"), expected_exact=False)
+        raw = open_format_source("fbx-open.fbx")
+        self.assertTrue(raw.startswith(b"; FBX 7.5.0 project file"))
+        self.assertIn(b"Created by the Open Asset Import Library (Assimp)", raw)
+        print("FBX SOURCE author=cmeel-assimp 6.0.5 license=CC0-1.0 "
+              f"native_version=7.5 sha256={hashlib.sha256(raw).hexdigest()}; NOT Autodesk-authored", flush=True)
+        rejected = self.check_open("fbx-open.fbx", raw, expected_exact=False)
+        self.assertEqual(rejected["code"], "invalid_exchange")
+        self.assertTrue(rejected["error"].startswith("FBX import rejected:"), rejected)
 
     def test_cmd_f7_format_open_iges(self):
         raw = self.fixture("iges-open.igs")
@@ -776,7 +829,7 @@ class F7ExchangeLedgerRows(F7HTTPTests):
 
     def test_cmd_f7_format_export_iges(self):
         _, raw = self.export("iges", "iges-export.igs")
-        self.cube_points(*read_iges_vertices(raw))
+        self.solid_exchange(raw, "iges")
 
     def test_cmd_f7_format_open_step(self):
         raw = self.request("/api/step/export?scope=active")
@@ -788,7 +841,7 @@ class F7ExchangeLedgerRows(F7HTTPTests):
 
     def test_cmd_f7_format_export_step(self):
         target, raw = self.export("step", "cube-step-export.step")
-        self.cube_points(*read_step_vertices(raw))
+        self.solid_exchange(raw, "step")
         self.cube_points(*read_step_vertices(self.request("/api/step/export?scope=active")))
         arguments = {"format": "step", "path": str(target)}
         for scope in ("active", "all"):
@@ -844,58 +897,112 @@ class F7ExchangeLedgerRows(F7HTTPTests):
         self.check_open("stl-open.stl", raw)
 
     def test_cmd_f7_format_export_obj(self):
-        path, _ = self.export("obj", "obj-export.obj")
+        path, raw = self.export("obj", "obj-export.obj")
         self.cube_mesh(trimesh.load(path, force="mesh", process=False))
+        self.reader_evidence("trimesh", trimesh.__version__, raw, units="unitless; mm export contract",
+                             format_version="OBJ: no encoded revision")
 
     def test_cmd_f7_format_export_stl(self):
-        path, _ = self.export("stl", "stl-export.stl")
+        path, raw = self.export("stl", "stl-export.stl")
         self.cube_mesh(trimesh.load(path, force="mesh", process=False))
+        self.assertGreaterEqual(len(raw), 84)
+        triangles = int(np.frombuffer(raw[80:84], dtype="<u4")[0])
+        self.assertGreater(triangles, 0)
+        self.assertEqual(len(raw), 84 + 50 * triangles)
+        self.reader_evidence("trimesh", trimesh.__version__, raw, units="unitless; mm export contract",
+                             format_version="binary STL; no encoded revision")
 
     def test_cmd_f7_format_export_3mf(self):
-        path, _ = self.export("3mf", "3mf-export.3mf")
+        path, raw = self.export("3mf", "3mf-export.3mf")
         self.cube_mesh(trimesh.load(path, force="mesh", process=False))
         with zipfile.ZipFile(path) as archive:
             model = ET.fromstring(archive.read("3D/3dmodel.model"))
             self.assertEqual(model.attrib["unit"], "millimeter")
+            ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+            self.assertEqual(model.tag, ns + "model")
+            objects = model.findall(ns + "resources/" + ns + "object")
+            items = model.findall(ns + "build/" + ns + "item")
+            self.assertEqual(len(objects), 1)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].attrib["objectid"], objects[0].attrib["id"])
+            self.assertNotIn("transform", items[0].attrib)
+        self.reader_evidence("trimesh", trimesh.__version__, raw, units="millimeter", objects=1,
+                             build_items=1, format_version="3MF Core namespace 2015/02")
 
     def test_cmd_f7_format_export_usd_usdz(self):
-        path, _ = self.export("usdz", "usd-export.usdz")
+        path, raw = self.export("usdz", "usd_usdz-export.usdz")
         stage = Usd.Stage.Open(str(path))
         self.assertEqual(UsdGeom.GetStageMetersPerUnit(stage), 0.001)
         meshes = [UsdGeom.Mesh(p) for p in stage.Traverse() if p.IsA(UsdGeom.Mesh)]
         self.assertEqual(len(meshes), 1)
+        self.assertEqual(len(list(stage.TraverseAll())), 1)
         mesh, = meshes
+        self.assertEqual(stage.GetDefaultPrim(), mesh.GetPrim())
+        self.assertEqual(list(mesh.GetFaceVertexCountsAttr().Get()), [3] * 12)
+        self.assertEqual(mesh.GetOrientationAttr().Get(), UsdGeom.Tokens.rightHanded)
         points = np.array(mesh.GetPointsAttr().Get())
         faces = np.array(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
         self.assertEqual(points.shape, (8, 3))
+        self.cube_points(points, 1)
         self.assertEqual(faces.shape, (12, 3))
         np.testing.assert_array_equal(np.array(UsdGeom.Xformable(mesh).ComputeLocalToWorldTransform(Usd.TimeCode.Default())), np.eye(4))
         self.cube_mesh(trimesh.Trimesh(points, faces, process=False))
+        center = points.mean(axis=0)
+        for a, b, c in points[faces]:
+            self.assertGreater(np.dot(np.cross(b - a, c - a), (a + b + c) / 3 - center), 0)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            self.assertEqual(archive.namelist(), ["body.usda"])
+            self.assertTrue(archive.read("body.usda").startswith(b"#usda 1.0\n"))
+        self.reader_evidence("OpenUSD", ".".join(map(str, Usd.GetVersion())), raw, units="mm",
+                             scene_nodes=1, vertices=8, faceVertexCounts=[3] * 12, format_version="USDA 1.0 in USDZ")
 
     def test_cmd_f7_format_open_dxf(self):
-        raw = self.fixture("two-entities-dxf-open.dxf")
-        self.dxf(raw, ("SEGMENT", "BORE"))
+        filename = "f7-061/two-entities-dxf-open.dxf"
+        raw = self.fixture(filename)
+        provenance = json.loads((FIXTURES / "f7-061/provenance.json").read_bytes())
+        self.assertEqual(provenance["filename"], Path(filename).name)
+        self.assertEqual(provenance["sha256"], LEGAL_HASHES[filename])
+        self.assertEqual(provenance["license"], "CC0-1.0")
+        self.assertEqual(provenance["author_tool"]["name"], "ezdxf")
+        self.assertEqual(provenance["author_tool"]["version"], "1.4.3")
+        self.assertEqual(provenance["author_tool"]["license"], "MIT")
+        self.assertEqual(provenance["units"], "mm")
+        doc = self.dxf(raw, ("LINE", "CIRCLE"))
+        self.assertEqual(doc.dxfversion, "AC1015")
+        self.assertEqual(provenance["native_version"], doc.dxfversion)
+        self.reader_evidence("ezdxf", ezdxf.__version__, raw, units="mm", entities=2, format_version=doc.dxfversion,
+                             provenance=provenance)
         route = "/api/exchange/open?filename=two-entities-dxf-open.dxf"
         result = self.request(route, raw)
         self.assertFalse(result["bodies"])
         sketch = result["sketch"]
-        self.assertEqual(set(sketch["source_layers"].values()), {"SEGMENT", "BORE"})
+        self.assertEqual(set(sketch["source_layers"].values()), {"LINE", "CIRCLE"})
+        self.assertEqual(len(sketch["lines"]), 1)
+        self.assertEqual(len(sketch["circles"]), 1)
+        self.assertEqual(self.request("/api/document")["units"], "mm")
         line, = sketch["lines"].values()
         np.testing.assert_allclose([sketch["points"][p] for p in line], [[0, 0], [20, 0]], atol=1e-9, rtol=0)
         circle, = sketch["circles"].values()
         np.testing.assert_allclose(sketch["points"][circle["center"]], [5, 5], atol=1e-9, rtol=0)
         self.assertEqual(circle["r"], 2)
-        self.reject_request(route, b"corrupt DXF")
+        rejected = self.reject_request(route, b"corrupt DXF")
+        self.assertEqual(rejected["code"], "invalid_exchange")
+        self.assertEqual(rejected["error"], "DXF import rejected: DXF has a truncated group pair")
 
     def test_cmd_f7_format_export_dxf(self):
         self.sketch()
-        _, raw = self.export("dxf", "dxf-export.dxf")
-        self.dxf(raw, ("LINE", "CIRCLE"))
+        _, raw = self.export("dxf", "two-entities-dxf-export.dxf")
+        doc = self.dxf(raw, ("LINE", "CIRCLE"))
+        self.assertEqual(doc.dxfversion, "AC1009")
+        self.reader_evidence("ezdxf", ezdxf.__version__, raw, units="mm", entities=2, format_version=doc.dxfversion)
 
     def test_cmd_f7_format_export_sketch_dxf(self):
         sketch = self.sketch()
-        _, raw = self.export("sketch-dxf", "sketch-export.dxf", sketch)
-        self.dxf(raw, ("LINE", "CIRCLE"))
+        _, raw = self.export("sketch-dxf", "two-entities-sketch-dxf-export.dxf", sketch)
+        doc = self.dxf(raw, ("LINE", "CIRCLE"))
+        self.assertEqual(doc.dxfversion, "AC1009")
+        self.reader_evidence("ezdxf", ezdxf.__version__, raw, units="mm", entities=2, layers=["LINE", "CIRCLE"],
+                             format_version=doc.dxfversion)
 
     def saved_insert(self, operation):
         self.request("/api/document/save", {})
