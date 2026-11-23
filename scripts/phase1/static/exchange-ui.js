@@ -185,9 +185,10 @@
       status("catalog-result", "exchange_insert_done", { name: entry_id });
     }));
     get("export-submit").addEventListener("click", () => run("export-result", async () => {
+      const format = get("export-format").value;
       const data = await post("/api/export", {
-        format: get("export-format").value, path: get("export-path").value,
-        sketch: get("export-sketch").value,
+        format, path: get("export-path").value,
+        ...(format === "step" ? { scope: get("export-step-scope").value } : { sketch: get("export-sketch").value }),
       });
       status("export-result", "exchange_export_done", data);
     }));

@@ -391,6 +391,13 @@ def _sat_body(body):
     return ("\n".join([*header, *records, "End-of-ACIS-data"]) + "\n").encode("ascii")
 
 
+def export_step(session, path, scope="active"):
+    path = Path(path)
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(f"destination file is not writable: {path}")
+    return _write(path, session.export_step(scope), "step", unit="mm", scope=scope)
+
+
 def export_body(session, path, format):
     """Export only the active body, without changing live BRep triangulation."""
     format = format.lower()

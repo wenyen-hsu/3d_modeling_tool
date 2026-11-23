@@ -6419,7 +6419,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("destination file path is required")
                 path = Path(path).expanduser().absolute()
                 format = data.get("format")
-                if format == "dxf":
+                if format == "step":
+                    result = _exchange.export_step(SESSION, path, data.get("scope", "active"))
+                elif format == "dxf":
                     result = _exchange.export_design_dxf(SESSION, path)
                 elif format == "dwg":
                     result = _exchange.export_design_dwg(SESSION, path)
