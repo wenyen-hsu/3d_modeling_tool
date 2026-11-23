@@ -1,0 +1,121 @@
+{
+  "files": {
+    "cube-step-open.step": {
+      "writer": {
+        "name": "standalone OCCT STEPControl_Writer",
+        "kernel_version": "7.9.3.1",
+        "binding": "cadquery-ocp-novtk",
+        "binding_version": "7.9.3.1.1",
+        "license": "LGPL-2.1-only WITH OCCT-exception-1.0"
+      },
+      "native_version": {
+        "envelope": "ISO-10303-21",
+        "implementation_level": "2;1",
+        "schema": "AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }"
+      },
+      "units": "mm",
+      "units_policy": "explicit SI_UNIT(.MILLI.,.METRE.)",
+      "postprocess": "Trailing ASCII whitespace trimmed from each line; no geometry or record changes",
+      "sha256": "c7005a7aa27f009feb27279f3da56c3b55be0d186728e6b3ded32f3f19fa7f33",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "rights": "Original geometry and generated fixture bytes authored by this project; dedicated to the public domain under CC0-1.0.",
+      "geometry": {
+        "kind": "cube",
+        "origin_mm": [
+          0,
+          0,
+          0
+        ],
+        "size_mm": [
+          10,
+          10,
+          10
+        ]
+      }
+    },
+    "stl-open.stl": {
+      "writer": {
+        "name": "ezdxf.addons.meshex.stl_dumps",
+        "version": "1.4.3",
+        "license": "MIT"
+      },
+      "native_version": "ASCII STL; no standardized revision field",
+      "units": "mm",
+      "units_policy": "unitless format; fixture coordinates are mm, scale_mm_per_unit=1",
+      "sha256": "d79b86ba444ce2f629880973df2108eec87c2bc5d71b95d3a6fb3b0142793aa0",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "rights": "Original geometry and generated fixture bytes authored by this project; dedicated to the public domain under CC0-1.0.",
+      "geometry": {
+        "kind": "cube",
+        "origin_mm": [
+          0,
+          0,
+          0
+        ],
+        "size_mm": [
+          10,
+          10,
+          10
+        ]
+      }
+    },
+    "iges-open.igs": {
+      "path": "../iges-open.igs",
+      "writer": {
+        "name": "OCCT IGESControl_Writer",
+        "version": "7.9 (embedded processor version)",
+        "source": "../generate.py; existing original fixture, not regenerated"
+      },
+      "native_version": "IGES 5.3 (global version flag 11)",
+      "units": "mm",
+      "units_policy": "explicit global MM unit",
+      "sha256": "c5878ca6ecdb6764fd994b698d03802725f17d2d99e75f8335774ff44cf39e51",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "rights": "Original geometry and generated fixture bytes authored by this project; dedicated to the public domain under CC0-1.0.",
+      "geometry": {
+        "kind": "cube",
+        "origin_mm": [
+          0,
+          0,
+          0
+        ],
+        "size_mm": [
+          10,
+          10,
+          10
+        ]
+      }
+    },
+    "obj-open.obj": {
+      "path": "../obj-open.obj",
+      "writer": {
+        "name": "project original Python OBJ author",
+        "version": "script-sha256:04dae080609af0885a273bf3992b73eeb416327679c85d2a52356262c31d5d51",
+        "source": "../generate.py; existing original fixture, not regenerated"
+      },
+      "native_version": "Wavefront OBJ; no standardized revision field",
+      "units": "mm",
+      "units_policy": "unitless format; original source comment declares mm, scale_mm_per_unit=1",
+      "sha256": "82777bc3b5e0d1a6c2a8134e7486bf0e48d1312f4d3dec80609c5d176a60392b",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "rights": "Original geometry and generated fixture bytes authored by this project; dedicated to the public domain under CC0-1.0.",
+      "geometry": {
+        "kind": "cube",
+        "origin_mm": [
+          0,
+          0,
+          0
+        ],
+        "size_mm": [
+          10,
+          10,
+          10
+        ]
+      }
+    }
+  }
+}

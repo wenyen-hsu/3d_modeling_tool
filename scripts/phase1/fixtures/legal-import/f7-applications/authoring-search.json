@@ -1,0 +1,947 @@
+{
+  "sources": [
+    {
+      "repository": "https://github.com/assimp/assimp",
+      "commit": "93fe5d82fb206e850a21809bf45800ae00b17fc7",
+      "license_checked": "BSD-3-Clause; explicit exception only for test/models-nonbsd",
+      "finding": "Three small FBX candidates probed; binary unsupported, multiple/transformed nodes rejected. Maya cube from ufbx is simpler."
+    },
+    {
+      "repository": "https://github.com/ufbx/ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "license_checked": "MIT OR Unlicense; root LICENSE/README read, no separate data override found",
+      "finding": "Five candidates probed. Selected unmodified Maya 2019 ASCII cube; six quads require Assimp triangulation. Other constraints unchanged."
+    },
+    {
+      "repository": "https://github.com/cadmpeg/cadmpeg",
+      "commit": "a68fa28ed21a80317a21bdb317ca462e0cdb2039",
+      "license_checked": "Apache-2.0; corpus has separate donation/NIST rules",
+      "finding": "No tracked .sat/.sab specimens. Sphere seed says Autodesk Neutron but is explicitly generated synthetic text; not evidence of Autodesk authorship and has curved geometry/ASM terminator."
+    },
+    {
+      "repository": "https://github.com/monozukuri-ai/cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "license_checked": "Repository MIT; corpus ezdxf files MIT; NIST notice includes third-party caveat",
+      "finding": "All 23 tracked SAT files probed. Three MIT ODA ACIS Builder SDK samples are accepted, but do not establish real commercial CAD application authorship. Two planar academic GICL ACIS Healer variants are accepted, but commercial-app authorship and specific redistribution rights are not established. Other NIST files reject as recorded."
+    },
+    {
+      "repository": "https://github.com/mozman/ezdxf",
+      "commit": "8893485f804c9370a4932d1d7b805a8c0c20e20b",
+      "license_checked": "MIT; test conftest explicitly MIT",
+      "finding": "Read tests/test_05_tools/conftest.py: SAT_400/SAT_700/PRISM headers name Open Design Alliance ACIS Builder; these are the same SDK specimens mirrored by cq-acis. Also extracted all 3DSOLIDs from 3dsolids.dxf and torus_r2000/2004/2007/2010.dxf. Accepted planar shapes still identify only the SDK, not a commercial application; curved shapes reject."
+    },
+    {
+      "repository": "https://github.com/FreeCAD/FreeCAD",
+      "commit": "908196946fc947024acdc99e7f3e837a9a91f9a3",
+      "license_checked": "Root LICENSE LGPL-2.1, not a blanket permissive sample grant",
+      "finding": "Full tracked tree searched case-insensitively for .sat/.sab and ACIS data paths; no such sample files found. Archives and other branches not exhaustively searched."
+    },
+    {
+      "repository": "https://github.com/Open-Cascade-SAS/OCCT",
+      "commit": "4dbfdcc448c0b3e565488afcd626c84483172db9",
+      "license_checked": "Root LICENSE_LGPL_21.txt; not a blanket permissive sample grant",
+      "finding": "Full tracked data/tests tree searched case-insensitively for .sat/.sab files: none found. No separate commercial/private ACIS data packs accessed."
+    }
+  ],
+  "candidates": [
+    {
+      "repository": "ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "path": "data/maya_cube_7500_ascii.fbx",
+      "license": "MIT OR Unlicense (repository LICENSE; no per-data override found)",
+      "size": 13640,
+      "sha256": "00a26466be678131f143a1fa29804eab09a7520f40787c7dc51f5b4bb9e6b98c",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2019.2"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "FBX import requires indexed triangles"
+      }
+    },
+    {
+      "repository": "ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "path": "data/maya_cube_7100_ascii.fbx",
+      "license": "MIT OR Unlicense (repository LICENSE; no per-data override found)",
+      "size": 13396,
+      "sha256": "631de3ea068cbe8aa586d808cd72c08a901a719bb2cedd7899fa72dd4d74989a",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2019.2"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "FBX import requires indexed triangles"
+      }
+    },
+    {
+      "repository": "ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "path": "data/maya_cube_7400_ascii.fbx",
+      "license": "MIT OR Unlicense (repository LICENSE; no per-data override found)",
+      "size": 13640,
+      "sha256": "718cb857b85c9e97a57e2eba72d519e230a05cdc29bfa1efe6764d4643720243",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2019.2"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"201900\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "FBX import requires indexed triangles"
+      }
+    },
+    {
+      "repository": "ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "path": "data/maya_cube_7500_binary.fbx",
+      "license": "MIT OR Unlicense (repository LICENSE; no per-data override found)",
+      "size": 24560,
+      "sha256": "d80844d7978fd3dc49d779e098fd2ea8a1524ad125c88939edba70ca3eb9d13c",
+      "creator": [],
+      "autodesk_markers": [
+        "\ufffd\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000B\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u001a\u0000\u0000\u0000Original|ApplicationVendorS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\b\u0000\u0000\u0000Autodesk@\u0006\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000<\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u0018\u0000\u0000\u0000Original|ApplicationNameS\u0007\u0000\u0000\u0000KStri",
+        "\ufffd\u0006\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000A\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u001b\u0000\u0000\u0000Original|ApplicationVersionS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0006\u0000\u0000\u0000201900\u0002\u0007\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000M\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u0015\u0000\u0000\u0000Original|DateTime_GMTS\b\u0000\u0000\u0000DateTimeS\u0000",
+        "\b\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000C\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u001b\u0000\u0000\u0000LastSaved|ApplicationVendorS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\b\u0000\u0000\u0000Autodeskj\b\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000=\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u0019\u0000\u0000\u0000LastSaved|ApplicationNameS\u0007\u0000\u0000\u0000KStr",
+        "\b\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000B\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u001c\u0000\u0000\u0000LastSaved|ApplicationVersionS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0006\u0000\u0000\u0000201900.\t\u0000\u0000\u0000\u0000\u0000\u0000\u0005\u0000\u0000\u0000\u0000\u0000\u0000\u0000N\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0001PS\u0016\u0000\u0000\u0000LastSaved|DateTime_GMTS\b\u0000\u0000\u0000DateTimeS"
+      ],
+      "binary": true,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "UnicodeDecodeError",
+        "reason": "'ascii' codec can't decode byte 0xe4 in position 27: ordinal not in range(128)"
+      }
+    },
+    {
+      "repository": "ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "path": "data/motionbuilder_cube_7700_ascii.fbx",
+      "license": "MIT OR Unlicense (repository LICENSE; no per-data override found)",
+      "size": 70665,
+      "sha256": "f927cccfbbd6c9ce7dfb22f3950ab3f3c6176032fb661783695f587317ff0d3c",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2020.3"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"MotionBuilder\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"2023\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"MotionBuilder\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"2023\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "FBX import requires indexed triangles"
+      }
+    },
+    {
+      "repository": "assimp",
+      "commit": "93fe5d82fb206e850a21809bf45800ae00b17fc7",
+      "path": "test/models/FBX/box.fbx",
+      "license": "BSD-3-Clause (repository LICENSE)",
+      "size": 17200,
+      "sha256": "ad2d79fe89d4d646bc7930dc952eb28e69976a321b387bf7851ecd3f37e667f8",
+      "creator": [],
+      "autodesk_markers": [
+        "ndS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000I\u0004\u0000\u0000\u0005\u0000\u0000\u0000:\u0000\u0000\u0000\u0001PS\u001a\u0000\u0000\u0000Original|ApplicationVendorS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\ufffd\u0004\u0000\u0000\u0005\u0000\u0000\u00008\u0000\u0000\u0000\u0001PS\u0018\u0000\u0000\u0000Original|ApplicationNameS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\ufffd\u0004\u0000",
+        "\u0000\u0005\u0000\u0000\u0000;\u0000\u0000\u0000\u0001PS\u001b\u0000\u0000\u0000Original|ApplicationVersionS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\u001c\u0005\u0000\u0000\u0005\u0000\u0000\u00006\u0000\u0000\u0000\u0001PS\u0015\u0000\u0000\u0000Original|DateTime_GMTS\b\u0000\u0000\u0000DateTimeS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000[\u0005\u0000\u0000\u0005",
+        "dS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\ufffd\u0005\u0000\u0000\u0005\u0000\u0000\u0000;\u0000\u0000\u0000\u0001PS\u001b\u0000\u0000\u0000LastSaved|ApplicationVendorS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\u001e\u0006\u0000\u0000\u0005\u0000\u0000\u00009\u0000\u0000\u0000\u0001PS\u0019\u0000\u0000\u0000LastSaved|ApplicationNameS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000h\u0006",
+        "\u0000\u0000\u0005\u0000\u0000\u0000<\u0000\u0000\u0000\u0001PS\u001c\u0000\u0000\u0000LastSaved|ApplicationVersionS\u0007\u0000\u0000\u0000KStringS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\ufffd\u0006\u0000\u0000\u0005\u0000\u0000\u00007\u0000\u0000\u0000\u0001PS\u0016\u0000\u0000\u0000LastSaved|DateTime_GMTS\b\u0000\u0000\u0000DateTimeS\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000S\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+      ],
+      "binary": true,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "UnicodeDecodeError",
+        "reason": "'ascii' codec can't decode byte 0xe8 in position 23: ordinal not in range(128)"
+      }
+    },
+    {
+      "repository": "assimp",
+      "commit": "93fe5d82fb206e850a21809bf45800ae00b17fc7",
+      "path": "test/models/FBX/close_to_identity_transforms.fbx",
+      "license": "BSD-3-Clause (repository LICENSE)",
+      "size": 88301,
+      "sha256": "98aca32e26f1c1f35a167f0a6cbb6a04a1af3d6fd3392411bb76ca7d9a532274",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2018.1.1"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"201800\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"Maya\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"201800\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      }
+    },
+    {
+      "repository": "assimp",
+      "commit": "93fe5d82fb206e850a21809bf45800ae00b17fc7",
+      "path": "test/models/FBX/embedded_ascii/box.FBX",
+      "license": "BSD-3-Clause (repository LICENSE)",
+      "size": 602377,
+      "sha256": "88ce2946d940ff4d532d2c80cef6af1c0b3d67c527bb854c29e8afa37abdb87c",
+      "creator": [
+        "FBX SDK/FBX Plugins version 2018.1"
+      ],
+      "autodesk_markers": [
+        "\t\t\tP: \"Original|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"Original|ApplicationName\", \"KString\", \"\", \"\", \"3ds Max\"",
+        "\t\t\tP: \"Original|ApplicationVersion\", \"KString\", \"\", \"\", \"2018\"",
+        "\t\t\tP: \"LastSaved|ApplicationVendor\", \"KString\", \"\", \"\", \"Autodesk\"",
+        "\t\t\tP: \"LastSaved|ApplicationName\", \"KString\", \"\", \"\", \"3ds Max\"",
+        "\t\t\tP: \"LastSaved|ApplicationVersion\", \"KString\", \"\", \"\", \"2018\""
+      ],
+      "binary": false,
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "FBX import requires one untransformed mesh scene node"
+      }
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/ezdxf/cube_sat_400.sat",
+      "license": "MIT (upstream ezdxf)",
+      "size": 4805,
+      "sha256": "df16f4f2d7199846dbbb388aaf9fcf780c55d58a1e6bce2753ca110f58af48fe",
+      "header": "[b'400 0 1 0 ', b'33 Open Design Alliance ACIS Builder 12 ACIS 32.0 NT 24 Thu May 12 15:03:31 2022 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "400 0 1 0 ",
+        "33 Open Design Alliance ACIS Builder 12 ACIS 32.0 NT 24 Thu May 12 15:03:31 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 469097432.99999994
+      },
+      "authoring_disposition": "Reference SDK header only: Open Design Alliance ACIS Builder; no commercial CAD application provenance. Not relabelled."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/ezdxf/cube_sat_700.sat",
+      "license": "MIT (upstream ezdxf)",
+      "size": 5795,
+      "sha256": "d578e83551d7990c133025966980431f443890d1741f682466853082381ad533",
+      "header": "[b'700 0 1 0 ', b'@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Sat Apr 23 14:35:11 2022 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Sat Apr 23 14:35:11 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 469097432.99999994
+      },
+      "authoring_disposition": "Reference SDK header only: Open Design Alliance ACIS Builder; no commercial CAD application provenance. Not relabelled."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/ezdxf/prism_sat_700.sat",
+      "license": "MIT (upstream ezdxf)",
+      "size": 8606,
+      "sha256": "6cc9e60133375cbaba0015691dd3cccde801b18f14fa4f2bb424d1f454bfd0aa",
+      "header": "[b'700 0 1 0 ', b'@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Sat Apr 23 14:32:04 2022 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Sat Apr 23 14:32:04 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 20.493389172734968
+      },
+      "authoring_disposition": "Reference SDK header only: Open Design Alliance ACIS Builder; no commercial CAD application provenance. Not relabelled."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/arm_blnk/arm_blnk.features.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 11882,
+      "sha256": "7c59a6bdb6fb4caa0e06233d82ff9ec88d110cb86529d6abb85350f4ada11ea0",
+      "header": "[b'600 0 2 0           ', b'24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:48 2001 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 2 0           ",
+        "24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:48 2001 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/arm_blnk/arm_blnk.hh.f.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 13450,
+      "sha256": "871b59ed53447fe6b928b8f8b6134097f9c2c4dbb033a9ec8180417b76af9499",
+      "header": "[b'700 0 2 0           ', b'24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:41 2002 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 2 0           ",
+        "24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:41 2002 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/arm_blnk/arm_blnk.hh.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 5951,
+      "sha256": "764059b6654925ea429a0a498cd90ed061155279c7d3bca5a31ac35c79304913",
+      "header": "[b'600 0 1 0           ', b'87 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/arm_blnk/arm_blnk.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:16 2002 ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 1 0           ",
+        "87 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/arm_blnk/arm_blnk.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:16 2002 ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 24.171000000000003
+      },
+      "authoring_disposition": "Academic GICL ACIS Healer, not established commercial application. NIST corpus warning does not clear specific third-party rights; not vendored."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/arm_blnk/arm_blnk.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 4709,
+      "sha256": "d3477a71195fc5650975314551bf621def89fdbd1752602d9bc6e12a279a0d2d",
+      "header": "[b'105 128 1 0                             ', b'body $-1 $1 $-1 $2 #', b'lump $-1 $-1 $3 $0 #']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "105 128 1 0                             ",
+        "body $-1 $1 $-1 $2 #",
+        "lump $-1 $-1 $3 $0 #"
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/armblnk/armblnk.features.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 11882,
+      "sha256": "dce78b481f900cb4b7524228d3a36743f4d7601506984617df7d26eac647b6f7",
+      "header": "[b'600 0 2 0           ', b'24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:47 2001 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 2 0           ",
+        "24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:47 2001 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/armblnk/armblnk.hh.f.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 13436,
+      "sha256": "6b29b6b9869d09c9ba61f097528531f16aaba660f6d615847e1141e9216e98e4",
+      "header": "[b'700 0 2 0           ', b'24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:40 2002 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 2 0           ",
+        "24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:40 2002 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/armblnk/armblnk.hh.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 5949,
+      "sha256": "f4414d7ec34c3f237bd4252e29701725e1b02f821e589f8ebd8c891ca73c81ce",
+      "header": "[b'600 0 1 0           ', b'85 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/armblnk/armblnk.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:15 2002 ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 1 0           ",
+        "85 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/armblnk/armblnk.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:15 2002 ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 24.171000000000003
+      },
+      "authoring_disposition": "Academic GICL ACIS Healer, not established commercial application. NIST corpus warning does not clear specific third-party rights; not vendored."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/armblnk/armblnk.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 4709,
+      "sha256": "d3477a71195fc5650975314551bf621def89fdbd1752602d9bc6e12a279a0d2d",
+      "header": "[b'105 128 1 0                             ', b'body $-1 $1 $-1 $2 #', b'lump $-1 $-1 $3 $0 #']",
+      "surface_types": [
+        "plane-surface"
+      ],
+      "header_lines": [
+        "105 128 1 0                             ",
+        "body $-1 $1 $-1 $2 #",
+        "lump $-1 $-1 $3 $0 #"
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/boeing_part/boeing_part.features.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 428556,
+      "sha256": "3fab97df80e6467161de34478a5dd3a935fd5aec9be96bf29ce830c8ac63efb0",
+      "header": "[b'600 0 2 0           ', b'24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:58:22 2001 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 2 0           ",
+        "24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:58:22 2001 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/boeing_part/boeing_part.hh.f.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 496861,
+      "sha256": "9409b777160b141b88dcb13b71f7fa506115498c204bcdaa9ed7108bd40e2b3c",
+      "header": "[b'700 0 2 0           ', b'24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:47:20 2002 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 2 0           ",
+        "24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:47:20 2002 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/boeing_part/boeing_part.hh.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 233648,
+      "sha256": "590034f1ff475f4df1a73aebe0a23f271e6cae1c01f7926bcd5d3a95fdac2b93",
+      "header": "[b'600 0 1 0           ', b'93 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/boeing_part/boeing_part.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:21 2002 ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 1 0           ",
+        "93 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/boeing_part/boeing_part.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:21 2002 ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT import requires planar faces"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/boeing_part/boeing_part.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 196231,
+      "sha256": "2d8b268fce24e2835ab2d427d7197e67a902403f3598844d9fd38e55090701a2",
+      "header": "[b'105 4361 1 0                            ', b'body $1 $2 $-1 $3 #', b'hook-cog-attrib $-1 $4 $-1 $0 2 3 1 1 4 4 #']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "105 4361 1 0                            ",
+        "body $1 $2 $-1 $3 #",
+        "hook-cog-attrib $-1 $4 $-1 $0 2 3 1 1 4 4 #"
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/new_demo_us/new_demo_us.features.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 267810,
+      "sha256": "951c3cd1d363a9c70d62e23a96d2dcfd1e64d4663fc7361e6d6f85ed72eb6b86",
+      "header": "[b'600 0 2 0           ', b'24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:45 2001 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 2 0           ",
+        "24 FBMach with ACIS - 6.0.3 13 ACIS 6.0.3 NT 24 Thu May 24 11:57:45 2001 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/new_demo_us/new_demo_us.hh.f.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 335562,
+      "sha256": "4e231feb105be7a1152ccceffe090797e6cf1a860837e9478f843d604cb353cd",
+      "header": "[b'700 0 2 0           ', b'24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:38 2002 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 2 0           ",
+        "24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:38 2002 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/new_demo_us/new_demo_us.hh.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 153638,
+      "sha256": "ea49785631b2a9acbd1fd91ffa26a40fec545b63f4b1388266001c13bac7b06f",
+      "header": "[b'600 0 1 0           ', b'93 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/new_demo_us/new_demo_us.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:13 2002 ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 1 0           ",
+        "93 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/new_demo_us/new_demo_us.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:13 2002 ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT import requires planar faces"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/new_demo_us/new_demo_us.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 132775,
+      "sha256": "96cad81f4f4a95382ba1b60dfbc8d94eb0db589aac1ed349d5500b51e0eaca56",
+      "header": "[b'105 3015 1 0                            ', b'body $1 $2 $-1 $3 #', b'f_body-lwd-attrib $-1 $4 $-1 $0 #']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "105 3015 1 0                            ",
+        "body $1 $2 $-1 $3 #",
+        "f_body-lwd-attrib $-1 $4 $-1 $0 #"
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/simple_boeing_part/simple_boeing_part.features.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 238828,
+      "sha256": "c9f3ea8889299fea7415249b53324a7a2cdf0b492e238e4e8d4c1dbc95f1847b",
+      "header": "[b'600 0 3 0           ', b'5 FBGUI 13 ACIS 6.0.3 NT 24 Thu Jun 19 19:13:50 2003 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 3 0           ",
+        "5 FBGUI 13 ACIS 6.0.3 NT 24 Thu Jun 19 19:13:50 2003 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT import requires planar faces"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/simple_boeing_part/simple_boeing_part.hh.f.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 420374,
+      "sha256": "91d59cac8e7784a4a8f570e6078e947ae988686bd0846e57d7dfe2047ee107a4",
+      "header": "[b'700 0 2 0           ', b'24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:56 2002 ', b'1 9.9999999999999995e-007 1e-010 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "700 0 2 0           ",
+        "24 FBMach with ACIS - 7.0.3 13 ACIS 7.0.3 NT 24 Thu May 09 10:46:56 2002 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "too many values to unpack (expected 1)"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/simple_boeing_part/simple_boeing_part.hh.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 208881,
+      "sha256": "f042724ac086c8d4d80e6c5730396719ab7af7bf68e69a43eda264a8e903da22",
+      "header": "[b'600 0 1 0           ', b'107 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/simple_boeing_part/simple_boeing_part.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:18 2002 ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "600 0 1 0           ",
+        "107 GICL ACIS Healer - Source: /gicl/data5/repository/ACIS/NIST/simple_boeing_part/simple_boeing_part.sat - 6 0 18 ACIS 6.0.3 Solaris 24 Sun Apr 14 00:06:18 2002 ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT import requires planar faces"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cq-acis",
+      "commit": "af08272b886504a3d7872f9d21216841bf8de538",
+      "path": "corpus/data/nist/simple_boeing_part/simple_boeing_part.sat",
+      "license": "NIST notice with third-party caveat; not cleared for vendoring",
+      "size": 175965,
+      "sha256": "04b7356462eb35ca79db51cd65e1468dda4d94f5499f12c844959e10354334a5",
+      "header": "[b'105 4024 1 0                            ', b'body $1 $2 $-1 $3 #', b'hook-cog-attrib $-1 $4 $-1 $0 2 81 1 1 4 4 #']",
+      "surface_types": [
+        "cone-surface",
+        "plane-surface"
+      ],
+      "header_lines": [
+        "105 4024 1 0                            ",
+        "body $1 $2 $-1 $3 #",
+        "hook-cog-attrib $-1 $4 $-1 $0 2 81 1 1 4 4 #"
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      },
+      "authoring_disposition": "Not compatible with present product subset; NIST-specific redistribution also unverified."
+    },
+    {
+      "repository": "cadmpeg",
+      "commit": "a68fa28ed21a80317a21bdb317ca462e0cdb2039",
+      "path": "crates/cadmpeg-fuzz/seeds/sat_container/text_sphere",
+      "license": "Apache-2.0 synthetic, NOT real Autodesk author despite header",
+      "size": 389,
+      "sha256": "77def74217826845d623413a2daa2a7b6dbd0317bc61b1a984d1414f768f7a23",
+      "header": "[b'23200 0 2 2 ', b'16 Autodesk Neutron 21 ASM 232.4.0.65535 OSX 9 Synthetic ', b'1 9.999999999999999547e-07 1.000000000000000036e-10 ']",
+      "surface_types": [
+        "sphere-surface"
+      ],
+      "header_lines": [
+        "23200 0 2 2 ",
+        "16 Autodesk Neutron 21 ASM 232.4.0.65535 OSX 9 Synthetic ",
+        "1 9.999999999999999547e-07 1.000000000000000036e-10 "
+      ],
+      "product_before_fix": {
+        "accepted": false,
+        "type": "ValueError",
+        "reason": "SAT is missing End-of-ACIS-data"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "examples/acistools/3dsolids.dxf",
+      "entity_index": 0,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Fri May 13 10:01:59 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "70a6ad3ec7bdda1429672fa58da547a7e98b062a0b08dbf0ac6ed82fea0e76a2",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 874.9999999999999
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "examples/acistools/3dsolids.dxf",
+      "entity_index": 1,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Fri May 13 10:01:59 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "d026094e5930b57b26fa347407dd44350d077956387eb0299b39b6cbad749de3",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": true,
+        "volume": 962.027160493827
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "examples/acistools/3dsolids.dxf",
+      "entity_index": 2,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Fri May 13 10:01:59 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "32f447dc15415cc84ad7d5b48e132089b7bc91268b37320455b0ccab75e268b7",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires straight face edges"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "examples/acistools/3dsolids.dxf",
+      "entity_index": 3,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Fri May 13 10:01:59 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "b148de62feca7b12eef71a0527a62116945e040277a8236f17e4cff80fd6896d",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires planar faces"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "exploration/acis/torus_r2000.dxf",
+      "entity_index": 0,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "400 0 1 0 ",
+        "33 Open Design Alliance ACIS Builder 12 ACIS 32.0 NT 24 Tue Apr 26 10:26:08 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "d719ac463609f9024f2ef2e0311e77a0afe7a0fdad27195af18c9e2dc38d8654",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires planar faces"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "exploration/acis/torus_r2004.dxf",
+      "entity_index": 0,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "20800 13 2 0 ",
+        "@33 Open Design Alliance ACIS Builder @14 ACIS 208.00 NT @24 Tue Apr 26 10:25:55 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "c502b66052700ffaa8fc5a32af0d94a28b85e0b38a448fb14be3028b3ed5d01e",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires planar faces"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "exploration/acis/torus_r2007.dxf",
+      "entity_index": 0,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Tue Apr 26 10:25:44 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "c18074a17e88ea60e7f0908fcfdcb5cae38e8bcffd32c33ec89bf6a8805fe001",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires planar faces"
+      }
+    },
+    {
+      "repository": "ezdxf",
+      "path": "exploration/acis/torus_r2010.dxf",
+      "entity_index": 0,
+      "type": "3DSOLID",
+      "license": "MIT",
+      "header": [
+        "700 0 1 0 ",
+        "@33 Open Design Alliance ACIS Builder @12 ACIS 32.0 NT @24 Tue Apr 26 10:25:26 2022 ",
+        "1 9.9999999999999995e-007 1e-010 "
+      ],
+      "extracted_sat_sha256": "5202ea3e30e2cfb2eac73a64e70761e5bcf5ddc3b44eff10552d56d5449413c0",
+      "authoring_disposition": "Header identifies only Open Design Alliance ACIS Builder SDK; no verified commercial CAD application.",
+      "product_before_fix": {
+        "accepted": false,
+        "reason": "SAT import requires planar faces"
+      }
+    }
+  ],
+  "remaining_gap": {
+    "item": "Commercial ACIS CAD application-authored SAT",
+    "why": "No checked sample has BOTH verified lawful sample redistribution/commercial-application provenance AND compatibility with the current planar straight-edged single-shell SAT subset. Compatible MIT ODA SDK samples are not rebranded as application exports; compatible academic healed NIST specimens have unresolved specific rights/application provenance. Existing original ezdxf fixture remains transparently labelled."
+  },
+  "scope": "Pinned tracked HEADs and listed embedded DXF payloads, not an exhaustive search of all history, arbitrary archives, commercial systems or the internet."
+}
