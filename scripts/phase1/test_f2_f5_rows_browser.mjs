@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import ViewDisplay from "./static/view-display.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const python = process.env.PYTHON || join(root, ".venv/bin/python");
@@ -231,6 +232,7 @@ async function check(selector, checked) {
 }
 async function load(name) {
   await start();
+  await cdp.evaluate(`if (location.origin === ${JSON.stringify(url)}) localStorage.removeItem(${JSON.stringify(ViewDisplay.KEY)})`);
   await cdp.send("Page.navigate", { url: "about:blank" });
   await until(async () => cdp.evaluate("location.href==='about:blank' && document.readyState==='complete'"), "fresh page");
   await request("/api/document/open", { document: documents[name] });
