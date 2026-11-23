@@ -533,11 +533,29 @@ class F7Round2Rows(ledger.F7ConfigurationLedgerRows):
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_components_and_hierarchy_external_component(self):
         data = self.link_fixture()
-        data["source"] = "DOC-MISSING"
-        result = self.reject_request("/api/assembly", {"action": "external_component", **data},
-                                     "not a supported CAD workbench document")
-        self.assertEqual(result["code"], "invalid_document")
+        for reference in ("DOC-MISSING", "", None):
+            with self.subTest(source=reference):
+                result = self.reject_request("/api/assembly", {
+                    "action": "external_component", **data, "source": reference},
+                    f"external source {reference!r} could not be resolved")
+                self.assertEqual(result["code"], "external_source_unresolved")
+                self.assertNotIn("C2", self.session.components)
+        path = self.saved.parent / "published-source.cadworkbench.json"
+        path.write_bytes(b"{")
+        result = self.reject_request("/api/assembly", {
+            "action": "external_component", **data, "source": str(path)},
+            "document JSON is invalid or truncated")
+        self.assertEqual(result["code"], "invalid_json")
+        self.assertEqual(path.read_bytes(), b"{")
         self.assertNotIn("C2", self.session.components)
+        raw = json.dumps(data["source"]).encode()
+        path.write_bytes(raw)
+        self.request("/api/assembly", {"action": "external_component", **data, "source": str(path)})
+        self.assertEqual(self.session.components["C2"]["external"]["source_id"], data["source"]["link_source_id"])
+        self.assertEqual(path.read_bytes(), raw)
+        props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(self.session.component_bodies["C2"].raw, props)
+        self.assertAlmostEqual(props.Mass(), 1000, delta=1e-6)
 
     def test_cmd_as_cmdp_as_assemblies_inspection_exchange_components_and_hierarchy_insert_component(self):
         data = self.link_fixture()

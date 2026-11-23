@@ -2619,6 +2619,17 @@ class Session:
             kind = reference["kind"]
 
         doc = data.get("source")
+        if doc is None or isinstance(doc, str):
+            try:
+                if not doc:
+                    raise ValueError("empty source reference")
+                with Path(doc).expanduser().open("rb") as source:
+                    raw = source.read(MAX_DOCUMENT_BYTES + 1)
+            except (OSError, ValueError) as exc:
+                raise DocumentError(
+                    "external_source_unresolved", f"external source {doc!r} could not be resolved"
+                ) from exc
+            doc = _parse_document_bytes(raw)
         version, revision = _validate_document_envelope(doc)
         _validate_document_shapes(doc)
         if version == LEGACY_DOCUMENT_VERSION or doc.get("units") != "mm" or "link_source_id" not in doc:
