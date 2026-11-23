@@ -22,7 +22,8 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_surface_patch import DEGENERATE_RULED, INTERIOR_PATCH, ROWS, VALIDATION_FIXTURES  # noqa: E402
+from test_surface_patch import (DEGENERATE_RULED, INTERIOR_PATCH, ROWS, VALIDATION_FIXTURES,  # noqa: E402
+                                boundary_frame, joined_patch_fixture)
 
 
 def sq(x0, y0, x1, y1, z=0):
@@ -129,6 +130,10 @@ for grade in ("g0", "g1", "g2"):
         {**(EXTRA_CASES[test]["create"][3] if grade == "g2" else CASES[test][3]), "face_id": 0},
         {"source_body_ids": ["$2"], "face_id": "$deleted_face", "continuity": grade},
     )
+for grade in ("g0", "g1"):
+    EXTRA_CASES[f"test_continuity_{grade}"]["joined-boundary"] = (
+        [], "op", "surface_continuity_patch", {}, {},
+    )
 
 
 def main():
@@ -197,10 +202,12 @@ def main():
                     frames = next(b for b in api("/api/session")[1]["bodies"] if b["id"] == ident)["mesh"]["face_frames"]
                     return [next(f["id"] for f in frames if abs(f["centroid"][axis] - value) < 1e-6 and f["normal"][axis] > .999)]
 
-                def run_ui(panel, op, params, selected_body=None, rejection=None, selected_edge=None):
+                def run_ui(panel, op, params, selected_body=None, rejection=None, selected_edge=None,
+                           selected_boundary=None):
                     host = "#native-brep-panel" if panel == "op" else "#native-analysis-panel"
                     picker = "#native-brep-op" if panel == "op" else "#native-analysis-op"
-                    page.select_option(picker, op)
+                    if selected_boundary is None:
+                        page.select_option(picker, op)
                     for name, value in params.items():
                         field = page.locator(f"#native-brep-{name}" if panel == "op" else f"{host} [data-param='{name}']")
                         text = json.dumps(value) if isinstance(value, (list, dict)) else str(value)
@@ -217,7 +224,7 @@ def main():
                         field.locator("xpath=../following-sibling::button[1]").click()
                         expect(field).to_have_value(json.dumps(selected_edge, separators=(",", ":")))
                     apply = page.locator(f"{host} button[type=submit]")
-                    if rejection is not None or selected_edge is not None:
+                    if rejection is not None or selected_edge is not None or selected_boundary is not None:
                         endpoint = "/api/session/apply" if panel == "op" else "/api/session/analyze"
                         with page.expect_response(lambda response: response.url == base + endpoint) as applied:
                             apply.click()
@@ -227,6 +234,8 @@ def main():
                             assert response.request.post_data_json[args_key]["source_body_ids"] == [selected_body]
                         if selected_edge is not None:
                             assert response.request.post_data_json[args_key]["edge_ref"] == selected_edge
+                        if selected_boundary is not None:
+                            assert response.request.post_data_json[args_key]["boundary_edges"] == selected_boundary
                         if rejection is not None:
                             assert response.status == 400, response.status
                             assert response.json()["error"] == rejection, response.json()
@@ -239,16 +248,46 @@ def main():
                     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                     return page.locator(host).inner_text()
 
+                def pick_joined_boundary(ids, fixture, grades):
+                    page.select_option("#native-brep-op", "surface_continuity_patch")
+                    page.locator("#view-top").click()
+                    page.locator("#view-fit").click()
+                    refs = []
+                    for ident, (_, _, start, end), grade in zip(ids, fixture, grades, strict=True):
+                        item = page.locator("#body-list button").filter(has_text=re.compile(rf"\b{re.escape(ident)}\b"))
+                        if "active" not in (item.get_attribute("class") or "").split():
+                            item.click()
+                        expect(item).to_have_class(re.compile(r"\bactive\b"))
+                        frame = boundary_frame(api("/api/session")[1], start, end)
+                        point = [(a + b) / 2 for a, b in zip(start, end)]
+                        with page.expect_response(lambda res: res.url.endswith("/api/session/select")) as clicked:
+                            page.mouse.click(*_canvas_pixel(page, point))
+                        picked = clicked.value.json()
+                        assert clicked.value.ok and picked["active_body_id"] == ident, picked.get("error")
+                        assert picked["selection"]["kind"] == "edge" and picked["selection"]["id"] == frame["id"], picked["selection"]
+                        page.select_option("#native-brep-boundary-edge-continuity", grade)
+                        page.locator("#native-brep-add-boundary-edge").click()
+                        refs.append({"body_id": ident, "edge_ref": frame["path_ref"], "continuity": grade})
+                        expect(page.locator("#native-brep-boundary_edges")).to_have_value(json.dumps(refs, separators=(",", ":")))
+                    return refs
+
                 page.goto(base, wait_until="networkidle")
                 page.locator("#view canvas").wait_for()
                 page.locator("#native-brep-op option").first.wait_for(state="attached")
                 page.locator("#native-analysis-op option").first.wait_for(state="attached")
                 variants = [(row, suffix, case) for row, test in ROWS.items()
                             for suffix, case in {"": CASES[test], **EXTRA_CASES.get(test, {})}.items()]
-                for row, suffix, (setup, panel, op, valid, invalid) in variants:
+                for row, suffix, (base_setup, panel, op, valid, invalid) in variants:
                     for case, params in (("invalid", invalid), ("valid", valid)):
                         _, initial = api("/api/session/reset", {})
-                        if op == "surface_untrim":
+                        joined_fixture = None
+                        setup = base_setup
+                        if suffix == "joined-boundary":
+                            g0 = ROWS[row] == "test_continuity_g0"
+                            joined_fixture = joined_patch_fixture(gap=0.0005 if g0 and case == "invalid" else 0,
+                                                                  tilted=g0 or case == "invalid")
+                            setup = [(fixture_op, fixture_params) for fixture_op, fixture_params, _, _ in joined_fixture]
+                        if op == "surface_untrim" or joined_fixture:
                             code, _ = api("/api/session/apply", {"op": "delete_feature",
                                                                   "args": {"feature_id": initial["active_body_id"]}})
                             assert code == 200
@@ -288,8 +327,14 @@ def main():
                         page.reload(wait_until="networkidle")
                         page.locator("#native-brep-op option").first.wait_for(state="attached")
                         page.locator("#native-analysis-op option").first.wait_for(state="attached")
-                        selected_body = selected_edge = None
+                        selected_body = selected_edge = selected_boundary = None
                         rejection = stale_error
+                        if joined_fixture:
+                            selected_boundary = pick_joined_boundary(ids, joined_fixture,
+                                                                     ("g1", "g0", "g1", "g0") if g0 else ("g1",) * 4)
+                            if case == "invalid":
+                                rejection = ("patch boundary position gap exceeds 1e-06 mm" if g0
+                                             else "patch boundary tangent angle exceeds 0.0001 rad")
                         fixture = None
                         if op == "surface_validate":
                             fixture = Path(__file__).resolve().parent / "fixtures" / VALIDATION_FIXTURES[suffix == "gap"]
@@ -337,7 +382,8 @@ def main():
                         saved = saved_bytes()
                         files_before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in profile.rglob("*.json") if p.is_file()}
                         before = signature()
-                        text = run_ui(panel, op, subst(params, ids, extra), selected_body, rejection, selected_edge)
+                        text = run_ui(panel, op, subst(params, ids, extra), selected_body, rejection, selected_edge,
+                                      selected_boundary)
                         if fixture:
                             assert fixture.read_bytes() == fixture_bytes
                         after = signature()
@@ -356,6 +402,12 @@ def main():
                                 state = api("/api/session")[1]
                                 body = next(b for b in state["bodies"] if b["id"] == state["active_body_id"])
                                 ok = body["kind"] == "sheet" and len(body["mesh"]["face_frames"]) == 1
+                            if ok and selected_boundary is not None:
+                                state = api("/api/session")[1]
+                                node = state["history"][-1]
+                                ok = (node["params"]["boundary_edges"] == selected_boundary
+                                      and node["params"]["source_body_ids"] == ids
+                                      and len(state["face_frames"]) == 1 and len(state["edge_frames"]) == 4)
                         else:
                             ok = not changed and not failed_text and "{" in text
                             if ok and op == "surface_validate":
@@ -371,7 +423,8 @@ def main():
                                         "document_changed": changed, "backup_bytes_unchanged": files_before == files_after,
                                         "download_bytes_unchanged": download_unchanged, "ui_selected_body": selected_body,
                                         "ui_selected_solid": selected_body if not suffix else None,
-                                        "ui_selected_edge": selected_edge, "opened_fixture": fixture.name if fixture else None,
+                                        "ui_selected_edge": selected_edge, "ui_selected_boundary": selected_boundary,
+                                        "opened_fixture": fixture.name if fixture else None,
                                         "panel_text": text[-1500:], "screenshot": f"{name}.png"})
                         print(("PASS" if ok else "FAIL"), name, "" if ok else text[-300:].replace("\n", " | "), flush=True)
                 browser.close()

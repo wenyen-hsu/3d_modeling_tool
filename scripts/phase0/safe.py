@@ -219,6 +219,10 @@ def native_analyze(op, params, bodies, meshes, active_body_id):
     return _brep_features().analysis(op, params, sources, meshes, _mass_properties)
 
 
+def surface_boundary_sources(refs):
+    return _brep_features().surface_modify.boundary_patch_sources(refs)
+
+
 def native_surface_op(op, params, bodies):
     """Native OCCT sheet modification: returns typed Solid/Sheet results for the history DAG."""
     _require_occt()
@@ -229,7 +233,8 @@ def native_surface_op(op, params, bodies):
             raise ValueError("untrim source edge is unavailable")
         return edges[edge_id]
 
-    results = _brep_features().surface_build(op, copy.deepcopy(params), sources, resolve_untrim_edge=untrim_edge)
+    results = _brep_features().surface_build(op, copy.deepcopy(params), sources, resolve_untrim_edge=untrim_edge,
+                                            edge_reference=edge_path_reference)
     exact = all(sources[ident].native_exact for ident in params.get("source_body_ids", []))
     out = []
     for kind, shape in results:

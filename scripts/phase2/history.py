@@ -2993,6 +2993,9 @@ class HistoryDAG:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
+        elif op == "surface_continuity_patch" and params.get("boundary_edges", []) != []:
+            params["source_body_ids"] = self.safe.surface_boundary_sources(params["boundary_edges"])
+            params["boundary_edges"] = copy.deepcopy(params["boundary_edges"])
         elif op in NATIVE_SURFACE_OPS and op not in NATIVE_SURFACE_CREATE_OPS:
             if not params.get("source_body_ids"):
                 if self.active_body_id is None:
@@ -3171,6 +3174,8 @@ class HistoryDAG:
             merged.pop("plane_ref", None)
         self.nodes[node_id].params = merged
         try:
+            if node.op == "surface_continuity_patch" and merged.get("boundary_edges", []) != []:
+                merged["source_body_ids"] = self.safe.surface_boundary_sources(merged["boundary_edges"])
             if query is not None:
                 self.nodes[node_id].query = copy.deepcopy(query)
             if self.nodes[node_id].op in PLANAR_SKETCH_OPS:

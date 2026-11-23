@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
@@ -62,6 +62,25 @@ INTERIOR_PATCH = {
     "rails": [[[x, 0, 0], [x, 5, 1], [x, 10, 0]] for x in (2.5, 7.5)],
     "points": [[5, 5, 2], [5, 2.5, 1]],
 }
+
+
+def joined_patch_fixture(*, gap=0, tilted=False):
+    """One selected free edge per native support, around a 10 mm square."""
+    east = 10 + gap
+    return [
+        ("surface_patch", {"edges": square(0, -4, 10, 0)}, (0, 0, 0), (10, 0, 0)),
+        ("surface_patch", {"edges": square(east, 0, east + 4, 10)}, (east, 0, 0), (east, 10, 0)),
+        ("surface_patch", {"edges": square(0, 10, 10, 14)}, (10, 10, 0), (0, 10, 0)),
+        ("surface_quadratic_patch", {"u_range": [-10, 0], "v_range": [0, 10],
+                                     "a": 0 if tilted else 0.01, "b": -0.1 if tilted else 0},
+         (0, 10, 0), (0, 0, 0)),
+    ]
+
+
+def boundary_frame(mesh, start, end):
+    ends = {start, end}
+    return next(f for f in mesh["edge_frames"]
+                if {tuple(round(v, 8) for v in f[k]) for k in ("start", "end")} == ends)
 
 
 class SurfacePatchRowTests(unittest.TestCase):
@@ -523,6 +542,95 @@ class SurfacePatchRowTests(unittest.TestCase):
         self.assertGreater(failed["max"]["tangent_angle_rad"], failed["limits"]["tangent_angle_rad"])
         self.assertEqual(failed["achieved"], "g0")
         self.assertIn("tangent_angle_rad", failed["failing"])
+        self.roundtrip()
+
+    def joined_patch_refs(self, grades, **fixture):
+        refs, supports = [], []
+        for (op, params, start, end), grade in zip(joined_patch_fixture(**fixture), grades, strict=True):
+            ident = self.op(op, **params)
+            frame = boundary_frame(self.session.dag.body_meshes[ident], start, end)
+            self.assertTrue(frame["path_ref"])
+            refs.append({"body_id": ident, "edge_ref": frame["path_ref"], "continuity": grade})
+            supports.append((ident, start, end))
+        return refs, supports
+
+    def assert_joined_patch_boundary(self, ident, supports, expected_angles):
+        face, = self.native_faces(ident)
+        self.assertEqual(self.props(ident)["free_edge_count"], len(supports))
+        self.close(self.props(ident)["area_mm2"], 100)
+
+        def samples(face, start, end):
+            from OCP.TopAbs import TopAbs_EDGE
+            from OCP.TopExp import TopExp_Explorer
+            from OCP.TopoDS import TopoDS
+
+            surface = BRepAdaptor_Surface(face)
+            explorer = TopExp_Explorer(face, TopAbs_EDGE)
+            while explorer.More():
+                edge = TopoDS.Edge_s(explorer.Current())
+                curve = BRepAdaptor_Curve(edge)
+                lo, hi = curve.FirstParameter(), curve.LastParameter()
+                a, b = curve.Value(lo), curve.Value(hi)
+                if a.Distance(gp_Pnt(*end)) < 1e-6 and b.Distance(gp_Pnt(*start)) < 1e-6:
+                    lo, hi = hi, lo
+                    a, b = b, a
+                if a.Distance(gp_Pnt(*start)) < 1e-6 and b.Distance(gp_Pnt(*end)) < 1e-6:
+                    pcurve = BRepAdaptor_Curve2d(edge, face)
+                    for i in range(21):
+                        w = lo + (hi - lo) * i / 20
+                        uv = pcurve.Value(w)
+                        u, v = uv.Coord()
+                        normal = surface.DN(u, v, 1, 0).Crossed(surface.DN(u, v, 0, 1))
+                        yield surface.Value(u, v), normal
+                    return
+                explorer.Next()
+            self.fail(f"no native boundary from {start} to {end}")
+
+        for (source, start, end), expected in zip(supports, expected_angles, strict=True):
+            with self.subTest(source=source, start=start, end=end):
+                measured_gaps, measured_angles = [], []
+                support, = self.native_faces(source)
+                for (a, na), (b, nb) in zip(samples(support, start, end), samples(face, start, end), strict=True):
+                    measured_gaps.append(a.Distance(b))
+                    angle = na.Angle(nb)
+                    measured_angles.append(min(angle, math.pi - angle))
+                self.assertLessEqual(max(measured_gaps), 1e-6)
+                if not expected:
+                    self.assertLessEqual(max(measured_angles), 1e-4)
+                for angle in measured_angles:
+                    self.close(angle, expected)
+
+    def test_joined_boundary_patch_g0_rejects_excessive_gap(self):
+        grades = ("g1", "g0", "g1", "g0")
+        refs, supports = self.joined_patch_refs(grades, tilted=True)
+        # Selection order is not the wire order.
+        joined = self.op("surface_continuity_patch", boundary_edges=[refs[i] for i in (0, 2, 3, 1)])
+        self.assert_joined_patch_boundary(joined, supports, (0, 0, 0, math.atan(0.1)))
+        gapped, gapped_supports = self.joined_patch_refs(grades, gap=0.0005, tilted=True)
+        self.close(gp_Pnt(*gapped_supports[0][2]).Distance(gp_Pnt(*gapped_supports[1][1])), 0.0005)
+        self.rejected(lambda: self.session.apply("surface_continuity_patch", {"boundary_edges": gapped}),
+                      r"^patch boundary position gap exceeds 1e-06 mm$")
+        self.roundtrip()
+
+    def test_joined_boundary_patch_g1_rejects_excessive_angle(self):
+        grades = ("g1",) * 4
+        refs, supports = self.joined_patch_refs(grades)
+        joined = self.op("surface_continuity_patch", boundary_edges=refs)
+        self.assert_joined_patch_boundary(joined, supports, (0,) * 4)
+        self.assertEqual(self.session.dag.nodes[joined].params["source_body_ids"], [ref["body_id"] for ref in refs])
+        # Substitute only the inclined support into the same closed boundary.
+        op, params, start, end = joined_patch_fixture(tilted=True)[-1]
+        west_id = self.op(op, **params)
+        frame = boundary_frame(self.session.dag.body_meshes[west_id], start, end)
+        incompatible = [*refs[:-1], {"body_id": west_id, "edge_ref": frame["path_ref"], "continuity": "g1"}]
+        west, = self.native_faces(west_id)
+        surface = BRepAdaptor_Surface(west)
+        normal = surface.DN(0, 5, 1, 0).Crossed(surface.DN(0, 5, 0, 1))
+        self.close(normal.Angle(gp_Vec(0, 0, 1)), math.atan(0.1))
+        self.rejected(lambda: self.session.apply("surface_continuity_patch", {"boundary_edges": incompatible}),
+                      r"^patch boundary tangent angle exceeds 0.0001 rad$")
+        self.rejected(lambda: self.session.edit(joined, {"boundary_edges": incompatible}),
+                      r"^patch boundary tangent angle exceeds 0.0001 rad$")
         self.roundtrip()
 
     def test_continuity_g2(self):

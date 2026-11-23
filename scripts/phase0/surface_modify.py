@@ -13,6 +13,7 @@ SOURCES = field("json", [], "Source bodies (blank = active)", "來源本體（�
 EDGE_POINT = lambda default: field("vector3", default, "Point on edge", "邊上點")
 EDGE_REF = field("json", None, "Native edge reference", "原生邊參照", reference="edge_ref")
 FACE_ID = field("integer", None, "Source face ID", "來源面 ID", minimum=0, optional=True, reference="face")
+BOUNDARY_EDGES = field("json", [], "Boundary edges (blank = extend one edge)", "邊界邊（留白為延伸單邊）", reference="patch_edges")
 KEEP = lambda default: field("boolean", default, "Keep source bodies", "保留來源本體")
 
 OPS = {
@@ -31,7 +32,7 @@ OPS = {
     "surface_scale": ("Surface Scale", "曲面縮放", "sheet", {"source_body_ids": SOURCES, "factor": field("number", 2, "Factor", "比例", **POSITIVE), "origin": field("vector3", [0, 0, 0], "Origin", "原點"), "keep_sources": KEEP(False)}),
     "surface_split": ("Split Face / Body", "分割面／本體", "sheet", {"source_body_ids": SOURCES, "mode": field("enum", "face", "Mode", "模式", enum=["face", "body"]), "plane_origin": field("vector3", [5, 0, 0], "Plane origin", "平面原點"), "plane_normal": field("vector3", [1, 0, 0], "Plane normal", "平面法向"), "keep_sources": KEEP(False)}),
     "surface_quadratic_patch": ("Parametric Patch z=a·u²+b·u", "參數曲面片 z=a·u²+b·u", "sheet", {"u_range": field("json", [-10, 0], "u range (x, mm)", "u 範圍（x，mm）"), "v_range": field("json", [0, 10], "v range (y, mm)", "v 範圍（y，mm）"), "a": field("number", 0.01, "a (1/mm)", "a（1/mm）"), "b": field("number", 0, "b", "b"), "keep_sources": KEEP(True)}),
-    "surface_continuity_patch": ("Patch with Continuity", "連續性修補", "sheet", {"source_body_ids": SOURCES, "edge_point": EDGE_POINT([0, 5, 0]), "face_id": FACE_ID, "continuity": field("enum", "g2", "Continuity", "連續性", enum=["g0", "g1", "g2"]), "length": field("number", 10, "Patch width", "修補寬度", **POSITIVE), "angle_deg": field("number", 5.710593137499643, "G0 deflection angle", "G0 偏折角", minimum=-80, maximum=80), "curvature": field("number", 0.04, "G1 patch curvature (1/mm)", "G1 修補曲率（1/mm）"), "keep_sources": KEEP(True)}),
+    "surface_continuity_patch": ("Patch with Continuity", "連續性修補", "sheet", {"source_body_ids": SOURCES, "boundary_edges": BOUNDARY_EDGES, "edge_point": EDGE_POINT([0, 5, 0]), "face_id": FACE_ID, "continuity": field("enum", "g2", "Continuity", "連續性", enum=["g0", "g1", "g2"]), "length": field("number", 10, "Patch width", "修補寬度", **POSITIVE), "angle_deg": field("number", 5.710593137499643, "G0 deflection angle", "G0 偏折角", minimum=-80, maximum=80), "curvature": field("number", 0.04, "G1 patch curvature (1/mm)", "G1 修補曲率（1/mm）"), "keep_sources": KEEP(True)}),
     "surface_patch_interior": ("Patch with Rails / Points", "內部導軌／點修補", "sheet", {"edges": field("json", [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]], "Closed boundary polygon", "閉合邊界多邊形"), "rails": field("json", [[[2.5, 0, 0], [2.5, 5, 1], [2.5, 10, 0]], [[7.5, 0, 0], [7.5, 5, 1], [7.5, 10, 0]]], "Interior rails", "內部導軌"), "points": field("json", [[5, 5, 1.2], [5, 2.5, 0.9]], "Interior points", "內部點"), "keep_sources": KEEP(True)}),
 }
 CREATE = ("surface_quadratic_patch", "surface_patch_interior")
@@ -558,6 +559,121 @@ def continuity_patch(shape, p):
     return _face_from_surface(surf)
 
 
+def boundary_patch_sources(refs):
+    if not isinstance(refs, list) or not 2 <= len(refs) <= 64:
+        raise ValueError("patch needs 2 to 64 boundary edges")
+    seen = set()
+    for ref in refs:
+        if (not isinstance(ref, dict) or set(ref) != {"body_id", "edge_ref", "continuity"}
+                or not isinstance(ref["body_id"], str) or not ref["body_id"]
+                or not isinstance(ref["edge_ref"], str) or not ref["edge_ref"]
+                or ref["continuity"] not in ("g0", "g1")):
+            raise ValueError("patch boundary edges need a body, native edge reference and G0 or G1 continuity")
+        key = ref["body_id"], ref["edge_ref"]
+        if key in seen:
+            raise ValueError("patch boundary contains a duplicate edge")
+        seen.add(key)
+    bodies = list(dict.fromkeys(ref["body_id"] for ref in refs))
+    if len(bodies) < 2:
+        raise ValueError("patch boundary needs edges from at least two surface bodies")
+    return bodies
+
+
+def _normal_angle(a, b):
+    # G1 compares tangent planes; opposite face orientations have the same plane.
+    return math.atan2(_norm(_cross(a, b)), abs(_dot(a, b)))
+
+
+def boundary_patch(shapes, refs, edge_reference):
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.GeomAbs import GeomAbs_C0, GeomAbs_G1
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS
+
+    gap, angle = (LIMITS[key] for key in ("position_gap_mm", "tangent_angle_rad"))
+    gap_error = f"patch boundary position gap exceeds {gap:g} mm"
+    angle_error = f"patch boundary tangent angle exceeds {angle:g} rad"
+    edges_by_body = {}
+    for ident, shape in shapes.items():
+        indexed = edges_by_body[ident] = {}
+        for edge, faces in _edge_faces(shape):
+            if not BRep_Tool.Degenerated_s(edge):
+                indexed.setdefault(edge_reference(edge), []).append((edge, faces))
+    entries = []
+    for ref in refs:
+        matches = edges_by_body[ref["body_id"]].get(ref["edge_ref"], [])
+        if len(matches) != 1:
+            raise ValueError("patch boundary edge is missing, ambiguous, or stale")
+        edge, faces = matches[0]
+        if len(faces) != 1 or BRep_Tool.IsClosed_s(edge, faces[0]):
+            raise ValueError("patch boundary edge must be a free surface edge")
+        curve = BRepAdaptor_Curve(edge)
+        entries.append((edge, faces[0], ref["continuity"] == "g1", curve,
+                        (curve.FirstParameter(), curve.LastParameter())))
+
+    def support_normal(entry, w):
+        uv = BRepAdaptor_Curve2d(entry[0], entry[1]).Value(w)
+        return _props(entry[1], uv.X(), uv.Y())[2]
+
+    def endpoint(entry, end):
+        return entry[3].Value(entry[4][end])
+
+    ordered = [(entries.pop(0), 0)]
+    while entries:
+        edge, start = ordered[-1]
+        end = endpoint(edge, 1 - start)
+        matches = [(i, j) for i, candidate in enumerate(entries) for j in (0, 1)
+                   if end.Distance(endpoint(candidate, j)) <= gap]
+        if not matches:
+            raise ValueError(gap_error)
+        if len(matches) != 1:
+            raise ValueError("patch boundary must be a single unbranched loop")
+        i, j = matches[0]
+        ordered.append((entries.pop(i), j))
+    for (left, start), (right, next_start) in zip(ordered, ordered[1:] + ordered[:1]):
+        end = 1 - start
+        if endpoint(left, end).Distance(endpoint(right, next_start)) > gap:
+            raise ValueError(gap_error)
+        if left[2] and right[2] and _normal_angle(
+                support_normal(left, left[4][end]), support_normal(right, right[4][next_start])) > angle:
+            raise ValueError(angle_error)
+
+    fill = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, gap, angle)
+    for (edge, face, g1, _, _), start in ordered:
+        directed = TopoDS.Edge_s(edge.Oriented(TopAbs_FORWARD if start == 0 else TopAbs_REVERSED))
+        fill.Add(directed, face, GeomAbs_G1 if g1 else GeomAbs_C0)
+    fill.Build()
+    if not fill.IsDone():
+        raise ValueError("OCCT boundary patch filling failed")
+    if fill.G0Error() > gap:
+        raise ValueError(gap_error)
+    patch = _single_sheet(fill.Shape(), "boundary patch")
+    face, = _faces(patch)
+    if len(_edges(face)) != len(ordered):
+        raise ValueError("OCCT patch did not retain the selected boundary loop")
+    surface = BRep_Tool.Surface_s(face)
+    for entry, _ in ordered:
+        edge, _, g1, curve, (low, high) = entry
+        generated = [e for e in fill.Generated(edge) if e.ShapeType() == TopAbs_EDGE]
+        if len(generated) != 1:
+            raise ValueError("OCCT patch did not retain the selected boundary edge")
+        for i in range(15):
+            w = low + (high - low) * i / 14
+            point = curve.Value(w)
+            proj = GeomAPI_ProjectPointOnSurf(point, surface)
+            if (not proj.NbPoints() or proj.LowerDistance() > gap
+                    or _dist(_vertex(point.Coord()), generated[0]) > gap):
+                raise ValueError(gap_error)
+            if g1:
+                u, v = proj.LowerDistanceParameters()
+                if _normal_angle(support_normal(entry, w), _props(face, u, v)[2]) > angle:
+                    raise ValueError(angle_error)
+    return patch
+
+
 def interior_patch(p):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakePolygon
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
@@ -629,7 +745,7 @@ def source_ids(p, active=None):
     return ids
 
 
-def build(op, p, shapes, kinds, *, untrim_edge=None):
+def build(op, p, shapes, kinds, *, untrim_edge=None, edge_reference=None):
     """Return a list of (kind, shape). ``shapes``/``kinds`` are keyed by the resolved source body ids."""
     if op == "surface_quadratic_patch":
         return [("sheet", quadratic_patch(p))]
@@ -640,6 +756,8 @@ def build(op, p, shapes, kinds, *, untrim_edge=None):
     for i in ids:
         if kinds[i] == "curve" or (kinds[i] == "solid" and not allow_solid):
             raise ValueError(f"{op} requires surface bodies; {i} is a {kinds[i]}")
+    if op == "surface_continuity_patch" and p["boundary_edges"] != []:
+        return [("sheet", boundary_patch(shapes, p["boundary_edges"], edge_reference))]
     multi = op in ("surface_stitch", "surface_merge", "surface_fillet", "surface_chamfer")
     if not multi and len(ids) != 1:
         raise ValueError(f"{op} takes exactly one source body")
