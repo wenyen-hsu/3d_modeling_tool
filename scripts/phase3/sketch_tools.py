@@ -527,6 +527,16 @@ def profile_uv(sk):
     return loop[:-1]
 
 
+@transactional
+def delete_entities(sk, ids):
+    if not isinstance(ids, list) or not ids:
+        raise SolverError("delete needs at least one sketch entity id")
+    for eid in ids:
+        if not isinstance(eid, str) or not any(eid in sk[key] for key in s.ENTITY_COLLECTIONS):
+            raise SolverError(f"unknown sketch entity {eid!r}")
+    _delete(sk, ids)
+
+
 def _delete(sk, ids):
     ids = set(ids)
     ids.update(eid for eid, row in sk["texts"].items() if row.get("path") in ids)

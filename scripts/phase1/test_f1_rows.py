@@ -23,6 +23,27 @@ from viewer import HistoryReplayError, Session, _document_content_digest
 TOL = 1e-6
 
 
+def glyph_frames(row: dict) -> list[dict]:
+    """Recover each glyph's placement frame by fitting the font's own glyph outline onto the saved outline."""
+    import numpy as np
+    from OCP.NCollection import NCollection_Utf8String
+    from OCP.StdPrs import StdPrs_BRepFont
+    font = StdPrs_BRepFont(NCollection_Utf8String(row["font"]), row["height"])
+    frames, offset = [], 0
+    for char in row["text"]:
+        source = skmod._tools()._outlines(font, char)  # glyph-local: pen origin at (0, 0), baseline y = 0
+        target = row["outlines_uv"][offset:offset + len(source)]
+        offset += len(source)
+        a = np.array([p + [1.0] for loop in source for p in loop])
+        b = np.array([p for loop in target for p in loop])
+        m = np.linalg.lstsq(a, b, rcond=None)[0]
+        frames.append({"char": char, "origin": m[2].tolist(), "x": m[0].tolist(), "y": m[1].tolist(),
+                       "residual": float(np.max(np.abs(a @ m - b)))})
+    if offset != len(row["outlines_uv"]):
+        raise AssertionError("saved outlines do not match the glyphs of the text")
+    return frames
+
+
 def image_png(width=1000, height=500) -> bytes:
     import io
     from PIL import Image
@@ -340,7 +361,14 @@ class F1ConstraintRows(RowHarness):
         self.act("drag", id="A", u=2.0, v=2.0)
         sk = self.current()
         self.assertLessEqual(math.dist(self.p(sk, "A"), (2, 2)), TOL)
-        self.assertIn("deleted", self.reject_constraint("fix", a="deleted"))
+        # Invalid: an entity that existed and was deleted through the sketch delete action.
+        before = set(self.current()["lines"])
+        (gone,) = set(self.act("line", a=[20, 0], b=[25, 0])["lines"]) - before
+        self.act("delete_entities", ids=[gone])
+        self.assertNotIn(gone, self.current()["lines"])
+        self.assertIn(gone, self.reject_constraint("fix", a=gone))
+        self.assertIn("unknown sketch entity", self.assert_rejected_unchanged(
+            lambda: self.session.sketch_action("delete_entities", {"ids": [gone]})))
 
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_CONSTRAINTS_MIDPOINT(self):
         self.sketch({"A": (0, 0), "B": (10, 10), "M": (7, 5), "O": (20, 0)}, {"L": ["A", "B"]}, {"K": ("O", 2)})
@@ -827,7 +855,13 @@ class F1LedgerSketchToolRows(RowHarness):
         self.sketch({"a0": (0, 0), "a1": (3, 0), "a2": (6, 1), "a3": (9, 3),
                      "b0": (9, 3), "b1": (12, 5), "b2": (16, 5), "b3": (20, 4)},
                     splines={"S1": bezier(["a0", "a1", "a2", "a3"]), "S2": bezier(["b0", "b1", "b2", "b3"])})
-        self.constrain("coincident", a="a3", b="b0")
+        g1 = self.constrain("coincident", a="a3", b="b0")
+        # Negative control: the G1-but-not-G2 join before the Curvature constraint fails the same G2 check.
+        pa, ta, ka, _ = bezier_end_differential([g1["points"][q] for q in g1["splines"]["S1"]["points"]], False)
+        pb, tb, kb, _ = bezier_end_differential([g1["points"][q] for q in g1["splines"]["S2"]["points"]], True)
+        self.assertLessEqual(math.dist(pa, pb), 1e-6)
+        self.assertLessEqual(abs(math.atan2(ta[0] * tb[1] - ta[1] * tb[0], ta[0] * tb[0] + ta[1] * tb[1])), 1e-4)
+        self.assertGreater(math.dist(ka, kb), 1e-5)
         sk = self.constrain("curvature", a="S1", b="S2", endpoint="end", other_endpoint="start")
         ctrl = lambda sid: [sk["points"][q] for q in sk["splines"][sid]["points"]]
         pa, ta, ka, _ = bezier_end_differential(ctrl("S1"), False)
@@ -858,8 +892,10 @@ class F1LedgerSketchToolRows(RowHarness):
             self.assertGreater(v, 0)
             self.assertLessEqual(abs(math.atan2(t[0] * line_t[1] - t[1] * line_t[0], t[0] * line_t[0] + t[1] * line_t[1])), 1e-4)
             self.assertLessEqual(math.dist(k, line_k), 1e-5)
-        # Invalid: L2 is deleted, then the blend still references its endpoint.
-        self.sketch({"A": (0, 0), "B": (10, 0), "C": (20, 0), "D": (30, 0)}, {"L1": ["A", "B"]})
+        # Invalid: L2 is deleted through the sketch delete action, then the blend still references it.
+        self.sketch({"A": (0, 0), "B": (10, 0), "C": (20, 0), "D": (30, 0)}, {"L1": ["A", "B"], "L2": ["C", "D"]})
+        self.act("delete_entities", ids=["L2"])
+        self.assertNotIn("L2", self.current()["lines"])
         self.reject_tool("blend_curve", "unsupported curve L2", first="L1", second="L2", first_endpoint="end", second_endpoint="start")
 
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BREAK(self):
@@ -880,6 +916,7 @@ class F1LedgerSketchToolRows(RowHarness):
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS(self):
         row = lambda expression, unit="mm": {"name": "p", "type": "number", "unit": unit, "expression": expression}
         self.session.parameters_action("replace", {"rows": [row("10")]})
+        self.session.apply("box", {"origin": [40, 0, 0], "length": 10, "width": 10, "height": 10})  # unlinked node
         sk = skmod.empty_sketch(self.session.dag.plane)
         sk["points"].update({"A": [0.0, 0.0], "B": [10.0, 0.0], "C": [0.0, 5.0], "D": [5.0, 5.0], "E": [0.0, 9.0], "F": [3.0, 9.0]})
         sk["lines"].update({"L": ["A", "B"], "M": ["C", "D"], "N": ["E", "F"]})
@@ -891,15 +928,47 @@ class F1LedgerSketchToolRows(RowHarness):
         for c in sk["constraints"]:
             c.update({"DL": {"expression": "p"}, "DM": {"expression": "p / 2"}}.get(c.get("id"), {}))
         self.session.apply("sketch", sk)
-        result = self.session.parameters_action("replace", {"rows": [row("12")]})
+        box_node = self.session.dag.order[0]
+        box_before = self.occt_box_readback()
+        # Record every parameter expression the rebuild evaluates (the evaluation set).
+        import viewer
+        sketch_module = viewer._hist._sketch
+        evaluate, evaluated = sketch_module.evaluate_expression, []
+        def recording(sk_arg, expression, *args, **kwargs):
+            if isinstance(expression, str) and not kwargs.get("_stack"):
+                evaluated.append(expression.strip())
+            return evaluate(sk_arg, expression, *args, **kwargs)
+        sketch_module.evaluate_expression = recording
+        try:
+            result = self.session.parameters_action("replace", {"rows": [row("12")]})
+        finally:
+            sketch_module.evaluate_expression = evaluate
         self.assertIs(result.get("ok", True), True, result)
         sk = self.current()
         self.assertAlmostEqual(math.dist(*self.line_xy(sk, "L")), 12, delta=TOL)
         self.assertAlmostEqual(math.dist(*self.line_xy(sk, "M")), 6, delta=TOL)
         self.assertAlmostEqual(math.dist(*self.line_xy(sk, "N")), 3, delta=TOL)
+        # Only the linked expressions DL = p and DM = p / 2 were evaluated against p; DN = 3 and the unlinked
+        # box carry no expression, and the box's OCCT geometry is unchanged.
+        self.assertEqual(set(evaluated) - {"10", "12"}, {"p", "p / 2"})
+        self.assertNotIn("expression", next(c for c in sk["constraints"] if c.get("id") == "DN"))
+        self.assertFalse([v for v in self.session.dag.nodes[box_node].params.values() if isinstance(v, str) and "p" in v.split()])
+        self.assertEqual(self.occt_box_readback(), box_before)
         # Invalid: p becomes an angle, which the linked length expressions cannot consume.
         message = self.assert_rejected_unchanged(lambda: self.session.parameters_action("replace", {"rows": [row("12", "deg")]}))
         self.assertRegex(message, "incompatible units")
+
+    def occt_box_readback(self):
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        shape = next(iter(self.session.dag.bodies.values())).raw
+        props, box = GProp_GProps(), Bnd_Box()
+        BRepGProp.VolumeProperties_s(shape, props)
+        BRepBndLib.AddOptimal_s(shape, box, False, False)
+        lo, hi = box.CornerMin(), box.CornerMax()
+        return round(props.Mass(), 9), [round(v, 9) for v in (lo.X(), lo.Y(), lo.Z(), hi.X(), hi.Y(), hi.Z())]
 
     def chamfer_oracle(self, sk, added, trims, length):
         (cid, _), = added["lines"].items()
@@ -1031,13 +1100,18 @@ class F1LedgerSketchToolRows(RowHarness):
         sk, added = self.tool("text_on_path", text="AB", path=aid, height=2)
         (tid, row), = added["texts"].items()
         self.assertEqual((row["text"], row["mode"], row["path"]), ("AB", "path", aid))
-        outline = [p for loop in self.session.payload()["sketch"]["texts"][tid]["outlines_uv"] for p in loop]
-        radii = [math.hypot(*p) for p in outline]
-        # Baseline on the r=10 arc: glyphs rise toward the left of the CCW path (the centre) by at most the text
-        # height, and only round-glyph overshoot (< 5% of height) crosses the baseline.
-        self.assertGreaterEqual(min(radii), 10 - 2)
-        self.assertLessEqual(max(radii), 10 + 0.05 * 2)
-        self.assertTrue(all(p[1] >= 0 for p in outline))
+        frames = glyph_frames(self.session.payload()["sketch"]["texts"][tid])
+        self.assertEqual([f["char"] for f in frames], ["A", "B"])
+        self.assertPoint(frames[0]["origin"], (10, 0), 1e-9)  # the first glyph starts at the path start
+        for f in frames:
+            self.assertLessEqual(f["residual"], 1e-9)  # each outline is a rigid placement of its font glyph
+            r = math.hypot(*f["origin"])
+            # Baseline origin on the r=10 arc (256-sample path: chord sagitta 1.9e-4, chord angle 6.1e-3 rad).
+            self.assertLessEqual(abs(r - 10), 1e-3)
+            radial = [c / r for c in f["origin"]]
+            self.assertAlmostEqual(math.hypot(*f["x"]), 1, delta=1e-9)
+            self.assertLessEqual(abs(radial[0] * f["x"][0] + radial[1] * f["x"][1]), 1e-2)  # baseline is tangent
+            self.assertGreater(-(radial[0] * f["y"][0] + radial[1] * f["y"][1]), 0.99)  # glyph up faces the centre
         _, added = self.tool("sketch_point", p=[0, -20])
         (zero, _), = added["points"].items()
         self.reject_tool("text_on_path", "text path must be a line, arc, or spline", text="AB", path=zero, height=2)

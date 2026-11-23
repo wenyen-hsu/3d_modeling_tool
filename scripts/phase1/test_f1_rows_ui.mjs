@@ -70,7 +70,9 @@ const CONSTRAINTS = [
       near(s.points.D[0], 0); assert.ok(Math.abs(((b[0] - a[0]) * (d[0] - c[0]) + (b[1] - a[1]) * (d[1] - c[1])) / (dist(a, b) * dist(c, d))) <= 1e-6);
     }, { kind: "perpendicular", ids: "K1 K2", error: /constraint references missing line 'K1'/ }],
   ["SKETCH_CONSTRAINTS_FIX_UNFIX", sketch({ A: [1, 2], B: [11, 2] }, { L: ["A", "B"] }),
-    "fix", "L", {}, (s) => assert.ok(s.constraints.some((c) => c.kind === "fix" && c.a === "L")), { kind: "fix", ids: "deleted" }],
+    "fix", "L", {}, (s) => assert.ok(s.constraints.some((c) => c.kind === "fix" && c.a === "L")),
+    { setup: sketch({ A: [1, 2], B: [11, 2], G0: [20, 0], G1: [25, 0] }, { L: ["A", "B"], G: ["G0", "G1"] }), remove: ["G"],
+      kind: "fix", ids: "G", error: /^fix needs a point, line, circle, or spline; got 'G'$/ }],
   ["SKETCH_CONSTRAINTS_MIDPOINT", sketch({ A: [0, 0], B: [10, 10], M: [7, 5], O: [20, 0] }, { L: ["A", "B"] }, { K: ["O", 2] }, {}, ["A", "B"]),
     "midpoint", "M L", {}, (s) => near(dist(s.points.M, [5, 5]), 0), { kind: "midpoint", ids: "K L" }],
   ["SKETCH_CONSTRAINTS_CONCENTRIC", sketch({ O1: [0, 0], O2: [3, 4], A: [20, 0], B: [30, 0], P: [40, 4] }, { L: ["A", "B"] }, { K1: ["O1", 5], K2: ["O2", 2] }, {}, ["O1"]),
@@ -239,12 +241,20 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     return press("#sketch-apply-constraint", "/api/sketch");
   }
   const why = (r) => String(r.body.error || r.body.sketch_diagnostics || JSON.stringify(r.body));
+  const removeEntities = async (ids) => {  // the sketch-entity delete action, as the workbench API exposes it
+    const r = await page.request.post(base + "/api/sketch", { data: { action: "delete_entities", ids } });
+    const body = await r.json();
+    assert.ok(r.ok() && body.ok !== false, JSON.stringify(body).slice(0, 300));
+    const sk = (await session()).sketch;
+    assert.ok(ids.every((id) => !(id in sk.lines) && !(id in sk.points)), "entities still present: " + ids);
+  };
   for (const [suffix, code, kind, ids, extra, check, invalid] of CONSTRAINTS) {
     await t.test(SK + suffix, async () => {
       const fx = await setup(code);
       accepted(await constrainUI(kind, ids, extra));
       check((await session()).sketch);
       const bad = invalid.setup ? await setup(invalid.setup) : fx;
+      if (invalid.remove) await removeEntities(invalid.remove);
       const badIds = typeof invalid.ids === "function" ? invalid.ids(bad) : invalid.ids;
       const edit = invalid.editDriven ? { ...invalid, id: (await session()).sketch.constraints.find((c) => c.driven).id } : invalid;
       await rejectsUnchanged(async () => {
@@ -692,7 +702,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
         const [s] = Object.values(add.splines);
         assert.ok(dist(s.samples_uv[0], [10, 0]) <= 1e-6 && dist(s.samples_uv.at(-1), [20, 0]) <= 1e-6);
         assert.ok(s.samples_uv.every((p) => p[0] >= 10 - 1e-9 && p[0] <= 20 + 1e-9 && Math.abs(p[1]) <= 1e-9));
-      }, { action: "blend_curve", values: { first: "L1", second: "GONE", first_endpoint: "end", second_endpoint: "start" } }, /unsupported curve GONE/],
+      }, { action: "blend_curve", remove: ["L2"], values: { first: "L1", second: "L2", first_endpoint: "end", second_endpoint: "start" } }, /unsupported curve L2/],
     ["CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_BREAK", sketch({ A: [0, 0], B: [10, 0] }, { L: ["A", "B"] }), { action: "break_curve", points: [[4, 0]], values: { entity_id: "L" } }, (sk, add) => {
       assert.deepEqual(Object.keys(add.lines).map((l) => Math.round(len(sk, l) * 1e9) / 1e9).sort(), [4, 6]);
     }, (sk) => ({ action: "break_curve", points: [[7, 3]], values: { entity_id: Object.keys(sk.lines).find((l) => Math.abs(len(sk, l) - 6) <= TOL) } }), /not on the curve/],
@@ -752,7 +762,8 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
       const after = (await session()).sketch;
       check(after, fresh(before, after));
       const bad = typeof invalid === "function" ? invalid(after) : invalid;
-      if (/^(fillet|chamfer_)/.test(valid.action)) await setup(fixture);  // the valid run trimmed the shared corner away
+      if (/^(fillet|chamfer_)/.test(valid.action) || bad.remove) await setup(fixture);  // the valid run changed the fixture
+      if (bad.remove) await removeEntities(bad.remove);
       await rejectsUnchanged(async () => { const r = await runTool(bad); assert.match(errorText(r), message); return r; });
     });
   }
@@ -766,10 +777,20 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     before = after;
     accepted(await runTool({ action: "text_on_path", values: { text: "AB", height: 2, path: arc } }));
     after = (await session()).sketch;
-    const [text] = Object.values(fresh(before, after).texts);
+    const [[textId, text]] = Object.entries(fresh(before, after).texts);
     assert.deepEqual([text.text, text.mode, text.path], ["AB", "path", arc]);
-    const radii = text.outlines_uv.flat().map((p) => Math.hypot(...p));
-    assert.ok(Math.min(...radii) >= 8 && Math.max(...radii) <= 10.1, Math.min(...radii) + ".." + Math.max(...radii));
+    // Each glyph's placement frame, fitted from the font glyph onto the saved outline (test_f1_rows.glyph_frames).
+    const frames = (await (await page.request.post(base + "/__f1/glyphs", { data: {} })).json())[textId];
+    assert.deepEqual(frames.map((f) => f.char), ["A", "B"]);
+    assert.ok(dist(frames[0].origin, [10, 0]) <= 1e-9, "first glyph origin " + frames[0].origin);
+    for (const f of frames) {
+      assert.ok(f.residual <= 1e-9, "glyph " + f.char + " residual " + f.residual);
+      const r = Math.hypot(...f.origin), radial = f.origin.map((c) => c / r);
+      assert.ok(Math.abs(r - 10) <= 1e-3, "glyph " + f.char + " baseline origin radius " + r);
+      assert.ok(Math.abs(Math.hypot(...f.x) - 1) <= 1e-9);
+      assert.ok(Math.abs(radial[0] * f.x[0] + radial[1] * f.x[1]) <= 1e-2, "baseline tangent " + f.x);
+      assert.ok(-(radial[0] * f.y[0] + radial[1] * f.y[1]) > 0.99, "glyph up " + f.y);
+    }
     const [seed] = Object.keys(after.points).filter((id) => dist(after.points[id], [-100, -100]) <= TOL);
     await rejectsUnchanged(async () => {
       const r = await runTool({ action: "text_on_path", values: { text: "AB", height: 2, path: seed } });
