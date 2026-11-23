@@ -55,6 +55,7 @@ THREAD_SPECIFICATIONS = {
 MAX_THREAD_TURNS = 100
 MAX_THREAD_LENGTH = 500.0
 EXCHANGE_SOLID_FORMATS = frozenset({"igs", "iges", "ige", "stl", "obj", "3dm", "sat", "fbx"})
+EXCHANGE_BODY_FORMATS = EXCHANGE_SOLID_FORMATS | {"brep"}
 MAX_EXCHANGE_BYTES = 2 * 1024 * 1024
 MAX_EXCHANGE_TRIANGLES = 4096
 _MAX_FROZEN_BREP_BYTES = 2 * 1024 * 1024
@@ -218,11 +219,22 @@ def native_analyze(op, params, bodies, meshes, active_body_id):
     return _brep_features().analysis(op, params, sources, meshes, _mass_properties)
 
 
+def surface_boundary_sources(refs):
+    return _brep_features().surface_modify.boundary_patch_sources(refs)
+
+
 def native_surface_op(op, params, bodies):
     """Native OCCT sheet modification: returns typed Solid/Sheet results for the history DAG."""
     _require_occt()
     sources = {ident: body.copy() for ident, body in bodies.items() if body.backend == "occt"}
-    results = _brep_features().surface_build(op, copy.deepcopy(params), sources)
+    def untrim_edge(shape, edge_id):
+        _, edges = _unique_edge_polylines(shape, TESSELLATION_DEFLECTION)
+        if not 0 <= edge_id < len(edges):
+            raise ValueError("untrim source edge is unavailable")
+        return edges[edge_id]
+
+    results = _brep_features().surface_build(op, copy.deepcopy(params), sources, resolve_untrim_edge=untrim_edge,
+                                            edge_reference=edge_path_reference)
     exact = all(sources[ident].native_exact for ident in params.get("source_body_ids", []))
     out = []
     for kind, shape in results:
@@ -1515,6 +1527,22 @@ def _iges_solid(path: str, source: bytes) -> Solid:
     if shape.IsNull() or shape.ShapeType() != TopAbs_SOLID:
         raise ValueError("IGES must contain one solid B-Rep")
     return Solid("occt", shape, native_exact=True)
+
+
+def import_exchange_body(suffix: str, source: bytes) -> Solid:
+    if suffix != "brep":
+        return import_exchange_solid(suffix, source)
+    _require_occt()
+    if not 0 < len(source) <= MAX_EXCHANGE_BYTES:
+        raise ValueError("unsupported exchange format or input size")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    shape = TopoDS_Shape()
+    BRepTools.Read_s(shape, io.BytesIO(source), BRep_Builder())
+    _brep_features().validate_open_result(shape, "sheet")
+    return Sheet("occt", shape, native_exact=True)
 
 
 def import_exchange_solid(suffix: str, source: bytes) -> Solid:

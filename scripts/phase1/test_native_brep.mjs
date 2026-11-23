@@ -29,6 +29,22 @@ test("native reference fields use explicit current body/face/edge selection", ()
   assert.throws(() => panel.selectionValue({ reference: "body" }, {}));
 });
 
+test("patch captures a native edge with its own continuity and support body", () => {
+  const spec = { reference: "patch_edges" };
+  const body = (id, kind = "sheet") => ({ id, kind, mesh: { edge_frames: [{ path_ref: "edge" }] } });
+  const state = (id, kind) => ({ active_body_id: id, bodies: [body(id, kind)], selection: { kind: "edge", id: 0 } });
+  const first = panel.selectionValue(spec, state("n1"), [], "g0");
+  const second = panel.selectionValue(spec, state("n2"), first, "g1");
+  assert.deepEqual(second, [
+    { body_id: "n1", edge_ref: "edge", continuity: "g0" },
+    { body_id: "n2", edge_ref: "edge", continuity: "g1" },
+  ]);
+  assert.deepEqual(panel.selectionValue(spec, state("n2"), second, "g0"), [
+    second[0], { body_id: "n2", edge_ref: "edge", continuity: "g0" },
+  ]);
+  assert.throws(() => panel.selectionValue(spec, state("n3", "solid"), second, "g0"), /Select a native surface edge/);
+});
+
 function mockWorkbench() {
   class Element {
     constructor(tag) {

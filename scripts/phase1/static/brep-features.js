@@ -18,6 +18,7 @@
       return value;
     }
     if (["number", "integer"].includes(spec.type)) {
+      if (spec.optional && !input.value.trim()) return undefined;
       if (!input.value.trim()) throw new Error("A number is required");
       const value = Number(input.value);
       if (!Number.isFinite(value) || (spec.type === "integer" && !Number.isInteger(value))) {
@@ -31,7 +32,18 @@
     return input.value;
   }
 
-  function selectionValue(spec, state, previous) {
+  function selectionValue(spec, state, previous, continuity) {
+    if (spec.reference === "patch_edges") {
+      const body = state.bodies?.find((entry) => entry.id === state.active_body_id);
+      const edge = state.selection?.kind === "edge" && body?.mesh?.edge_frames?.[state.selection.id];
+      if (!edge?.path_ref || body.kind !== "sheet") throw new Error("Select a native surface edge");
+      return [...previous.filter((ref) => ref.body_id !== body.id || ref.edge_ref !== edge.path_ref),
+        { body_id: body.id, edge_ref: edge.path_ref, continuity }];
+    }
+    if (spec.reference === "edge_ref") {
+      if (!state.active_body_id || state.selection?.kind !== "edge") throw new Error("Select an edge");
+      return { body_id: state.active_body_id, edge_id: state.selection.id };
+    }
     if (spec.reference === "body") {
       if (!state.active_body_id) throw new Error("Select a body");
       return state.active_body_id;
@@ -55,12 +67,14 @@
         one: "One side", two: "Two sides", symmetric_whole: "Symmetric · whole length",
         symmetric_half: "Symmetric · half length", profile: "Profile plane", offset: "Offset", object: "Object",
         distance: "Distance", all: "Through all (target body)", new_body: "New Body", new_component: "New Component",
-        union: "Join", difference: "Cut", intersection: "Intersect" },
+        union: "Join", difference: "Cut", intersection: "Intersect",
+        addEdge: "Add selected edge", edgeContinuity: "Selected edge continuity" },
       "zh-TW": { title: "原生 B-rep", operation: "運算", apply: "套用", selection: "使用目前選取",
         loading: "載入原生特徵…", failed: "原生特徵失敗：{reason}", done: "已套用特徵",
         one: "單側", two: "雙側", symmetric_whole: "對稱・整體長度", symmetric_half: "對稱・半長度",
         profile: "輪廓平面", offset: "偏移", object: "物件", distance: "距離", all: "貫穿全部（目標本體）",
-        new_body: "新本體", new_component: "新元件", union: "接合", difference: "切除", intersection: "交集" },
+        new_body: "新本體", new_component: "新元件", union: "接合", difference: "切除", intersection: "交集",
+        addEdge: "加入選取邊", edgeContinuity: "選取邊連續性" },
     });
     const t = (key, args) => ui.t(`nativeBrep.${key}`, args);
     const element = (tag, text) => {
@@ -150,29 +164,50 @@
             input.type = "number";
             input.step = spec.type === "integer" ? "1" : "any";
           }
-          input.value = typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
+          input.value = spec.optional ? "" : typeof spec.default === "object" ? JSON.stringify(spec.default) : String(spec.default);
           input.checked = spec.default === true;
           inputs.set(name, { spec, input });
           label.append(text, input);
           fields.appendChild(label);
           if (spec.reference) {
+            const patchEdges = spec.reference === "patch_edges";
+            const continuity = patchEdges ? element("select") : null;
+            if (continuity) {
+              continuity.id = "native-brep-boundary-edge-continuity";
+              const gradeLabel = element("label");
+              const gradeText = element("span");
+              gradeLabel.setAttribute("for", continuity.id);
+              labels.push({ node: gradeText, key: "edgeContinuity", prefix: "nativeBrep" });
+              for (const grade of ["g0", "g1"]) {
+                const option = element("option", grade.toUpperCase());
+                option.value = grade;
+                continuity.appendChild(option);
+              }
+              gradeLabel.append(gradeText, continuity);
+              fields.appendChild(gradeLabel);
+            }
             const pick = element("button");
             pick.type = "button";
-            labels.push({ node: pick, key: "selection", prefix: "nativeBrep" });
+            if (patchEdges) pick.id = "native-brep-add-boundary-edge";
+            labels.push({ node: pick, key: patchEdges ? "addEdge" : "selection", prefix: "nativeBrep" });
             fields.appendChild(pick);
             pick.addEventListener("click", async () => {
-              if (busy) return;
+              if (busy || pick.disabled) return;
+              pick.disabled = true;
+              const grade = continuity?.value;
               try {
                 const selected = await root.fetch("/api/session");
                 if (!selected.ok) throw new Error(`HTTP ${selected.status}`);
                 const state = await selected.json();
-                const value = selectionValue(spec, state, spec.reference === "bodies" ? JSON.parse(input.value) : null);
+                const previous = patchEdges || spec.reference === "bodies" ? JSON.parse(input.value) : null;
+                const value = selectionValue(spec, state, previous, grade);
                 input.value = typeof value === "object" ? JSON.stringify(value) : String(value);
                 const face = inputs.get(name.replace(/body_id$/, "face_id"));
                 if (spec.reference === "body" && face && state.selection?.kind === "face") {
                   face.input.value = String(state.selection.id);
                 }
               } catch (error) { setStatus("failed", { reason: error.message }); }
+              finally { pick.disabled = false; }
             });
           }
         }

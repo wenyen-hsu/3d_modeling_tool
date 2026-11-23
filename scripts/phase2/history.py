@@ -1273,7 +1273,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             or len(encoded) > 4 * ((safe.MAX_EXCHANGE_BYTES + 2) // 3)
         ):
             raise HistoryReplayError("invalid exchange source")
-        return safe.import_exchange_solid(suffix, base64.b64decode(encoded, validate=True)), None
+        return safe.import_exchange_body(suffix, base64.b64decode(encoded, validate=True)), None
     if op == "native_compound":
         return safe.native_compound(bodies, p["body_ids"]), None
     if (op in NATIVE_MODIFY_OPS
@@ -3040,6 +3040,9 @@ class HistoryDAG:
             raise HistoryReplayError("new_body is only valid for a body creation operation")
         if op == "combine":
             params = validate_combine_params(params)
+        elif op == "surface_continuity_patch" and params.get("boundary_edges", []) != []:
+            params["source_body_ids"] = self.safe.surface_boundary_sources(params["boundary_edges"])
+            params["boundary_edges"] = copy.deepcopy(params["boundary_edges"])
         elif op in NATIVE_SURFACE_OPS and op not in NATIVE_SURFACE_CREATE_OPS:
             if not params.get("source_body_ids"):
                 if self.active_body_id is None:
@@ -3237,6 +3240,8 @@ class HistoryDAG:
             merged.pop("plane_ref", None)
         self.nodes[node_id].params = merged
         try:
+            if node.op == "surface_continuity_patch" and merged.get("boundary_edges", []) != []:
+                merged["source_body_ids"] = self.safe.surface_boundary_sources(merged["boundary_edges"])
             if query is not None:
                 self.nodes[node_id].query = copy.deepcopy(query)
             if self.nodes[node_id].op in PLANAR_SKETCH_OPS:

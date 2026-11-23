@@ -344,6 +344,66 @@ def _reset_case(page, api: ApiClient) -> None:
     page.locator("#construction-plane-open-panel").wait_for(state="visible", timeout=15000)
 
 
+def _view_preference(page, camera):
+    # Seed the viewer's saved camera without running browser scripts or staging selection.
+    origin = urllib.parse.urlsplit(page.url)
+    cdp = page.context.new_cdp_session(page)
+    args = {"storageId": {"securityOrigin": f"{origin.scheme}://{origin.netloc}", "isLocalStorage": True},
+            "key": "cadworkbench.view"}
+    try:
+        if camera is None:
+            cdp.send("DOMStorage.removeDOMStorageItem", args)
+        else:
+            cdp.send("DOMStorage.setDOMStorageItem", {**args, "value": json.dumps({"camera": camera})})
+    finally:
+        cdp.detach()
+
+
+def _fixture_view(page, state, direction=(.9, .7, 1.15)):
+    bounds = state["scene_bbox"] or state["bbox"]
+    center = [(a + b) / 2 for a, b in zip(bounds["min"], bounds["max"])]
+    distance = max(math.dist(bounds["min"], bounds["max"]), 1) * 1.65
+    direction = [v / math.hypot(*direction) for v in direction]
+    camera = {"position": [c + distance * v for c, v in zip(center, direction)],
+              "target": center, "up": [0, 1, 0]}
+    _view_preference(page, camera)
+    page.reload(wait_until="networkidle")
+    return center, distance, direction
+
+
+def _canvas_pixel(page, point, camera):
+    rect = _loc(page, "#view canvas").bounding_box()
+    x, y = _view_pixel(point, rect, *camera)
+    assert rect["x"] <= x < rect["x"] + rect["width"] and rect["y"] <= y < rect["y"] + rect["height"], (point, x, y)
+    return x, y
+
+
+def _plane_canvas_slots(page, targets, camera):
+    for index, (slot, ident, point) in enumerate(targets):
+        capture = _loc(page, f'[data-construction-pick="{slot}"]')
+        if index == 0:
+            capture.click()
+        else:
+            assert "active" in capture.get_attribute("class").split()
+        page.mouse.click(*_canvas_pixel(page, point, camera))
+        _wait_until(lambda: f"#{ident} " in capture.inner_text())
+
+
+def _canvas_pick(page, api, kind, ident, point, camera):
+    picker = {"vertex": ("plane_points", "a"), "edge": ("plane_along_path", "path")}.get(kind)
+    if picker:
+        method, slot = picker
+        _open_plane_panel(page, method)
+        _loc(page, f'[data-construction-pick="{slot}"]').click()
+    with page.expect_response(lambda res: res.url.endswith("/api/session/select")) as selected:
+        page.mouse.click(*_canvas_pixel(page, point, camera))
+    payload = selected.value.json()
+    assert selected.value.ok and payload["selection"]["kind"] == kind and payload["selection"]["id"] == ident, (kind, ident, point, payload.get("selection"))
+    assert api.get("/api/session")["selection"]["id"] == ident
+    if picker:
+        _loc(page, "#construction-plane-cancel").click()
+
+
 def _setup_parallel_planes(api: ApiClient) -> dict[str, str]:
     refs = {}
     for label, distance in (("a", 2.2), ("b", 9.1), ("c", 14.6)):
@@ -550,7 +610,7 @@ def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str
         fields = {"plane_ref": "world-xy", "axis_mode": "endpoints", "axis_a": o, "axis_b": x, "angle_deg": 30}
         points, angle, invalid = [o, x], 30, {"axis_b": o}
     elif method == "plane_tangent":
-        _setup_cylinder(api)
+        _setup_post(api, "/api/session/apply", {"op": "cylinder", "args": {"radius": 5, "height": 10}})
         fields = {"point": [5, 0, 5]}
         points, normal, invalid = [[5, 0, 5]], [1, 0, 0], {"point": [6, 0, 5]}
     elif method == "plane_midplane":
@@ -563,9 +623,8 @@ def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str
         fields = {"reference_mode": "plane", "plane_ref": "world-xy", "direction_u": 1, "direction_v": 0, "u": 0, "v": 0}
         points, invalid = [o, x, z], {"direction_u": 0}
     elif method == "plane_two_edges":
-        fields = {"edge_a_mode": "points", "edge_a_start": o, "edge_a_end": x,
-                  "edge_b_mode": "points", "edge_b_start": o, "edge_b_end": y}
-        points, invalid = [o, x, y], {"edge_b_start": z, "edge_b_end": [0, 10, 10]}
+        _setup_post(api, "/api/session/apply", {"op": "box", "args": {"length": 10, "width": 10, "height": 10}})
+        points = [o, x, y]
     elif method == "plane_points":
         fields = {"a": o, "b": x, "c": y}
         points, invalid = [o, x, y], {"c": [5, 0, 0]}
@@ -574,8 +633,34 @@ def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str
         points, normal, invalid = [[5, 0, 0]], [1, 0, 0], {"end": o}
     else:
         raise ValueError(method)
-    page.reload(wait_until="domcontentloaded")
-    _create_plane_ui(page, method, fields)
+    model = api.get("/api/session")
+    if method == "plane_two_edges":
+        camera = _fixture_view(page, model, (-.9, -.7, -1.15))
+    elif method == "plane_tangent":
+        camera = _fixture_view(page, model)
+        face = next(f["id"] for f in model["face_surfaces"] if f["kind"] == "cylinder")
+        _canvas_pick(page, api, "face", face, [5 / math.sqrt(2), 5 / math.sqrt(2), 5], camera)
+    else:
+        page.reload(wait_until="domcontentloaded")
+
+    def edge_targets(skew=False):
+        model = api.get("/api/session")
+        targets = []
+        for slot, a, b in (("edge_a", o, x), ("edge_b", z, [0, 10, 10]) if skew else ("edge_b", o, y)):
+            ident = next(f["id"] for f in model["edge_frames"] if {tuple(f["start"]), tuple(f["end"])} == {tuple(a), tuple(b)})
+            targets.append((slot, ident, [(p + q) / 2 for p, q in zip(a, b)]))
+        return targets
+
+    if method == "plane_two_edges":
+        _open_plane_panel(page, method)
+        targets = edge_targets()
+        _plane_canvas_slots(page, targets, camera)
+        _loc(page, "#construction-plane-create").click()
+        _loc(page, "#construction-plane-panel").wait_for(state="hidden", timeout=20000)
+        refs = api.get("/api/session")["history"][-1]["params"]["picked_refs"]
+        assert {slot: ref["query"]["index"] for slot, ref in refs.items()} == {slot: ident for slot, ident, _ in targets}
+    else:
+        _create_plane_ui(page, method, fields)
     state = api.get("/api/session")
     assert state["history"][-1]["op"] == method
     plane = state["plane"]
@@ -591,21 +676,39 @@ def _run_ledger_plane_case(page, api, method: str, output_dir: Path) -> dict[str
     if method == "plane_perpendicular":
         assert abs(_dot(plane["normal"], up)) <= 1e-6
 
+    if method == "plane_two_edges":
+        camera = _fixture_view(page, state, (-.9, -.7, -1.15))
+    _open_plane_panel(page, method)
+    if method == "plane_two_edges":
+        _plane_canvas_slots(page, edge_targets(skew=True), camera)
     before_bytes = _save_download(page, output_dir, f"{method}-before-invalid").read_bytes()
     before = api.strict_snapshot()
-    _open_plane_panel(page, method)
     if deleted_ref is not None:
         choices = _loc(page, '[data-plane-field="plane_ref"] option').evaluate_all("options => options.map(o => o.value)")
         assert deleted_ref not in choices
     else:
-        _fill_fields(page, fields | invalid)
+        if method != "plane_two_edges":
+            _fill_fields(page, fields | invalid)
         with page.expect_response(lambda response: response.url.endswith("/api/session/apply")) as result:
             _loc(page, "#construction-plane-create").click()
         response = result.value
         assert not response.ok or response.json().get("ok") is False
+        expected_error = {
+            "plane_angle": "zero-length direction",
+            "plane_tangent": "point is off the selected face",
+            "plane_midplane": "midplane references must be parallel",
+            "plane_perpendicular": "zero-length direction",
+            "plane_two_edges": "two-edge references are skew",
+            "plane_points": "zero-length direction",
+            "plane_along_path": "path segment must have nonzero length",
+        }[method]
+        assert expected_error in response.json()["error"], response.json()
     _loc(page, "#construction-plane-cancel").click()
     assert api.strict_snapshot() == before
-    assert _save_download(page, output_dir, f"{method}-after-invalid").read_bytes() == before_bytes
+    after_bytes = _save_download(page, output_dir, f"{method}-after-invalid").read_bytes()
+    assert after_bytes == before_bytes
+    assert hashlib.sha256(after_bytes).digest() == hashlib.sha256(before_bytes).digest()
+    _view_preference(page, None)
     return {"operation": method, "plane": plane, "deleted_ref_not_offered": deleted_ref is not None}
 
 
@@ -613,8 +716,13 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
     def apply_fixture(feature, **args):
         return api.setup_post("/api/session/apply", {"op": feature, "args": args})
 
+    def single_body(feature, **args):
+        state = api.setup_post("/api/session/reset", {})
+        apply_fixture("delete_feature", feature_id=state["active_body_id"])
+        return apply_fixture(feature, new_body=True, **args)
+
     def box(origin=(0, 0, 0)):
-        return apply_fixture("box", length=10, width=10, height=10, origin=origin, new_body=True)
+        return single_body("box", length=10, width=10, height=10, origin=origin)
 
     def edge(state, a, b):
         return next(f["id"] for f in state["edge_frames"]
@@ -623,20 +731,43 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
     def curved(state, kind):
         return next(f["id"] for f in state["face_surfaces"] if f["kind"] == kind)
 
-    def run(args, check=None):
+    def run(args, check=None, picked=None):
         if check is None:
             before_bytes = _save_download(page, output_dir, f"{op}-before-invalid").read_bytes()
             before = api.strict_snapshot()
-        page.once("dialog", lambda dialog: dialog.accept(json.dumps({"name": "ledger-case", **args})))
+        def accept(dialog):
+            proposed = json.loads(dialog.default_value) if picked is not None else {}
+            dialog.accept(json.dumps({**proposed, "name": "ledger-case", **args}))
+
+        page.once("dialog", accept)
         with page.expect_response(lambda response: response.url.endswith("/api/session/apply")) as result:
             _loc(page, f'button[data-op="{op}"]').click()
         response = result.value
         payload = response.json()
+        if picked is not None:
+            actual = response.request.post_data_json["args"]
+            assert {key: actual.get(key) for key in picked} == picked, actual
         if check is None:
             assert not response.ok or payload.get("ok") is False, payload
+            expected_error = {
+                "axis_analytic": "expected cylinder, cone or torus",
+                "axis_normal": "expected a planar face",
+                "axis_planes": "axis_from_planes: planes are parallel",
+                "axis_points": "zero-length direction",
+                "axis_edge": "axis through edge requires an edge selection",
+                "point_vertex": "point_vertex needs a part",
+                "point_edges": "edges are skew",
+                "point_planes": "axis_from_planes: planes are parallel",
+                "point_center": "selected topology has no supported unique center",
+                "point_edge_plane": "point_axis_plane: axis is parallel to plane",
+                "point_path": "distance is outside path",
+                "ucs": "zero-length direction",
+            }[op]
+            assert expected_error in payload["error"], payload
             assert api.strict_snapshot() == before, "rejected construction input changed the document"
             after_bytes = _save_download(page, output_dir, f"{op}-after-invalid").read_bytes()
             assert before_bytes == after_bytes, "rejected construction input changed saved bytes"
+            assert hashlib.sha256(before_bytes).digest() == hashlib.sha256(after_bytes).digest()
         else:
             assert response.ok and payload.get("ok"), payload
             assert payload["history"][-1]["op"] == op
@@ -651,27 +782,42 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
         return check
 
     def reload():
-        page.reload(wait_until="domcontentloaded")
-        _loc(page, f'button[data-op="{op}"]')
+        _view_preference(page, None)
+        page.reload(wait_until="networkidle")
+
+    camera = None
+
+    def view(direction=(.9, .7, 1.15)):
+        nonlocal camera
+        camera = _fixture_view(page, api.get("/api/session"), direction)
+
+    def pick(kind, ident, point):
+        _canvas_pick(page, api, kind, ident, point, camera)
 
     api.setup_post("/api/session/reset", {})
     o, x, y, z = (0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 10)
     up = (0, 0, 1)
     if op == "axis_analytic":
-        state = apply_fixture("cylinder", radius=2, height=10, origin=o, new_body=True)
-        reload()
-        run({"index": curved(state, "cylinder")}, vector("axis", o, up))
-        apply_fixture("sphere", radius=5, new_body=True)
-        reload()
-        run({"index": 0})
+        state = single_body("cylinder", radius=2, height=10, origin=o)
+        view()
+        face = curved(state, "cylinder")
+        pick("face", face, (math.sqrt(2), math.sqrt(2), 5))
+        run({}, vector("axis", o, up), {"index": face})
+        single_body("sphere", radius=5)
+        view()
+        pick("face", 0, (2.5, 2.5, math.sqrt(12.5)))
+        run({}, picked={"index": 0})
     elif op == "axis_normal":
         state = box()
         index = next(f["id"] for f in state["face_frames"] if f["centroid"] == [5, 5, 10])
-        reload()
-        run({"index": index}, vector("axis", (5, 5, 10), up))
-        state = apply_fixture("cylinder", radius=2, height=10, new_body=True)
-        reload()
-        run({"index": curved(state, "cylinder")})
+        view()
+        pick("face", index, (5, 5, 10))
+        run({}, vector("axis", (5, 5, 10), up), {"index": index})
+        state = single_body("cylinder", radius=2, height=10)
+        view()
+        face = curved(state, "cylinder")
+        pick("face", face, (math.sqrt(2), math.sqrt(2), 5))
+        run({}, picked={"index": face})
     elif op == "axis_planes":
         reload()
         run({"a_ref": "yz", "b_ref": "xz"}, vector("axis", o, up))
@@ -688,29 +834,41 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
             vector("axis", a, (0, 1, 0))(result)
             assert tuple(result["axis"]["start"]) == a and tuple(result["axis"]["end"]) == b
 
-        reload()
-        run({"index": edge(state, a, b)}, endpoints)
-        api.setup_post("/api/session/select", {"kind": "vertex", "id": 0, "body_id": state["active_body_id"]})
-        reload()
-        run({})
+        view((1, .5, -1))
+        ident = edge(state, a, b)
+        pick("edge", ident, (10, 5, 5))
+        run({}, endpoints, {"index": ident})
+        vertex = next(v["id"] for v in state["vertices"] if tuple(v["position"]) == b)
+        view((1, .5, -1))
+        pick("vertex", vertex, b)
+        run({}, picked={"index": None})
     elif op == "point_vertex":
         state = box()
         index = next(v["id"] for v in state["vertices"] if tuple(v["position"]) == x)
-        reload()
-        run({"index": index}, vector("point", x))
+        view((1, -.7, -1))
+        pick("vertex", index, x)
+        run({}, vector("point", x), {"index": index})
         state = api.setup_post("/api/session/reset", {})
         index = next(v["id"] for v in state["vertices"] if tuple(v["position"]) == x)
-        api.setup_post("/api/session/select", {"kind": "vertex", "id": index, "body_id": state["active_body_id"]})
+        view((1, -.7, -1))
+        pick("vertex", index, x)
         after_delete = apply_fixture("delete_feature", feature_id=state["active_body_id"])
         assert not after_delete["bodies"]
         reload()
-        run({"index": index})
+        run({})
     elif op == "point_edges":
         state = box()
-        reload()
+        view((-.9, -.7, -1.15))
         first = edge(state, o, x)
-        run({"index": first, "other_index": edge(state, o, y)}, vector("point", o))
-        run({"index": first, "other_index": edge(state, z, (0, 10, 10))})
+        second = edge(state, o, y)
+        pick("edge", first, (5, 0, 0))
+        pick("edge", second, (0, 5, 0))
+        run({}, vector("point", o), {"index": first, "other_index": second})
+        skew = edge(state, z, (0, 10, 10))
+        view((-.9, -.7, -1.15))
+        pick("edge", first, (5, 0, 0))
+        pick("edge", skew, (0, 5, 10))
+        run({}, picked={"index": first, "other_index": skew})
     elif op == "point_planes":
         a = {"origin": [2, 0, 0], "normal": [1, 0, 0]}
         b = {"origin": [0, 3, 0], "normal": [0, 1, 0]}
@@ -719,36 +877,54 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
         run({"a_ref": a, "b_ref": b, "c_ref": c}, vector("point", (2, 3, 4)))
         run({"a_ref": a, "b_ref": a, "c_ref": c})
     elif op == "point_center":
-        state = apply_fixture("cylinder", origin=[2, 3, 0], radius=2, height=10, new_body=True)
+        state = single_body("cylinder", origin=[2, 3, 0], radius=2, height=10)
         index = next(f["id"] for f in state["edge_frames"] if not f["is_straight"] and abs(f["start"][2]) < 1e-6)
-        reload()
-        run({"topology": "edge", "index": index}, vector("point", (2, 3, 0)))
+        view((-.9, -.7, -1.15))
+        pick("edge", index, (2 - math.sqrt(2), 3 - math.sqrt(2), 0))
+        run({}, vector("point", (2, 3, 0)), {"topology": "edge", "index": index})
         for feature, origin in (("sphere", o), ("torus", (5, 0, 0))):
-            apply_fixture(feature, origin=origin, new_body=True)
-            reload()
-            run({"topology": "face", "index": 0}, vector("point", origin))
+            single_body(feature, origin=origin)
+            view()
+            state = api.get("/api/session")
+            if feature == "sphere":
+                point = (2.5, 2.5, math.sqrt(12.5))
+            else:
+                mesh, indices = state["positions"], state["indices"]
+                tris = [[mesh[3*j:3*j + 3] for j in indices[i:i + 3]] for i in range(0, len(indices), 3)]
+                tri = max(tris, key=lambda tri: _dot(_cross(_vsub(tri[1], tri[0]), _vsub(tri[2], tri[0])), (1, .7, 1.15)))
+                point = [sum(p[i] for p in tri) / 3 for i in range(3)]
+            pick("face", 0, point)
+            run({}, vector("point", origin), {"topology": "face", "index": 0})
         box()
-        reload()
-        run({"topology": "face", "index": 0})
+        view()
+        frame = next(f for f in api.get("/api/session")["face_frames"] if f["centroid"] == [5, 5, 10])
+        pick("face", frame["id"], frame["centroid"])
+        run({}, picked={"topology": "face", "index": frame["id"]})
     elif op == "point_edge_plane":
         state = box((5, 5, 0))
-        reload()
-        run({"index": edge(state, (5, 5, 0), (5, 5, 10)),
-             "plane_ref": {"origin": [0, 0, 3], "normal": list(up)}}, vector("point", (5, 5, 3)))
+        view((-.9, -.7, -1.15))
+        ident = edge(state, (5, 5, 0), (5, 5, 10))
+        pick("edge", ident, (5, 5, 5))
+        run({"plane_ref": {"origin": [0, 0, 3], "normal": list(up)}}, vector("point", (5, 5, 3)), {"index": ident})
         state = box((0, 0, 2))
-        reload()
-        run({"index": edge(state, (0, 0, 2), (10, 0, 2)), "plane_ref": "world-xy"})
+        view((-.9, -.7, -1.15))
+        ident = edge(state, (0, 0, 2), (10, 0, 2))
+        pick("edge", ident, (5, 0, 2))
+        run({"plane_ref": "world-xy"}, picked={"index": ident})
     elif op == "point_path":
         state = box()
         first = edge(state, o, x)
-        reload()
+        view((-.9, -.7, -1.15))
 
         def station(result):
             vector("point", (4, 0, 0))(result)
             assert abs(result["point"]["parameter"] - .4) < 1e-6
 
-        run({"index": first, "distance": 4}, station)
-        run({"index": first, "distance": 11})
+        pick("edge", first, (5, 0, 0))
+        run({"distance": 4}, station, {"index": first})
+        view((-.9, -.7, -1.15))
+        pick("edge", first, (5, 0, 0))
+        run({"distance": 11}, picked={"index": first})
     elif op == "ucs":
         reload()
         args = {"origin": [1, 2, 3], "x": [1, 0, 0], "y": [0, 1, 0]}
@@ -761,11 +937,58 @@ def _run_construction_prompt_case(page, api, op: str, output_dir: Path) -> dict[
 
         run(args, frame)
         run(dict(args, y=[2, 0, 0]))
+    _view_preference(page, None)
     return {"operation": op}
 
 
 def _open_download(page, fixture: Path) -> None:
     _loc(page, "#open-document").set_input_files(str(fixture))
+
+
+def _run_compute_all_case(page, api, output_dir: Path) -> dict[str, Any]:
+    _reset_case(page, api)
+    fixture = REPO_ROOT / "scripts" / "phase1" / "fixtures" / "compute-all-v1.cadworkbench.json"
+    sketch, extrusion = "n2", "n3"
+    _open_download(page, fixture)
+    _wait_until(lambda: any(p["name"] == "width" for p in api.get("/api/session")["parameters"]["user"]))
+    initial = api.get("/api/session")
+    assert initial["parameters"]["user"][0]["value"] == 20
+    assert abs(next(b["physical"]["volume_mm3"] for b in initial["bodies"] if b["id"] == extrusion) - 2000) <= 1e-4
+    panel = _loc(page, "#parameters-panel")
+    if panel.get_attribute("open") is None:
+        panel.locator(":scope > summary").click()
+    width = _loc(page, "#user-parameter-rows tr").first
+    assert width.locator('input[data-field="name"]').input_value() == "width"
+    expression = width.locator('input[data-field="expression"]')
+
+    def compute(draft):
+        expression.fill(draft)
+        with page.expect_response(lambda r: r.url.endswith("/api/parameters") and r.request.method == "POST") as applied:
+            _loc(page, "#replay").click()
+        response = applied.value
+        assert response.request.post_data_json["action"] == "compute_all"
+        return response
+
+    response = compute("24")
+    assert response.ok, response.json()
+    payload = response.json()
+    p1, p2 = (payload["sketch"]["points"][p] for p in ("p1", "p2"))
+    assert abs(math.dist(p1, p2) - 12) <= 1e-6
+    body = next(item["physical"] for item in payload["bodies"] if item["id"] == extrusion)
+    assert body["available"] and abs(body["volume_mm3"] / 10 - 288) <= 1e-4
+    assert payload["sketch"]["ok"]
+    node = next(n for n in payload["history"] if n["id"] == extrusion)
+    assert node["params"]["source_sketch_id"] == sketch
+
+    before_bytes = _save_download(page, output_dir, "compute-all-before-invalid").read_bytes()
+    before = api.strict_snapshot()
+    response = compute("not_a_number")
+    assert response.status == 400 and "undefined sketch parameter" in response.json()["error"]
+    assert api.strict_snapshot() == before
+    after_bytes = _save_download(page, output_dir, "compute-all-after-invalid").read_bytes()
+    assert after_bytes == before_bytes
+    assert hashlib.sha256(after_bytes).digest() == hashlib.sha256(before_bytes).digest()
+    return {"operation": "compute_all", "sketch": sketch, "extrusion": extrusion}
 
 
 def _recover_ui(page) -> None:
@@ -799,6 +1022,10 @@ def _default_view_pixel(state: dict, xyz: list[float], rect: dict) -> tuple[floa
     scale = math.dist(low, high)
     distance = scale*math.hypot(.9, .7, 1.15)
     direction = [v/math.hypot(.9, .7, 1.15) for v in (.9, .7, 1.15)]
+    return _view_pixel(xyz, rect, center, distance, direction)
+
+
+def _view_pixel(xyz, rect, center, distance, direction):
     right = _cross([0, 1, 0], direction)
     right = [v/math.sqrt(_dot(right, right)) for v in right]
     up = _cross(direction, right)
@@ -1420,11 +1647,21 @@ def _source_checks(args: argparse.Namespace, output_dir: Path) -> list[dict[str,
 
 
 def _assertion_names(case_id: str) -> list[str]:
+    if case_id == "compute-all-fx-param-timeline":
+        return ["Compute All click updates measured sketch height and extruded area",
+                "undefined parameter rejects without changing the active or saved document"]
     if case_id.startswith("ledger-plane-"):
-        return ["specified numeric fixture creates expected plane via UI", "invalid input rejected or stale choice unavailable",
+        picks = ["projected canvas clicks select exact native references"] if case_id in {
+            "ledger-plane-plane_tangent", "ledger-plane-plane_two_edges",
+        } else []
+        return picks + ["specified numeric fixture creates expected plane via UI", "invalid input rejected or stale choice unavailable",
                 "session, document and UI-saved bytes unchanged"]
     if case_id.startswith("construction-"):
-        return ["UI prompt creates expected work feature", "invalid UI operation rejects",
+        picks = ["projected canvas clicks select exact native references"] if case_id.removeprefix("construction-") in {
+            "axis_analytic", "axis_normal", "axis_edge", "point_vertex", "point_edges", "point_center",
+            "point_edge_plane", "point_path",
+        } else []
+        return picks + ["UI prompt creates expected work feature", "invalid UI operation rejects",
                 "session, document and UI-saved bytes unchanged"]
     if case_id.startswith("path-"):
         return ["UI path source creation and capture", "UI downstream sketch/extrude", "fraction and arc-length edits recompute",
@@ -1511,7 +1748,8 @@ def main(argv: list[str] | None = None) -> int:
           + [{"id": f"picked-{method}", "status": "not_run", "evidence": []} for method in PICKED_METHODS]
           + [{"id": f"path-{case}", "status": "not_run", "evidence": []} for case in PATH_CASES]
           + [{"id": f"construction-{op}", "status": "not_run", "evidence": []} for op in CONSTRUCTION_PROMPT_OPS]
-          + [{"id": f"ledger-plane-{method}", "status": "not_run", "evidence": []} for method in METHODS],
+          + [{"id": f"ledger-plane-{method}", "status": "not_run", "evidence": []} for method in METHODS]
+          + [{"id": "compute-all-fx-param-timeline", "status": "not_run", "evidence": []}],
         "limitations": [
             "Legacy safety selections use HTTP. Curved face and picked-reference cases use real canvas clicks targeted from read-only mesh snapshots.",
             "External app revision is not verifiable from current public API and is recorded only if supplied.",
@@ -1561,6 +1799,7 @@ def main(argv: list[str] | None = None) -> int:
                        for op in CONSTRUCTION_PROMPT_OPS]
                     + [(f"ledger-plane-{method}", lambda method=method: _run_ledger_plane_case(page, api, method, output_dir))
                        for method in METHODS]
+                    + [("compute-all-fx-param-timeline", lambda: _run_compute_all_case(page, api, output_dir))]
                 )
                 for case_id, action in all_cases:
                     result = next(row for row in report["cases"] if row["id"] == case_id)

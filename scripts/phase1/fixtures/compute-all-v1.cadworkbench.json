@@ -1,0 +1,169 @@
+{
+  "format": "3d-modeling-tool-workbench",
+  "version": 1,
+  "name": "Compute All dependent extrusion",
+  "units": "mm",
+  "material": {"name": "Steel", "density_kg_m3": 7850.0},
+  "history": [
+    {
+      "id": "document_parameters",
+      "op": "document_parameters",
+      "params": {
+        "rows": [
+          {"name": "width", "type": "number", "unit": "mm", "expression": "20"},
+          {"name": "height", "type": "number", "unit": "mm", "expression": "width / 2"}
+        ]
+      },
+      "query": null,
+      "parents": []
+    },
+    {
+      "id": "n2",
+      "op": "sketch",
+      "params": {
+        "plane": {
+          "name": "world-xy",
+          "kind": "xy",
+          "origin": [0.0, 0.0, 0.0],
+          "normal": [0.0, 0.0, 1.0],
+          "xdir": [1.0, 0.0, 0.0],
+          "id": "world-xy",
+          "ref": "world-xy"
+        },
+        "points": {"p0": [0.0, 0.0], "p1": [20.0, 0.0], "p2": [20.0, 10.0], "p3": [0.0, 10.0]},
+        "lines": {"l0": ["p0", "p1"], "l1": ["p1", "p2"], "l2": ["p2", "p3"], "l3": ["p3", "p0"]},
+        "circles": {},
+        "splines": {},
+        "projected": {},
+        "arcs": {},
+        "ellipses": {},
+        "conics": {},
+        "texts": {},
+        "construction": [],
+        "centerlines": [],
+        "tool_parameters": {},
+        "constraints": [
+          {"id": "c1", "kind": "horizontal", "a": "l0"},
+          {"id": "c2", "kind": "vertical", "a": "l1"},
+          {"id": "c3", "kind": "horizontal", "a": "l2"},
+          {"id": "c4", "kind": "vertical", "a": "l3"},
+          {"id": "width", "kind": "distance", "a": "l0", "value": 20.0, "expression": "width"},
+          {"id": "height", "kind": "distance", "a": "l1", "value": 10.0, "expression": "height"},
+          {
+            "id": "c5",
+            "kind": "fix",
+            "a": "p0",
+            "snapshot": {"points": {"p0": [0.0, 0.0]}, "radii": {}}
+          }
+        ],
+        "parameters": {},
+        "_next": 6,
+        "plane_ref": "world-xy",
+        "body_id": "n1",
+        "_solved": {
+          "status": "solved",
+          "dof": 0,
+          "can_drag": false,
+          "ok": true,
+          "diagnosis": null,
+          "residual": 0.0,
+          "rank": 8,
+          "constraint_residuals": {"c1": 0.0, "c2": 0.0, "c3": 0.0, "c4": 0.0, "width": 0.0, "height": 0.0, "c5": 0.0},
+          "constraint_row_residuals": {
+            "c1": [0.0],
+            "c2": [0.0],
+            "c3": [0.0],
+            "c4": [0.0],
+            "width": [0.0],
+            "height": [0.0],
+            "c5": [0.0, 0.0]
+          },
+          "conflict_constraint_ids": [],
+          "redundant_constraint_ids": [],
+          "conflict_analysis": null,
+          "failure_type": null
+        }
+      },
+      "query": null,
+      "parents": ["document_parameters"]
+    },
+    {
+      "id": "n3",
+      "op": "sketch_extrude",
+      "params": {
+        "distance": 10,
+        "region_ids": null,
+        "result_mode": "separate",
+        "sketch": {
+          "plane": {
+            "name": "world-xy",
+            "kind": "xy",
+            "origin": [0.0, 0.0, 0.0],
+            "normal": [0.0, 0.0, 1.0],
+            "xdir": [1.0, 0.0, 0.0],
+            "id": "world-xy",
+            "ref": "world-xy"
+          },
+          "points": {"p0": [0.0, 0.0], "p1": [20.0, 0.0], "p2": [20.0, 10.0], "p3": [0.0, 10.0]},
+          "lines": {"l0": ["p0", "p1"], "l1": ["p1", "p2"], "l2": ["p2", "p3"], "l3": ["p3", "p0"]},
+          "circles": {},
+          "splines": {},
+          "projected": {},
+          "arcs": {},
+          "ellipses": {},
+          "conics": {},
+          "texts": {},
+          "construction": [],
+          "centerlines": [],
+          "tool_parameters": {},
+          "constraints": [
+            {"id": "c1", "kind": "horizontal", "a": "l0"},
+            {"id": "c2", "kind": "vertical", "a": "l1"},
+            {"id": "c3", "kind": "horizontal", "a": "l2"},
+            {"id": "c4", "kind": "vertical", "a": "l3"},
+            {"id": "width", "kind": "distance", "a": "l0", "value": 20.0, "expression": "width"},
+            {"id": "height", "kind": "distance", "a": "l1", "value": 10.0, "expression": "height"},
+            {
+              "id": "c5",
+              "kind": "fix",
+              "a": "p0",
+              "snapshot": {"points": {"p0": [0.0, 0.0]}, "radii": {}}
+            }
+          ],
+          "parameters": {},
+          "_next": 6,
+          "plane_ref": "world-xy",
+          "body_id": "n1",
+          "_solved": {
+            "status": "solved",
+            "dof": 0,
+            "can_drag": false,
+            "ok": true,
+            "diagnosis": null,
+            "residual": 0.0,
+            "rank": 8,
+            "constraint_residuals": {"c1": 0.0, "c2": 0.0, "c3": 0.0, "c4": 0.0, "width": 0.0, "height": 0.0, "c5": 0.0},
+            "constraint_row_residuals": {
+              "c1": [0.0],
+              "c2": [0.0],
+              "c3": [0.0],
+              "c4": [0.0],
+              "width": [0.0],
+              "height": [0.0],
+              "c5": [0.0, 0.0]
+            },
+            "conflict_constraint_ids": [],
+            "redundant_constraint_ids": [],
+            "conflict_analysis": null,
+            "failure_type": null
+          }
+        },
+        "source_sketch_id": "n2"
+      },
+      "query": null,
+      "parents": ["n2"]
+    }
+  ],
+  "components": [],
+  "assembly": null
+}

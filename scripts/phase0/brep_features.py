@@ -674,6 +674,8 @@ def validate_params(op, p):
         if name not in p:
             continue
         value = p[name]
+        if value is None and spec.get("optional"):
+            continue
         kind = spec["type"]
         if kind in ("number", "integer"):
             number(value, name, minimum=spec.get("minimum"), positive="exclusiveMinimum" in spec)
@@ -2034,7 +2036,7 @@ def _surface_sources(ids, bodies, what):
     return {i: bodies[i].raw for i in ids}, {i: bodies[i].kind for i in ids}
 
 
-def surface_build(op, params, bodies):
+def surface_build(op, params, bodies, *, resolve_untrim_edge, edge_reference):
     """Run one surface modification; returns [(kind, shape)] with every result validated."""
     if op not in surface_modify.OPS or type(params) is not dict:
         raise ValueError("unknown surface operation")
@@ -2046,8 +2048,22 @@ def surface_build(op, params, bodies):
     for name, spec in SCHEMAS[op]["params"].items():
         if "enum" in spec and p[name] not in spec["enum"]:
             raise ValueError(f"invalid {name}")
-    shapes, kinds = ({}, {}) if op in surface_modify.CREATE else _surface_sources(p["source_body_ids"], bodies, op)
-    results = surface_modify.build(op, p, shapes, kinds)
+    ids = p["source_body_ids"] if op not in surface_modify.CREATE else []
+    if op == "surface_continuity_patch" and p["boundary_edges"] != []:
+        ids = surface_modify.boundary_patch_sources(p["boundary_edges"])
+        if p["source_body_ids"] != ids:
+            raise ValueError("patch source bodies must match the selected boundary")
+    shapes, kinds = ({}, {}) if op in surface_modify.CREATE else _surface_sources(ids, bodies, op)
+    edge = None
+    if op == "surface_untrim" and p["edge_ref"] is not None:
+        ref = p["edge_ref"]
+        if (not isinstance(ref, dict) or set(ref) != {"body_id", "edge_id"}
+                or not isinstance(ref["body_id"], str) or type(ref["edge_id"]) is not int):
+            raise ValueError("untrim needs a native edge reference with body_id and edge_id")
+        if len(shapes) != 1 or ref["body_id"] not in shapes:
+            raise ValueError("selected edge does not belong to the untrim source surface")
+        edge = resolve_untrim_edge(shapes[ref["body_id"]], ref["edge_id"])
+    results = surface_modify.build(op, p, shapes, kinds, untrim_edge=edge, edge_reference=edge_reference)
     if not results:
         raise ValueError(f"{op} produced no result")
     for kind, shape in results:
