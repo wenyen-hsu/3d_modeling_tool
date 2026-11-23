@@ -618,6 +618,29 @@ class F1Sketch3DSavedOracles(SavedBytesHarness):
         samples = e["curves"][0]
         self.assertLess(max(GeomAPI_ProjectPointOnCurve(gp_Pnt(*q), reference).LowerDistance() for q in samples), 1e-6)
         self.assertLess(math.dist(samples[0], fit[0]), 1e-6); self.assertLess(math.dist(samples[-1], fit[-1]), 1e-6)
+        raw, _ = self.saved_document()
+        import viewer
+        from unittest import mock
+        from OCP.BRep import BRep_Tool as Tool
+        built = []
+        sk3 = viewer._hist._sketch3d
+        original = sk3._make_edge
+
+        def capture(*args):
+            edge = original(*args)
+            built.append(edge)
+            return edge
+
+        reopened = Session(document_backup_path=Path(self.temporary.name) / "spline-readback.cadworkbench.json")
+        with mock.patch.object(sk3, "_make_edge", side_effect=capture):
+            reopened.load_document(_parse_document_bytes(raw))
+        self.assertEqual(reopened.payload()["sketch3d"]["entities"][-1]["definition"]["points"], e["definition"]["points"])
+        self.assertTrue(built, "reopening the saved file must rebuild the spline edge")
+        readback = Tool.Curve_s(built[-1], 0.0, 0.0)
+        middle = GeomAPI_ProjectPointOnCurve(gp_Pnt(5.0, 0.0, 5.0), readback)
+        self.assertGreater(middle.NbPoints(), 0)
+        self.assertLessEqual(middle.LowerDistance(), 1e-6, "saved native curve must pass through fit point (5,0,5)")
+        self.assertLess(max(GeomAPI_ProjectPointOnCurve(gp_Pnt(*q), readback).LowerDistance() for q in samples), 1e-6)
         for bad in t3.INVALID["spline"]:
             self.reject3d(bad, "two distinct")
 
