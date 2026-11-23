@@ -1193,9 +1193,11 @@ class F1LedgerSketchToolRows(RowHarness):
         s.apply("box", box_params)
         box = dag.order[-1]
         self.assertIn(box, dag._node_memo)
+        self.assertGreater(dag.node_evaluations[box], 0)
         s.apply("delete_feature", {"feature_id": box})
         self.assertNotIn(box, dag.nodes)
         self.assertNotIn(box, dag._node_memo)
+        self.assertNotIn(box, dag.node_evaluations)
         self.assertEqual(set(dag._node_memo) - set(dag.nodes), set())
         self.assert_incremental_matches_full()
         # The same box added again is a new node: it is evaluated, never served from the deleted node's entry.
@@ -1206,6 +1208,23 @@ class F1LedgerSketchToolRows(RowHarness):
         self.assertEqual(dag.node_evaluations[again], 1)
         self.assertEqual(set(dag._node_memo) - set(dag.nodes), set())
         self.assert_incremental_matches_full()
+
+    def test_history_delete_cleans_counters_without_changing_rebuild_output(self):
+        s, dag, (box, cylinder) = self.memo_fixture()
+        memo, counters = dict(dag._node_memo), dict(dag.node_evaluations)
+        with self.assertRaisesRegex(Exception, f"feature {box} has dependent"):
+            dag.delete_feature(box)
+        self.assertEqual(dag._node_memo, memo)
+        self.assertEqual(dag.node_evaluations, counters)
+        s.apply("delete_feature", {"feature_id": cylinder})
+        self.assertNotIn(cylinder, dag._node_memo)
+        self.assertNotIn(cylinder, dag.node_evaluations)
+        self.assert_incremental_matches_full()
+        memo, counters = dict(dag._node_memo), dict(dag.node_evaluations)
+        with self.assertRaisesRegex(Exception, "unknown feature to delete"):
+            dag.delete_feature(cylinder)
+        self.assertEqual(dag._node_memo, memo)
+        self.assertEqual(dag.node_evaluations, counters)
 
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_SKETCH_MODIFICATION_TOOLS_CHANGE_PARAMETERS_MEMO_RESET(self):
         s, dag, prims = self.memo_fixture()

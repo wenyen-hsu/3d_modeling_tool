@@ -3189,6 +3189,8 @@ class HistoryDAG:
         try:
             self.order.remove(node_id)
             del self.nodes[node_id]
+            self.node_evaluations.pop(node_id, None)
+            self._node_memo.pop(node_id, None)
             for index, ident in enumerate(self.order):
                 self.nodes[ident].parents = [self.order[index - 1]] if index else []
             self.rebuild()
