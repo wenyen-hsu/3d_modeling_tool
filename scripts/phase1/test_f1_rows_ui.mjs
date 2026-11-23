@@ -75,18 +75,18 @@ const CONSTRAINTS = [
 // `hit` = a pixel whose product hit list resolves to that entity; `raw` = a pixel where that entity is rendered and visible
 // (or its anchor xyz when the filter hides it); `timeline` = the history row.
 const SELECTION = [
-  ["BODIES", "body", { hit: ["body", "BODY_A"], via: ["body_face", "face_top"] }, ["body", "BODY_A"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
-  ["BODY_EDGES", "body_edge", { hit: ["body_edge", "edge_e1"] }, ["body_edge", "edge_e1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
-  ["BODY_FACES", "body_face", { hit: ["body_face", "face_top"] }, ["body_face", "face_top"], { raw: ["work_geometry", "planes:W1"] }, ["work_geometry", "planes:W1"]],
-  ["BODY_VERTICES", "body_vertex", { hit: ["body_vertex", "vertex_v1"] }, ["body_vertex", "vertex_v1"], { raw: ["body", "BODY_A"] }, ["body", "BODY_A"]],
-  ["DIMENSIONS", "dimension", { hit: ["dimension", "DIM_D1"] }, ["dimension", "DIM_D1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
-  ["FEATURES", "feature", { timeline: "FEATURE_EXTRUDE_1" }, ["feature", "FEATURE_EXTRUDE_1"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
-  ["SKETCH_CURVES", "sketch_curve", { hit: ["sketch_curve", "S1"], near: "DIM_D1" }, ["sketch_curve", "S1"], { raw: ["body", "BODY_A"] }, ["body", "BODY_A"]],
-  ["SKETCH_GEOMETRY_CONSTRAINT", "sketch_constraint", { hit: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"], { raw: ["sketch_point", "P1"] }, ["sketch_point", "P1"]],
-  ["SKETCH_POINTS", "sketch_point", { hit: ["sketch_point", "P1"] }, ["sketch_point", "P1"], { raw: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"]],
-  ["SKETCH_PROFILES", "sketch_profile", { hit: ["sketch_profile", "profile_p1"] }, ["sketch_profile", "profile_p1"], { raw: ["sketch_curve", "S1"] }, ["sketch_curve", "S1"]],
-  ["TEXT_SELECTION", "text", { hit: ["text", "TEXT_T1"] }, ["text", "TEXT_T1"], { raw: ["dimension", "DIM_D1"] }, ["dimension", "DIM_D1"]],
-  ["WORK_GEOMETRY", "work_geometry", { hit: ["work_geometry", "planes:W1"] }, ["work_geometry", "planes:W1"], { raw: ["body_face", "face_top"] }, ["body_face", "face_top"]],
+  ["BODIES", "body", { hit: ["body", "BODY_A"], via: ["body_face", "face_top"] }, ["body", "BODY_A"], { raw: ["body_face", "face_top"], expect: { selection: ["body", "BODY_A"] } }, ["body_face", "face_top"]],
+  ["BODY_EDGES", "body_edge", { hit: ["body_edge", "edge_e1"] }, ["body_edge", "edge_e1"], { raw: ["sketch_curve", "S1"], expect: { error: "no_hit" } }, ["sketch_curve", "S1"]],
+  ["BODY_FACES", "body_face", { hit: ["body_face", "face_top"] }, ["body_face", "face_top"], { raw: ["work_geometry", "planes:W1"], expect: { error: "no_hit" } }, ["work_geometry", "planes:W1"]],
+  ["BODY_VERTICES", "body_vertex", { hit: ["body_vertex", "vertex_v1"] }, ["body_vertex", "vertex_v1"], { raw: ["body", "BODY_A"], expect: { error: "occluder_filtered_out" } }, ["body", "BODY_A"]],
+  ["DIMENSIONS", "dimension", { hit: ["dimension", "DIM_D1"] }, ["dimension", "DIM_D1"], { raw: ["sketch_curve", "S1"], expect: { error: "no_hit" } }, ["sketch_curve", "S1"]],
+  ["FEATURES", "feature", { timeline: "FEATURE_EXTRUDE_1" }, ["feature", "FEATURE_EXTRUDE_1"], { raw: ["body_face", "face_top"], expect: { error: "occluder_filtered_out" } }, ["body_face", "face_top"]],
+  ["SKETCH_CURVES", "sketch_curve", { hit: ["sketch_curve", "S1"], near: "DIM_D1" }, ["sketch_curve", "S1"], { raw: ["body", "BODY_A"], expect: { error: "occluder_filtered_out" } }, ["body", "BODY_A"]],
+  ["SKETCH_GEOMETRY_CONSTRAINT", "sketch_constraint", { hit: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"], { raw: ["sketch_point", "P1"], expect: { selection: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"] } }, ["sketch_point", "P1"]],
+  ["SKETCH_POINTS", "sketch_point", { hit: ["sketch_point", "P1"] }, ["sketch_point", "P1"], { raw: ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"], expect: { selection: ["sketch_point", "P1"] } }, ["sketch_constraint", "CONSTRAINT_COINCIDENT_1"]],
+  ["SKETCH_PROFILES", "sketch_profile", { hit: ["sketch_profile", "profile_p1"] }, ["sketch_profile", "profile_p1"], { raw: ["sketch_curve", "S1"], expect: { error: "no_hit" } }, ["sketch_curve", "S1"]],
+  ["TEXT_SELECTION", "text", { hit: ["text", "TEXT_T1"] }, ["text", "TEXT_T1"], { raw: ["dimension", "DIM_D1"], expect: { error: "no_hit" } }, ["dimension", "DIM_D1"]],
+  ["WORK_GEOMETRY", "work_geometry", { hit: ["work_geometry", "planes:W1"] }, ["work_geometry", "planes:W1"], { raw: ["body_face", "face_top"], expect: { error: "occluder_filtered_out" } }, ["body_face", "face_top"]],
 ];
 
 const TOL = 1e-6;
@@ -224,16 +224,32 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     });
   }
 
+  // Filter controls are operated with real mouse clicks at each control's bounding-box centre.
+  async function mouseClick(selector) {
+    const control = page.locator(selector);
+    await control.scrollIntoViewIfNeeded();
+    const box = await control.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    assert.ok(await page.evaluate(([sel, px, py]) => document.querySelector(sel).contains(document.elementFromPoint(px, py)), [selector, x, y]), selector + " is covered at its centre");
+    await page.mouse.click(x, y);
+  }
+  const filtersIdle = () => page.waitForFunction(() => !document.querySelector("#selection-kind-options input:disabled") && !document.getElementById("selection-clear").disabled);
   async function enableKind(kind, through = false) {
-    await page.evaluate(() => { const menu = document.getElementById("selection-filters-menu"); if (!menu.matches(":popover-open")) menu.showPopover(); });
-    while (await page.locator("#selection-kind-options input:checked").count()) {
-      await page.locator("#selection-kind-options input:checked").first().evaluate((el) => el.click());
-      await page.waitForFunction(() => !document.querySelector("#selection-kind-options input:disabled"));
+    if (!(await page.evaluate(() => document.getElementById("selection-filters-menu").matches(":popover-open")))) await mouseClick("button[popovertarget='selection-filters-menu']");
+    await page.waitForFunction(() => document.getElementById("selection-filters-menu").matches(":popover-open"));
+    await mouseClick("#selection-clear");
+    await page.waitForFunction(() => !document.querySelector("#selection-kind-options input:checked"));
+    await filtersIdle();
+    await mouseClick("#selection-kind-options input[value='" + kind + "']");
+    await page.waitForFunction((k) => document.querySelector("#selection-kind-options input[value='" + k + "']").checked, kind);
+    await filtersIdle();
+    if (through && !(await page.locator("#selection-through").isChecked())) {
+      await mouseClick("#selection-through");
+      await page.waitForFunction(() => document.getElementById("selection-through").checked);
+      await filtersIdle();
     }
-    await page.locator("#selection-kind-options input[value='" + kind + "']").evaluate((el) => el.click());
-    await page.waitForFunction((k) => !document.querySelector("#selection-kind-options input:disabled") && document.querySelector("#selection-kind-options input[value='" + k + "']").checked, kind);
-    if (through) await page.locator("#selection-through").evaluate((el) => { if (!el.checked) el.click(); });
-    await page.evaluate(() => document.getElementById("selection-filters-menu").hidePopover());
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("selection-filters-menu").matches(":popover-open"));
     const filters = (await (await page.request.get(base + "/api/selection/filters")).json());
     assert.deepEqual(filters.enabled_kinds, [kind]);
   }
@@ -320,11 +336,27 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     };
     const offsets = [[0, 0]]; for (const r of [2, 4, 7, 11]) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) offsets.push([dx * r, dy * r]);
     const usable = (px, py) => px > rect.left + 20 && px < rect.right - 20 && py > rect.top + 20 && py < rect.bottom - 20 && document.elementFromPoint(px, py) === canvas;
+    // the outcome the product computes for this ray: viewport resolveHits(), else the backend ray pick over body meshes
+    const predict = (hits) => {
+      const ordered = hits.map(productHit).filter(Boolean).sort((a, b) => a.distance - b.distance);
+      const chosen = logic.resolveHits(ordered, state);
+      if (chosen) {
+        const rival = ordered.find((h) => h !== chosen && state.enabled_kinds.includes(h.kind) && h.id !== chosen.id && Math.abs(h.distance - chosen.distance) > 1e-9 && h.distance <= chosen.distance + 1e-3);
+        return rival ? { ambiguous: true } : { selection: [chosen.kind, chosen.id] };
+      }
+      return { error: hits.some((h) => h.object.isMesh && !h.object.isSprite && h.object.userData.bodyMesh) ? "occluder_filtered_out" : "no_hit" };
+    };
+    const expected = (hits) => {
+      if (!spec.expect) return true;
+      const got = predict(hits);
+      return spec.expect.error ? got.error === spec.expect.error
+        : !!got.selection && got.selection[0] === spec.expect.selection[0] && got.selection[1] === id(spec.expect.selection[1]);
+    };
     const firstOccluder = (hits, except) => hits.find((h) => h.object.isMesh && !h.object.isSprite && h.object.userData.bodyId && !except(h));
     let seeds = [], test;
     if (spec.empty) {
       for (let y = rect.top + 40; y < rect.bottom - 40; y += 40) for (let x = rect.left + 40; x < rect.right - 40; x += 40) seeds.push([x, y]);
-      test = (hits) => hits.length === 0;
+      test = (hits) => hits.length === 0 && expected(hits);
     } else if (spec.through) {
       objectsFor(["body", spec.through[1]]).forEach((o) => samples(o).forEach((v) => seeds.push(toPixel(v))));
       test = (hits) => {
@@ -354,14 +386,14 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
           const mine = hits.find((h) => matches(h, spec.raw));
           if (!mine) return false;
           const front = firstOccluder(hits, (h) => matches(h, spec.raw));
-          return !front || mine.distance <= front.distance + 1e-3;
+          return (!front || mine.distance <= front.distance + 1e-3) && expected(hits);
         };
       } else {  // the filter hides this entity's marker: click its catalog anchor
         const anchor = new THREE.Vector3(...xyz[id(spec.raw[1])]), range = anchor.distanceTo(camera.position);
         const pixel = range * 2 * Math.tan(camera.fov * Math.PI / 360) / rect.height;
         seeds.push(toPixel(anchor)); spec = { ...spec, anchor: anchor.toArray() };
         // visible when no body face is nearer than the hidden marker's own radius (glyph 0.24, label half-height 0.31)
-        test = (hits) => { const front = hits.find((h) => h.object.isMesh && h.object.userData.bodyId); return (!front || front.distance >= range - 0.2) && raycaster.ray.distanceToPoint(anchor) < 1.5 * pixel; };
+        test = (hits) => { const front = hits.find((h) => h.object.isMesh && h.object.userData.bodyId); return (!front || front.distance >= range - 0.2) && raycaster.ray.distanceToPoint(anchor) < 1.5 * pixel && expected(hits); };
         offsets.splice(1, offsets.length, [1, 0], [-1, 0], [0, 1], [0, -1]);
       }
     }
@@ -414,17 +446,21 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     const r = await response;
     return { status: r.status(), body: await r.json().catch(() => ({})) };
   }
-  // The invalid click must not return the forbidden entity: the pick is rejected, or the filter resolves the
-  // same pixel to an entity of the enabled kind. Either way the document and saved bytes are unchanged.
-  async function filteredOut(drive, kind, forbidden, row) {
+  // The invalid click has one exact expected outcome per row: a named rejection reason, or the named entity of the
+  // enabled kind that the filter resolves the same pixel to. Either way the document and saved bytes are unchanged.
+  async function invalidExact(drive, expect, ids, forbidden, row) {
     const before = await state(true);
     const r = await drive();
     const selection = r.body.selection;
-    const rejected = r.status >= 400 || r.body.ok === false;
-    assert.ok(rejected || (selection && selection.kind === kind && !(selection.kind === forbidden[0] && selection.id === forbidden[1])),
-      "invalid click returned " + JSON.stringify(r).slice(0, 300));
-    if (!rejected) assert.notEqual(selection.kind, forbidden[0], "filter returned the forbidden kind");
-    console.log("F1-INVALID-OUTCOME " + JSON.stringify({ row, outcome: rejected ? "rejected" : "type-filtered", status: r.status, error: r.body.error || null, selection: selection ? [selection.kind, selection.id] : null }));
+    console.log("F1-INVALID-OUTCOME " + JSON.stringify({ row, expect, status: r.status, reason: r.body.reason || null, selection: selection ? [selection.kind, selection.id] : null }));
+    if (expect.error) {
+      assert.ok(r.status >= 400, "invalid click accepted: " + JSON.stringify(r).slice(0, 300));
+      assert.equal(r.body.reason, expect.error);
+    } else {
+      assert.equal(r.status, 200, JSON.stringify(r).slice(0, 300));
+      assert.deepEqual([selection.kind, selection.id], [expect.selection[0], ids[expect.selection[1]] ?? expect.selection[1]]);
+    }
+    assert.ok(!(selection && selection.kind === forbidden[0] && selection.id === forbidden[1]), "filter returned the forbidden entity");
     const after = await state(false);
     assert.deepEqual(after.signature, before.signature);
     assert.equal(after.saved, before.saved);
@@ -453,7 +489,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
       if (suffix === "TEXT_SELECTION") assert.ok(JSON.stringify(entity).includes("\"A1\""), JSON.stringify(entity));
       const after = await state(false);
       assert.deepEqual(after.signature, before.signature, "selection changed geometry, topology or solve state");
-      await filteredOut(() => clickViewport(invalid, fx), kind, [forbidden[0], id(forbidden[1])], suffix);
+      await invalidExact(() => clickViewport(invalid, fx), invalid.expect, fx, [forbidden[0], id(forbidden[1])], suffix);
     });
   }
   await t.test(SEL + "SELECT_THROUGH", async () => {
@@ -465,7 +501,7 @@ test("browser: F1 ledger rows through workbench controls", { timeout: 900000 }, 
     assert.equal(hit.status, 200, JSON.stringify(hit));
     assert.deepEqual([hit.body.selection.kind, hit.body.selection.id], ["body", "B_BACK"]);
     assert.deepEqual((await state(false)).signature, before.signature);
-    await rejectsUnchanged(() => clickViewport({ empty: true }, fx));
+    await invalidExact(() => clickViewport({ empty: true, expect: { error: "no_hit" } }, fx), { error: "no_hit" }, fx, ["body", "B_BACK"], "SELECT_THROUGH");
   });
 
 
