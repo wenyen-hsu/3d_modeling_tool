@@ -863,6 +863,8 @@
         <input id="mesh-file-input" type="file" accept=".stl,.obj,.3mf,model/stl,model/obj,model/3mf" hidden />
         <label><span data-i18n="workbench.mesh_units">Units</span><select id="mesh-units"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option><option value="file" data-i18n-option="workbench.mesh_file_units">Use 3MF file units</option></select></label>
         <label><span data-i18n="workbench.mesh_scale">Scale</span><input id="mesh-scale" type="number" min="0.000001" max="1000000" step="any" value="1" /></label>
+        <span id="mesh-import-file"></span>
+        <button id="mesh-import-apply" type="button" disabled><span data-i18n="workbench.mesh_import_apply">Import selected mesh</span></button>
         <div id="mesh-import-status" class="readout" aria-live="polite"></div>
         <h2><span data-i18n="workbench.create_independent_body">Create independent body</span></h2>
         <label><span data-i18n="workbench.body_shape">Shape</span><select id="new-body-kind"><option value="box" data-i18n-option="workbench.box">Box</option><option value="cylinder" data-i18n-option="workbench.cylinder">Cylinder</option></select></label>
@@ -6275,6 +6277,8 @@
       } finally {
         setWorkbenchBusy(false);
         document.getElementById("mesh-file-input").value = "";
+        document.getElementById("mesh-import-file").textContent = "";
+        document.getElementById("mesh-import-apply").disabled = true;
       }
     }
 
@@ -6282,7 +6286,13 @@
       document.getElementById("mesh-file-input").click();
     });
     document.getElementById("mesh-file-input").addEventListener("change", (event) => {
-      void insertMeshFile(event.target.files && event.target.files[0]);
+      const file = event.target.files && event.target.files[0];
+      document.getElementById("mesh-import-file").textContent = file ? file.name : "";
+      document.getElementById("mesh-import-apply").disabled = !file;
+    });
+    document.getElementById("mesh-import-apply").addEventListener("click", () => {
+      const input = document.getElementById("mesh-file-input");
+      void insertMeshFile(input.files && input.files[0]);
     });
 
     function createIndependentBody() {
@@ -7147,7 +7157,16 @@
       "hole-counterbore-diameter", "hole-counterbore-depth", "hole-countersink-diameter", "hole-countersink-angle",
       "hole-thread-standard", "hole-thread-designation", "hole-thread-pitch", "hole-thread-fit", "hole-thread-mode",
       "hole-thread-hand", "hole-thread-length",
-    ].forEach((id) => document.getElementById(id).addEventListener("input", renderHolePanel));
+    ].forEach((id) => document.getElementById(id).addEventListener("input", () => {
+      holeError = null;
+      renderHolePanel();
+      if (holePending && !workbenchBusy && !featureSelectionInFlight && !featureOperationInFlight
+        && holeApplyButton.disabled && (holeFormValues().sketch_id?.trim()
+          || holeThreadTools.validFaceSelection(current?.selection, current?.active_body_id, current?.face_surfaces, "plane", assemblyDisplayed))) {
+        holeError = { key: "workbench.feature_invalid_typed_edit" };
+        renderHolePanel();
+      }
+    }));
     ["hole-style", "hole-thread-designation"].forEach((id) => document.getElementById(id).addEventListener("change", () => {
       if (document.getElementById("hole-style").value === "tapped") updateThreadSpecification("hole-thread");
       renderHolePanel();
