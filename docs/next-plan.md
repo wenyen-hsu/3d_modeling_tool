@@ -1,14 +1,14 @@
-# 下一步計畫（Design-modeling v3）
+# 下一步計畫（Design-modeling v3 — 完成）
 
-**版本：** 3.2  
+**版本：** 3.3  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 assembly deepen）  
+**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 complete）  
 **對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
 
 ---
 
-## 1. 已完成（到 v3 組裝加深為止）
+## 1. 已完成（v3 全部）
 
 | 區塊 | 狀態 |
 |---|---|
@@ -20,6 +20,7 @@
 | **文件參數表／特徵運算式／草圖 DOF＋衝突約束** | 完成（v3 D） |
 | **Trim／Extend／Offset／草圖倒圓／同心／相等／草圖 Mirror** | 完成（v3 G） |
 | **多元件／關節限制／Motion link** | 完成（v3 E） |
+| **STEP／STL 匯出（OCCT 體積 round-trip）＋USD UsdPhysics** | 完成（v3 F） |
 | Construct：工作平面／軸／點 | 完成 |
 | Assemble：七種開鏈關節 + Drive（含序列） | 完成 |
 | 閘門：`harness.py` 綠、`viewer.py --check` 綠 | 完成 |
@@ -28,30 +29,22 @@
 
 ---
 
-## 2. 建議的下一目標（擇一開單）
+## 2. v3 選項狀態
 
-一次只開**一條**主線。建議順序：**F**（D、G、E 已完成）。
+| 選項 | 狀態 |
+|---|---|
+| D — 參數化加深 | **已完成** |
+| G — 草圖編輯工具 | **已完成** |
+| E — 組裝加深 | **已完成** |
+| F — 匯出／互通 | **已完成** |
+| A／B／C（v2） | **已完成** |
 
-### 選項 D — 參數化加深 — **已完成（v3）**
-
-### 選項 G — 草圖編輯工具 — **已完成（v3）**
-
-### 選項 E — 組裝加深 — **已完成（v3）**
+### 選項 F — 匯出／互通 — **已完成（v3）**
 
 | 交付項 | 狀態 |
 |---|---|
-| 多元件 | 完成：各自時間軸元件 → `assembly_from_components`；Toolbar Multi／New Part |
-| 關節限制 | 完成：`set_limits`；Drive 超限即停（`drive_stopped`） |
-| Motion link | 完成：比例連動（Gears ratio −2）；仍開鏈、無接觸 |
-
-### 選項 F — 匯出／互通
-
-| 交付項 | 完成標準 |
-|---|---|
-| STEP／STL 匯出 | 經 OCCT 匯出目前實體；重新讀回體積一致 |
-| USD 場景匯出 | 匯出含 UsdPhysics 關節的 stage，可在 usdview 開啟 |
-
-### 選項 A／B／C — **已完成（v2）**
+| STEP／STL 匯出 | 完成：`safe.export_step`／`export_stl`／`export_roundtrip`；讀回體積一致 |
+| USD 場景匯出 | 完成：`Assembly.export_usd` 含 UsdPhysics；`Usd.Stage.Open` 可重開 |
 
 ---
 
@@ -64,6 +57,6 @@
 
 ---
 
-## 4. 怎麼開下一輪
+## 4. 之後若再開單
 
-回覆要開的選項代號（建議 **F**）。開單後會建追蹤任務 + goal，並在 Mac 本機 `/tmp` worktree 實作、推 private `main`。
+v3 主線已結束。若要新能力，另開計劃（例如 FEA／閉環／`.f3d` 仍維持排除，除非明確改範圍）。

@@ -31,6 +31,10 @@ JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
 STATIC = HERE / "static"
 SESSIONS_DIR = HERE / "sessions"
 DEFAULT_SESSION_PATH = SESSIONS_DIR / "session.json"
+EXPORTS_DIR = HERE / "exports"
+DEFAULT_STEP_PATH = EXPORTS_DIR / "part.step"
+DEFAULT_STL_PATH = EXPORTS_DIR / "part.stl"
+DEFAULT_USD_PATH = EXPORTS_DIR / "assembly.usda"
 
 
 def _load_module(name: str, path: Path):
@@ -334,6 +338,49 @@ class Session:
         out = self.import_session(data)
         out["session_opened"] = True
         return out
+
+    def export_action(self, fmt: str, path: str | Path | None = None, *, roundtrip: bool = True) -> dict:
+        """Export current solid (STEP/STL via safe/OCCT) or assembly (USD with UsdPhysics)."""
+        fmt = str(fmt or "").lower().strip()
+        EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        if fmt in ("step", "stp", "stl"):
+            body = self.dag.body
+            if body is None:
+                raise ValueError("export needs a solid body")
+            kind = "stl" if fmt == "stl" else "step"
+            dest = Path(path) if path else (DEFAULT_STL_PATH if kind == "stl" else DEFAULT_STEP_PATH)
+            if not dest.is_absolute():
+                dest = EXPORTS_DIR / dest
+            if roundtrip:
+                meta = self.dag.safe.export_roundtrip(body, kind, dest)
+            elif kind == "step":
+                meta = self.dag.safe.export_step(body, dest)
+            else:
+                meta = self.dag.safe.export_stl(body, dest)
+            out = self.payload()
+            out["export"] = meta
+            return out
+        if fmt in ("usd", "usda", "usdc"):
+            if self.assembly is None:
+                self.assembly = _joints.demo_revolute()
+            dest = Path(path) if path else DEFAULT_USD_PATH
+            if not dest.is_absolute():
+                dest = EXPORTS_DIR / dest
+            if dest.suffix.lower() not in (".usd", ".usda", ".usdc"):
+                dest = dest.with_suffix(".usda")
+            meta = self.assembly.export_usd(dest)
+            # Re-open to prove the stage is loadable (usdview path).
+            from pxr import Usd
+
+            stage = Usd.Stage.Open(str(dest))
+            if stage is None:
+                raise ValueError(f"USD stage failed to reopen: {dest}")
+            meta["reopened"] = True
+            meta["prim_count"] = sum(1 for _ in stage.Traverse())
+            out = self.payload()
+            out["export"] = meta
+            return out
+        raise ValueError(f"unsupported export format {fmt!r}")
 
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
@@ -747,6 +794,10 @@ def check_demos() -> int:
     for sid in ("asm-multi", "asm-gears", "asm-new-part"):
         if f'id="{sid}"' not in html:
             print(f"FAIL  viewport missing assembly deepen control {sid}")
+            return 1
+    for sid in ("export-step", "export-stl", "export-usd"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing export control {sid}")
             return 1
     for sid in ("param-list", "param-add", "sketch-status"):
         if f'id="{sid}"' not in html:
@@ -1462,6 +1513,31 @@ def check_demos() -> int:
         print(f"FAIL  assemble_components {asm}")
         return 1
     print("PASS  multi-component commit + assemble_components")
+
+    # Option F: STEP/STL OCCT round-trip + USD stage with UsdPhysics
+    session = Session()
+    session.apply("box")
+    step = session.export_action("step", "check-box.step")
+    ex = step.get("export") or {}
+    if not ex.get("roundtrip_ok") or abs(float(ex.get("volume_delta", 1))) > 0.1:
+        print(f"FAIL  STEP export round-trip {ex}")
+        return 1
+    stl = session.export_action("stl", "check-box.stl")
+    ex = stl.get("export") or {}
+    if not ex.get("roundtrip_ok") or abs(float(ex.get("volume_delta", 1))) > 0.1:
+        print(f"FAIL  STL export round-trip {ex}")
+        return 1
+    session.assembly_action("revolute")
+    usd = session.export_action("usd", "check-revolute.usda")
+    ex = usd.get("export") or {}
+    if not ex.get("has_physics_joint") or not ex.get("reopened"):
+        print(f"FAIL  USD export {ex}")
+        return 1
+    text = Path(ex["path"]).read_text(encoding="utf-8")
+    if "PhysicsRevoluteJoint" not in text:
+        print("FAIL  USD file missing PhysicsRevoluteJoint")
+        return 1
+    print("PASS  STEP/STL OCCT round-trip + USD UsdPhysics export")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -1544,6 +1620,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(
                     200,
                     SESSION.open_session(data.get("path"), data.get("session")),
+                )
+                return
+            if parsed.path == "/api/export":
+                self._json(
+                    200,
+                    SESSION.export_action(
+                        str(data.get("format") or data.get("fmt") or ""),
+                        data.get("path"),
+                        roundtrip=bool(data.get("roundtrip", True)),
+                    ),
                 )
                 return
             if parsed.path == "/api/parameters":

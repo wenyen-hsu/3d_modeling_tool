@@ -631,6 +631,9 @@ def user_op_viewport_gate() -> str:
     for sid in ("asm-multi", "asm-gears", "asm-new-part"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing assembly deepen control {sid}")
+    for sid in ("export-step", "export-stl", "export-usd"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing export control {sid}")
     for sid in ("param-list", "param-add", "sketch-status"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
@@ -643,7 +646,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit/assembly wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit/assembly/export wired"
     )
 
 
@@ -1170,6 +1173,41 @@ def user_op_joints() -> str:
     return f"user joints [pinocchio]: " + ", ".join(notes)
 
 
+def user_op_export() -> str:
+    """Option F: STEP/STL OCCT round-trip volume + USD stage with UsdPhysics joints."""
+    import tempfile
+
+    from pxr import Usd
+
+    safe = _load_safe()
+    joints = _load_joints()
+    notes = []
+    body = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        step_meta = safe.export_roundtrip(body, "step", Path(tmp) / "box.step")
+        if not step_meta.get("roundtrip_ok"):
+            raise RegressionFail(f"STEP round-trip {step_meta}")
+        notes.append(f"STEP Δ={step_meta['volume_delta']:.4g}")
+        stl_meta = safe.export_roundtrip(body, "stl", Path(tmp) / "box.stl")
+        if not stl_meta.get("roundtrip_ok"):
+            raise RegressionFail(f"STL round-trip {stl_meta}")
+        notes.append(f"STL Δ={stl_meta['volume_delta']:.4g}")
+        asm = joints.demo_revolute()
+        asm.set_q("hinge", 45.0)
+        usd_path = Path(tmp) / "revolute.usda"
+        usd_meta = asm.export_usd(usd_path)
+        if not usd_meta.get("has_physics_joint"):
+            raise RegressionFail(f"USD missing Physics joint {usd_meta}")
+        stage = Usd.Stage.Open(str(usd_path))
+        if stage is None:
+            raise RegressionFail("USD Stage.Open failed")
+        text = usd_path.read_text(encoding="utf-8")
+        if "PhysicsRevoluteJoint" not in text:
+            raise RegressionFail("USD file missing PhysicsRevoluteJoint")
+        notes.append("USD+UsdPhysics")
+    return "user export [occt/usd]: " + ", ".join(notes)
+
+
 def user_op_work_features() -> str:
     safe = _load_safe()
     hist = _load_history()
@@ -1394,6 +1432,7 @@ def run_user_ops() -> int:
         user_op_sketch_constraints,
         user_op_work_features,
         user_op_joints,
+        user_op_export,
         user_op_viewport_gate,
     )
     failed = 0

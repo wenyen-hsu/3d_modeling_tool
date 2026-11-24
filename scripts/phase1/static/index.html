@@ -401,6 +401,9 @@
         <h1>時間軸</h1>
         <button id="session-save" type="button" title="Save session JSON">Save</button>
         <button id="session-open" type="button" title="Open last saved session">Open</button>
+        <button id="export-step" type="button" title="Export solid as STEP (OCCT round-trip)">STEP</button>
+        <button id="export-stl" type="button" title="Export solid as STL (OCCT round-trip)">STL</button>
+        <button id="export-usd" type="button" title="Export assembly USD with UsdPhysics joints">USD</button>
         <button id="replay">Replay</button>
         <button id="reset">Reset</button>
       </header>
@@ -1019,6 +1022,17 @@
         status.textContent = "Opened saved session (timeline replayed via safe.py)";
       } catch (err) { surfaceFailure(err.payload, err.message); }
     });
+    async function exportFmt(fmt) {
+      try {
+        const data = await post("/api/export", { format: fmt, roundtrip: true });
+        show(data);
+        const ex = data.export || {};
+        status.textContent = `Exported ${fmt.toUpperCase()} → ${ex.path || ""}`;
+      } catch (err) { surfaceFailure(err.payload, err.message); }
+    }
+    document.getElementById("export-step").addEventListener("click", () => exportFmt("step"));
+    document.getElementById("export-stl").addEventListener("click", () => exportFmt("stl"));
+    document.getElementById("export-usd").addEventListener("click", () => exportFmt("usd"));
 
     async function assemblyPost(body) {
       document.querySelectorAll("button").forEach((b) => { b.disabled = true; });

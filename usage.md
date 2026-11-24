@@ -6,7 +6,7 @@ Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through 
 
 `scripts/phase0/safe.py`
 
-Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, **sweep path presets** (`L` / `U` / `straight` / `zigzag` / `round_elbow`) plus circle profile, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
+Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, **sweep path presets** (`L` / `U` / `straight` / `zigzag` / `round_elbow`) plus circle profile, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids, **STEP / STL export + import round-trip** (`export_step` / `export_stl` / `export_roundtrip` via OCCT).
 
 usd-brep `write_to_file` is SMLib-native (not OCCT `.brep`). When OCP is present, booleans / fillet / shell / official mirror source prefer OCCT so downstream defeaturing and tessellation see real topology; otherwise face-rebuild bridges usd→OCCT for planar solids.
 
@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, document parameters / feature expressions, sketch DOF + conflict names, sketch edit (trim/extend/offset/fillet/concentric/equal/mirror), and **assembly deepen (multi-component / joint limits / motion link)**, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, document parameters / feature expressions, sketch DOF + conflict names, sketch edit, assembly deepen, and **export (STEP/STL round-trip + USD UsdPhysics)**, then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -50,6 +50,10 @@ Closed loops refused (open-chain only).
 - **Multi-component** — Joints→Multi loads three named parts; toolbar **New Part** commits the active timeline body into `Session.components` and starts a fresh timeline. `assemble_components` / `assembly_from_components` joins committed meshes with open-chain joints.
 - **Joint limits** — Revolute/Slider (etc.) `lower`/`upper`; Drive clamps and **stops at the limit** (`drive_stopped` / `stopped_at_limit` on the snapshot). `POST /api/assembly` action `set_limits`.
 - **Motion link** — Joints→Gears demo links `shaft_a`→`shaft_b` at ratio −2 (`driven ≈ driver * ratio + offset`). Still open-chain, no contact. Action `motion_link`.
+
+**Design-modeling v3 (export / interchange):**
+- **STEP / STL** — timeline header **STEP** / **STL** writes the current solid via OCCT (`safe.export_step` / `export_stl`); default paths under `scripts/phase1/exports/`. Export API runs a volume round-trip (`export_roundtrip`) before returning. `POST /api/export` with `format: "step"|"stl"`.
+- **USD stage** — **USD** writes the open-chain assembly as `.usda` with UsdPhysics joints (`Assembly.export_usd`); reopened with `Usd.Stage.Open` (usdview-openable). `POST /api/export` with `format: "usd"`.
 
 **Design-modeling v2 (product polish):**
 - **Sweep presets** — Create→Sweep with `preset` (`L`/`U`/`straight`/`zigzag`/`round_elbow`) or custom `profile`/`path`/`radius`/`transition` via `safe.sweep` / history op `sweep`.

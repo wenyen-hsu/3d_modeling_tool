@@ -83,12 +83,13 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | 工作特徵 | construction planes／axes／points | phase4 齊全 | 無重大落差 |
 | Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**；**多關節 `drive_sequence`／motion study `arm_reach`** | **Ball 3-DOF＋Drive 序列已清** |
 | **多元件／關節限制／Motion link** | 多 Component＋Joint limits＋Motion Link | **各自時間軸元件**→`assembly_from_components`；**Drive 超限即停**；**比例連動**（齒輪比 demo） | **組裝加深已清**（閉環／接觸仍不做） |
+| **STEP／STL／USD 匯出** | 匯出實體／場景 | **OCCT STEP／STL**（讀回體積一致）；**USD＋UsdPhysics 關節**（可 `usdview`） | **匯出已清**（完整 `.f3d` 仍不做） |
 | 文件存檔／再開 | Design document / `.f3d` | **Session JSON**（時間軸指令日誌 Save／Open；重播經 `safe.py`） | **session 存開已清**（完整 `.f3d` 不做） |
 | **Pin-Slot** | 旋轉＋沿**不同**軸平移 | **`pin_slot`：RZ＋PX（已接）** | **已清** |
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、掃掠路徑變體；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數／Trim／Extend／Offset／倒圓／Mirror／同心／相等，並顯示剩餘 DOF／衝突約束；文件參數表可驅動特徵運算式並整條時間軸重播；時間軸可編輯參數並穩定重找面／邊、失敗停步，且可 Save／Open session JSON（非 `.f3d`）；關節有 Ball 三自由度、Pin-Slot／Planar、多關節 Drive 序列，以及多元件／關節限制／Motion link。曲面／網格／鈑金／CAM／工程圖與完整 Fusion 特徵樹 UI 仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、掃掠路徑變體；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數／Trim／Extend／Offset／倒圓／Mirror／同心／相等，並顯示剩餘 DOF／衝突約束；文件參數表可驅動特徵運算式並整條時間軸重播；時間軸可編輯參數並穩定重找面／邊、失敗停步，且可 Save／Open session JSON（非 `.f3d`）；關節有 Ball 三自由度、Pin-Slot／Planar、多關節 Drive 序列，以及多元件／關節限制／Motion link；實體可 STEP／STL 匯出（OCCT 體積 round-trip），組裝可 USD＋UsdPhysics 匯出。曲面／網格／鈑金／CAM／工程圖與完整 Fusion 特徵樹 UI 仍不在範圍。
 
 ---
 

@@ -1936,3 +1936,135 @@ def tessellate(body: Solid, *, deflection: float = 0.2) -> dict:
         "bbox": {"min": [float(lo[0]), float(lo[1]), float(lo[2])],
                  "max": [float(hi[0]), float(hi[1]), float(hi[2])]},
     }
+
+
+def export_step(body: Solid, path: str | Path) -> dict:
+    """Write the solid as STEP via OCCT. Returns path + source volume."""
+    _require_occt()
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    occt = _as_occt(body)
+    src_vol = float(occt.volume())
+    writer = STEPControl_Writer()
+    if writer.Transfer(occt.raw, STEPControl_AsIs) != IFSelect_RetDone:
+        raise KernelAssertError("STEP Transfer failed")
+    if writer.Write(str(dest)) != IFSelect_RetDone:
+        raise KernelAssertError(f"STEP Write failed: {dest}")
+    if not dest.is_file() or dest.stat().st_size <= 0:
+        raise KernelAssertError(f"STEP file missing/empty: {dest}")
+    return {"path": str(dest), "format": "step", "volume": src_vol, "bytes": dest.stat().st_size}
+
+
+def import_step(path: str | Path) -> Solid:
+    """Read a STEP file via OCCT into a Solid."""
+    _require_occt()
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPControl import STEPControl_Reader
+
+    src = Path(path)
+    if not src.is_file():
+        raise KernelAssertError(f"STEP file not found: {src}")
+    reader = STEPControl_Reader()
+    if reader.ReadFile(str(src)) != IFSelect_RetDone:
+        raise KernelAssertError(f"STEP ReadFile failed: {src}")
+    if reader.NbRootsForTransfer() < 1:
+        raise KernelAssertError(f"STEP has no roots: {src}")
+    reader.TransferRoots()
+    shape = reader.OneShape()
+    out = Solid("occt", shape)
+    assert_solid(out, label="import_step")
+    return out
+
+
+def export_stl(body: Solid, path: str | Path, *, deflection: float = 0.1) -> dict:
+    """Write the solid as binary STL via OCCT. Returns path + source volume."""
+    _require_occt()
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.StlAPI import StlAPI_Writer
+
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    occt = _as_occt(body)
+    src_vol = float(occt.volume())
+    mesh = BRepMesh_IncrementalMesh(occt.raw, float(deflection))
+    mesh.Perform()
+    writer = StlAPI_Writer()
+    writer.ASCIIMode = False
+    if not writer.Write(occt.raw, str(dest)):
+        raise KernelAssertError(f"STL Write failed: {dest}")
+    if not dest.is_file() or dest.stat().st_size <= 0:
+        raise KernelAssertError(f"STL file missing/empty: {dest}")
+    return {
+        "path": str(dest),
+        "format": "stl",
+        "volume": src_vol,
+        "bytes": dest.stat().st_size,
+        "deflection": float(deflection),
+    }
+
+
+def import_stl(path: str | Path) -> Solid:
+    """Read an STL file via OCCT into a Solid (meshed shell; volume via BRepGProp)."""
+    _require_occt()
+    from OCP.StlAPI import StlAPI_Reader
+    from OCP.TopoDS import TopoDS_Shape
+
+    src = Path(path)
+    if not src.is_file():
+        raise KernelAssertError(f"STL file not found: {src}")
+    shape = TopoDS_Shape()
+    if not StlAPI_Reader().Read(shape, str(src)):
+        raise KernelAssertError(f"STL Read failed: {src}")
+    out = Solid("occt", shape)
+    assert_solid(out, label="import_stl")
+    return out
+
+
+def export_roundtrip(
+    body: Solid,
+    fmt: str,
+    path: str | Path | None = None,
+    *,
+    deflection: float = 0.1,
+    tol: float | None = None,
+) -> dict:
+    """Export STEP or STL, read back, assert volume matches within tol.
+
+    Default tol: STEP exact (1e-3 absolute or 0.1%); STL looser (1% of volume,
+    floor 0.5) because meshing approximates curved faces.
+    """
+    fmt = str(fmt or "").lower().strip()
+    if fmt not in ("step", "stp", "stl"):
+        raise KernelAssertError(f"unsupported export format {fmt!r}")
+    kind = "stl" if fmt == "stl" else "step"
+    if path is None:
+        suffix = ".stl" if kind == "stl" else ".step"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / f"part{suffix}"
+            return export_roundtrip(body, kind, dest, deflection=deflection, tol=tol)
+    dest = Path(path)
+    src_vol = float(body.volume())
+    if kind == "step":
+        meta = export_step(body, dest)
+        back = import_step(dest)
+        default_tol = max(1e-3, 0.001 * abs(src_vol))
+    else:
+        meta = export_stl(body, dest, deflection=deflection)
+        back = import_stl(dest)
+        default_tol = max(0.5, 0.01 * abs(src_vol))
+    back_vol = float(back.volume())
+    limit = float(tol) if tol is not None else default_tol
+    if abs(back_vol - src_vol) > limit:
+        raise KernelAssertError(
+            f"{kind} round-trip volume {back_vol:.6f} != source {src_vol:.6f} (tol={limit})"
+        )
+    return {
+        **meta,
+        "volume_src": src_vol,
+        "volume_back": back_vol,
+        "volume_delta": abs(back_vol - src_vol),
+        "roundtrip_ok": True,
+    }

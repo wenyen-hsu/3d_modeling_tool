@@ -769,6 +769,33 @@ class Assembly:
             self.author_usd()
         return self.stage.GetRootLayer().ExportToString()
 
+    def export_usd(self, path: str | Path) -> dict:
+        """Write the UsdPhysics joint stage to a .usda / .usd file (usdview-openable)."""
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if self.stage is None:
+            self.author_usd()
+        if not self.stage.GetRootLayer().Export(str(dest)):
+            raise JointError(f"USD Export failed: {dest}")
+        if not dest.is_file() or dest.stat().st_size <= 0:
+            raise JointError(f"USD file missing/empty: {dest}")
+        text = dest.read_text(encoding="utf-8", errors="ignore")
+        return {
+            "path": str(dest),
+            "format": "usd",
+            "bytes": dest.stat().st_size,
+            "has_physics_joint": any(
+                token in text
+                for token in (
+                    "PhysicsRevoluteJoint",
+                    "PhysicsPrismaticJoint",
+                    "PhysicsFixedJoint",
+                    "PhysicsSphericalJoint",
+                    "PhysicsJoint",
+                )
+            ),
+        }
+
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
         t = np.array(se3_to_list(part.xform))
