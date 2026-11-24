@@ -6,7 +6,8 @@ damped Newton / Levenberg–Marquardt. Not usd-brep. Not a 3D assembly
 solver. Not joints.
 
 First constraint set: coincident, horizontal, vertical, parallel,
-tangent, linear distance, radial dimension.
+tangent, linear distance, radial dimension. Arcs share radius + endpoint
+on-circle residuals with circles.
 """
 
 from __future__ import annotations
@@ -32,12 +33,13 @@ def _len2(ax, ay) -> float:
 
 
 class ConstraintSystem:
-    """Points + circles + residual constraints."""
+    """Points + circles + arcs + residual constraints."""
 
     def __init__(self):
         self.points: dict[str, list[float]] = {}
         self.lines: dict[str, tuple[str, str]] = {}
         self.circles: dict[str, dict[str, Any]] = {}
+        self.arcs: dict[str, dict[str, Any]] = {}
         self.constraints: list[dict[str, Any]] = []
         self._pins: list[tuple[str, float, float]] = []
 
@@ -59,6 +61,31 @@ class ConstraintSystem:
         self.circles[cid] = {"center": center, "r": float(radius)}
         return cid
 
+    def add_arc(
+        self,
+        aid: str,
+        center: str,
+        start: str,
+        end: str,
+        radius: float,
+        *,
+        ccw: bool = True,
+    ) -> str:
+        if center not in self.points:
+            raise SolverError(f"arc {aid} references missing center")
+        if start not in self.points or end not in self.points:
+            raise SolverError(f"arc {aid} references missing endpoints")
+        if radius <= 0:
+            raise SolverError(f"arc {aid} radius must be positive")
+        self.arcs[aid] = {
+            "center": center,
+            "start": start,
+            "end": end,
+            "r": float(radius),
+            "ccw": bool(ccw),
+        }
+        return aid
+
     def add_constraint(self, kind: str, **kwargs) -> dict:
         cid = kwargs.pop("id", None) or f"c{len(self.constraints) + 1}"
         row = {"id": cid, "kind": kind, **kwargs}
@@ -73,6 +100,16 @@ class ConstraintSystem:
     def clear_pins(self) -> None:
         self._pins = []
 
+    def _radial_ids(self) -> list[str]:
+        return list(self.circles.keys()) + list(self.arcs.keys())
+
+    def _radial_bucket(self, rid: str) -> dict[str, Any]:
+        if rid in self.circles:
+            return self.circles[rid]
+        if rid in self.arcs:
+            return self.arcs[rid]
+        raise SolverError(f"unknown radial entity {rid}")
+
     def _var_index(self) -> tuple[list[str], dict[str, int]]:
         names: list[str] = []
         index: dict[str, int] = {}
@@ -81,17 +118,17 @@ class ConstraintSystem:
             names.append(f"{pid}.x")
             index[f"{pid}.y"] = len(names)
             names.append(f"{pid}.y")
-        for cid in self.circles:
-            index[f"{cid}.r"] = len(names)
-            names.append(f"{cid}.r")
+        for rid in self._radial_ids():
+            index[f"{rid}.r"] = len(names)
+            names.append(f"{rid}.r")
         return names, index
 
     def _pack(self) -> list[float]:
         x: list[float] = []
         for pid in self.points:
             x.extend(self.points[pid])
-        for cid in self.circles:
-            x.append(float(self.circles[cid]["r"]))
+        for rid in self._radial_ids():
+            x.append(float(self._radial_bucket(rid)["r"]))
         return x
 
     def _unpack(self, x: list[float]) -> None:
@@ -99,12 +136,34 @@ class ConstraintSystem:
         for pid in self.points:
             self.points[pid] = [float(x[i]), float(x[i + 1])]
             i += 2
-        for cid in self.circles:
-            self.circles[cid]["r"] = max(float(x[i]), 1e-6)
+        for rid in self._radial_ids():
+            self._radial_bucket(rid)["r"] = max(float(x[i]), 1e-6)
             i += 1
 
     def _pt(self, x: list[float], index: dict[str, int], pid: str) -> tuple[float, float]:
         return x[index[f"{pid}.x"]], x[index[f"{pid}.y"]]
+
+    def _point_on_radius(self, label, center, pid, rid, x, index, row) -> None:
+        cx, cy = self._pt(x, index, center)
+        px, py = self._pt(x, index, pid)
+        rval = x[index[f"{rid}.r"]]
+        dx, dy = px - cx, py - cy
+        length = _len2(dx, dy)
+        if length < 1e-12:
+            row(label, -rval, {f"{rid}.r": -1.0, f"{pid}.x": 1.0})
+            return
+        inv = 1.0 / length
+        row(
+            label,
+            length - rval,
+            {
+                f"{pid}.x": dx * inv,
+                f"{pid}.y": dy * inv,
+                f"{center}.x": -dx * inv,
+                f"{center}.y": -dy * inv,
+                f"{rid}.r": -1.0,
+            },
+        )
 
     def _residuals(self, x: list[float]) -> tuple[list[float], list[list[float]], list[str]]:
         names, index = self._var_index()
@@ -120,6 +179,11 @@ class ConstraintSystem:
                 jac[index[key]] = g
             J.append(jac)
             labels.append(label)
+
+        # Arc endpoints must lie on the arc radius (built-in geometry).
+        for aid, arc in self.arcs.items():
+            self._point_on_radius(f"{aid}.start", arc["center"], arc["start"], aid, x, index, row)
+            self._point_on_radius(f"{aid}.end", arc["center"], arc["end"], aid, x, index, row)
 
         for con in self.constraints:
             kind = con["kind"]
@@ -175,9 +239,12 @@ class ConstraintSystem:
             elif kind == "distance":
                 self._distance_rows(con, x, index, row)
             elif kind == "radius":
-                rval = x[index[f"{con['a']}.r"]]
+                target_id = con["a"]
+                if target_id not in self.circles and target_id not in self.arcs:
+                    raise SolverError(f"{cid}: radius needs a circle or arc")
+                rval = x[index[f"{target_id}.r"]]
                 target = float(con["value"])
-                row(cid, rval - target, {f"{con['a']}.r": 1.0})
+                row(cid, rval - target, {f"{target_id}.r": 1.0})
             else:
                 raise SolverError(f"unknown constraint {kind!r}")
 
@@ -213,20 +280,27 @@ class ConstraintSystem:
             },
         )
 
+    def _curve_center_r(self, eid: str):
+        if eid in self.circles:
+            return self.circles[eid]["center"], eid
+        if eid in self.arcs:
+            return self.arcs[eid]["center"], eid
+        return None, None
+
     def _tangent_rows(self, con, x, index, row) -> None:
         cid = con["id"]
         a, b = con["a"], con["b"]
-        if a in self.lines and b in self.circles:
+        if a in self.lines and (b in self.circles or b in self.arcs):
             lid, cidc = a, b
-        elif b in self.lines and a in self.circles:
+        elif b in self.lines and (a in self.circles or a in self.arcs):
             lid, cidc = b, a
-        elif a in self.circles and b in self.circles:
+        elif (a in self.circles or a in self.arcs) and (b in self.circles or b in self.arcs):
             self._circle_circle_tangent(con, x, index, row)
             return
         else:
-            raise SolverError(f"{cid}: tangent needs a line+circle or two circles")
+            raise SolverError(f"{cid}: tangent needs a line+circle/arc or two circles/arcs")
         p1, p2 = self.lines[lid]
-        center = self.circles[cidc]["center"]
+        center, _ = self._curve_center_r(cidc)
         ax, ay = self._pt(x, index, p1)
         bx, by = self._pt(x, index, p2)
         cx, cy = self._pt(x, index, center)
@@ -259,8 +333,10 @@ class ConstraintSystem:
     def _circle_circle_tangent(self, con, x, index, row) -> None:
         cid = con["id"]
         c1, c2 = con["a"], con["b"]
-        p1 = self.circles[c1]["center"]
-        p2 = self.circles[c2]["center"]
+        p1, _ = self._curve_center_r(c1)
+        p2, _ = self._curve_center_r(c2)
+        if p1 is None or p2 is None:
+            raise SolverError(f"{cid}: tangent needs two circles/arcs")
         ax, ay = self._pt(x, index, p1)
         bx, by = self._pt(x, index, p2)
         r1 = x[index[f"{c1}.r"]]
@@ -374,6 +450,16 @@ class ConstraintSystem:
                     "c": list(self.points[circ["center"]]),
                 }
                 for cid, circ in self.circles.items()
+            },
+            "arcs": {
+                aid: {
+                    "center": arc["center"],
+                    "start": arc["start"],
+                    "end": arc["end"],
+                    "r": float(arc["r"]),
+                    "ccw": bool(arc.get("ccw", True)),
+                }
+                for aid, arc in self.arcs.items()
             },
             "lines": {lid: [a, b] for lid, (a, b) in self.lines.items()},
         }

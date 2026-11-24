@@ -3,19 +3,34 @@
 
 Geometry lives in plane UV. The independent solver in solver.py owns
 constraints. Closed loops become curves for extrude_contour / revolve_contour.
-Splines and projected body edges are first-class sketch entities.
+Splines, arcs, rectangles, polygons, projected edges, construction geometry,
+and named equation variables are first-class sketch entities.
 """
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import math
+import operator
+import re
 import sys
 from pathlib import Path
 
 SOLVER_PATH = Path(__file__).resolve().parent / "solver.py"
 SAFE_PATH = Path(__file__).resolve().parent.parent / "phase0" / "safe.py"
+
+_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+    ast.Mod: operator.mod,
+}
+_SAFE_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 
 
 def _load_solver():
@@ -58,8 +73,11 @@ def empty_sketch(plane: dict | None = None) -> dict:
         "points": {},
         "lines": {},
         "circles": {},
+        "arcs": {},
         "splines": {},
         "projected": {},
+        "construction": [],
+        "variables": {},
         "constraints": [],
         "_next": 1,
     }
@@ -71,28 +89,124 @@ def _nid(sk: dict, prefix: str) -> str:
     return nid
 
 
+def _ensure_collections(sk: dict) -> None:
+    sk.setdefault("arcs", {})
+    sk.setdefault("splines", {})
+    sk.setdefault("projected", {})
+    sk.setdefault("construction", [])
+    sk.setdefault("variables", {})
+    sk.setdefault("constraints", [])
+    sk.setdefault("lines", {})
+    sk.setdefault("circles", {})
+    sk.setdefault("points", {})
+
+
+def is_construction(sk: dict, eid: str) -> bool:
+    return str(eid) in {str(x) for x in (sk.get("construction") or [])}
+
+
+def mark_construction(sk: dict, eid: str, on: bool = True) -> None:
+    _ensure_collections(sk)
+    eid = str(eid)
+    cur = [str(x) for x in sk["construction"]]
+    if on and eid not in cur:
+        cur.append(eid)
+    if not on:
+        cur = [x for x in cur if x != eid]
+    sk["construction"] = cur
+
+
 def add_point(sk: dict, x: float, y: float, pid: str | None = None) -> str:
+    _ensure_collections(sk)
     pid = pid or _nid(sk, "p")
     sk["points"][pid] = [float(x), float(y)]
     return pid
 
 
-def add_line(sk: dict, a, b, lid: str | None = None) -> str:
+def add_line(
+    sk: dict,
+    a,
+    b,
+    lid: str | None = None,
+    *,
+    construction: bool = False,
+) -> str:
+    _ensure_collections(sk)
     if isinstance(a, (list, tuple)):
         a = add_point(sk, a[0], a[1])
     if isinstance(b, (list, tuple)):
         b = add_point(sk, b[0], b[1])
     lid = lid or _nid(sk, "l")
     sk["lines"][lid] = [a, b]
+    if construction:
+        mark_construction(sk, lid, True)
     return lid
 
 
-def add_circle(sk: dict, center, radius: float, cid: str | None = None) -> str:
+def add_circle(
+    sk: dict,
+    center,
+    radius: float,
+    cid: str | None = None,
+    *,
+    construction: bool = False,
+) -> str:
+    _ensure_collections(sk)
     if isinstance(center, (list, tuple)):
         center = add_point(sk, center[0], center[1])
     cid = cid or _nid(sk, "k")
     sk["circles"][cid] = {"center": center, "r": float(radius)}
+    if construction:
+        mark_construction(sk, cid, True)
     return cid
+
+
+def add_arc(
+    sk: dict,
+    center,
+    start,
+    end,
+    *,
+    radius: float | None = None,
+    ccw: bool = True,
+    aid: str | None = None,
+    construction: bool = False,
+) -> str:
+    """Circular arc from start→end about center (UV). Constrainable via radius."""
+    _ensure_collections(sk)
+    if isinstance(center, (list, tuple)):
+        center = add_point(sk, center[0], center[1])
+    if isinstance(start, (list, tuple)):
+        start = add_point(sk, start[0], start[1])
+    if isinstance(end, (list, tuple)):
+        end = add_point(sk, end[0], end[1])
+    cx, cy = sk["points"][center]
+    sx, sy = sk["points"][start]
+    ex, ey = sk["points"][end]
+    r0 = math.hypot(sx - cx, sy - cy)
+    r1 = math.hypot(ex - cx, ey - cy)
+    if radius is None:
+        radius = 0.5 * (r0 + r1) if (r0 + r1) > 1e-9 else 1.0
+    # Nudge endpoints onto the circle so the first solve starts consistent.
+    if r0 > 1e-12:
+        sk["points"][start] = [cx + (sx - cx) * radius / r0, cy + (sy - cy) * radius / r0]
+    else:
+        sk["points"][start] = [cx + radius, cy]
+    if r1 > 1e-12:
+        sk["points"][end] = [cx + (ex - cx) * radius / r1, cy + (ey - cy) * radius / r1]
+    else:
+        sk["points"][end] = [cx + radius * math.cos(math.pi / 2), cy + radius * math.sin(math.pi / 2)]
+    aid = aid or _nid(sk, "a")
+    sk["arcs"][aid] = {
+        "center": center,
+        "start": start,
+        "end": end,
+        "r": float(radius),
+        "ccw": bool(ccw),
+    }
+    if construction:
+        mark_construction(sk, aid, True)
+    return aid
 
 
 def add_spline(
@@ -104,7 +218,7 @@ def add_spline(
     samples: int = 32,
 ) -> str:
     """Cubic-ish polyline spline through UV control points (Catmull-Rom sample)."""
-    sk.setdefault("splines", {})
+    _ensure_collections(sk)
     ids: list[str] = []
     for pt in points:
         if isinstance(pt, (list, tuple)) and len(pt) == 2 and not isinstance(pt[0], str):
@@ -120,6 +234,76 @@ def add_spline(
         "samples": int(samples),
     }
     return sid
+
+
+def add_rectangle(
+    sk: dict,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    *,
+    constrained: bool = True,
+    construction: bool = False,
+) -> dict:
+    """Axis-aligned rectangle into an existing sketch. Returns created ids."""
+    _ensure_collections(sk)
+    p0 = add_point(sk, x, y)
+    p1 = add_point(sk, x + w, y)
+    p2 = add_point(sk, x + w, y + h)
+    p3 = add_point(sk, x, y + h)
+    l0 = add_line(sk, p0, p1, construction=construction)
+    l1 = add_line(sk, p1, p2, construction=construction)
+    l2 = add_line(sk, p2, p3, construction=construction)
+    l3 = add_line(sk, p3, p0, construction=construction)
+    cons: list[str] = []
+    if constrained and not construction:
+        cons.append(add_constraint(sk, "horizontal", a=l0)["id"])
+        cons.append(add_constraint(sk, "vertical", a=l1)["id"])
+        cons.append(add_constraint(sk, "horizontal", a=l2)["id"])
+        cons.append(add_constraint(sk, "vertical", a=l3)["id"])
+        cons.append(add_constraint(sk, "distance", a=p0, b=p1, value=float(w))["id"])
+        cons.append(add_constraint(sk, "distance", a=p0, b=p3, value=float(h))["id"])
+    return {"points": [p0, p1, p2, p3], "lines": [l0, l1, l2, l3], "constraints": cons}
+
+
+def add_polygon(
+    sk: dict,
+    center,
+    radius: float,
+    sides: int = 6,
+    *,
+    constrained: bool = True,
+    construction: bool = False,
+) -> dict:
+    """Regular N-gon. Optional equal-side + radius constraints."""
+    _ensure_collections(sk)
+    sides = int(sides)
+    if sides < 3:
+        raise SolverError("polygon needs at least 3 sides")
+    if isinstance(center, (list, tuple)):
+        center = add_point(sk, center[0], center[1])
+    else:
+        center = str(center)
+        if center not in sk["points"]:
+            raise SolverError(f"polygon center {center} missing")
+    cx, cy = sk["points"][center]
+    r = float(radius)
+    pts: list[str] = []
+    for i in range(sides):
+        ang = 2 * math.pi * i / sides - math.pi / 2
+        pts.append(add_point(sk, cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    lines: list[str] = []
+    for i in range(sides):
+        lines.append(add_line(sk, pts[i], pts[(i + 1) % sides], construction=construction))
+    cons: list[str] = []
+    if constrained and not construction:
+        # Equal side lengths + first vertex radius from center.
+        side = 2 * r * math.sin(math.pi / sides)
+        for lid in lines:
+            cons.append(add_constraint(sk, "distance", a=lid, value=float(side))["id"])
+        cons.append(add_constraint(sk, "distance", a=center, b=pts[0], value=float(r))["id"])
+    return {"center": center, "points": pts, "lines": lines, "constraints": cons}
 
 
 def _world_to_uv(plane: dict, xyz) -> list[float]:
@@ -150,8 +334,7 @@ def project_edges(
 
     Returns ids of created projected entities (and the lines they own).
     """
-    sk.setdefault("projected", {})
-    sk.setdefault("lines", {})
+    _ensure_collections(sk)
     plane = plane or sk.get("plane")
     if plane is None:
         raise SolverError("project_edges needs a sketch plane")
@@ -196,15 +379,157 @@ def project_edges(
     return created
 
 
+def set_variable(
+    sk: dict,
+    name: str,
+    value: float | None = None,
+    expr: str | None = None,
+) -> dict:
+    """Named sketch variable. Either a numeric value or a simple expression."""
+    _ensure_collections(sk)
+    name = str(name).strip()
+    if not _VAR_NAME.match(name):
+        raise SolverError(f"bad variable name {name!r}")
+    if expr is not None and value is not None:
+        raise SolverError("variable takes value or expr, not both")
+    if expr is None and value is None:
+        raise SolverError("variable needs value or expr")
+    row: dict = {}
+    if expr is not None:
+        row["expr"] = str(expr).strip()
+    else:
+        row["value"] = float(value)
+    sk["variables"][name] = row
+    return row
+
+
+def _eval_expr(expr: str, env: dict[str, float]) -> float:
+    try:
+        tree = ast.parse(str(expr).strip(), mode="eval")
+    except SyntaxError as exc:
+        raise SolverError(f"bad equation {expr!r}: {exc}") from exc
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id not in env:
+                raise SolverError(f"unknown variable {node.id!r} in {expr!r}")
+            return float(env[node.id])
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+            return float(_SAFE_BINOPS[type(node.op)](walk(node.left), walk(node.right)))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY:
+            return float(_SAFE_UNARY[type(node.op)](walk(node.operand)))
+        raise SolverError(f"unsupported equation syntax in {expr!r}")
+
+    return float(walk(tree))
+
+
+def eval_variables(sk: dict) -> dict[str, float]:
+    """Resolve named dims / equations (e.g. d2 = d1/2) in dependency order."""
+    _ensure_collections(sk)
+    specs = sk.get("variables") or {}
+    if not specs:
+        return {}
+    pending = dict(specs)
+    resolved: dict[str, float] = {}
+    # Seed pure values first.
+    for name, spec in list(pending.items()):
+        if "expr" not in spec:
+            resolved[name] = float(spec["value"])
+            pending.pop(name)
+    progress = True
+    while pending and progress:
+        progress = False
+        for name, spec in list(pending.items()):
+            expr = str(spec.get("expr") or "")
+            try:
+                resolved[name] = _eval_expr(expr, resolved)
+            except SolverError:
+                continue
+            pending.pop(name)
+            progress = True
+    if pending:
+        raise SolverError("cannot resolve variables: " + ", ".join(sorted(pending)))
+    return resolved
+
+
+def constraint_numeric_value(sk: dict, con: dict, env: dict[str, float] | None = None) -> float | None:
+    """Resolve distance/radius target from number, var name, or expression."""
+    if "value" not in con and "var" not in con:
+        return None
+    env = env if env is not None else eval_variables(sk)
+    if con.get("var"):
+        name = str(con["var"])
+        if name not in env:
+            raise SolverError(f"constraint references unknown variable {name!r}")
+        return float(env[name])
+    val = con.get("value")
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        text = val.strip()
+        if text in env:
+            return float(env[text])
+        return float(_eval_expr(text, env))
+    raise SolverError(f"bad constraint value {val!r}")
+
+
+def apply_variables(sk: dict) -> dict[str, float]:
+    """Write resolved variable numbers onto constraints that reference them.
+
+    Constraints that still name an undefined variable keep their last numeric
+    value so variables can be introduced one at a time.
+    """
+    env = eval_variables(sk)
+    for con in sk.get("constraints") or []:
+        if con.get("kind") not in ("distance", "radius"):
+            continue
+        if "var" not in con and not isinstance(con.get("value"), str):
+            continue
+        try:
+            con["value"] = constraint_numeric_value(sk, con, env)
+        except SolverError:
+            # Still bootstrapping variables (e.g. d2 before d2 exists).
+            continue
+    # Stash evaluated numbers for UI / replay inspection.
+    sk["_variables_eval"] = dict(env)
+    return env
+
+
+def _constraint_value_for_solve(sk: dict, con: dict) -> float | None:
+    """Numeric dim for the solver, or None to skip until variables resolve."""
+    if con.get("kind") not in ("distance", "radius"):
+        return None
+    if "var" in con or isinstance(con.get("value"), str):
+        try:
+            return float(constraint_numeric_value(sk, con))
+        except SolverError:
+            if isinstance(con.get("value"), (int, float)):
+                return float(con["value"])
+            return None
+    return float(con["value"])
+
+
 def add_constraint(sk: dict, kind: str, **kwargs) -> dict:
     if kind not in CONSTRAINT_KINDS:
         raise SolverError(f"unknown constraint {kind!r}")
+    _ensure_collections(sk)
     row = {"id": kwargs.pop("id", None) or _nid(sk, "c"), "kind": kind, **kwargs}
+    if kind in ("distance", "radius") and "var" in row and "value" not in row:
+        env = eval_variables(sk)
+        name = str(row["var"])
+        if name in env:
+            row["value"] = float(env[name])
     sk["constraints"].append(row)
     return row
 
 
 def to_system(sk: dict) -> ConstraintSystem:
+    _ensure_collections(sk)
+    apply_variables(sk)
     sys_ = ConstraintSystem()
     for pid, xy in sk["points"].items():
         sys_.add_point(pid, xy[0], xy[1])
@@ -212,8 +537,22 @@ def to_system(sk: dict) -> ConstraintSystem:
         sys_.add_line(lid, ends[0], ends[1])
     for cid, circ in sk["circles"].items():
         sys_.add_circle(cid, circ["center"], circ["r"])
+    for aid, arc in sk["arcs"].items():
+        sys_.add_arc(
+            aid,
+            arc["center"],
+            arc["start"],
+            arc["end"],
+            float(arc["r"]),
+            ccw=bool(arc.get("ccw", True)),
+        )
     for con in sk["constraints"]:
-        payload = {k: v for k, v in con.items() if k != "kind"}
+        payload = {k: v for k, v in con.items() if k not in ("kind", "var")}
+        if con["kind"] in ("distance", "radius"):
+            resolved = _constraint_value_for_solve(sk, con)
+            if resolved is None:
+                continue
+            payload["value"] = resolved
         sys_.add_constraint(con["kind"], **payload)
     return sys_
 
@@ -225,6 +564,9 @@ def apply_solved(sk: dict, solved: dict) -> dict:
     for cid, circ in solved.get("circles", {}).items():
         if cid in sk["circles"]:
             sk["circles"][cid]["r"] = float(circ["r"])
+    for aid, arc in solved.get("arcs", {}).items():
+        if aid in sk["arcs"]:
+            sk["arcs"][aid]["r"] = float(arc["r"])
     return sk
 
 
@@ -285,39 +627,125 @@ def sample_spline_uv(sk: dict, sid: str) -> list[list[float]]:
     return _catmull_rom(ctrl, int(sp.get("samples") or 32), bool(sp.get("closed")))
 
 
+def sample_arc_uv(sk: dict, aid: str, samples: int = 24) -> list[list[float]]:
+    """Sample arc from start to end about center (inclusive endpoints)."""
+    arc = sk["arcs"][aid]
+    cx, cy = sk["points"][arc["center"]]
+    sx, sy = sk["points"][arc["start"]]
+    ex, ey = sk["points"][arc["end"]]
+    r = float(arc.get("r") or math.hypot(sx - cx, sy - cy))
+    a0 = math.atan2(sy - cy, sx - cx)
+    a1 = math.atan2(ey - cy, ex - cx)
+    ccw = bool(arc.get("ccw", True))
+    if ccw:
+        delta = a1 - a0
+        if delta <= 1e-12:
+            delta += 2 * math.pi
+    else:
+        delta = a0 - a1
+        if delta <= 1e-12:
+            delta += 2 * math.pi
+        delta = -delta
+    n = max(2, int(samples))
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        ang = a0 + delta * t
+        out.append([cx + r * math.cos(ang), cy + r * math.sin(ang)])
+    return out
+
+
+def _solid_edges(sk: dict) -> list[tuple[str, str, str, str]]:
+    """Non-construction line/arc edges as (kind, id, a, b)."""
+    _ensure_collections(sk)
+    edges: list[tuple[str, str, str, str]] = []
+    for lid, (a, b) in sk["lines"].items():
+        if is_construction(sk, lid):
+            continue
+        edges.append(("line", lid, a, b))
+    for aid, arc in sk["arcs"].items():
+        if is_construction(sk, aid):
+            continue
+        edges.append(("arc", aid, arc["start"], arc["end"]))
+    return edges
+
+
 def closed_loop_uv(sk: dict) -> list[list[float]]:
-    """Walk a closed polyline from shared line endpoints, closed spline, or circle."""
-    sk.setdefault("splines", {})
+    """Walk a closed polyline from shared endpoints, arc samples, closed spline, or circle.
+
+    Construction lines/circles/arcs are excluded from solid contours.
+    """
+    _ensure_collections(sk)
     # Prefer a closed spline when present.
     for sid, sp in sk["splines"].items():
         if sp.get("closed"):
             return sample_spline_uv(sk, sid)
-    if sk["lines"]:
-        adj: dict[str, list[tuple[str, str]]] = {}
-        for lid, (a, b) in sk["lines"].items():
-            adj.setdefault(a, []).append((b, lid))
-            adj.setdefault(b, []).append((a, lid))
-        start = next(iter(sk["lines"].values()))[0]
-        loop = [start]
+
+    edges = _solid_edges(sk)
+    if edges:
+        adj: dict[str, list[tuple[str, str, str]]] = {}
+        for kind, eid, a, b in edges:
+            adj.setdefault(a, []).append((b, kind, eid))
+            adj.setdefault(b, []).append((a, kind, eid))
+        start = edges[0][2]
+        loop_ids = [start]
         used: set[str] = set()
+        edge_path: list[tuple[str, str, str, str]] = []  # from, to, kind, eid
         cur = start
         while True:
             nxt = None
-            for other, lid in adj.get(cur, []):
-                if lid in used:
+            chosen = None
+            for other, kind, eid in adj.get(cur, []):
+                if eid in used:
                     continue
-                used.add(lid)
+                used.add(eid)
                 nxt = other
+                chosen = (kind, eid)
                 break
-            if nxt is None or nxt == start:
+            if nxt is None:
                 break
-            loop.append(nxt)
+            edge_path.append((cur, nxt, chosen[0], chosen[1]))
+            if nxt == start:
+                break
+            loop_ids.append(nxt)
             cur = nxt
-        if len(loop) < 3:
+        if len(edge_path) < 2 or edge_path[-1][1] != start:
             raise SolverError("sketch has no closed polyline")
-        return [list(sk["points"][pid]) for pid in loop]
-    if len(sk["circles"]) == 1:
-        circ = next(iter(sk["circles"].values()))
+        # Build UV polyline; sample arcs between endpoints.
+        pts: list[list[float]] = []
+        for a, b, kind, eid in edge_path:
+            if kind == "line":
+                if not pts:
+                    pts.append(list(sk["points"][a]))
+                pts.append(list(sk["points"][b]))
+            else:
+                samples = sample_arc_uv(sk, eid)
+                # Orient sample start→end matching walk direction.
+                arc = sk["arcs"][eid]
+                if a == arc["start"] and b == arc["end"]:
+                    seq = samples
+                elif a == arc["end"] and b == arc["start"]:
+                    seq = list(reversed(samples))
+                else:
+                    seq = samples
+                if not pts:
+                    pts.extend(seq)
+                else:
+                    pts.extend(seq[1:])
+        if len(pts) < 3:
+            raise SolverError("sketch has no closed polyline")
+        # Drop duplicate closing point if present.
+        if math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-9:
+            pts = pts[:-1]
+        return pts
+
+    solid_circles = {
+        cid: circ
+        for cid, circ in sk["circles"].items()
+        if not is_construction(sk, cid)
+    }
+    if len(solid_circles) == 1:
+        circ = next(iter(solid_circles.values()))
         cx, cy = sk["points"][circ["center"]]
         r = float(circ["r"])
         return [
@@ -383,6 +811,27 @@ def default_spline_sketch(plane: dict | None = None) -> dict:
     return sk
 
 
+def default_arc_slot_sketch(plane: dict | None = None) -> dict:
+    """Closed contour: two lines + two semicircle arcs (stadium / slot)."""
+    sk = empty_sketch(plane)
+    # Rectangle-like slot: left semicircle + right semicircle.
+    add_point(sk, 0.0, 0.0, "pL0")
+    add_point(sk, 0.0, 4.0, "pL1")
+    add_point(sk, 8.0, 4.0, "pR1")
+    add_point(sk, 8.0, 0.0, "pR0")
+    add_point(sk, 0.0, 2.0, "cL")
+    add_point(sk, 8.0, 2.0, "cR")
+    add_line(sk, "pL1", "pR1", "ltop")
+    add_line(sk, "pR0", "pL0", "lbot")
+    add_arc(sk, "cL", "pL0", "pL1", radius=2.0, ccw=True, aid="aL")
+    add_arc(sk, "cR", "pR1", "pR0", radius=2.0, ccw=True, aid="aR")
+    add_constraint(sk, "horizontal", a="ltop")
+    add_constraint(sk, "horizontal", a="lbot")
+    add_constraint(sk, "radius", a="aL", value=2.0)
+    add_constraint(sk, "radius", a="aR", value=2.0)
+    return sk
+
+
 def payload(sk: dict, solved: dict | None = None) -> dict:
     solved = solved or solve(sk)
     splines = {}
@@ -391,13 +840,24 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
             **copy.deepcopy(sk["splines"][sid]),
             "samples_uv": sample_spline_uv(sk, sid),
         }
+    arcs = {}
+    for aid in (sk.get("arcs") or {}):
+        arcs[aid] = {
+            **copy.deepcopy(sk["arcs"][aid]),
+            "samples_uv": sample_arc_uv(sk, aid),
+            "construction": is_construction(sk, aid),
+        }
     return {
         "plane": copy.deepcopy(sk.get("plane")),
         "points": copy.deepcopy(sk["points"]),
         "lines": copy.deepcopy(sk["lines"]),
         "circles": copy.deepcopy(sk["circles"]),
+        "arcs": arcs,
         "splines": splines,
         "projected": copy.deepcopy(sk.get("projected") or {}),
+        "construction": list(sk.get("construction") or []),
+        "variables": copy.deepcopy(sk.get("variables") or {}),
+        "variables_eval": copy.deepcopy(sk.get("_variables_eval") or eval_variables(sk)),
         "constraints": copy.deepcopy(sk["constraints"]),
         "status": solved.get("status"),
         "dof": solved.get("dof"),

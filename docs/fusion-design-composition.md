@@ -76,7 +76,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | Shell／平面切割／Press Pull／Mirror | shell／split／move／mirror Features | 已有；usd→OCCT 以面重建／原語捷徑補橋 | 已清 silent cut／轉換缺口 |
 | **Loft／Hole／Pattern** | `loftFeatures`／`holeFeatures`／pattern Features | **`loft`／`hole`／`pattern_rectangular`／`pattern_circular`（已接）** | **已清** |
 | SURFACE／MESH 工具 | 對應分頁 panels | 無 | 排除 |
-| **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／**樣條**／**投影邊**；重合／水平垂直／平行／相切／線性／徑向 | **樣條／投影已清**；等式變數後期 |
+| **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／**弧**／**矩形**／**多邊形**／**樣條**／**投影邊**／**建構幾何**；重合／水平垂直／平行／相切／線性／徑向；**等式變數**（`d2=d1/2`） | **草圖加深已清**（完整參數表 UI／跨零件變數仍不做） |
 | 時間軸特徵樹 | Feature 可編輯／失敗停步 | 指令 DAG＋時間軸列表；非完整 Fusion 特徵樹 | 有意縮範圍 |
 | 工作特徵 | construction planes／axes／points | phase4 齊全 | 無重大落差 |
 | Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**（`JointModelSpherical`＋`rotX/Y/Z`） | **Ball 3-DOF 已清** |
@@ -84,7 +84,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、草圖樣條／投影邊、Ball 三自由度與 Pin-Slot／Planar；曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數；關節有 Ball 三自由度與 Pin-Slot／Planar。曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍。
 
 ---
 

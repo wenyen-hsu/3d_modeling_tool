@@ -254,6 +254,11 @@
           <button data-op="sketch" title="New sketch"><svg><use href="#i-sketch"/></svg><span>Sketch</span></button>
           <button id="sk-line" type="button" title="Line"><svg><use href="#i-line"/></svg><span>Line</span></button>
           <button id="sk-circle" type="button" title="Circle"><svg><use href="#i-circle"/></svg><span>Circle</span></button>
+          <button id="sk-arc" type="button" title="Arc"><svg><use href="#i-circle"/></svg><span>Arc</span></button>
+          <button id="sk-rect" type="button" title="Rectangle"><svg><use href="#i-box"/></svg><span>Rect</span></button>
+          <button id="sk-polygon" type="button" title="Polygon"><svg><use href="#i-contour"/></svg><span>Polygon</span></button>
+          <button id="sk-construction" type="button" title="Toggle construction on pick"><svg><use href="#i-line"/></svg><span>Constr</span></button>
+          <button id="sk-variable" type="button" title="Set equation variables d1,d2=d1/2"><svg><use href="#i-dim"/></svg><span>Vars</span></button>
           <button id="sk-spline" type="button" title="Closed spline"><svg><use href="#i-contour"/></svg><span>Spline</span></button>
           <button id="sk-project" type="button" title="Project body edges"><svg><use href="#i-axis"/></svg><span>Project</span></button>
           <button data-constrain="coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span>Coinc.</span></button>
@@ -352,7 +357,7 @@
         <div id="sel" class="hint">Nothing picked</div>
         <div id="plane" class="hint"></div>
       </div>
-      <p class="hint tree-note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose.</p>
+      <p class="hint tree-note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose. Arc / rect / polygon are parametric; construction geometry constrains only; Vars sets named dims (d1, d2=d1/2) and replays dependents.</p>
       <ol id="history"></ol>
     </section>
     <div id="view"></div>
@@ -577,12 +582,18 @@
         return;
       }
       const pts3 = sketch.points3 || {};
+      const construction = new Set(sketch.construction || []);
       Object.entries(sketch.lines || {}).forEach(([lid, ends]) => {
         const a = pts3[ends[0]], b = pts3[ends[1]];
         if (!a || !b) return;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute([...a, ...b], 3));
-        const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xf0c040 }));
+        const isC = construction.has(lid);
+        const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+          color: isC ? 0x88a0b8 : 0xf0c040,
+          transparent: isC,
+          opacity: isC ? 0.55 : 1,
+        }));
         line.userData.sketchId = lid;
         line.userData.sketchKind = "line";
         sketchGroup.add(line);
@@ -601,7 +612,32 @@
         }
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-        sketchGroup.add(new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0x7ad0c0 })));
+        const isC = !!circ.construction || construction.has(circ.id);
+        const loop = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({
+          color: isC ? 0x88a0b8 : 0x7ad0c0,
+          transparent: isC,
+          opacity: isC ? 0.55 : 1,
+        }));
+        loop.userData.sketchId = circ.id;
+        loop.userData.sketchKind = "circle";
+        sketchGroup.add(loop);
+      });
+      (sketch.arcs3 || []).forEach((arc) => {
+        const samples = arc.samples3 || [];
+        if (samples.length < 2) return;
+        const flat = [];
+        samples.forEach((p) => flat.push(p[0], p[1], p[2]));
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(flat, 3));
+        const isC = !!arc.construction || construction.has(arc.id);
+        const curve = new THREE.Line(geo, new THREE.LineBasicMaterial({
+          color: isC ? 0x88a0b8 : 0x7ad0c0,
+          transparent: isC,
+          opacity: isC ? 0.55 : 1,
+        }));
+        curve.userData.sketchId = arc.id;
+        curve.userData.sketchKind = "arc";
+        sketchGroup.add(curve);
       });
       Object.entries(pts3).forEach(([pid, xyz]) => {
         const mark = new THREE.Mesh(
@@ -806,6 +842,32 @@
       sketchTool = "circle"; sketchPending = [];
       status.textContent = "Sketch circle: click center, then a rim point";
     });
+    document.getElementById("sk-arc").addEventListener("click", () => {
+      sketchTool = "arc"; sketchPending = [];
+      status.textContent = "Sketch arc: click center, start, then end on the work plane";
+    });
+    document.getElementById("sk-rect").addEventListener("click", async () => {
+      await sketchPost({ action: "rectangle", x: 0, y: 0, w: 8, h: 4, constrained: true });
+      status.textContent = "Parametric rectangle added";
+    });
+    document.getElementById("sk-polygon").addEventListener("click", async () => {
+      await sketchPost({ action: "polygon", center: [0, 0], radius: 4, sides: 6, constrained: true });
+      status.textContent = "Parametric hexagon added";
+    });
+    document.getElementById("sk-construction").addEventListener("click", async () => {
+      if (!sketchPick.length) {
+        status.textContent = "Pick a sketch line/circle/arc, then Constr";
+        return;
+      }
+      await sketchPost({ action: "construction", id: sketchPick[sketchPick.length - 1], on: true });
+      status.textContent = `Marked ${sketchPick[sketchPick.length - 1]} as construction`;
+      sketchPick = [];
+    });
+    document.getElementById("sk-variable").addEventListener("click", async () => {
+      await sketchPost({ action: "variable", name: "d1", value: 10 });
+      await sketchPost({ action: "variable", name: "d2", expr: "d1/2" });
+      status.textContent = "Variables d1=10, d2=d1/2 set (wire dims with var names)";
+    });
     document.getElementById("sk-spline").addEventListener("click", async () => {
       await sketchPost({
         action: "spline",
@@ -845,8 +907,10 @@
         if (a && b) payload.value = Math.hypot(a[0] - b[0], a[1] - b[1]);
       }
       if (kind === "radius" && current && current.sketch) {
-        const circ = current.sketch.circles[sketchPick[0]];
+        const circ = (current.sketch.circles || {})[sketchPick[0]];
+        const arc = (current.sketch.arcs || {})[sketchPick[0]];
         if (circ) payload.value = circ.r;
+        else if (arc) payload.value = arc.r;
       }
       sketchPick = [];
       await sketchPost(payload);
@@ -916,6 +980,17 @@
               action: "circle",
               center: a,
               radius: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1,
+            });
+            sketchPending = [];
+          } else if (sketchTool === "arc" && sketchPending.length >= 3) {
+            const c = sketchPending[0], s = sketchPending[1], e = sketchPending[2];
+            await sketchPost({
+              action: "arc",
+              center: c,
+              start: s,
+              end: e,
+              radius: Math.hypot(c[0] - s[0], c[1] - s[1]) || 1,
+              ccw: true,
             });
             sketchPending = [];
           }

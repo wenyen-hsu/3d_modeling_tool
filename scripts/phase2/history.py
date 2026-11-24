@@ -661,8 +661,20 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             plane = works.resolve_plane(p["plane_ref"])
         sk = _sketch_doc(p, plane)
         solved = _sketch.solve(sk)
-        keys = ("points", "lines", "circles", "splines", "projected", "constraints")
+        keys = (
+            "points",
+            "lines",
+            "circles",
+            "arcs",
+            "splines",
+            "projected",
+            "construction",
+            "variables",
+            "constraints",
+        )
         node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
+        if sk.get("_variables_eval") is not None:
+            node.params["_variables_eval"] = copy.deepcopy(sk["_variables_eval"])
         node.params["_solved"] = {k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")}
         used = sk.get("plane") or plane
         works.plane = used
@@ -673,6 +685,9 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         sk = _sketch_doc(p.get("sketch") or p, plane)
         sk.setdefault("splines", {})
         sk.setdefault("projected", {})
+        sk.setdefault("arcs", {})
+        sk.setdefault("construction", [])
+        sk.setdefault("variables", {})
         if p.get("plane_ref"):
             sk["plane"] = plane
         solved = _sketch.solve(sk)
@@ -703,6 +718,12 @@ def _sketch_doc(raw, plane) -> dict:
     if isinstance(raw, dict) and raw.get("points"):
         sk = copy.deepcopy(raw)
         sk.setdefault("plane", copy.deepcopy(plane))
+        sk.setdefault("arcs", {})
+        sk.setdefault("splines", {})
+        sk.setdefault("projected", {})
+        sk.setdefault("construction", [])
+        sk.setdefault("variables", {})
+        sk.setdefault("constraints", [])
         return sk
     return _sketch.default_extrude_sketch(plane)
 
@@ -867,6 +888,14 @@ class HistoryDAG:
         merged = copy.deepcopy(self.nodes[node_id].params)
         merged.update(params)
         self.nodes[node_id].params = merged
+        # Sketch edits must refresh dependent extrude/revolve copies so
+        # equation variables and constraint changes replay the solid.
+        if self.nodes[node_id].op == "sketch":
+            for nid in self.order:
+                dep = self.nodes[nid]
+                if dep.op in ("sketch_extrude", "sketch_revolve"):
+                    dep.params = dict(dep.params)
+                    dep.params["sketch"] = copy.deepcopy(merged)
         try:
             self.rebuild()
         except Exception as exc:

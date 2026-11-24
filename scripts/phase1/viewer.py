@@ -213,12 +213,20 @@ class Session:
         pts3 = {}
         for pid, uv in sk["points"].items():
             pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
+        construction = {str(x) for x in (sk.get("construction") or [])}
         circles3 = []
-        for circ in sk.get("circles", {}).values():
+        for cid, circ in (sk.get("circles") or {}).items():
             c = pts3.get(circ["center"])
             if not c:
                 continue
-            circles3.append({"center": c, "r": float(circ["r"]), "id": circ.get("center")})
+            circles3.append(
+                {
+                    "center": c,
+                    "r": float(circ["r"]),
+                    "id": cid,
+                    "construction": cid in construction,
+                }
+            )
         skmod = _hist._sketch
         splines = {}
         for sid, sp in (sk.get("splines") or {}).items():
@@ -228,14 +236,40 @@ class Session:
                 for uv in samples_uv
             ]
             splines[sid] = {**sp, "samples_uv": samples_uv, "samples3": samples3}
+        arcs = {}
+        arcs3 = []
+        for aid, arc in (sk.get("arcs") or {}).items():
+            samples_uv = skmod.sample_arc_uv(sk, aid)
+            samples3 = [
+                list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
+                for uv in samples_uv
+            ]
+            row = {
+                **arc,
+                "samples_uv": samples_uv,
+                "samples3": samples3,
+                "construction": aid in construction,
+            }
+            arcs[aid] = row
+            arcs3.append({"id": aid, "samples3": samples3, "construction": aid in construction})
+        lines_meta = {
+            lid: {"ends": ends, "construction": lid in construction}
+            for lid, ends in (sk.get("lines") or {}).items()
+        }
         return {
             "points": sk["points"],
             "points3": pts3,
             "lines": sk["lines"],
+            "lines_meta": lines_meta,
             "circles": sk.get("circles") or {},
             "circles3": circles3,
+            "arcs": arcs,
+            "arcs3": arcs3,
             "splines": splines,
             "projected": sk.get("projected") or {},
+            "construction": list(sk.get("construction") or []),
+            "variables": sk.get("variables") or {},
+            "variables_eval": sk.get("_variables_eval") or {},
             "constraints": sk.get("constraints") or [],
             "status": (sk.get("_solved") or {}).get("status"),
             "dof": (sk.get("_solved") or {}).get("dof"),
@@ -259,10 +293,51 @@ class Session:
             self.apply("sketch", args)
             nid = self.dag.sketch_node_id()
         sk = self.dag.current_sketch() or skmod.empty_sketch(self.dag.plane)
+        construction = bool(data.get("construction"))
+        replay_after = False
         if action == "line":
-            skmod.add_line(sk, data.get("a") or [0, 0], data.get("b") or [4, 0])
+            skmod.add_line(
+                sk,
+                data.get("a") or [0, 0],
+                data.get("b") or [4, 0],
+                construction=construction,
+            )
         elif action == "circle":
-            skmod.add_circle(sk, data.get("center") or [2, 2], float(data.get("radius") or 2.0))
+            skmod.add_circle(
+                sk,
+                data.get("center") or [2, 2],
+                float(data.get("radius") or 2.0),
+                construction=construction,
+            )
+        elif action == "arc":
+            skmod.add_arc(
+                sk,
+                data.get("center") or [0, 0],
+                data.get("start") or [2, 0],
+                data.get("end") or [0, 2],
+                radius=data.get("radius"),
+                ccw=bool(data.get("ccw", True)),
+                construction=construction,
+            )
+        elif action == "rectangle":
+            skmod.add_rectangle(
+                sk,
+                float(data.get("x", 0.0)),
+                float(data.get("y", 0.0)),
+                float(data.get("w", 8.0)),
+                float(data.get("h", 4.0)),
+                constrained=bool(data.get("constrained", True)),
+                construction=construction,
+            )
+        elif action == "polygon":
+            skmod.add_polygon(
+                sk,
+                data.get("center") or [0, 0],
+                float(data.get("radius") or 4.0),
+                int(data.get("sides") or 6),
+                constrained=bool(data.get("constrained", True)),
+                construction=construction,
+            )
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
@@ -277,9 +352,28 @@ class Session:
                 plane=sk.get("plane") or self.dag.plane,
                 safe=self.dag.safe,
             )
+        elif action == "construction":
+            eid = data.get("id")
+            if not eid:
+                raise ValueError("construction needs an entity id")
+            skmod.mark_construction(sk, str(eid), on=bool(data.get("on", True)))
+            replay_after = True
+        elif action == "variable":
+            name = str(data.get("name") or "")
+            if not name:
+                raise ValueError("variable needs a name")
+            if data.get("expr") is not None:
+                skmod.set_variable(sk, name, expr=str(data.get("expr")))
+            else:
+                skmod.set_variable(sk, name, value=float(data.get("value")))
+            replay_after = True
         elif action == "constrain":
             kind = data.get("kind")
-            extra = {k: data[k] for k in ("a", "b", "value", "id") if k in data and data[k] is not None}
+            extra = {
+                k: data[k]
+                for k in ("a", "b", "value", "var", "id")
+                if k in data and data[k] is not None
+            }
             skmod.add_constraint(sk, kind, **extra)
             solved = skmod.solve(sk)
             self.dag.nodes[nid].params = sk
@@ -315,6 +409,10 @@ class Session:
         self.dag.nodes[nid].params["_solved"] = {
             k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
         }
+        if replay_after and any(
+            self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order
+        ):
+            return self.edit(nid, sk)
         return self.payload()
 
     def fail_payload(self, exc: BaseException) -> dict:
@@ -345,6 +443,10 @@ def check_demos() -> int:
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         print("FAIL  viewport missing sketch spline/project tools")
         return 1
+    for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
+        if f'id="{sk_id}"' not in html:
+            print(f"FAIL  viewport missing sketch deepen tool {sk_id}")
+            return 1
     for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole", "pattern_rect", "pattern_circ"):
         if f'data-op="{needed}"' not in html:
             print(f"FAIL  viewport missing work feature {needed}")
@@ -635,6 +737,83 @@ def check_demos() -> int:
         print(f"FAIL  sketch spline/project missing {sk.keys()}")
         return 1
     print("PASS  sketch spline + projected edges")
+
+    # Design-modeling v2: arc / rect / polygon / construction / equation vars
+    session = Session()
+    session.reset()
+    skmod = _hist._sketch
+    slot = skmod.default_arc_slot_sketch(session.dag.plane)
+    session.apply("sketch", slot)
+    extruded = session.apply("sketch_extrude", {"distance": 3.0})
+    vol_arc = float(extruded.get("volume") or 0)
+    if vol_arc < 20:
+        print(f"FAIL  arc contour extrude vol={vol_arc}")
+        return 1
+    print(f"PASS  sketch arc contour extrude vol={vol_arc:.3f}")
+
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    # Wipe default geometry by replacing node params with empty then polygon.
+    nid = session.dag.sketch_node_id()
+    empty = skmod.empty_sketch(session.dag.plane)
+    session.dag.nodes[nid].params = empty
+    session.sketch_action("polygon", {"center": [0, 0], "radius": 5.0, "sides": 6})
+    session.sketch_action("rectangle", {"x": 10, "y": 0, "w": 4, "h": 3})
+    skp = session.payload().get("sketch") or {}
+    if len(skp.get("lines") or {}) < 10:
+        print(f"FAIL  rect/polygon lines missing {skp.get('lines')}")
+        return 1
+    poly_ext = session.apply("sketch_extrude", {"distance": 2.0})
+    if float(poly_ext.get("volume") or 0) < 5:
+        print(f"FAIL  polygon/rect extrude vol={poly_ext.get('volume')}")
+        return 1
+    print(f"PASS  sketch polygon+rect extrude vol={poly_ext['volume']:.3f}")
+
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    session.dag.nodes[nid].params = skmod.empty_sketch(session.dag.plane)
+    session.sketch_action("rectangle", {"x": 0, "y": 0, "w": 8, "h": 4})
+    session.sketch_action("line", {"a": [-2, -2], "b": [10, 6], "construction": True})
+    session.sketch_action("circle", {"center": [4, 2], "radius": 6, "construction": True})
+    skc = session.payload().get("sketch") or {}
+    if len(skc.get("construction") or []) < 2:
+        print(f"FAIL  construction ids missing {skc.get('construction')}")
+        return 1
+    c_ext = session.apply("sketch_extrude", {"distance": 4.0})
+    if abs(float(c_ext.get("volume") or 0) - 128.0) > 2.0:
+        print(f"FAIL  construction excluded contour vol={c_ext.get('volume')} expect ~128")
+        return 1
+    print("PASS  construction geometry excluded from solid contour")
+
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    rect = skmod.rectangle(0, 0, 8, 4, constrained=True, plane=session.dag.plane)
+    for con in rect["constraints"]:
+        if con.get("id") == "c_w":
+            con["var"] = "d1"
+            # keep numeric seed until d1 is defined
+        if con.get("id") == "c_h":
+            con["var"] = "d2"
+    session.dag.nodes[nid].params = rect
+    session.sketch_action("variable", {"name": "d1", "value": 10.0})
+    session.sketch_action("variable", {"name": "d2", "expr": "d1/2"})
+    v1 = session.apply("sketch_extrude", {"distance": 4.0})
+    if abs(float(v1.get("volume") or 0) - 200.0) > 2.0:
+        print(f"FAIL  equation vars extrude vol={v1.get('volume')} expect 200")
+        return 1
+    session.sketch_action("variable", {"name": "d1", "value": 12.0})
+    # Dependent sketch_extrude should replay via edit
+    v2 = session.payload()
+    vol2 = float(v2.get("volume") or 0)
+    if abs(vol2 - 288.0) > 2.0:
+        print(f"FAIL  equation var replay vol={vol2} expect 288")
+        return 1
+    print("PASS  equation variables update contour + dependent replay")
     print("viewport session ops tessellated via safe.py only")
     return 0
 

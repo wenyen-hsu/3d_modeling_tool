@@ -614,6 +614,9 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing create/modify op {needed}")
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         raise RegressionFail("viewport missing sketch spline/project tools")
+    for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
+        if f'id="{sk_id}"' not in html:
+            raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -623,7 +626,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/spline/project wired"
+        f"loft/hole/pattern/spline/project/arc/rect/polygon/construction/vars wired"
     )
 
 
@@ -826,10 +829,81 @@ def user_op_sketch_constraints() -> str:
         raise RegressionFail(f"project_edges created {projected} lines={proj_sk['lines']}")
     notes.append("projected-edges")
 
+    arc_sk = sk.default_arc_slot_sketch(safe.work_plane("xy"))
+    arc_out = sk.solve(arc_sk)
+    if not arc_out["ok"]:
+        raise RegressionFail(f"arc slot solve {arc_out}")
+    # Scale both end radii together so the slot stays consistent.
+    for con in arc_sk["constraints"]:
+        if con.get("kind") == "radius":
+            con["value"] = 2.5
+    arc_out = sk.solve(arc_sk)
+    if not arc_out["ok"] or abs(arc_sk["arcs"]["aL"]["r"] - 2.5) > 1e-2:
+        raise RegressionFail(f"arc radius constraint {arc_out} r={arc_sk['arcs']['aL']['r']}")
+    arc_loop = sk.closed_loop_uv(arc_sk)
+    if len(arc_loop) < 8:
+        raise RegressionFail(f"arc loop too short {len(arc_loop)}")
+    arc_body = safe.extrude_contour(arc_loop, 3.0, arc_sk["plane"])
+    if arc_body.volume() < 20 or not arc_body.is_manifold_solid():
+        raise RegressionFail(f"arc extrude volume {arc_body.volume()}")
+    notes.append("arc")
+
+    poly_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_polygon(poly_sk, (0.0, 0.0), 5.0, sides=6, constrained=True)
+    poly_out = sk.solve(poly_sk)
+    if not poly_out["ok"]:
+        raise RegressionFail(f"polygon solve {poly_out}")
+    poly_body = safe.extrude_contour(sk.closed_loop_uv(poly_sk), 2.0, poly_sk["plane"])
+    if poly_body.volume() < 5 or not poly_body.is_manifold_solid():
+        raise RegressionFail(f"polygon extrude volume {poly_body.volume()}")
+    rect_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_rectangle(rect_sk, 0.0, 0.0, 6.0, 3.0, constrained=True)
+    sk.solve(rect_sk)
+    rect_body = safe.extrude_contour(sk.closed_loop_uv(rect_sk), 2.0, rect_sk["plane"])
+    if abs(rect_body.volume() - 36.0) > 1.0:
+        raise RegressionFail(f"rectangle extrude volume {rect_body.volume()}")
+    notes.append("rectangle")
+    notes.append("polygon")
+
+    cons_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_rectangle(cons_sk, 0.0, 0.0, 8.0, 4.0, constrained=True)
+    sk.add_line(cons_sk, (-2.0, -2.0), (10.0, 6.0), construction=True)
+    sk.add_circle(cons_sk, (4.0, 2.0), 6.0, construction=True)
+    sk.solve(cons_sk)
+    if len(cons_sk.get("construction") or []) < 2:
+        raise RegressionFail(f"construction ids {cons_sk.get('construction')}")
+    cons_body = safe.extrude_contour(sk.closed_loop_uv(cons_sk), 4.0, cons_sk["plane"])
+    if abs(cons_body.volume() - 128.0) > 2.0:
+        raise RegressionFail(f"construction excluded volume {cons_body.volume()}")
+    notes.append("construction")
+
+    var_sk = sk.rectangle(0.0, 0.0, 8.0, 4.0, constrained=True, plane=safe.work_plane("xy"))
+    for con in var_sk["constraints"]:
+        if con.get("id") == "c_w":
+            con["var"] = "d1"
+        if con.get("id") == "c_h":
+            con["var"] = "d2"
+    sk.set_variable(var_sk, "d1", value=10.0)
+    sk.set_variable(var_sk, "d2", expr="d1/2")
+    var_out = sk.solve(var_sk)
+    if not var_out["ok"]:
+        raise RegressionFail(f"equation variables solve {var_out}")
+    var_body = safe.extrude_contour(sk.closed_loop_uv(var_sk), 4.0, var_sk["plane"])
+    if abs(var_body.volume() - 200.0) > 2.0:
+        raise RegressionFail(f"equation vars volume {var_body.volume()} expect 200")
+    sk.set_variable(var_sk, "d1", value=12.0)
+    sk.solve(var_sk)
+    var_body2 = safe.extrude_contour(sk.closed_loop_uv(var_sk), 4.0, var_sk["plane"])
+    if abs(var_body2.volume() - 288.0) > 2.0:
+        raise RegressionFail(f"equation vars replay volume {var_body2.volume()} expect 288")
+    notes.append("equation-variables")
+
     return (
         f"user sketch constraints [{body.backend}]: "
         + ", ".join(notes)
         + f" extrude=128 revolve={spun.volume():.2f} spline={spline_body.volume():.2f}"
+        + f" arc={arc_body.volume():.2f} poly={poly_body.volume():.2f}"
+        + f" vars={var_body2.volume():.2f}"
     )
 
 
