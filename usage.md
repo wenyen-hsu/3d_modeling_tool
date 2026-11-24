@@ -83,12 +83,15 @@ No Fusion-style feature tree, contact/collision, PhysX, FEA, SURFACE/MESH/sheet 
 
 UI gate: wrapped API only + `harness.py` green + `viewer.py --check` green.
 
+**v3 completed + tested (2026-11-24 Asia/Taipei):** Options D→G→E→F landed on private `main`. Hands-on retest of every “What to test manually” step from the v3 completion notes ran against a live `viewer.py` (HTTP API + browser UI). One UI bug found and fixed: `paintSelection` crashed when assembly meshes lacked vertex colors. Full step table, expected vs actual, screenshots: store report [`docs/v3-test-report.md`](../docs/v3-test-report.md) (also mirrored under the Project Agent Store).
+
 After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*` worktrees do not stay under `~/Documents`. Future edits: worktree under `/tmp`, or delete the worktree before finishing. Only `~/Documents/3d_modeling_tool` may remain.
 
 ## Plans
 
 `docs/project-plan.md`  
 `docs/next-plan.md`  
+`docs/v3-test-report.md` — hands-on v3 retest (pass/fail per manual step)  
 `docs/fusion-design-composition.md` — Design workspace → tabs → panels → commands → feature/sketch objects; gap table vs viewer  
 `docs/fusion-modeling-scope.md`  
 `docs/fusion360-feasibility-plan.md`  

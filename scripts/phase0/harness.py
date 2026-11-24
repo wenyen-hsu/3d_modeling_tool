@@ -634,6 +634,8 @@ def user_op_viewport_gate() -> str:
     for sid in ("export-step", "export-stl", "export-usd"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing export control {sid}")
+    if "if (colors)" not in html or "paintSelection" not in html:
+        raise RegressionFail("viewport paintSelection must null-guard vertex colors")
     for sid in ("param-list", "param-add", "sketch-status"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing parameter/DOF control {sid}")

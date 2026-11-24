@@ -606,10 +606,17 @@
       }
       if (mesh.assembly && mesh.assembly.joints) {
         extra += ` · ${mesh.assembly.joints.map((j) => `${j.fusion} ${j.id}=${Number(j.target).toFixed(1)}`).join(" · ")}`;
+        if (mesh.assembly.drive_stopped) {
+          const s = mesh.assembly.drive_stopped;
+          extra += ` · <span id="err">stopped at limit ${s.joint}=${s.at}</span>`;
+        }
       }
+      const vol = Number(mesh.volume);
+      const faces = mesh.faces != null ? mesh.faces : "?";
       status.innerHTML =
-        `<strong>${mesh.op}</strong> · volume ${mesh.volume.toFixed(3)} · ` +
-        `${mesh.faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend}${extra}`;
+        `<strong>${mesh.op || (mesh.assembly && mesh.assembly.name) || "session"}</strong> · ` +
+        `volume ${Number.isFinite(vol) ? vol.toFixed(3) : "—"} · ` +
+        `${faces} faces · ${mesh.manifold ? "manifold" : "not manifold"} · ${mesh.backend || "—"}${extra}`;
     }
 
     function showWorks(works) {
@@ -886,20 +893,23 @@
     function paintSelection(sel) {
       if (!faceMesh || !current) return;
       const colors = faceMesh.geometry.getAttribute("color");
-      for (let i = 0; i < colors.count; i++) {
-        colors.setXYZ(i, 0.54, 0.64, 0.72);
-      }
-      if (sel && sel.kind === "face") {
-        const ids = current.tri_face_ids || [];
-        for (let t = 0; t < ids.length; t++) {
-          if (ids[t] !== sel.id) continue;
-          for (let k = 0; k < 3; k++) {
-            const vi = current.indices[t * 3 + k];
-            colors.setXYZ(vi, 0.92, 0.74, 0.32);
+      // Assembly parts and some tessellations omit vertex colors — skip face tint.
+      if (colors) {
+        for (let i = 0; i < colors.count; i++) {
+          colors.setXYZ(i, 0.54, 0.64, 0.72);
+        }
+        if (sel && sel.kind === "face") {
+          const ids = current.tri_face_ids || [];
+          for (let t = 0; t < ids.length; t++) {
+            if (ids[t] !== sel.id) continue;
+            for (let k = 0; k < 3; k++) {
+              const vi = current.indices[t * 3 + k];
+              colors.setXYZ(vi, 0.92, 0.74, 0.32);
+            }
           }
         }
+        colors.needsUpdate = true;
       }
-      colors.needsUpdate = true;
       edgeLines.forEach((line) => {
         line.material.color.setHex(
           sel && sel.kind === "edge" && line.userData.edgeId === sel.id ? 0xf0c040 : 0x1a1e24

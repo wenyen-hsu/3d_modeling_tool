@@ -1,9 +1,9 @@
 # 下一步計畫（Design-modeling v3 — 完成）
 
-**版本：** 3.3  
+**版本：** 3.4  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 complete）  
-**對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)  
+**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；**v3 completed + tested**）  
+**對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)、[`v3-test-report.md`](v3-test-report.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
 
 ---
@@ -24,8 +24,11 @@
 | Construct：工作平面／軸／點 | 完成 |
 | Assemble：七種開鏈關節 + Drive（含序列） | 完成 |
 | 閘門：`harness.py` 綠、`viewer.py --check` 綠 | 完成 |
+| **Hands-on 重測（live viewer HTTP＋UI）** | 完成：見 [`v3-test-report.md`](v3-test-report.md) |
 
 **維持排除：** SURFACE／MESH／鈑金、CAM／工程圖、完整 Fusion 特徵樹 UI、閉環機構、接觸／PhysX／FEA、`remove_fillet` 按鈕、rollback 分支合併、完整 `.f3d`。
+
+**v3 completed + tested：** 2026-11-24 對 D／G／E／F 完成筆記中每一條「What to test manually」在本機跑過 live `viewer.py`；發現並修復組裝網格無 vertex color 時 `paintSelection` 崩潰。細節與截圖路徑見 [`v3-test-report.md`](v3-test-report.md)。
 
 ---
 
