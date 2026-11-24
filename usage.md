@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit / stable picks / failure stop, **sweep presets**, **session save/open**, Press/Pull, chamfer, joint drive (Ball 3-DOF, Pin-Slot, Planar), and **multi-joint motion study `arm_reach`**, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit / stable picks / failure stop, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, **document parameters / feature expressions**, and **sketch DOF + conflict names**, then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -58,6 +58,11 @@ Closed loops refused (open-chain only).
 **Design-modeling v2 (sketch deepen):** `/api/sketch` actions `arc`, `rectangle`, `polygon`, `construction`, `variable` (plus existing line/circle/spline/project/constrain/drag). Toolbar: Arc / Rect / Polygon / Constr / Vars.
 
 **Design-modeling v2 (editable timeline):** Left **時間軸** lists committed features with editable params (distance / angle / radius / …). Change a field and hit that row’s Replay (`POST /api/session/edit`) to rebuild from the root. Face/edge picks are semantic queries (`role` / `direction` + near), so later fillet / chamfer / Press-Pull still hit the same entity after an upstream size edit. Replay failure stops at the failing step (`failed_at`), restores the last-good graph, and surfaces `last_error`.
+
+**Design-modeling v3 (deeper parameters):**
+- **Parameter table** — left panel lists document parameters; Add / rename / Set / delete via `POST /api/parameters` (`set` / `rename` / `delete`). Changing a value replays the whole timeline.
+- **Feature expressions** — timeline fields accept numbers or expressions (`d1*2`, `2+1`) for extrude distance, fillet radius, pattern counts, box sizes, etc. Resolved against the parameter table at replay.
+- **Sketch constraint status** — `#sketch-status` shows remaining DOF; over-constrained responses name conflicting constraint ids (`conflicts`) instead of failing silently.
 
 **Press/Pull** offsets a picked planar face along its normal (query + distance).
 

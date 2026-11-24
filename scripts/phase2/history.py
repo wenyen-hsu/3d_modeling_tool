@@ -97,6 +97,41 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "sweep": ("radius",),
 }
 
+# Feature fields that may be a number or an expression referencing document parameters.
+EXPR_FIELDS: dict[str, tuple[str, ...]] = {
+    "box": ("length", "width", "height"),
+    "extrude": ("distance",),
+    "revolve": ("outer", "height", "inner"),
+    "contour": ("distance",),
+    "fillet": ("radius",),
+    "chamfer": ("distance",),
+    "shell": ("distance",),
+    "plane_offset": ("distance",),
+    "sketch_extrude": ("distance",),
+    "press_pull": ("distance",),
+    "hole": ("diameter", "depth"),
+    "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
+    "pattern_circ": ("count", "angle_deg"),
+    "sweep": ("radius",),
+}
+INT_EXPR_FIELDS = frozenset({"count_u", "count_v", "count"})
+
+
+def _resolve_field(params: dict, key: str, default, env: dict[str, float], *, as_int: bool = False):
+    raw = params.get(key, default)
+    try:
+        return _sketch.resolve_numeric(raw, env, default=default, as_int=as_int)
+    except Exception as exc:
+        raise HistoryReplayError(f"bad param {key}={raw!r}: {exc}") from exc
+
+
+def _num(params: dict, key: str, default, env: dict[str, float]) -> float:
+    return float(_resolve_field(params, key, default, env, as_int=False))
+
+
+def _int(params: dict, key: str, default, env: dict[str, float]) -> int:
+    return int(_resolve_field(params, key, default, env, as_int=True))
+
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
     "extrude": {
@@ -475,18 +510,27 @@ def default_params(op: str, extra: dict | None = None) -> dict:
     return params
 
 
-def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook):
+def run_node(
+    safe,
+    node: "HistoryNode",
+    resolved: dict,
+    body,
+    pre_fillet,
+    works: WorkBook,
+    env: dict[str, float] | None = None,
+):
     """Execute one node through safe.py only. Work features update ``works``."""
     op = node.op
     p = node.params
+    env = env or {}
     plane = works.plane
     if op == "box":
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
             origin,
-            float(p.get("length", 10.0)),
-            float(p.get("width", 10.0)),
-            float(p.get("height", 10.0)),
+            _num(p, "length", 10.0, env),
+            _num(p, "width", 10.0, env),
+            _num(p, "height", 10.0, env),
         ), None
     if op == "extrude":
         size = tuple(p.get("size_xy") or (2.0, 2.0))
@@ -494,25 +538,30 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             direction = _vec(works.resolve_axis(p["axis_ref"])["direction"])
         else:
             direction = _vec(p.get("direction") or (1.0, 0.0, 1.0))
-        return safe.extrude(size, direction, float(p.get("distance", 3.0))), None
+        return safe.extrude(size, direction, _num(p, "distance", 3.0, env)), None
     if op == "revolve":
         return (
             safe.revolve(
-                inner=float(p.get("inner", 0.0)),
-                outer=float(p.get("outer", 2.0)),
-                height=float(p.get("height", 10.0)),
+                inner=_num(p, "inner", 0.0, env),
+                outer=_num(p, "outer", 2.0, env),
+                height=_num(p, "height", 10.0, env),
             ),
             None,
         )
     if op == "sweep":
         size = p.get("size_xy") or (2.0, 2.0)
         path = p.get("path")
+        radius = p.get("radius")
+        if radius is not None and not isinstance(radius, (int, float)):
+            radius = _num(p, "radius", 1.0, env)
+        elif radius is not None:
+            radius = float(radius)
         return (
             safe.sweep(
                 (float(size[0]), float(size[1])),
                 path,
                 profile=str(p.get("profile") or "rect"),
-                radius=p.get("radius"),
+                radius=radius,
                 preset=p.get("preset"),
                 transition=str(p.get("transition") or "right"),
             ),
@@ -527,7 +576,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             direction = works.resolve_axis(p["axis_ref"])["direction"]
         return (
             safe.extrude_contour(
-                distance=float(p.get("distance", 4.0)),
+                distance=_num(p, "distance", 4.0, env),
                 plane=used,
                 direction=direction,
             ),
@@ -551,7 +600,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if body is None:
             raise HistoryReplayError("fillet needs a part")
         kept = body.copy()
-        radius = float(p.get("radius", 1.0))
+        radius = _num(p, "radius", 1.0, env)
         ids = resolved.get("edge_ids") or []
         if ids:
             return safe.fillet_by_ids(body, ids, radius=radius), kept
@@ -559,7 +608,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "chamfer":
         if body is None:
             raise HistoryReplayError("chamfer needs a part")
-        distance = float(p.get("distance", 1.0))
+        distance = _num(p, "distance", 1.0, env)
         ids = resolved.get("edge_ids") or []
         if ids:
             return safe.chamfer_by_ids(body, ids, distance=distance), pre_fillet
@@ -567,7 +616,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "shell":
         if body is None:
             raise HistoryReplayError("shell needs a part")
-        return safe.shell(body, float(p.get("distance", -1.0))), pre_fillet
+        return safe.shell(body, _num(p, "distance", -1.0, env)), pre_fillet
     if op == "planar_cut":
         if body is None:
             raise HistoryReplayError("planar_cut needs a part")
@@ -588,7 +637,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             raise HistoryReplayError("press_pull needs a part")
         point = tuple(resolved.get("point") or p.get("point") or (10.0, 5.0, 5.0))
         normal = tuple(resolved.get("normal") or p.get("normal") or (1.0, 0.0, 0.0))
-        return safe.press_pull(body, point, normal, float(p.get("distance", 2.0))), pre_fillet
+        return safe.press_pull(body, point, normal, _num(p, "distance", 2.0, env)), pre_fillet
     if op == "hole":
         if body is None:
             raise HistoryReplayError("hole needs a part")
@@ -603,8 +652,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
                 body,
                 origin,
                 direction,
-                diameter=float(p.get("diameter", 4.0)),
-                depth=float(p.get("depth", 10.0)),
+                diameter=_num(p, "diameter", 4.0, env),
+                depth=_num(p, "depth", 10.0, env),
             ),
             pre_fillet,
         )
@@ -614,10 +663,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return (
             safe.pattern_rectangular(
                 body,
-                count_u=int(p.get("count_u", 3)),
-                count_v=int(p.get("count_v", 2)),
-                spacing_u=float(p.get("spacing_u", 12.0)),
-                spacing_v=float(p.get("spacing_v", 12.0)),
+                count_u=_int(p, "count_u", 3, env),
+                count_v=_int(p, "count_v", 2, env),
+                spacing_u=_num(p, "spacing_u", 12.0, env),
+                spacing_v=_num(p, "spacing_v", 12.0, env),
                 dir_u=_vec(p.get("dir_u") or (1.0, 0.0, 0.0)),
                 dir_v=_vec(p.get("dir_v") or (0.0, 1.0, 0.0)),
             ),
@@ -629,8 +678,8 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         return (
             safe.pattern_circular(
                 body,
-                count=int(p.get("count", 4)),
-                angle_deg=float(p.get("angle_deg", 360.0)),
+                count=_int(p, "count", 4, env),
+                angle_deg=_num(p, "angle_deg", 360.0, env),
                 axis_origin=_vec(p.get("axis_origin") or (0.0, 0.0, 0.0)),
                 axis_dir=_vec(p.get("axis_dir") or (0.0, 0.0, 1.0)),
             ),
@@ -652,7 +701,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         works.put_plane(safe.work_plane("yz"))
         return body, pre_fillet
     if op == "plane_offset":
-        distance = float(p.get("distance") or 2.0)
+        distance = _num(p, "distance", 2.0, env)
         face_id = resolved.get("face_id")
         name = p.get("name") or f"plane-off{distance:g}"
         if face_id is None:
@@ -771,7 +820,10 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         node.params.update({k: copy.deepcopy(sk[k]) for k in keys if k in sk})
         if sk.get("_variables_eval") is not None:
             node.params["_variables_eval"] = copy.deepcopy(sk["_variables_eval"])
-        node.params["_solved"] = {k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")}
+        node.params["_solved"] = {
+            k: solved.get(k)
+            for k in ("status", "dof", "can_drag", "ok", "diagnosis", "conflicts", "residual")
+        }
         used = sk.get("plane") or plane
         works.plane = used
         return body, pre_fillet
@@ -786,9 +838,20 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         sk.setdefault("variables", {})
         if p.get("plane_ref"):
             sk["plane"] = plane
+        # Document parameters seed sketch equations when names overlap.
+        if env:
+            merged = dict(sk.get("variables") or {})
+            for name, value in env.items():
+                if name not in merged:
+                    merged[name] = {"value": float(value)}
+            sk["variables"] = merged
         solved = _sketch.solve(sk)
         if solved["status"] == "overconstrained":
-            raise HistoryReplayError(solved.get("diagnosis") or "sketch over-constrained")
+            conflicts = solved.get("conflicts") or []
+            detail = solved.get("diagnosis") or "sketch over-constrained"
+            if conflicts and "over-constrained:" not in str(detail):
+                detail = f"over-constrained: {', '.join(conflicts)}"
+            raise HistoryReplayError(detail)
         pts = _sketch.closed_loop_uv(sk)
         used = sk.get("plane") or plane
         if op == "sketch_extrude":
@@ -796,7 +859,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             if p.get("axis_ref"):
                 direction = works.resolve_axis(p["axis_ref"])["direction"]
             return (
-                safe.extrude_contour(pts, float(p.get("distance", 4.0)), used, direction=direction),
+                safe.extrude_contour(pts, _num(p, "distance", 4.0, env), used, direction=direction),
                 None,
             )
         axis_origin = axis_dir = None
@@ -868,6 +931,8 @@ class HistoryDAG:
         self.last_error: str | None = None
         self.failed_at: dict | None = None
         self._pre_fillet = None
+        # Document-level user parameters (Fusion-style parameter table).
+        self.parameters: dict[str, dict] = {}
 
     def _new_id(self) -> str:
         nid = f"n{self._next_id}"
@@ -904,6 +969,7 @@ class HistoryDAG:
             "last_error": self.last_error,
             "failed_at": copy.deepcopy(self.failed_at),
             "works": self.works,
+            "parameters": copy.deepcopy(self.parameters),
         }
 
     def _restore(self, snap: dict) -> None:
@@ -919,6 +985,122 @@ class HistoryDAG:
         self._pre_fillet = snap["pre_fillet"]
         if "works" in snap and snap["works"] is not None:
             self.works = snap["works"]
+        if "parameters" in snap:
+            self.parameters = snap["parameters"]
+
+    def eval_parameters(self) -> dict[str, float]:
+        try:
+            return _sketch.eval_specs(self.parameters)
+        except Exception as exc:
+            raise HistoryReplayError(f"parameter table: {exc}") from exc
+
+    def parameters_payload(self) -> dict:
+        evaluated = {}
+        err = None
+        try:
+            evaluated = self.eval_parameters()
+        except Exception as exc:
+            err = str(exc)
+        rows = []
+        for name in sorted(self.parameters):
+            spec = copy.deepcopy(self.parameters[name])
+            rows.append(
+                {
+                    "name": name,
+                    "value": spec.get("value"),
+                    "expr": spec.get("expr"),
+                    "evaluated": evaluated.get(name),
+                }
+            )
+        return {"parameters": rows, "parameters_eval": evaluated, "parameters_error": err}
+
+    def set_parameter(
+        self,
+        name: str,
+        value: float | None = None,
+        expr: str | None = None,
+        *,
+        rebuild: bool = True,
+    ) -> dict:
+        name = str(name).strip()
+        if not _sketch._VAR_NAME.match(name):
+            raise HistoryReplayError(f"bad parameter name {name!r}")
+        if expr is not None and value is not None:
+            raise HistoryReplayError("parameter takes value or expr, not both")
+        if expr is None and value is None:
+            raise HistoryReplayError("parameter needs value or expr")
+        snap = self._snapshot()
+        row: dict = {}
+        if expr is not None:
+            row["expr"] = str(expr).strip()
+        else:
+            row["value"] = float(value)
+        self.parameters[name] = row
+        if not rebuild:
+            return self.mesh or empty_mesh()
+        try:
+            self.rebuild()
+        except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"set parameter {name} failed")
+            self._restore(snap)
+            self.last_error = err
+            self.failed_at = failed_at
+            raise HistoryReplayError(self.last_error) from exc
+        return self.mesh or empty_mesh()
+
+    def rename_parameter(self, old: str, new: str) -> dict:
+        old = str(old).strip()
+        new = str(new).strip()
+        if old not in self.parameters:
+            raise HistoryReplayError(f"unknown parameter {old!r}")
+        if not _sketch._VAR_NAME.match(new):
+            raise HistoryReplayError(f"bad parameter name {new!r}")
+        if new != old and new in self.parameters:
+            raise HistoryReplayError(f"parameter {new!r} already exists")
+        snap = self._snapshot()
+        spec = self.parameters.pop(old)
+        self.parameters[new] = spec
+        # Rewrite expressions in other parameters and feature fields.
+        for name, row in list(self.parameters.items()):
+            if name == new:
+                continue
+            if "expr" in row and isinstance(row["expr"], str):
+                row["expr"] = _sketch.rename_in_expr(row["expr"], old, new)
+        for nid in self.order:
+            node = self.nodes[nid]
+            fields = EXPR_FIELDS.get(node.op, ())
+            for key in fields:
+                raw = node.params.get(key)
+                if isinstance(raw, str):
+                    node.params[key] = _sketch.rename_in_expr(raw, old, new)
+        try:
+            self.rebuild()
+        except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"rename parameter {old}->{new} failed")
+            self._restore(snap)
+            self.last_error = err
+            self.failed_at = failed_at
+            raise HistoryReplayError(self.last_error) from exc
+        return self.mesh or empty_mesh()
+
+    def delete_parameter(self, name: str) -> dict:
+        name = str(name).strip()
+        if name not in self.parameters:
+            raise HistoryReplayError(f"unknown parameter {name!r}")
+        snap = self._snapshot()
+        del self.parameters[name]
+        try:
+            self.rebuild()
+        except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"delete parameter {name} failed")
+            self._restore(snap)
+            self.last_error = err
+            self.failed_at = failed_at
+            raise HistoryReplayError(self.last_error) from exc
+        return self.mesh or empty_mesh()
 
     def _commit_prefix(self, body, pre_fillet, works) -> None:
         """Keep last-good body/mesh as replay advances (stop-at-failure support)."""
@@ -943,6 +1125,7 @@ class HistoryDAG:
         pre_fillet = None
         works = WorkBook(self.safe)
         self.failed_at = None
+        env = self.eval_parameters()
         for nid in self.order:
             node = self.nodes[nid]
             resolved: dict = {}
@@ -954,7 +1137,7 @@ class HistoryDAG:
                     if refreshed is not None:
                         node.query = refreshed
                 body, pre_fillet = run_node(
-                    self.safe, node, resolved, body, pre_fillet, works
+                    self.safe, node, resolved, body, pre_fillet, works, env=env
                 )
                 self._commit_prefix(body, pre_fillet, works)
             except HistoryReplayError as exc:
@@ -1048,6 +1231,7 @@ class HistoryDAG:
         self.selection = None
         self.last_error = None
         self.failed_at = None
+        self.parameters = {}
         self.add("box")
         return self.mesh or empty_mesh()
 
@@ -1069,6 +1253,7 @@ class HistoryDAG:
             "format": "3d_modeling_tool.session",
             "version": 1,
             "history": history,
+            "parameters": copy.deepcopy(self.parameters),
             "selection": copy.deepcopy(self.selection),
             "next_id": self._next_id,
         }
@@ -1085,6 +1270,10 @@ class HistoryDAG:
         self.selection = copy.deepcopy(data.get("selection"))
         self.last_error = None
         self.failed_at = None
+        params_in = data.get("parameters") or {}
+        if not isinstance(params_in, dict):
+            raise HistoryReplayError("session parameters must be an object")
+        self.parameters = copy.deepcopy(params_in)
         max_n = 0
         for row in history:
             if not isinstance(row, dict) or "op" not in row:

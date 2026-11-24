@@ -622,6 +622,9 @@ def user_op_viewport_gate() -> str:
     for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing polish control {sid}")
+    for sid in ("param-list", "param-add", "sketch-status"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -631,7 +634,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/sketch/timeline/session/motion wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion/params wired"
     )
 
 
@@ -828,6 +831,9 @@ def user_op_sketch_constraints() -> str:
     over = sk.solve(bad)
     if over["status"] != "overconstrained" or not over.get("diagnosis"):
         raise RegressionFail(f"overconstrained did not diagnose {over}")
+    conflicts = over.get("conflicts") or []
+    if "c_bad" not in conflicts and "c_bad" not in str(over.get("diagnosis")):
+        raise RegressionFail(f"overconstrained missing conflict names {over}")
     notes.append("overconstrained-diagnose")
 
     profile = sk.default_extrude_sketch()
@@ -1229,12 +1235,30 @@ def user_op_history_edit() -> str:
             f"session reload vol={dag2.body.volume()} order={dag2.order}"
         )
 
+    # Document parameters + feature expressions.
+    dag = hist.HistoryDAG()
+    dag.set_parameter("d1", value=12.0, rebuild=False)
+    dag.set_parameter("d2", expr="d1/2", rebuild=False)
+    dag.add("box", {"length": "d1", "width": "d2", "height": 10.0})
+    if abs(dag.body.volume() - 720.0) > 1.0:
+        raise RegressionFail(f"param box vol={dag.body.volume()} expect 720")
+    dag.set_parameter("d1", value=14.0)
+    if abs(dag.body.volume() - 980.0) > 1.0:
+        raise RegressionFail(f"param replay vol={dag.body.volume()} expect 980")
+    dag.add("fillet", {"radius": "d2*0.2"})
+    if dag.body.volume() >= 980.0:
+        raise RegressionFail(f"fillet expr vol={dag.body.volume()}")
+    dag.add("pattern_rect", {"count_u": "1+1", "count_v": 1, "spacing_u": 20.0, "spacing_v": 12.0})
+    if dag.body.volume() < 1500:
+        raise RegressionFail(f"pattern count expr vol={dag.body.volume()}")
+
     return (
         f"user history edit [{dag.body.backend}]: "
         f"translate x=[{lo[0]:.2f}, {hi[0]:.2f}] "
         f"failed-at-box last-good, query-fillet r=0.5, "
         f"stable fillet/press_pull/chamfer after upstream edit, "
-        f"session-reload={dag2.body.volume():.0f}"
+        f"session-reload={dag2.body.volume():.0f}, "
+        f"params-expr={dag.body.volume():.0f}"
     )
 
 

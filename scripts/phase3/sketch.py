@@ -427,16 +427,15 @@ def _eval_expr(expr: str, env: dict[str, float]) -> float:
     return float(walk(tree))
 
 
-def eval_variables(sk: dict) -> dict[str, float]:
+def eval_specs(specs: dict | None) -> dict[str, float]:
     """Resolve named dims / equations (e.g. d2 = d1/2) in dependency order."""
-    _ensure_collections(sk)
-    specs = sk.get("variables") or {}
     if not specs:
         return {}
     pending = dict(specs)
     resolved: dict[str, float] = {}
-    # Seed pure values first.
     for name, spec in list(pending.items()):
+        if not isinstance(spec, dict):
+            raise SolverError(f"bad parameter spec for {name!r}")
         if "expr" not in spec:
             resolved[name] = float(spec["value"])
             pending.pop(name)
@@ -456,6 +455,50 @@ def eval_variables(sk: dict) -> dict[str, float]:
     return resolved
 
 
+def eval_variables(sk: dict) -> dict[str, float]:
+    """Resolve sketch-local named dims / equations."""
+    _ensure_collections(sk)
+    return eval_specs(sk.get("variables") or {})
+
+
+def resolve_numeric(
+    raw,
+    env: dict[str, float] | None = None,
+    *,
+    default=None,
+    as_int: bool = False,
+) -> float | int:
+    """Resolve a number, variable name, or expression against ``env``."""
+    env = env or {}
+    if raw is None:
+        raw = default
+    if isinstance(raw, bool):
+        raise SolverError(f"bad numeric value {raw!r}")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise SolverError("empty expression")
+        if text in env:
+            val = float(env[text])
+        else:
+            try:
+                val = float(text)
+            except ValueError:
+                val = float(_eval_expr(text, env))
+    else:
+        raise SolverError(f"bad numeric value {raw!r}")
+    if as_int:
+        return int(round(val))
+    return float(val)
+
+
+def rename_in_expr(text: str, old: str, new: str) -> str:
+    """Rewrite identifier ``old`` → ``new`` inside an expression string."""
+    return re.sub(rf"\b{re.escape(old)}\b", new, str(text))
+
+
 def constraint_numeric_value(sk: dict, con: dict, env: dict[str, float] | None = None) -> float | None:
     """Resolve distance/radius target from number, var name, or expression."""
     if "value" not in con and "var" not in con:
@@ -466,15 +509,7 @@ def constraint_numeric_value(sk: dict, con: dict, env: dict[str, float] | None =
         if name not in env:
             raise SolverError(f"constraint references unknown variable {name!r}")
         return float(env[name])
-    val = con.get("value")
-    if isinstance(val, (int, float)):
-        return float(val)
-    if isinstance(val, str):
-        text = val.strip()
-        if text in env:
-            return float(env[text])
-        return float(_eval_expr(text, env))
-    raise SolverError(f"bad constraint value {val!r}")
+    return float(resolve_numeric(con.get("value"), env))
 
 
 def apply_variables(sk: dict) -> dict[str, float]:
@@ -864,5 +899,6 @@ def payload(sk: dict, solved: dict | None = None) -> dict:
         "can_drag": solved.get("can_drag"),
         "ok": solved.get("ok"),
         "diagnosis": solved.get("diagnosis"),
+        "conflicts": list(solved.get("conflicts") or []),
         "residual": solved.get("residual"),
     }

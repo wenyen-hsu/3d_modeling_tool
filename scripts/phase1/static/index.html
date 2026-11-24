@@ -145,6 +145,40 @@
     p.note, .hint { color: var(--muted); margin: 0 0 4px; font-size: 10px; }
     #sel, #plane { color: var(--text); }
     .tree-note { padding: 6px 10px 8px; }
+    #param-panel {
+      border-bottom: 1px solid var(--line);
+      padding: 6px 8px 8px;
+    }
+    #param-panel .ph {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 4px;
+      font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+    }
+    #param-panel .ph button {
+      appearance: none; margin-left: auto; border: 1px solid var(--hair);
+      background: var(--btn); color: var(--text); border-radius: 3px;
+      padding: 2px 7px; font-size: 10px; cursor: pointer;
+    }
+    #param-list { list-style: none; margin: 0; padding: 0; }
+    #param-list li {
+      display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 4px;
+      align-items: center; margin: 0 0 4px;
+    }
+    #param-list input {
+      width: 100%; background: #1f2328; border: 1px solid var(--hair);
+      color: var(--text); border-radius: 2px; padding: 3px 5px; font: 11px inherit;
+    }
+    #param-list button {
+      appearance: none; border: 1px solid var(--hair); background: #1f2328;
+      color: var(--muted); border-radius: 2px; padding: 2px 5px; font-size: 9px; cursor: pointer;
+    }
+    #sketch-status {
+      padding: 4px 10px 6px; border-bottom: 1px solid var(--line);
+      font-size: 10px; color: var(--muted);
+    }
+    #sketch-status.warn { color: #e09090; }
+    #history input.expr {
+      width: 72px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px;
+    }
     #view { position: relative; min-width: 0; min-height: 0; background: var(--view); }
     canvas { display: block; width: 100%; height: 100%; }
     #statusbar {
@@ -364,7 +398,12 @@
         <div id="sel" class="hint">Nothing picked</div>
         <div id="plane" class="hint"></div>
       </div>
-      <p class="hint tree-note">時間軸: edit params + Replay. Save/Open stores the command log (not .f3d). Sweep presets via Create→Sweep args; Arm + Sequence runs a multi-joint motion study (open-chain). Semantic picks and failure stop as before.</p>
+      <div id="param-panel">
+        <div class="ph">Parameters <button id="param-add" type="button" title="Add parameter">Add</button></div>
+        <ul id="param-list"></ul>
+      </div>
+      <div id="sketch-status">No active sketch</div>
+      <p class="hint tree-note">時間軸: edit params (numbers or exprs like d1*2) + Replay. Parameters panel drives the whole timeline. Sketch status shows remaining DOF / conflicting constraints. Save/Open is session JSON, not .f3d.</p>
       <ol id="history"></ol>
     </section>
     <div id="view"></div>
@@ -537,6 +576,8 @@
       document.getElementById("plane").textContent =
         `plane ${pl.name} · axis ${ax.name || "—"} · pt ${pt.name || "—"}`;
       renderHistory(mesh.history || mesh.log || []);
+      renderParameters(mesh.parameters || []);
+      renderSketchStatus(mesh.sketch);
       document.querySelectorAll("button[data-op]").forEach((b) => {
         b.classList.toggle("active", b.dataset.op === mesh.op);
       });
@@ -544,7 +585,11 @@
       let extra = "";
       if (sk) {
         extra = ` · sketch ${sk.status || ""} dof=${sk.dof ?? "?"} `;
-        if (sk.diagnosis) extra += `<span id="err">${sk.diagnosis}</span>`;
+        if (sk.conflicts && sk.conflicts.length) {
+          extra += `<span id="err">conflicts: ${sk.conflicts.join(", ")}</span>`;
+        } else if (sk.diagnosis) {
+          extra += `<span id="err">${sk.diagnosis}</span>`;
+        }
       }
       if (mesh.assembly && mesh.assembly.joints) {
         extra += ` · ${mesh.assembly.joints.map((j) => `${j.fusion} ${j.id}=${Number(j.target).toFixed(1)}`).join(" · ")}`;
@@ -665,6 +710,13 @@
       return value;
     }
 
+    function parseParamInput(raw) {
+      const text = String(raw ?? "").trim();
+      if (text === "") return 0;
+      if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text)) return Number(text);
+      return text;
+    }
+
     function collectParams(li, node) {
       const params = {};
       (node.editable || []).forEach((key) => {
@@ -674,9 +726,78 @@
           );
           return;
         }
-        params[key] = Number(li.querySelector(`[data-field="${key}"]`).value);
+        params[key] = parseParamInput(li.querySelector(`[data-field="${key}"]`).value);
       });
       return params;
+    }
+
+    function renderParameters(rows) {
+      const list = document.getElementById("param-list");
+      list.innerHTML = "";
+      (rows || []).forEach((row) => {
+        const li = document.createElement("li");
+        const nameIn = document.createElement("input");
+        nameIn.value = row.name;
+        nameIn.title = "Name";
+        nameIn.dataset.old = row.name;
+        const valIn = document.createElement("input");
+        valIn.className = "expr";
+        valIn.value = row.expr != null ? row.expr : (row.value ?? "");
+        valIn.title = row.evaluated != null ? `= ${row.evaluated}` : "Value or expression";
+        const apply = document.createElement("button");
+        apply.type = "button";
+        apply.textContent = "Set";
+        apply.addEventListener("click", async () => {
+          const oldName = nameIn.dataset.old;
+          const newName = nameIn.value.trim();
+          try {
+            if (newName !== oldName) {
+              await post("/api/parameters", { action: "rename", old: oldName, new: newName });
+              nameIn.dataset.old = newName;
+            }
+            const raw = valIn.value.trim();
+            const body = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)
+              ? { action: "set", name: newName, value: Number(raw) }
+              : { action: "set", name: newName, expr: raw };
+            show(await post("/api/parameters", body));
+          } catch (err) { surfaceFailure(err.payload, err.message); }
+        });
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "×";
+        del.title = "Delete";
+        del.addEventListener("click", async () => {
+          try { show(await post("/api/parameters", { action: "delete", name: row.name })); }
+          catch (err) { surfaceFailure(err.payload, err.message); }
+        });
+        li.appendChild(nameIn);
+        li.appendChild(valIn);
+        li.appendChild(apply);
+        li.appendChild(del);
+        list.appendChild(li);
+      });
+    }
+
+    function renderSketchStatus(sk) {
+      const el = document.getElementById("sketch-status");
+      if (!sk) {
+        el.className = "";
+        el.textContent = "No active sketch";
+        return;
+      }
+      const dof = sk.dof ?? "?";
+      const status = sk.status || "unknown";
+      let text = `Sketch ${status} · remaining DOF ${dof}`;
+      if (sk.conflicts && sk.conflicts.length) {
+        text += ` · conflicts: ${sk.conflicts.join(", ")}`;
+        el.className = "warn";
+      } else if (sk.diagnosis && status === "overconstrained") {
+        text += ` · ${sk.diagnosis}`;
+        el.className = "warn";
+      } else {
+        el.className = "";
+      }
+      el.textContent = text;
     }
 
     function renderHistory(nodes) {
@@ -727,10 +848,12 @@
               const label = document.createElement("label");
               label.textContent = key;
               const input = document.createElement("input");
-              input.type = "number";
-              input.step = "0.1";
+              input.type = "text";
+              input.className = "expr";
               input.dataset.field = key;
-              input.value = fieldValue(node, key);
+              const raw = fieldValue(node, key);
+              input.value = raw == null ? "" : String(raw);
+              input.title = "Number or expression (e.g. d1*2)";
               label.appendChild(input);
               fields.appendChild(label);
             });
@@ -850,6 +973,18 @@
     });
     document.getElementById("asm-motion").addEventListener("click", () => {
       assemblyPost({ action: "motion_study", name: "arm_reach" });
+    });
+    document.getElementById("param-add").addEventListener("click", async () => {
+      const name = window.prompt("Parameter name", "d1");
+      if (!name) return;
+      const raw = window.prompt("Value or expression", "10");
+      if (raw == null) return;
+      try {
+        const body = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(String(raw).trim())
+          ? { action: "set", name, value: Number(raw) }
+          : { action: "set", name, expr: String(raw).trim() };
+        show(await post("/api/parameters", body));
+      } catch (err) { surfaceFailure(err.payload, err.message); }
     });
     document.getElementById("session-save").addEventListener("click", async () => {
       try {

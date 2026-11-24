@@ -420,27 +420,48 @@ class ConstraintSystem:
             out["diagnosis"] = out.get("diagnosis") or f"{pid} cannot drag (over-constrained)"
         return out
 
-    def _diagnose(self, residuals, labels) -> str:
+    def _conflict_ids(self, residuals, labels) -> list[str]:
         worst = sorted(
             ((abs(residuals[i]), labels[i]) for i in range(len(residuals))),
             reverse=True,
         )
-        names = [name for val, name in worst[:4] if val > 1e-4]
-        if not names:
-            return "over-constrained (inconsistent residuals)"
-        prefix = names[0].split(".")[0]
-        culprits = [c["id"] for c in self.constraints if c["id"] == prefix or names[0].startswith(c["id"])]
+        names = [name for val, name in worst if val > 1e-4]
+        known = {str(c.get("id") or "") for c in self.constraints if c.get("id")}
+        found: list[str] = []
+        for name in names:
+            prefix = name.split(".")[0]
+            match = None
+            if prefix in known:
+                match = prefix
+            else:
+                for cid in known:
+                    if name.startswith(cid):
+                        match = cid
+                        break
+            if match and match not in found:
+                found.append(match)
+        if not found:
+            for name in names[:4]:
+                prefix = name.split(".")[0]
+                if prefix and prefix not in found:
+                    found.append(prefix)
+        return found[:6]
+
+    def _diagnose(self, residuals, labels) -> str:
+        culprits = self._conflict_ids(residuals, labels)
         if not culprits:
-            culprits = [prefix]
+            return "over-constrained (inconsistent residuals)"
         return "over-constrained: " + ", ".join(culprits)
 
     def _result(self, status, dof, residuals, labels, diagnosis) -> dict:
+        conflicts = self._conflict_ids(residuals, labels) if status == "overconstrained" else []
         return {
             "status": status,
             "dof": int(dof),
             "can_drag": status == "underconstrained",
             "ok": status in ("solved", "underconstrained"),
             "diagnosis": diagnosis,
+            "conflicts": conflicts,
             "residual": max((abs(v) for v in residuals), default=0.0),
             "points": {pid: [float(p[0]), float(p[1])] for pid, p in self.points.items()},
             "circles": {

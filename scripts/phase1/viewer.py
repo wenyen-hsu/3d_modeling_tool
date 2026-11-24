@@ -298,6 +298,7 @@ class Session:
         mesh["failed_at"] = copy.deepcopy(self.dag.failed_at) if self.dag.failed_at else None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
+        mesh.update(self.dag.parameters_payload())
         return mesh
 
     def _sketch_payload(self) -> dict | None:
@@ -370,8 +371,27 @@ class Session:
             "dof": (sk.get("_solved") or {}).get("dof"),
             "can_drag": (sk.get("_solved") or {}).get("can_drag"),
             "diagnosis": (sk.get("_solved") or {}).get("diagnosis"),
+            "conflicts": list((sk.get("_solved") or {}).get("conflicts") or []),
             "plane": plane,
         }
+
+    def parameter_action(self, action: str, data: dict) -> dict:
+        if action == "list":
+            return self.payload()
+        if action == "set":
+            name = str(data.get("name") or "")
+            if data.get("expr") is not None:
+                self.dag.set_parameter(name, expr=str(data.get("expr")))
+            else:
+                self.dag.set_parameter(name, value=float(data.get("value")))
+            return self.payload()
+        if action == "rename":
+            self.dag.rename_parameter(str(data.get("old") or ""), str(data.get("new") or ""))
+            return self.payload()
+        if action == "delete":
+            self.dag.delete_parameter(str(data.get("name") or ""))
+            return self.payload()
+        raise ValueError(f"unknown parameter action {action!r}")
 
     def sketch_action(self, action: str, data: dict) -> dict:
         skmod = _hist._sketch
@@ -473,12 +493,17 @@ class Session:
             solved = skmod.solve(sk)
             self.dag.nodes[nid].params = sk
             self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+                k: solved.get(k)
+                for k in ("status", "dof", "can_drag", "ok", "diagnosis", "conflicts", "residual")
             }
             if solved["status"] == "overconstrained":
                 payload = self.payload()
                 payload["ok"] = False
-                payload["error"] = solved.get("diagnosis") or "over-constrained"
+                conflicts = solved.get("conflicts") or []
+                payload["error"] = solved.get("diagnosis") or (
+                    "over-constrained: " + ", ".join(conflicts) if conflicts else "over-constrained"
+                )
+                payload["conflicts"] = conflicts
                 return payload
             if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
                 return self.edit(nid, sk)
@@ -487,12 +512,14 @@ class Session:
             solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
             self.dag.nodes[nid].params = sk
             self.dag.nodes[nid].params["_solved"] = {
-                k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+                k: solved.get(k)
+                for k in ("status", "dof", "can_drag", "ok", "diagnosis", "conflicts", "residual")
             }
             if not solved.get("ok"):
                 payload = self.payload()
                 payload["ok"] = False
                 payload["error"] = solved.get("diagnosis") or "cannot drag"
+                payload["conflicts"] = list(solved.get("conflicts") or [])
                 return payload
             if any(self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order):
                 return self.edit(nid, sk)
@@ -502,7 +529,8 @@ class Session:
         solved = skmod.solve(sk)
         self.dag.nodes[nid].params = sk
         self.dag.nodes[nid].params["_solved"] = {
-            k: solved.get(k) for k in ("status", "dof", "can_drag", "ok", "diagnosis", "residual")
+            k: solved.get(k)
+            for k in ("status", "dof", "can_drag", "ok", "diagnosis", "conflicts", "residual")
         }
         if replay_after and any(
             self.dag.nodes[i].op in ("sketch_extrude", "sketch_revolve") for i in self.dag.order
@@ -540,6 +568,10 @@ def check_demos() -> int:
     for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
         if f'id="{sid}"' not in html:
             print(f"FAIL  viewport missing polish control {sid}")
+            return 1
+    for sid in ("param-list", "param-add", "sketch-status"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing parameter/DOF control {sid}")
             return 1
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
@@ -1031,6 +1063,60 @@ def check_demos() -> int:
         print(f"FAIL  arm_reach did not extend fore {fore}")
         return 1
     print("PASS  multi-joint drive sequence (arm_reach)")
+
+    # Option D: document parameters, feature expressions, sketch DOF / conflicts
+    session = Session()
+    session.reset()
+    session.parameter_action("set", {"name": "d1", "value": 12.0})
+    session.parameter_action("set", {"name": "d2", "expr": "d1/2"})
+    session.apply("box", {"length": "d1", "width": "d2", "height": 10.0})
+    vol = float(session.payload().get("volume") or 0)
+    if abs(vol - 720.0) > 1.0:
+        print(f"FAIL  param box vol={vol} expect 720")
+        return 1
+    session.parameter_action("set", {"name": "d1", "value": 14.0})
+    vol2 = float(session.payload().get("volume") or 0)
+    if abs(vol2 - 980.0) > 1.0:
+        print(f"FAIL  param replay vol={vol2} expect 980")
+        return 1
+    session.parameter_action("rename", {"old": "d1", "new": "len"})
+    names = {r["name"] for r in session.payload().get("parameters") or []}
+    if "len" not in names or "d1" in names:
+        print(f"FAIL  rename params {names}")
+        return 1
+    session.apply("fillet", {"radius": "d2*0.2"})
+    if float(session.payload().get("volume") or 0) >= vol2:
+        print("FAIL  fillet expr did not shrink volume")
+        return 1
+    session2 = Session()
+    session2.reset()
+    session2.apply("box")
+    session2.apply("pattern_rect", {"count_u": "2+1", "count_v": 1, "spacing_u": 12.0, "spacing_v": 12.0})
+    if abs(float(session2.payload().get("volume") or 0) - 3000.0) > 1.0:
+        print(f"FAIL  pattern count expr vol={session2.payload().get('volume')}")
+        return 1
+    print("PASS  document parameters + feature expressions")
+
+    skmod = _hist._sketch
+    bad = skmod.rectangle(0, 0, 8, 4, constrained=True)
+    skmod.add_constraint(bad, "distance", a="p0", b="p1", value=3.0, id="c_bad")
+    over = skmod.solve(bad)
+    if over.get("status") != "overconstrained":
+        print(f"FAIL  overconstrained status {over}")
+        return 1
+    conflicts = over.get("conflicts") or []
+    if not conflicts or not over.get("diagnosis"):
+        print(f"FAIL  overconstrained missing conflicts {over}")
+        return 1
+    if "c_bad" not in conflicts and "c_bad" not in str(over.get("diagnosis")):
+        print(f"FAIL  conflict names missing c_bad in {conflicts} / {over.get('diagnosis')}")
+        return 1
+    free = skmod.rectangle(0, 0, 8, 4, constrained=False)
+    free_out = skmod.solve(free)
+    if free_out.get("dof", 0) <= 0:
+        print(f"FAIL  underconstrained dof={free_out.get('dof')}")
+        return 1
+    print("PASS  sketch DOF + over-constrained conflict names")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -1114,6 +1200,13 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     SESSION.open_session(data.get("path"), data.get("session")),
                 )
+                return
+            if parsed.path == "/api/parameters":
+                result = SESSION.parameter_action(str(data.get("action") or "list"), data)
+                if result.get("ok") is False:
+                    self._json(400, result)
+                    return
+                self._json(200, result)
                 return
             if parsed.path == "/api/sketch":
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)
