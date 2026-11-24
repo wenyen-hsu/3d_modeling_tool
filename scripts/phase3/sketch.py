@@ -64,6 +64,8 @@ CONSTRAINT_KINDS = (
     "tangent",
     "distance",
     "radius",
+    "concentric",
+    "equal",
 )
 
 
@@ -87,6 +89,13 @@ def _nid(sk: dict, prefix: str) -> str:
     nid = f"{prefix}{sk['_next']}"
     sk["_next"] += 1
     return nid
+
+
+def _note_explicit_id(sk: dict, prefix: str, eid: str) -> None:
+    """Keep auto-id counter above any explicit ``prefixN`` id."""
+    eid = str(eid)
+    if eid.startswith(prefix) and eid[len(prefix) :].isdigit():
+        sk["_next"] = max(int(sk.get("_next") or 1), int(eid[len(prefix) :]) + 1)
 
 
 def _ensure_collections(sk: dict) -> None:
@@ -118,7 +127,11 @@ def mark_construction(sk: dict, eid: str, on: bool = True) -> None:
 
 def add_point(sk: dict, x: float, y: float, pid: str | None = None) -> str:
     _ensure_collections(sk)
-    pid = pid or _nid(sk, "p")
+    if pid is None:
+        pid = _nid(sk, "p")
+    else:
+        pid = str(pid)
+        _note_explicit_id(sk, "p", pid)
     sk["points"][pid] = [float(x), float(y)]
     return pid
 
@@ -136,7 +149,11 @@ def add_line(
         a = add_point(sk, a[0], a[1])
     if isinstance(b, (list, tuple)):
         b = add_point(sk, b[0], b[1])
-    lid = lid or _nid(sk, "l")
+    if lid is None:
+        lid = _nid(sk, "l")
+    else:
+        lid = str(lid)
+        _note_explicit_id(sk, "l", lid)
     sk["lines"][lid] = [a, b]
     if construction:
         mark_construction(sk, lid, True)
@@ -154,7 +171,11 @@ def add_circle(
     _ensure_collections(sk)
     if isinstance(center, (list, tuple)):
         center = add_point(sk, center[0], center[1])
-    cid = cid or _nid(sk, "k")
+    if cid is None:
+        cid = _nid(sk, "k")
+    else:
+        cid = str(cid)
+        _note_explicit_id(sk, "k", cid)
     sk["circles"][cid] = {"center": center, "r": float(radius)}
     if construction:
         mark_construction(sk, cid, True)
@@ -196,7 +217,11 @@ def add_arc(
         sk["points"][end] = [cx + (ex - cx) * radius / r1, cy + (ey - cy) * radius / r1]
     else:
         sk["points"][end] = [cx + radius * math.cos(math.pi / 2), cy + radius * math.sin(math.pi / 2)]
-    aid = aid or _nid(sk, "a")
+    if aid is None:
+        aid = _nid(sk, "a")
+    else:
+        aid = str(aid)
+        _note_explicit_id(sk, "a", aid)
     sk["arcs"][aid] = {
         "center": center,
         "start": start,
@@ -794,6 +819,433 @@ def closed_loop_uv(sk: dict) -> list[list[float]]:
         if len(pts) >= 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-6:
             return pts[:-1]
     raise SolverError("sketch needs a closed loop, closed spline, or a circle")
+
+
+# ---------------------------------------------------------------------------
+# Sketch edit tools (Option G): trim / extend / offset / fillet / mirror
+# ---------------------------------------------------------------------------
+
+
+def _pt(sk: dict, pid: str) -> list[float]:
+    return list(sk["points"][pid])
+
+
+def _line_params(sk: dict, lid: str) -> tuple[str, str, list[float], list[float]]:
+    if lid not in sk["lines"]:
+        raise SolverError(f"unknown line {lid!r}")
+    a, b = sk["lines"][lid]
+    return a, b, _pt(sk, a), _pt(sk, b)
+
+
+def _seg_intersect(p1, p2, p3, p4):
+    """Return (x, y, t, u) for infinite-line intersection; t/u are params on each segment."""
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    x4, y4 = p4
+    den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if abs(den) < 1e-12:
+        return None
+    t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den
+    u = ((x1 - x3) * (y1 - y2) - (y1 - y3) * (x1 - x2)) / den
+    return [x1 + t * (x2 - x1), y1 + t * (y2 - y1), t, u]
+
+
+def _line_circle_hits(p1, p2, center, radius: float):
+    """Intersections of infinite line p1→p2 with circle; returns list of (x,y,t)."""
+    cx, cy = center
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    fx, fy = p1[0] - cx, p1[1] - cy
+    a = dx * dx + dy * dy
+    if a < 1e-16:
+        return []
+    b = 2 * (fx * dx + fy * dy)
+    c = fx * fx + fy * fy - radius * radius
+    disc = b * b - 4 * a * c
+    if disc < -1e-9:
+        return []
+    disc = max(disc, 0.0)
+    out = []
+    for sign in (-1.0, 1.0):
+        t = (-b + sign * math.sqrt(disc)) / (2 * a)
+        out.append([p1[0] + t * dx, p1[1] + t * dy, t])
+    if len(out) == 2 and abs(out[0][2] - out[1][2]) < 1e-9:
+        return out[:1]
+    return out
+
+
+def _entity_as_cutter(sk: dict, eid: str):
+    """Return cutter descriptor: ('line', p1, p2) or ('circle', c, r)."""
+    if eid in sk["lines"]:
+        _, _, p1, p2 = _line_params(sk, eid)
+        return ("line", p1, p2)
+    if eid in sk["circles"]:
+        circ = sk["circles"][eid]
+        return ("circle", _pt(sk, circ["center"]), float(circ["r"]))
+    if eid in sk["arcs"]:
+        arc = sk["arcs"][eid]
+        return ("circle", _pt(sk, arc["center"]), float(arc["r"]))
+    raise SolverError(f"cutter {eid!r} must be a line, circle, or arc")
+
+
+def _line_hits_cutter(sk: dict, lid: str, cutter_id: str) -> list[list[float]]:
+    _, _, p1, p2 = _line_params(sk, lid)
+    kind, *rest = _entity_as_cutter(sk, cutter_id)
+    hits = []
+    if kind == "line":
+        hit = _seg_intersect(p1, p2, rest[0], rest[1])
+        if hit is not None:
+            hits.append(hit)
+    else:
+        for x, y, t in _line_circle_hits(p1, p2, rest[0], rest[1]):
+            hits.append([x, y, t, None])
+    return hits
+
+
+def extend_to(sk: dict, target: str, to: str) -> dict:
+    """Extend a line endpoint to meet another line/circle/arc."""
+    _ensure_collections(sk)
+    if target not in sk["lines"]:
+        raise SolverError("extend currently supports lines")
+    a, b, p1, p2 = _line_params(sk, target)
+    hits = _line_hits_cutter(sk, target, to)
+    # Prefer an intersection outside the open segment (t<0 or t>1).
+    candidates = [h for h in hits if h[2] < -1e-6 or h[2] > 1 + 1e-6]
+    if not candidates:
+        candidates = [h for h in hits if abs(h[2]) > 1e-6 and abs(h[2] - 1) > 1e-6]
+    if not candidates:
+        raise SolverError(f"no extend intersection between {target} and {to}")
+    # Choose nearest outside hit to an endpoint.
+    best = None
+    best_score = None
+    for h in candidates:
+        t = h[2]
+        # Extend the nearer endpoint.
+        score = abs(t) if t < 0.5 else abs(t - 1)
+        if best_score is None or score < best_score:
+            best_score = score
+            best = h
+    t = best[2]
+    if t < 0.5:
+        sk["points"][a] = [float(best[0]), float(best[1])]
+        end = a
+    else:
+        sk["points"][b] = [float(best[0]), float(best[1])]
+        end = b
+    return {"target": target, "to": to, "point": end, "at": [float(best[0]), float(best[1])]}
+
+
+def trim_to(sk: dict, target: str, cutter: str, keep=None) -> dict:
+    """Trim a line at its intersection with cutter; keep the side containing ``keep``."""
+    _ensure_collections(sk)
+    if target not in sk["lines"]:
+        raise SolverError("trim currently supports lines")
+    a, b, p1, p2 = _line_params(sk, target)
+    hits = _line_hits_cutter(sk, target, cutter)
+    # Prefer intersections on the open segment.
+    on_seg = [h for h in hits if -1e-6 <= h[2] <= 1 + 1e-6]
+    if not on_seg:
+        on_seg = hits
+    if not on_seg:
+        raise SolverError(f"no trim intersection between {target} and {cutter}")
+    # Closest to midpoint if keep not given; else choose hit that splits keep from far end.
+    if keep is None:
+        hit = min(on_seg, key=lambda h: abs(h[2] - 0.5))
+        keep = [(p1[0] + p2[0]) * 0.25, (p1[1] + p2[1]) * 0.25]
+    else:
+        keep = [float(keep[0]), float(keep[1])]
+        hit = min(
+            on_seg,
+            key=lambda h: (h[0] - keep[0]) ** 2 + (h[1] - keep[1]) ** 2,
+        )
+    # Project keep onto the line param.
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    den = dx * dx + dy * dy
+    kt = 0.0 if den < 1e-16 else ((keep[0] - p1[0]) * dx + (keep[1] - p1[1]) * dy) / den
+    t = hit[2]
+    # Keep the side containing keep: move the opposite endpoint to the hit.
+    if kt <= t:
+        sk["points"][b] = [float(hit[0]), float(hit[1])]
+        moved = b
+    else:
+        sk["points"][a] = [float(hit[0]), float(hit[1])]
+        moved = a
+    return {
+        "target": target,
+        "cutter": cutter,
+        "point": moved,
+        "at": [float(hit[0]), float(hit[1])],
+    }
+
+
+def offset_loop(sk: dict, distance: float) -> dict:
+    """Offset the current closed solid loop by ``distance`` (outward if positive).
+
+    Replaces non-construction lines with the offset polygon (arcs/circles not offset).
+    """
+    _ensure_collections(sk)
+    dist = float(distance)
+    if abs(dist) < 1e-12:
+        raise SolverError("offset distance must be non-zero")
+    # Prefer polygon from solid lines (corner vertices).
+    edges = [e for e in _solid_edges(sk) if e[0] == "line"]
+    if len(edges) < 3:
+        raise SolverError("offset needs a closed polyline of at least 3 lines")
+    # Walk ordered vertices.
+    loop = closed_loop_uv(sk)
+    # closed_loop may sample arcs; for line-only, use unique corner points.
+    corners: list[list[float]] = []
+    for pt in loop:
+        if not corners or math.hypot(pt[0] - corners[-1][0], pt[1] - corners[-1][1]) > 1e-9:
+            corners.append(list(pt))
+    if len(corners) >= 2 and math.hypot(corners[0][0] - corners[-1][0], corners[0][1] - corners[-1][1]) < 1e-9:
+        corners = corners[:-1]
+    n = len(corners)
+    if n < 3:
+        raise SolverError("offset needs at least 3 corners")
+    # Signed area for orientation.
+    area = 0.0
+    for i in range(n):
+        x1, y1 = corners[i]
+        x2, y2 = corners[(i + 1) % n]
+        area += x1 * y2 - x2 * y1
+    ccw = area > 0
+    # Offset each edge, then intersect consecutive offset lines.
+    off_edges = []
+    for i in range(n):
+        x1, y1 = corners[i]
+        x2, y2 = corners[(i + 1) % n]
+        dx, dy = x2 - x1, y2 - y1
+        length = math.hypot(dx, dy)
+        if length < 1e-12:
+            raise SolverError("offset hit a zero-length edge")
+        # Left normal of the edge direction.
+        nx, ny = -dy / length, dx / length
+        if not ccw:
+            nx, ny = -nx, -ny
+        # For a CCW boundary the interior is to the left, so outward is -left.
+        nx, ny = -nx, -ny
+        ox, oy = nx * dist, ny * dist
+        off_edges.append(([x1 + ox, y1 + oy], [x2 + ox, y2 + oy]))
+    new_corners = []
+    for i in range(n):
+        a1, a2 = off_edges[i]
+        b1, b2 = off_edges[(i + 1) % n]
+        hit = _seg_intersect(a1, a2, b1, b2)
+        if hit is None:
+            # Parallel: use endpoint of first offset edge.
+            new_corners.append(list(a2))
+        else:
+            new_corners.append([float(hit[0]), float(hit[1])])
+    # Clear prior solid lines/points that only served the loop — rebuild a fresh rect-like loop.
+    # Keep construction geometry and circles/arcs/splines/variables/constraints.
+    construction = set(sk.get("construction") or [])
+    keep_lines = {lid: ends for lid, ends in sk["lines"].items() if lid in construction}
+    # Drop non-construction lines and orphaned points from the old loop.
+    sk["lines"] = dict(keep_lines)
+    # Remove constraints that referenced deleted lines.
+    live = set(sk["lines"]) | set(sk["circles"]) | set(sk["arcs"]) | set(sk["points"])
+    sk["constraints"] = [
+        c
+        for c in sk["constraints"]
+        if c.get("a") in live and (c.get("b") is None or c.get("b") in live or c.get("kind") in ("distance", "radius"))
+    ]
+    # Safer: drop all non-radius/distance constraints that mention missing ids.
+    def _alive(con):
+        for key in ("a", "b"):
+            val = con.get(key)
+            if val is None:
+                continue
+            if val in sk["lines"] or val in sk["circles"] or val in sk["arcs"] or val in sk["points"]:
+                continue
+            return False
+        return True
+
+    sk["constraints"] = [c for c in sk["constraints"] if _alive(c)]
+    ids = []
+    for i, (x, y) in enumerate(new_corners):
+        ids.append(add_point(sk, x, y))
+    line_ids = []
+    for i in range(n):
+        line_ids.append(add_line(sk, ids[i], ids[(i + 1) % n]))
+    return {"points": ids, "lines": line_ids, "distance": dist}
+
+
+def fillet_corner(sk: dict, a: str, b: str, radius: float) -> dict:
+    """Replace the shared corner of two lines with a tangent arc of ``radius``."""
+    _ensure_collections(sk)
+    r = float(radius)
+    if r <= 0:
+        raise SolverError("fillet radius must be positive")
+    if a not in sk["lines"] or b not in sk["lines"]:
+        raise SolverError("fillet needs two lines")
+    a0, a1, pa0, pa1 = _line_params(sk, a)
+    b0, b1, pb0, pb1 = _line_params(sk, b)
+    # Find shared vertex.
+    shared = None
+    for p in (a0, a1):
+        if p in (b0, b1):
+            shared = p
+            break
+    if shared is None:
+        # Coincident positions without shared id — merge onto line a's point.
+        for pa, ia in ((pa0, a0), (pa1, a1)):
+            for pb, ib in ((pb0, b0), (pb1, b1)):
+                if math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < 1e-6:
+                    sk["points"][ib] = list(sk["points"][ia])
+                    ends = list(sk["lines"][b])
+                    ends[0 if ib == b0 else 1] = ia
+                    sk["lines"][b] = ends
+                    shared = ia
+                    b0, b1, pb0, pb1 = _line_params(sk, b)
+                    break
+            if shared:
+                break
+    if shared is None:
+        raise SolverError("fillet lines must share a corner")
+    # Far endpoints.
+    far_a = a1 if shared == a0 else a0
+    far_b = b1 if shared == b0 else b0
+    sa = _pt(sk, shared)
+    fa = _pt(sk, far_a)
+    fb = _pt(sk, far_b)
+    va = [fa[0] - sa[0], fa[1] - sa[1]]
+    vb = [fb[0] - sa[0], fb[1] - sa[1]]
+    la = math.hypot(va[0], va[1])
+    lb = math.hypot(vb[0], vb[1])
+    if la < 1e-9 or lb < 1e-9:
+        raise SolverError("fillet edge too short")
+    ua = [va[0] / la, va[1] / la]
+    ub = [vb[0] / lb, vb[1] / lb]
+    # Interior angle via cross/dot.
+    cross = ua[0] * ub[1] - ua[1] * ub[0]
+    dot = max(-1.0, min(1.0, ua[0] * ub[0] + ua[1] * ub[1]))
+    ang = math.acos(dot)
+    if abs(cross) < 1e-9:
+        raise SolverError("fillet needs a non-collinear corner")
+    half = ang / 2.0
+    if abs(math.sin(half)) < 1e-9:
+        raise SolverError("fillet angle too sharp/flat")
+    # Distance from corner to tangent points along each edge.
+    tlen = r / math.tan(half)
+    if tlen >= la - 1e-6 or tlen >= lb - 1e-6:
+        raise SolverError("fillet radius too large for edge lengths")
+    ta = [sa[0] + ua[0] * tlen, sa[1] + ua[1] * tlen]
+    tb = [sa[0] + ub[0] * tlen, sa[1] + ub[1] * tlen]
+    # Fillet center along angle bisector.
+    bis = [ua[0] + ub[0], ua[1] + ub[1]]
+    bl = math.hypot(bis[0], bis[1])
+    if bl < 1e-12:
+        raise SolverError("fillet bisector failed")
+    bis = [bis[0] / bl, bis[1] / bl]
+    # Center is at distance r/sin(half) from corner along bisector (inward).
+    # For CCW polygon left turn (cross>0), inward is bisector direction.
+    clen = r / math.sin(half)
+    # Determine inward: for a typical exterior corner of a solid, center should be
+    # on the side opposite the exterior. Use cross sign: for CCW left turn, bisector
+    # points inward for a convex corner.
+    center_xy = [sa[0] + bis[0] * clen, sa[1] + bis[1] * clen]
+    # Verify distance to tangent points ≈ r; flip if needed.
+    if abs(math.hypot(center_xy[0] - ta[0], center_xy[1] - ta[1]) - r) > 0.05:
+        center_xy = [sa[0] - bis[0] * clen, sa[1] - bis[1] * clen]
+    # Update line endpoints: shared → tangent points (new points).
+    pa = add_point(sk, ta[0], ta[1])
+    pb = add_point(sk, tb[0], tb[1])
+    sk["lines"][a] = [far_a, pa]
+    sk["lines"][b] = [far_b, pb]
+    pc = add_point(sk, center_xy[0], center_xy[1])
+    # Arc direction: from pa to pb around center. Choose ccw so the short fillet is kept.
+    ax_, ay_ = ta[0] - center_xy[0], ta[1] - center_xy[1]
+    bx_, by_ = tb[0] - center_xy[0], tb[1] - center_xy[1]
+    cross_arc = ax_ * by_ - ay_ * bx_
+    ccw = cross_arc > 0
+    aid = add_arc(sk, pc, pa, pb, radius=r, ccw=ccw)
+    # Geometry is constructed tangent; a single radius dim is enough to keep.
+    add_constraint(sk, "radius", a=aid, value=r)
+    return {"arc": aid, "a": a, "b": b, "radius": r, "center": pc, "start": pa, "end": pb}
+
+
+def _mirror_point(x, y, a1, a2):
+    """Reflect (x,y) across the infinite line a1→a2."""
+    x1, y1 = a1
+    x2, y2 = a2
+    dx, dy = x2 - x1, y2 - y1
+    den = dx * dx + dy * dy
+    if den < 1e-16:
+        raise SolverError("mirror axis has zero length")
+    t = ((x - x1) * dx + (y - y1) * dy) / den
+    px, py = x1 + t * dx, y1 + t * dy
+    return [2 * px - x, 2 * py - y]
+
+
+def mirror_entities(sk: dict, axis: str, entities: list[str] | None = None) -> dict:
+    """Mirror points/lines/circles/arcs across a line axis. Returns created ids."""
+    _ensure_collections(sk)
+    if axis not in sk["lines"]:
+        raise SolverError("mirror axis must be a line")
+    _, _, a1, a2 = _line_params(sk, axis)
+    if entities is None:
+        entities = (
+            [lid for lid in sk["lines"] if lid != axis and not is_construction(sk, lid)]
+            + [cid for cid in sk["circles"] if not is_construction(sk, cid)]
+            + [aid for aid in sk["arcs"] if not is_construction(sk, aid)]
+        )
+    point_map: dict[str, str] = {}
+    created = {"points": [], "lines": [], "circles": [], "arcs": []}
+
+    def map_point(pid: str) -> str:
+        if pid in point_map:
+            return point_map[pid]
+        x, y = sk["points"][pid]
+        mx, my = _mirror_point(x, y, a1, a2)
+        # Points on the mirror axis stay themselves so mirrored halves weld.
+        if math.hypot(mx - x, my - y) < 1e-7:
+            point_map[pid] = pid
+            return pid
+        for oid, (ox, oy) in list(sk["points"].items()):
+            if math.hypot(mx - ox, my - oy) < 1e-7:
+                point_map[pid] = oid
+                return oid
+        nid = add_point(sk, mx, my)
+        point_map[pid] = nid
+        created["points"].append(nid)
+        return nid
+
+    for eid in entities:
+        eid = str(eid)
+        if eid == axis:
+            continue
+        if eid in sk["lines"]:
+            p, q = sk["lines"][eid]
+            lid = add_line(sk, map_point(p), map_point(q), construction=is_construction(sk, eid))
+            created["lines"].append(lid)
+        elif eid in sk["circles"]:
+            circ = sk["circles"][eid]
+            cid = add_circle(
+                sk,
+                map_point(circ["center"]),
+                float(circ["r"]),
+                construction=is_construction(sk, eid),
+            )
+            created["circles"].append(cid)
+        elif eid in sk["arcs"]:
+            arc = sk["arcs"][eid]
+            # Mirror preserves radius; reverse CCW because orientation flips.
+            aid = add_arc(
+                sk,
+                map_point(arc["center"]),
+                map_point(arc["start"]),
+                map_point(arc["end"]),
+                radius=float(arc["r"]),
+                ccw=not bool(arc.get("ccw", True)),
+                construction=is_construction(sk, eid),
+            )
+            created["arcs"].append(aid)
+        elif eid in sk["points"]:
+            map_point(eid)
+        else:
+            raise SolverError(f"cannot mirror unknown entity {eid!r}")
+    return {"axis": axis, "created": created, "point_map": point_map}
 
 
 def rectangle(x: float, y: float, w: float, h: float, *, constrained: bool = True, plane=None) -> dict:

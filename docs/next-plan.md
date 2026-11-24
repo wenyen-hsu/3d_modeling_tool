@@ -1,24 +1,24 @@
 # 下一步計畫（Design-modeling v3）
 
-**版本：** 3.0  
+**版本：** 3.1  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v2 polish `52b95c0` → v3 params）  
+**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 params → sketch edit）  
 **對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
 
 ---
 
-## 1. 已完成（到 v3 參數化加深為止）
+## 1. 已完成（到 v3 草圖編輯為止）
 
 | 區塊 | 狀態 |
 |---|---|
 | Phase 0–5 骨架（safe／viewer／history／sketch／work features／joints） | 完成 |
-| SOLID：原語、擠出／旋轉／掃掠、布林、Mirror、Fillet、Chamfer、Shell、切割、Press/Pull | 完成 |
-| SOLID：Loft、Hole、矩形／圓形 Pattern、Sweep 路徑變體 | 完成（v1／v2） |
-| Sketch：弧／矩形／多邊形／建構幾何／等式變數 | 完成（v2 A） |
+| SOLID：原語、擠出／旋轉／掃掠、布林、Mirror、Fillet、Chamfer、Shell、切割、Press/Pull、Loft／Hole／Pattern | 完成 |
+| Sketch：弧／矩形／多邊形／建構／等式變數 | 完成（v2 A） |
 | **時間軸可編輯／語意選取／失敗停步** | 完成（v2 B） |
 | **Session Save／Open**、Drive 序列 | 完成（v2 C） |
-| **文件參數表／特徵運算式／草圖 DOF＋衝突約束** | 完成（v3 Option D） |
+| **文件參數表／特徵運算式／草圖 DOF＋衝突約束** | 完成（v3 D） |
+| **Trim／Extend／Offset／草圖倒圓／同心／相等／草圖 Mirror** | 完成（v3 G） |
 | Construct：工作平面／軸／點 | 完成 |
 | Assemble：七種開鏈關節 + Drive（含序列） | 完成 |
 | 閘門：`harness.py` 綠、`viewer.py --check` 綠 | 完成 |
@@ -29,17 +29,19 @@
 
 ## 2. 建議的下一目標（擇一開單）
 
-一次只開**一條**主線。建議順序：**G → E → F**（D 已完成）。
+一次只開**一條**主線。建議順序：**E → F**（D、G 已完成）。
 
 ### 選項 D — 參數化加深 — **已完成（v3）**
 
+### 選項 G — 草圖編輯工具 — **已完成（v3）**
+
 | 交付項 | 狀態 |
 |---|---|
-| 使用者參數表 | 完成：viewer 參數面板列出／新增／改名／刪除；改值整條時間軸重播 |
-| 特徵引用變數 | 完成：擠出距離、倒圓半徑、Pattern 數量、box 尺寸等可填 `d1*2` |
-| 草圖約束狀態 | 完成：顯示剩餘 DOF；過約束時列出衝突約束 id（不靜默失敗） |
+| Trim／Extend | 完成：線段修剪／延伸至交點；harness + `--check` |
+| Offset／草圖倒圓 | 完成：封閉輪廓偏移；共用角點倒圓弧 |
+| 同心／相等約束、草圖鏡像 | 完成：可解、可擠出；軸上點焊接使半邊閉合 |
 
-### 選項 E — 組裝加深
+### 選項 E — 組裝加深（建議下一優先）
 
 | 交付項 | 完成標準 |
 |---|---|
@@ -53,14 +55,6 @@
 |---|---|
 | STEP／STL 匯出 | 經 OCCT 匯出目前實體；重新讀回體積一致 |
 | USD 場景匯出 | 匯出含 UsdPhysics 關節的 stage，可在 usdview 開啟 |
-
-### 選項 G — 草圖編輯工具（建議下一優先）
-
-| 交付項 | 完成標準 |
-|---|---|
-| Trim／Extend | 修剪、延伸線段與弧到交點 |
-| Offset／草圖倒角圓 | 輪廓偏移；草圖角落倒圓 |
-| 同心／相等約束、草圖鏡像 | 可解、可擠出；harness + `--check` 覆蓋 |
 
 ### 選項 A／B／C — **已完成（v2）**
 
@@ -77,4 +71,4 @@
 
 ## 4. 怎麼開下一輪
 
-回覆要開的選項代號（建議 **G**）。開單後會建追蹤任務 + goal，並在 Mac 本機 `/tmp` worktree 實作、推 private `main`。
+回覆要開的選項代號（建議 **E**）。開單後會建追蹤任務 + goal，並在 Mac 本機 `/tmp` worktree 實作、推 private `main`。

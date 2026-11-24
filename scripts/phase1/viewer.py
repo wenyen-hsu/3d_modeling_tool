@@ -482,6 +482,34 @@ class Session:
             else:
                 skmod.set_variable(sk, name, value=float(data.get("value")))
             replay_after = True
+        elif action == "trim":
+            skmod.trim_to(
+                sk,
+                str(data.get("target") or ""),
+                str(data.get("cutter") or ""),
+                keep=data.get("keep"),
+            )
+            replay_after = True
+        elif action == "extend":
+            skmod.extend_to(sk, str(data.get("target") or ""), str(data.get("to") or ""))
+            replay_after = True
+        elif action == "offset":
+            skmod.offset_loop(sk, float(data.get("distance") or 1.0))
+            replay_after = True
+        elif action == "fillet":
+            skmod.fillet_corner(
+                sk,
+                str(data.get("a") or ""),
+                str(data.get("b") or ""),
+                float(data.get("radius") or 1.0),
+            )
+            replay_after = True
+        elif action == "mirror":
+            entities = data.get("entities")
+            if entities is not None:
+                entities = [str(x) for x in entities]
+            skmod.mirror_entities(sk, str(data.get("axis") or ""), entities)
+            replay_after = True
         elif action == "constrain":
             kind = data.get("kind")
             extra = {
@@ -582,6 +610,14 @@ def check_demos() -> int:
     for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
         if f'id="{sk_id}"' not in html:
             print(f"FAIL  viewport missing sketch deepen tool {sk_id}")
+            return 1
+    for sk_id in ("sk-trim", "sk-extend", "sk-offset", "sk-fillet", "sk-mirror"):
+        if f'id="{sk_id}"' not in html:
+            print(f"FAIL  viewport missing sketch edit tool {sk_id}")
+            return 1
+    for kind in ("concentric", "equal"):
+        if f'data-constrain="{kind}"' not in html:
+            print(f"FAIL  viewport missing constraint {kind}")
             return 1
     for needed in ("press_pull", "axis_x", "point_origin", "plane_points", "plane_mid", "loft", "hole", "pattern_rect", "pattern_circ"):
         if f'data-op="{needed}"' not in html:
@@ -1117,6 +1153,101 @@ def check_demos() -> int:
         print(f"FAIL  underconstrained dof={free_out.get('dof')}")
         return 1
     print("PASS  sketch DOF + over-constrained conflict names")
+
+    # Option G: trim/extend/offset/fillet/concentric/equal/mirror
+    skmod = _hist._sketch
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    sk = skmod.empty_sketch(session.dag.plane)
+    skmod.add_line(sk, (0, 0), (4, 0), "l0")
+    skmod.add_line(sk, (6, -2), (6, 2), "l1")
+    session.dag.nodes[nid].params = sk
+    session.sketch_action("extend", {"target": "l0", "to": "l1"})
+    sk = session.dag.current_sketch()
+    a, b = sk["lines"]["l0"]
+    xs = [sk["points"][a][0], sk["points"][b][0]]
+    if max(xs) < 5.5:
+        print(f"FAIL  extend did not reach cutter xs={xs}")
+        return 1
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    sk = skmod.empty_sketch(session.dag.plane)
+    skmod.add_line(sk, (0, 0), (10, 0), "l0")
+    skmod.add_line(sk, (4, -2), (4, 2), "l1")
+    session.dag.nodes[nid].params = sk
+    session.sketch_action("trim", {"target": "l0", "cutter": "l1", "keep": [1, 0]})
+    sk = session.dag.current_sketch()
+    a, b = sk["lines"]["l0"]
+    span = abs(sk["points"][a][0] - sk["points"][b][0])
+    if span > 4.2:
+        print(f"FAIL  trim span={span}")
+        return 1
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    session.dag.nodes[nid].params = skmod.rectangle(0, 0, 10, 8, constrained=True, plane=session.dag.plane)
+    session.sketch_action("offset", {"distance": 2.0})
+    extruded = session.apply("sketch_extrude", {"distance": 2.0})
+    if abs(float(extruded.get("volume") or 0) - 336.0) > 2.0:
+        print(f"FAIL  offset extrude vol={extruded.get('volume')} expect 336")
+        return 1
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    session.dag.nodes[nid].params = skmod.rectangle(0, 0, 10, 8, constrained=False, plane=session.dag.plane)
+    session.sketch_action("fillet", {"a": "l0", "b": "l1", "radius": 1.5})
+    fillet_ext = session.apply("sketch_extrude", {"distance": 2.0})
+    if float(fillet_ext.get("volume") or 0) < 10 or float(fillet_ext.get("volume") or 0) > 160.5:
+        print(f"FAIL  fillet extrude vol={fillet_ext.get('volume')}")
+        return 1
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    sk = skmod.empty_sketch(session.dag.plane)
+    skmod.add_circle(sk, (0, 0), 3.0, "k0")
+    skmod.add_circle(sk, (2, 1), 1.5, "k1")
+    session.dag.nodes[nid].params = sk
+    session.sketch_action("constrain", {"kind": "concentric", "a": "k0", "b": "k1"})
+    session.sketch_action("constrain", {"kind": "equal", "a": "k0", "b": "k1"})
+    session.sketch_action("constrain", {"kind": "radius", "a": "k0", "value": 4.0})
+    sk = session.dag.current_sketch()
+    r0 = float(sk["circles"]["k0"]["r"])
+    r1 = float(sk["circles"]["k1"]["r"])
+    c0 = sk["points"][sk["circles"]["k0"]["center"]]
+    c1 = sk["points"][sk["circles"]["k1"]["center"]]
+    if abs(r0 - 4.0) > 0.05 or abs(r1 - 4.0) > 0.05:
+        print(f"FAIL  equal radii {r0} {r1}")
+        return 1
+    if abs(c0[0] - c1[0]) > 0.05 or abs(c0[1] - c1[1]) > 0.05:
+        print(f"FAIL  concentric centers {c0} {c1}")
+        return 1
+    session = Session()
+    session.reset()
+    session.sketch_action("new", {})
+    nid = session.dag.sketch_node_id()
+    sk = skmod.empty_sketch(session.dag.plane)
+    p0 = skmod.add_point(sk, 0, 0, "p0")
+    p1 = skmod.add_point(sk, 5, 0, "p1")
+    p2 = skmod.add_point(sk, 5, 4, "p2")
+    p3 = skmod.add_point(sk, 0, 4, "p3")
+    skmod.add_line(sk, p0, p1, "lbot")
+    skmod.add_line(sk, p1, p2, "lright")
+    skmod.add_line(sk, p2, p3, "ltop")
+    skmod.add_line(sk, (0, -1), (0, 5), "axis", construction=True)
+    session.dag.nodes[nid].params = sk
+    session.sketch_action("mirror", {"axis": "axis", "entities": ["lbot", "lright", "ltop"]})
+    mirrored = session.apply("sketch_extrude", {"distance": 2.0})
+    if abs(float(mirrored.get("volume") or 0) - 80.0) > 1.0:
+        print(f"FAIL  mirror extrude vol={mirrored.get('volume')} expect 80")
+        return 1
+    print("PASS  sketch edit trim/extend/offset/fillet/concentric/equal/mirror")
     print("viewport session ops tessellated via safe.py only")
     return 0
 

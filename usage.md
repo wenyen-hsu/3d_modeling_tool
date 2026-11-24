@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit / stable picks / failure stop, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, **document parameters / feature expressions**, and **sketch DOF + conflict names**, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, document parameters / feature expressions, sketch DOF + conflict names, and **sketch edit (trim/extend/offset/fillet/concentric/equal/mirror)**, then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -54,6 +54,8 @@ Closed loops refused (open-chain only).
 **Work features** (usable): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
 **Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **arc** / **rectangle** / **polygon** / **closed spline** / **projected body edges**. **Construction** lines/circles/arcs constrain only (excluded from solid contours). **Equation variables** (`d1`, `d2 = d1/2`) drive named dims; changing a var replays dependent `sketch_extrude` / `sketch_revolve`. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+
+**Design-modeling v3 (sketch edit):** Toolbar Trim / Extend / Offset / Sk fillet / Mirror. `/api/sketch` actions `trim`, `extend`, `offset`, `fillet`, `mirror`. Constraints **concentric** and **equal** (radii or line lengths). Trim/extend lines to a cutter; offset a closed loop; fillet a shared corner with an arc; mirror across a construction line (axis points weld so halves close). All solvable and extrudable through `safe.py`.
 
 **Design-modeling v2 (sketch deepen):** `/api/sketch` actions `arc`, `rectangle`, `polygon`, `construction`, `variable` (plus existing line/circle/spline/project/constrain/drag). Toolbar: Arc / Rect / Polygon / Constr / Vars.
 

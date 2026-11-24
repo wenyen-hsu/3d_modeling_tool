@@ -617,6 +617,12 @@ def user_op_viewport_gate() -> str:
     for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
         if f'id="{sk_id}"' not in html:
             raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
+    for sk_id in ("sk-trim", "sk-extend", "sk-offset", "sk-fillet", "sk-mirror"):
+        if f'id="{sk_id}"' not in html:
+            raise RegressionFail(f"viewport missing sketch edit tool {sk_id}")
+    for kind in ("concentric", "equal"):
+        if f'data-constrain="{kind}"' not in html:
+            raise RegressionFail(f"viewport missing constraint {kind}")
     if "replay-one" not in html or "collectParams" not in html:
         raise RegressionFail("viewport missing timeline parameter edit controls")
     for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
@@ -634,7 +640,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/sketch/timeline/session/motion/params wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit wired"
     )
 
 
@@ -932,12 +938,82 @@ def user_op_sketch_constraints() -> str:
         raise RegressionFail(f"equation vars replay volume {var_body2.volume()} expect 288")
     notes.append("equation-variables")
 
+    # Option G: trim / extend / offset / fillet / concentric / equal / mirror
+    ext = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_line(ext, (0, 0), (4, 0), "l0")
+    sk.add_line(ext, (6, -2), (6, 2), "l1")
+    sk.extend_to(ext, "l0", "l1")
+    if max(ext["points"][p][0] for p in ext["lines"]["l0"]) < 5.5:
+        raise RegressionFail(f"extend failed {ext['points']}")
+    notes.append("extend")
+
+    tr = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_line(tr, (0, 0), (10, 0), "l0")
+    sk.add_line(tr, (4, -2), (4, 2), "l1")
+    sk.trim_to(tr, "l0", "l1", keep=[1, 0])
+    a, b = tr["lines"]["l0"]
+    if abs(tr["points"][a][0] - tr["points"][b][0]) > 4.2:
+        raise RegressionFail(f"trim failed {tr['points']}")
+    notes.append("trim")
+
+    off = sk.rectangle(0, 0, 10, 8, constrained=True, plane=safe.work_plane("xy"))
+    sk.solve(off)
+    sk.offset_loop(off, 2.0)
+    off_body = safe.extrude_contour(sk.closed_loop_uv(off), 2.0, off["plane"])
+    if abs(off_body.volume() - 336.0) > 2.0:
+        raise RegressionFail(f"offset volume {off_body.volume()} expect 336")
+    notes.append("offset")
+
+    fil = sk.rectangle(0, 0, 10, 8, constrained=False, plane=safe.work_plane("xy"))
+    sk.fillet_corner(fil, "l0", "l1", 1.5)
+    fil_out = sk.solve(fil)
+    if not fil_out.get("ok") and fil_out.get("status") == "overconstrained":
+        raise RegressionFail(f"fillet overconstrained {fil_out}")
+    fil_body = safe.extrude_contour(sk.closed_loop_uv(fil), 2.0, fil["plane"])
+    if fil_body.volume() < 10 or fil_body.volume() > 160.5:
+        raise RegressionFail(f"fillet volume {fil_body.volume()}")
+    notes.append("sketch-fillet")
+
+    con = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_circle(con, (0, 0), 3.0, "k0")
+    sk.add_circle(con, (2, 1), 1.5, "k1")
+    sk.add_constraint(con, "concentric", a="k0", b="k1")
+    sk.add_constraint(con, "equal", a="k0", b="k1")
+    sk.add_constraint(con, "radius", a="k0", value=4.0)
+    con_out = sk.solve(con)
+    if not con_out.get("ok"):
+        raise RegressionFail(f"concentric/equal {con_out}")
+    if abs(con["circles"]["k0"]["r"] - 4.0) > 0.05 or abs(con["circles"]["k1"]["r"] - 4.0) > 0.05:
+        raise RegressionFail(f"equal radii {con['circles']}")
+    c0 = con["points"][con["circles"]["k0"]["center"]]
+    c1 = con["points"][con["circles"]["k1"]["center"]]
+    if abs(c0[0] - c1[0]) > 0.05 or abs(c0[1] - c1[1]) > 0.05:
+        raise RegressionFail(f"concentric centers {c0} {c1}")
+    notes.append("concentric")
+    notes.append("equal")
+
+    mir = sk.empty_sketch(safe.work_plane("xy"))
+    p0 = sk.add_point(mir, 0, 0, "p0")
+    p1 = sk.add_point(mir, 5, 0, "p1")
+    p2 = sk.add_point(mir, 5, 4, "p2")
+    p3 = sk.add_point(mir, 0, 4, "p3")
+    sk.add_line(mir, p0, p1, "lbot")
+    sk.add_line(mir, p1, p2, "lright")
+    sk.add_line(mir, p2, p3, "ltop")
+    sk.add_line(mir, (0, -1), (0, 5), "axis", construction=True)
+    sk.mirror_entities(mir, "axis", entities=["lbot", "lright", "ltop"])
+    mir_body = safe.extrude_contour(sk.closed_loop_uv(mir), 2.0, mir["plane"] or safe.work_plane("xy"))
+    if abs(mir_body.volume() - 80.0) > 1.0:
+        raise RegressionFail(f"mirror volume {mir_body.volume()} expect 80")
+    notes.append("mirror")
+
     return (
         f"user sketch constraints [{body.backend}]: "
         + ", ".join(notes)
         + f" extrude=128 revolve={spun.volume():.2f} spline={spline_body.volume():.2f}"
         + f" arc={arc_body.volume():.2f} poly={poly_body.volume():.2f}"
         + f" vars={var_body2.volume():.2f}"
+        + f" offset={off_body.volume():.0f} fillet={fil_body.volume():.2f} mirror={mir_body.volume():.0f}"
     )
 
 

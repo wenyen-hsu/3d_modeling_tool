@@ -298,11 +298,18 @@
           <button id="sk-variable" type="button" title="Set equation variables d1,d2=d1/2"><svg><use href="#i-dim"/></svg><span>Vars</span></button>
           <button id="sk-spline" type="button" title="Closed spline"><svg><use href="#i-contour"/></svg><span>Spline</span></button>
           <button id="sk-project" type="button" title="Project body edges"><svg><use href="#i-axis"/></svg><span>Project</span></button>
+          <button id="sk-trim" type="button" title="Trim line to cutter"><svg><use href="#i-line"/></svg><span>Trim</span></button>
+          <button id="sk-extend" type="button" title="Extend line to cutter"><svg><use href="#i-line"/></svg><span>Extend</span></button>
+          <button id="sk-offset" type="button" title="Offset closed loop"><svg><use href="#i-contour"/></svg><span>Offset</span></button>
+          <button id="sk-fillet" type="button" title="Sketch corner fillet"><svg><use href="#i-fillet"/></svg><span>Sk fillet</span></button>
+          <button id="sk-mirror" type="button" title="Mirror across construction line"><svg><use href="#i-mirror"/></svg><span>Mirror</span></button>
           <button data-constrain="coincident" title="Coincident"><svg><use href="#i-coin"/></svg><span>Coinc.</span></button>
           <button data-constrain="horizontal" title="Horizontal"><svg><use href="#i-horiz"/></svg><span>Horiz</span></button>
           <button data-constrain="vertical" title="Vertical"><svg><use href="#i-vert"/></svg><span>Vert</span></button>
           <button data-constrain="parallel" title="Parallel"><svg><use href="#i-par"/></svg><span>Par</span></button>
           <button data-constrain="tangent" title="Tangent"><svg><use href="#i-tan"/></svg><span>Tan</span></button>
+          <button data-constrain="concentric" title="Concentric"><svg><use href="#i-circle"/></svg><span>Concen.</span></button>
+          <button data-constrain="equal" title="Equal radius or length"><svg><use href="#i-dim"/></svg><span>Equal</span></button>
           <button data-constrain="distance" title="Linear dim"><svg><use href="#i-dim"/></svg><span>Dim</span></button>
           <button data-constrain="radius" title="Radial dim"><svg><use href="#i-rad"/></svg><span>R dim</span></button>
           <button data-op="sketch_extrude" title="Extrude sketch"><svg><use href="#i-extrude"/></svg><span>Sk ext</span></button>
@@ -1058,6 +1065,52 @@
       await sketchPost({ action: "project", edge_ids: [0, 1, 2, 3] });
       status.textContent = "Projected body edges onto the sketch plane";
     });
+    document.getElementById("sk-trim").addEventListener("click", async () => {
+      if (sketchPick.length < 2) {
+        status.textContent = "Pick target line, then cutter, then Trim";
+        return;
+      }
+      const target = sketchPick[0], cutter = sketchPick[1];
+      sketchPick = [];
+      await sketchPost({ action: "trim", target, cutter, keep: [0, 0] });
+      status.textContent = `Trimmed ${target} to ${cutter}`;
+    });
+    document.getElementById("sk-extend").addEventListener("click", async () => {
+      if (sketchPick.length < 2) {
+        status.textContent = "Pick target line, then boundary, then Extend";
+        return;
+      }
+      const target = sketchPick[0], to = sketchPick[1];
+      sketchPick = [];
+      await sketchPost({ action: "extend", target, to });
+      status.textContent = `Extended ${target} to ${to}`;
+    });
+    document.getElementById("sk-offset").addEventListener("click", async () => {
+      await sketchPost({ action: "offset", distance: 1.0 });
+      status.textContent = "Offset closed loop by 1";
+    });
+    document.getElementById("sk-fillet").addEventListener("click", async () => {
+      if (sketchPick.length < 2) {
+        status.textContent = "Pick two lines that share a corner, then Sk fillet";
+        return;
+      }
+      const a = sketchPick[0], b = sketchPick[1];
+      sketchPick = [];
+      await sketchPost({ action: "fillet", a, b, radius: 1.0 });
+      status.textContent = `Sketch fillet between ${a} and ${b}`;
+    });
+    document.getElementById("sk-mirror").addEventListener("click", async () => {
+      const sk = current && current.sketch;
+      const axis = (sketchPick[0])
+        || Object.keys((sk && sk.lines) || {}).find((id) => (sk.construction || []).includes(id));
+      if (!axis) {
+        status.textContent = "Pick a construction line axis, then Mirror";
+        return;
+      }
+      sketchPick = [];
+      await sketchPost({ action: "mirror", axis });
+      status.textContent = `Mirrored across ${axis}`;
+    });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));
     });
@@ -1068,7 +1121,7 @@
     }
 
     async function constrain(kind) {
-      const needTwo = ["coincident", "parallel", "tangent", "distance"].includes(kind);
+      const needTwo = ["coincident", "parallel", "tangent", "distance", "concentric", "equal"].includes(kind);
       if (needTwo && sketchPick.length < 2) {
         status.textContent = `Pick two sketch entities, then ${kind}`;
         return;

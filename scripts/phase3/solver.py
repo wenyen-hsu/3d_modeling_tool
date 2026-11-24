@@ -245,6 +245,10 @@ class ConstraintSystem:
                 rval = x[index[f"{target_id}.r"]]
                 target = float(con["value"])
                 row(cid, rval - target, {f"{target_id}.r": 1.0})
+            elif kind == "concentric":
+                self._concentric_rows(con, x, index, row)
+            elif kind == "equal":
+                self._equal_rows(con, x, index, row)
             else:
                 raise SolverError(f"unknown constraint {kind!r}")
 
@@ -286,6 +290,62 @@ class ConstraintSystem:
         if eid in self.arcs:
             return self.arcs[eid]["center"], eid
         return None, None
+
+    def _concentric_rows(self, con, x, index, row) -> None:
+        cid = con["id"]
+        a, b = con["a"], con["b"]
+        ca, _ = self._curve_center_r(a)
+        cb, _ = self._curve_center_r(b)
+        if ca is None or cb is None:
+            raise SolverError(f"{cid}: concentric needs two circles or arcs")
+        ax, ay = self._pt(x, index, ca)
+        bx, by = self._pt(x, index, cb)
+        row(f"{cid}.x", ax - bx, {f"{ca}.x": 1.0, f"{cb}.x": -1.0})
+        row(f"{cid}.y", ay - by, {f"{ca}.y": 1.0, f"{cb}.y": -1.0})
+
+    def _equal_rows(self, con, x, index, row) -> None:
+        cid = con["id"]
+        a, b = con["a"], con["b"]
+        # Equal radii (circles/arcs).
+        if (a in self.circles or a in self.arcs) and (b in self.circles or b in self.arcs):
+            ra = x[index[f"{a}.r"]]
+            rb = x[index[f"{b}.r"]]
+            row(cid, ra - rb, {f"{a}.r": 1.0, f"{b}.r": -1.0})
+            return
+        # Equal line lengths.
+        if a in self.lines and b in self.lines:
+            a1, a2 = self.lines[a]
+            b1, b2 = self.lines[b]
+            ax, ay = self._pt(x, index, a1)
+            bx, by = self._pt(x, index, a2)
+            cx, cy = self._pt(x, index, b1)
+            dx, dy = self._pt(x, index, b2)
+            ux, uy = bx - ax, by - ay
+            vx, vy = dx - cx, dy - cy
+            la, lb = _len2(ux, uy), _len2(vx, vy)
+            if la < 1e-12:
+                row(cid, -lb, {f"{a2}.x": 1.0})
+                return
+            if lb < 1e-12:
+                row(cid, la, {f"{b2}.x": 1.0})
+                return
+            inva, invb = 1.0 / la, 1.0 / lb
+            row(
+                cid,
+                la - lb,
+                {
+                    f"{a1}.x": -ux * inva,
+                    f"{a1}.y": -uy * inva,
+                    f"{a2}.x": ux * inva,
+                    f"{a2}.y": uy * inva,
+                    f"{b1}.x": vx * invb,
+                    f"{b1}.y": vy * invb,
+                    f"{b2}.x": -vx * invb,
+                    f"{b2}.y": -vy * invb,
+                },
+            )
+            return
+        raise SolverError(f"{cid}: equal needs two circles/arcs or two lines")
 
     def _tangent_rows(self, con, x, index, row) -> None:
         cid = con["id"]
