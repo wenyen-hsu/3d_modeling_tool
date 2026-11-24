@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch spline/project/arc/rect/polygon/construction/vars, Press/Pull, chamfer, and joint drive (Ball 3-DOF, Pin-Slot, Planar), then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, **timeline edit / stable picks / failure stop**, Press/Pull, chamfer, and joint drive (Ball 3-DOF, Pin-Slot, Planar), then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -51,6 +51,8 @@ Closed loops refused (open-chain only).
 **Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **arc** / **rectangle** / **polygon** / **closed spline** / **projected body edges**. **Construction** lines/circles/arcs constrain only (excluded from solid contours). **Equation variables** (`d1`, `d2 = d1/2`) drive named dims; changing a var replays dependent `sketch_extrude` / `sketch_revolve`. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
 
 **Design-modeling v2 (sketch deepen):** `/api/sketch` actions `arc`, `rectangle`, `polygon`, `construction`, `variable` (plus existing line/circle/spline/project/constrain/drag). Toolbar: Arc / Rect / Polygon / Constr / Vars.
+
+**Design-modeling v2 (editable timeline):** Left **時間軸** lists committed features with editable params (distance / angle / radius / …). Change a field and hit that row’s Replay (`POST /api/session/edit`) to rebuild from the root. Face/edge picks are semantic queries (`role` / `direction` + near), so later fillet / chamfer / Press-Pull still hit the same entity after an upstream size edit. Replay failure stops at the failing step (`failed_at`), restores the last-good graph, and surfaces `last_error`.
 
 **Press/Pull** offsets a picked planar face along its normal (query + distance).
 

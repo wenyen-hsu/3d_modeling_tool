@@ -223,8 +223,30 @@ def empty_mesh() -> dict:
     }
 
 
+def _face_role(normal) -> str | None:
+    """Dominant axis role for a planar face (+x/-x/+y/-y/+z/-z), or None."""
+    n = _unit(normal)
+    axes = (
+        ("+x", (1.0, 0.0, 0.0)),
+        ("-x", (-1.0, 0.0, 0.0)),
+        ("+y", (0.0, 1.0, 0.0)),
+        ("-y", (0.0, -1.0, 0.0)),
+        ("+z", (0.0, 0.0, 1.0)),
+        ("-z", (0.0, 0.0, -1.0)),
+    )
+    name, axis = max(axes, key=lambda item: _dot(n, item[1]))
+    if _dot(n, axis) >= 0.9:
+        return name
+    return None
+
+
 def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | None:
-    """Turn a current pick into a geometric query. Never store a kernel pointer."""
+    """Turn a current pick into a geometric query. Never store a kernel pointer.
+
+    Face queries keep near + normal + optional axis ``role``. Edge queries keep
+    mid + direction so replay can re-find the same semantic entity after
+    upstream parameter edits move the geometry.
+    """
     if not selection or not mesh:
         return None
     kind = selection.get("kind")
@@ -235,20 +257,33 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     if kind == "edge":
         frames = mesh.get("edge_frames") or []
         if 0 <= ident < len(frames):
-            return {"kind": "edge", "near": list(frames[ident]["mid"])}
+            fr = frames[ident]
+            q = {"kind": "edge", "near": list(fr["mid"])}
+            if fr.get("direction") is not None:
+                q["direction"] = list(_unit(fr["direction"]))
+            if fr.get("start") is not None:
+                q["start"] = list(fr["start"])
+            if fr.get("end") is not None:
+                q["end"] = list(fr["end"])
+            return q
     if kind == "face":
         frames = mesh.get("face_frames") or []
         if 0 <= ident < len(frames):
-            return {
+            fr = frames[ident]
+            q = {
                 "kind": "face",
-                "near": list(frames[ident]["centroid"]),
-                "normal": list(frames[ident]["normal"]),
+                "near": list(fr["centroid"]),
+                "normal": list(fr["normal"]),
             }
+            role = _face_role(fr["normal"])
+            if role:
+                q["role"] = role
+            return q
     return None
 
 
 def resolve_query(mesh: dict, query: dict | None) -> dict:
-    """Match a stored near-point / normal query against the current tessellation."""
+    """Match a stored semantic / near-point query against the current tessellation."""
     if not query:
         return {}
     kind = query.get("kind")
@@ -259,30 +294,73 @@ def resolve_query(mesh: dict, query: dict | None) -> dict:
         frames = mesh.get("edge_frames") or []
         if not frames:
             raise HistoryReplayError("selection query: no edges to match")
-        best = min(frames, key=lambda fr: _dist(near, fr["mid"]))
+        want_dir = query.get("direction")
+        wdir = _unit(want_dir) if want_dir is not None else None
+
+        def edge_score(fr):
+            d = _dist(near, fr["mid"])
+            if wdir is None or fr.get("direction") is None:
+                return d
+            align = abs(_dot(wdir, _unit(fr["direction"])))
+            return d + (1.0 - align) * 8.0
+
+        best = min(frames, key=edge_score)
         return {
             "edge_ids": [int(best["id"])],
-            "resolved": {"kind": "edge", "id": int(best["id"])},
+            "resolved": {"kind": "edge", "id": int(best["id"]), "frame": best},
         }
     if kind == "face":
         frames = mesh.get("face_frames") or []
         if not frames:
             raise HistoryReplayError("selection query: no faces to match")
+        role = query.get("role")
 
-        def score(fr):
+        def face_score(fr):
             d = _dist(near, fr["centroid"])
-            if nrm is None:
-                return d
-            return d + (1.0 - abs(_dot(nrm, _unit(fr["normal"])))) * 2.0
+            nscore = 0.0
+            if nrm is not None:
+                nscore = (1.0 - abs(_dot(nrm, _unit(fr["normal"])))) * 4.0
+            role_pen = 0.0
+            if role:
+                fr_role = _face_role(fr["normal"])
+                if fr_role != role:
+                    role_pen = 40.0
+            return d + nscore + role_pen
 
-        best = min(frames, key=score)
+        best = min(frames, key=face_score)
         return {
             "face_id": int(best["id"]),
             "point": list(best["centroid"]),
             "normal": list(best["normal"]),
-            "resolved": {"kind": "face", "id": int(best["id"])},
+            "resolved": {"kind": "face", "id": int(best["id"]), "frame": best},
         }
     raise HistoryReplayError(f"unknown query kind {kind!r}")
+
+
+def refresh_query(query: dict | None, resolved: dict) -> dict | None:
+    """Update stored near/normal from the matched frame so later edits stay stable."""
+    if not query or not resolved.get("resolved"):
+        return query
+    frame = (resolved.get("resolved") or {}).get("frame")
+    if not frame:
+        return query
+    updated = dict(query)
+    kind = updated.get("kind")
+    if kind == "edge":
+        updated["near"] = list(frame["mid"])
+        if frame.get("direction") is not None:
+            updated["direction"] = list(_unit(frame["direction"]))
+        if frame.get("start") is not None:
+            updated["start"] = list(frame["start"])
+        if frame.get("end") is not None:
+            updated["end"] = list(frame["end"])
+    elif kind == "face":
+        updated["near"] = list(frame["centroid"])
+        updated["normal"] = list(frame["normal"])
+        role = _face_role(frame["normal"])
+        if role:
+            updated["role"] = role
+    return updated
 
 
 class WorkBook:
@@ -770,6 +848,7 @@ class HistoryDAG:
         self.mesh: dict | None = None
         self.selection: dict | None = None
         self.last_error: str | None = None
+        self.failed_at: dict | None = None
         self._pre_fillet = None
 
     def _new_id(self) -> str:
@@ -784,7 +863,13 @@ class HistoryDAG:
         self.selection = None
 
     def to_list(self) -> list[dict]:
-        return [self.nodes[nid].as_dict() for nid in self.order]
+        rows = []
+        for nid in self.order:
+            row = self.nodes[nid].as_dict()
+            if self.failed_at and self.failed_at.get("id") == nid:
+                row["failed"] = True
+            rows.append(row)
+        return rows
 
     def _snapshot(self) -> dict:
         return {
@@ -799,6 +884,8 @@ class HistoryDAG:
             "selection": copy.deepcopy(self.selection),
             "pre_fillet": self._pre_fillet,
             "last_error": self.last_error,
+            "failed_at": copy.deepcopy(self.failed_at),
+            "works": self.works,
         }
 
     def _restore(self, snap: dict) -> None:
@@ -812,26 +899,11 @@ class HistoryDAG:
         self.mesh = snap["mesh"]
         self.selection = snap["selection"]
         self._pre_fillet = snap["pre_fillet"]
+        if "works" in snap and snap["works"] is not None:
+            self.works = snap["works"]
 
-    def rebuild(self) -> dict:
-        body = None
-        pre_fillet = None
-        works = WorkBook(self.safe)
-        for nid in self.order:
-            node = self.nodes[nid]
-            resolved: dict = {}
-            try:
-                if node.query and body is not None:
-                    resolved = resolve_query(self.safe.tessellate(body), node.query)
-                body, pre_fillet = run_node(
-                    self.safe, node, resolved, body, pre_fillet, works
-                )
-            except HistoryReplayError:
-                raise
-            except Exception as exc:
-                raise HistoryReplayError(
-                    _exc_text(exc, f"replay failed at {node.op} ({nid})")
-                ) from exc
+    def _commit_prefix(self, body, pre_fillet, works) -> None:
+        """Keep last-good body/mesh as replay advances (stop-at-failure support)."""
         self.body = body
         self.works = works
         self.plane = works.plane
@@ -839,8 +911,45 @@ class HistoryDAG:
         self.point = works.point
         self._pre_fillet = pre_fillet
         self.mesh = empty_mesh() if body is None else self.safe.tessellate(body)
+
+    def rebuild(self) -> dict:
+        """Replay the timeline from the root.
+
+        On success, clears ``last_error`` / ``failed_at``. On failure, stops at
+        the failing node, leaves the last successful prefix body in place, and
+        records ``failed_at``. Callers that snapshot (``add`` / ``edit``) may
+        still restore the pre-attempt graph afterward — that is the product
+        last-good behavior.
+        """
+        body = None
+        pre_fillet = None
+        works = WorkBook(self.safe)
+        self.failed_at = None
+        for nid in self.order:
+            node = self.nodes[nid]
+            resolved: dict = {}
+            try:
+                if node.query and body is not None:
+                    mesh_now = self.safe.tessellate(body)
+                    resolved = resolve_query(mesh_now, node.query)
+                    refreshed = refresh_query(node.query, resolved)
+                    if refreshed is not None:
+                        node.query = refreshed
+                body, pre_fillet = run_node(
+                    self.safe, node, resolved, body, pre_fillet, works
+                )
+                self._commit_prefix(body, pre_fillet, works)
+            except HistoryReplayError as exc:
+                self.failed_at = {"id": nid, "op": node.op}
+                self.last_error = _exc_text(exc, f"replay failed at {node.op} ({nid})")
+                raise HistoryReplayError(self.last_error) from exc
+            except Exception as exc:
+                self.failed_at = {"id": nid, "op": node.op}
+                self.last_error = _exc_text(exc, f"replay failed at {node.op} ({nid})")
+                raise HistoryReplayError(self.last_error) from exc
         self.last_error = None
-        return self.mesh
+        self.failed_at = None
+        return self.mesh or empty_mesh()
 
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
@@ -876,12 +985,20 @@ class HistoryDAG:
         try:
             self.rebuild()
         except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"apply {op} failed")
             self._restore(snap)
-            self.last_error = _exc_text(exc, f"apply {op} failed")
+            self.last_error = err
+            self.failed_at = failed_at or {"id": node.id, "op": op}
             raise HistoryReplayError(self.last_error) from exc
         return node
 
     def edit(self, node_id: str, params: dict) -> dict:
+        """Change a committed feature's parameters and replay from the root.
+
+        On failure: restore the last-good graph (params + body), keep
+        ``last_error`` / ``failed_at`` pointing at the step that stopped.
+        """
         if node_id not in self.nodes:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
         snap = self._snapshot()
@@ -899,8 +1016,11 @@ class HistoryDAG:
         try:
             self.rebuild()
         except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"edit {node_id} failed")
             self._restore(snap)
-            self.last_error = _exc_text(exc, f"edit {node_id} failed")
+            self.last_error = err
+            self.failed_at = failed_at
             raise HistoryReplayError(self.last_error) from exc
         return self.mesh or empty_mesh()
 
@@ -909,6 +1029,7 @@ class HistoryDAG:
         self.order = []
         self.selection = None
         self.last_error = None
+        self.failed_at = None
         self.add("box")
         return self.mesh or empty_mesh()
 

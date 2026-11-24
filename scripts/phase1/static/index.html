@@ -183,8 +183,11 @@
     }
     #history li:last-child { color: var(--text); background: #243140; }
     #history li:last-child::before { border-color: var(--accent); background: var(--accent); }
+    #history li.failed { background: #3a2222; color: #f0c0c0; }
+    #history li.failed::before { border-color: #d06060; background: #d06060; }
     #history .op { color: var(--text); font-weight: 650; font-size: 11px; }
     #history .query { color: var(--muted); font-size: 10px; margin: 2px 0 5px; }
+    #history .fail-note { color: #e09090; font-size: 10px; margin: 2px 0 5px; }
     #history .fields { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
     #history label { display: flex; flex-direction: column; gap: 1px; font-size: 9px; color: var(--muted); }
     #history input {
@@ -357,7 +360,7 @@
         <div id="sel" class="hint">Nothing picked</div>
         <div id="plane" class="hint"></div>
       </div>
-      <p class="hint tree-note">Sketch is a replay node. Edit a parameter and replay from the root. Selection is a geometric query, not a pointer. Click a face or edge to pick. Fillet / axis-from-edge use a picked edge; cut / offset / Press/Pull use a picked face. Sketches and extrude/revolve can reference the current work plane or axis. Under-constrained sketch points can drag; over-constrained sketches diagnose. Arc / rect / polygon are parametric; construction geometry constrains only; Vars sets named dims (d1, d2=d1/2) and replays dependents.</p>
+      <p class="hint tree-note">時間軸 nodes are editable: change distance/angle/radius then Replay on that row (replays from the root). Selection is a geometric query (role/direction), not a pointer — fillet/chamfer/Press-Pull keep the same semantic face/edge after upstream edits. Replay failure stops at the failing step, keeps the last-good body, and marks the row. Sketch is a replay node; arc/rect/polygon/construction/vars as before.</p>
       <ol id="history"></ol>
     </section>
     <div id="view"></div>
@@ -675,9 +678,11 @@
     function renderHistory(nodes) {
       const list = document.getElementById("history");
       list.innerHTML = "";
+      const failedId = current && current.failed_at && current.failed_at.id;
       nodes.forEach((node) => {
         const li = document.createElement("li");
         li.dataset.id = node.id;
+        if (node.failed || node.id === failedId) li.classList.add("failed");
         const title = document.createElement("div");
         title.className = "op";
         title.textContent = node.op;
@@ -686,8 +691,15 @@
           const q = document.createElement("div");
           q.className = "query";
           const near = node.query.near.map((n) => Number(n).toFixed(1)).join(", ");
-          q.textContent = `${node.query.kind} near (${near})`;
+          const role = node.query.role ? ` role=${node.query.role}` : "";
+          q.textContent = `${node.query.kind} near (${near})${role}`;
           li.appendChild(q);
+        }
+        if ((node.failed || node.id === failedId) && current && current.last_error) {
+          const note = document.createElement("div");
+          note.className = "fail-note";
+          note.textContent = current.last_error;
+          li.appendChild(note);
         }
         if ((node.editable || []).length) {
           const fields = document.createElement("div");
@@ -757,7 +769,14 @@
 
     function surfaceFailure(data, fallback) {
       if (data && data.positions) show(data);
-      const message = (data && data.error) || fallback || "Replay failed";
+      else if (data && (data.history || data.log)) {
+        current = Object.assign({}, current || {}, data);
+        renderHistory(data.history || data.log || []);
+      }
+      const where = data && data.failed_at
+        ? ` at ${data.failed_at.op || "?"} (${data.failed_at.id || "?"})`
+        : "";
+      const message = ((data && (data.last_error || data.error)) || fallback || "Replay failed") + where;
       status.innerHTML = `<span id="err">${message}</span>`;
     }
 

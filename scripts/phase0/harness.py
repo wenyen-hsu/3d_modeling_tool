@@ -617,6 +617,8 @@ def user_op_viewport_gate() -> str:
     for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
         if f'id="{sk_id}"' not in html:
             raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
+    if "replay-one" not in html or "collectParams" not in html:
+        raise RegressionFail("viewport missing timeline parameter edit controls")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -626,7 +628,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/spline/project/arc/rect/polygon/construction/vars wired"
+        f"loft/hole/pattern/spline/project/arc/rect/polygon/construction/vars/timeline wired"
     )
 
 
@@ -1116,6 +1118,8 @@ def user_op_history_edit() -> str:
     except hist.HistoryReplayError:
         if not dag.last_error:
             raise RegressionFail("failed replay did not surface last_error")
+        if not dag.failed_at or dag.failed_at.get("op") != "box":
+            raise RegressionFail(f"failed replay did not stop at box {dag.failed_at}")
         after_lo, after_hi = dag.body.bounding_box(True)
         if abs(after_lo[0] - 10.0) > 0.2 or abs(dag.body.volume() - before_vol) > 0.1:
             raise RegressionFail("failed replay mutated the last-good body")
@@ -1124,16 +1128,62 @@ def user_op_history_edit() -> str:
 
     dag = hist.HistoryDAG()
     dag.add("box")
-    dag.add("fillet", {"radius": 1.0}, {"kind": "edge", "near": [10.0, 0.0, 5.0]})
+    dag.add(
+        "fillet",
+        {"radius": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
     if dag.nodes[dag.order[1]].query is None:
         raise RegressionFail("fillet must store a geometric query, not a pointer")
     dag.edit(dag.order[1], {"radius": 0.5})
     if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
         raise RegressionFail("query fillet edit did not keep a filleted solid")
+
+    # Upstream param edit must keep later fillet + press_pull on the same semantic entities.
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add(
+        "fillet",
+        {"radius": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
+    dag.add(
+        "press_pull",
+        {"distance": 2.0},
+        {
+            "kind": "face",
+            "near": [10.0, 5.0, 5.0],
+            "normal": [1.0, 0.0, 0.0],
+            "role": "+x",
+        },
+    )
+    faces_before = dag.body.face_count()
+    dag.edit(dag.order[0], {"length": 14.0})
+    if dag.body.face_count() < faces_before or not dag.body.is_manifold_solid():
+        raise RegressionFail(
+            f"stable pick lost after upstream edit faces={dag.body.face_count()}"
+        )
+    if dag.body.volume() < 1500:
+        raise RegressionFail(f"stable pick volume {dag.body.volume()}")
+    if (dag.nodes[dag.order[2]].query or {}).get("role") not in (None, "+x"):
+        raise RegressionFail(f"press_pull role drifted {dag.nodes[dag.order[2]].query}")
+
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add(
+        "chamfer",
+        {"distance": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
+    dag.edit(dag.order[0], {"length": 12.0})
+    if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
+        raise RegressionFail("chamfer pick not stable after box edit")
+
     return (
         f"user history edit [{dag.body.backend}]: "
         f"translate x=[{lo[0]:.2f}, {hi[0]:.2f}] "
-        f"failed box length=0 surfaced query-fillet r=0.5"
+        f"failed-at-box last-good, query-fillet r=0.5, "
+        f"stable fillet/press_pull/chamfer after upstream edit"
     )
 
 

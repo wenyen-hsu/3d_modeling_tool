@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import importlib.util
 import json
 import sys
@@ -201,6 +202,8 @@ class Session:
         mesh["selection"] = self.dag.selection
         mesh["ok"] = True
         mesh["error"] = None
+        mesh["last_error"] = self.dag.last_error
+        mesh["failed_at"] = copy.deepcopy(self.dag.failed_at) if self.dag.failed_at else None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
         return mesh
@@ -419,6 +422,8 @@ class Session:
         payload = self.payload()
         payload["ok"] = False
         payload["error"] = str(exc)
+        payload["last_error"] = self.dag.last_error or str(exc)
+        payload["failed_at"] = copy.deepcopy(self.dag.failed_at) if self.dag.failed_at else None
         return payload
 
 
@@ -436,6 +441,9 @@ def check_demos() -> int:
         return 1
     if 'id="history"' not in html:
         print("FAIL  viewport missing replayable history list")
+        return 1
+    if "replay-one" not in html or "collectParams" not in html:
+        print("FAIL  viewport missing timeline parameter edit controls")
         return 1
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
@@ -563,6 +571,77 @@ def check_demos() -> int:
         print("FAIL  fillet stored a pointer instead of a query")
         return 1
     print("PASS  query-based fillet edit (radius 1→0.5)")
+
+    # Option B: edit committed params; stable semantic picks; failure stop
+    session = Session()
+    session.apply("box")
+    session.apply("fillet", {"query": {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "radius": 1.0})
+    session.apply(
+        "press_pull",
+        {
+            "distance": 2.0,
+            "query": {
+                "kind": "face",
+                "near": [10.0, 5.0, 5.0],
+                "normal": [1.0, 0.0, 0.0],
+                "role": "+x",
+            },
+        },
+    )
+    before_faces = session.payload()["faces"]
+    grown = session.edit(session.log[0]["id"], {"length": 14.0})
+    if grown["faces"] < before_faces or not grown["manifold"]:
+        print(f"FAIL  upstream box edit lost fillet/press_pull faces={grown['faces']}")
+        return 1
+    if grown["volume"] < 1500:
+        print(f"FAIL  upstream box edit volume {grown['volume']} too small")
+        return 1
+    # Fillet query should still be an edge query (semantic, not a pointer).
+    fq = session.log[1].get("query") or {}
+    if fq.get("kind") != "edge" or "near" not in fq:
+        print(f"FAIL  fillet query not semantic after upstream edit {fq}")
+        return 1
+    pq = session.log[2].get("query") or {}
+    if pq.get("role") != "+x" and (pq.get("normal") or [0])[0] <= 0:
+        print(f"FAIL  press_pull face query lost +x role {pq}")
+        return 1
+    print("PASS  stable face/edge picks across upstream box edit")
+
+    session = Session()
+    session.apply("box")
+    session.apply("chamfer", {"query": {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "distance": 1.0})
+    ch = session.edit(session.log[0]["id"], {"length": 12.0})
+    if ch["faces"] <= 6 or not ch["manifold"]:
+        print(f"FAIL  chamfer not stable after box edit faces={ch['faces']}")
+        return 1
+    print("PASS  chamfer edge pick stable after timeline edit")
+
+    session = Session()
+    session.apply("box")
+    session.apply("translate", {"offset": [5.0, 0.0, 0.0]})
+    session.apply("fillet", {"query": {"kind": "edge", "near": [15.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "radius": 1.0})
+    before = session.payload()
+    try:
+        session.edit(session.log[0]["id"], {"length": 0.0})
+        print("FAIL  mid-chain failure looked like success")
+        return 1
+    except HistoryReplayError:
+        after = session.payload()
+        if abs(after["volume"] - before["volume"]) > 0.1:
+            print("FAIL  failure did not keep last-good body")
+            return 1
+        if not session.dag.last_error:
+            print("FAIL  failure missing last_error")
+            return 1
+        if not session.dag.failed_at or session.dag.failed_at.get("op") != "box":
+            print(f"FAIL  failure did not stop at box step {session.dag.failed_at}")
+            return 1
+        # Params restored (last-good graph): box length still 10.
+        box_len = (session.log[0].get("params") or {}).get("length")
+        if abs(float(box_len) - 10.0) > 1e-6:
+            print(f"FAIL  failed edit mutated committed params length={box_len}")
+            return 1
+    print("PASS  replay failure stops at step, keeps last-good body")
 
     session = Session()
     sketched = session.apply("sketch")
