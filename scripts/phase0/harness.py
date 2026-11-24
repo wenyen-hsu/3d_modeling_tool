@@ -619,6 +619,9 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
     if "replay-one" not in html or "collectParams" not in html:
         raise RegressionFail("viewport missing timeline parameter edit controls")
+    for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing polish control {sid}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -628,7 +631,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/spline/project/arc/rect/polygon/construction/vars/timeline wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion wired"
     )
 
 
@@ -637,7 +640,30 @@ def user_op_sweep() -> str:
     out = safe.sweep()
     if not (70.0 < out.volume() < 90.0):
         raise RegressionFail(f"sweep volume {out.volume()} expected ~80")
-    return f"user sweep [{out.backend}]: volume={out.volume():.3f} manifold=True"
+    notes = [f"default={out.volume():.3f}"]
+    expect = {
+        "L": (70.0, 90.0),
+        "U": (45.0, 65.0),
+        "straight": (30.0, 45.0),
+        "zigzag": (60.0, 85.0),
+        "round_elbow": (50.0, 75.0),
+    }
+    for name, (lo, hi) in expect.items():
+        body = safe.sweep(preset=name)
+        if not body.is_manifold_solid() or not (lo < body.volume() < hi):
+            raise RegressionFail(f"sweep preset {name} vol={body.volume()}")
+        notes.append(f"{name}={body.volume():.2f}")
+    # Explicit path + circle profile (not only presets).
+    circled = safe.sweep(
+        (2.0, 2.0),
+        ((0.0, 0.0, 0.0), (0.0, 0.0, 6.0), (6.0, 0.0, 6.0)),
+        profile="circle",
+        radius=0.8,
+    )
+    if not circled.is_manifold_solid() or circled.volume() < 5:
+        raise RegressionFail(f"sweep circle path vol={circled.volume()}")
+    notes.append(f"circle={circled.volume():.2f}")
+    return f"user sweep [{out.backend}]: " + ", ".join(notes)
 
 
 def user_op_loft() -> str:
@@ -1020,6 +1046,17 @@ def user_op_joints() -> str:
     else:
         raise RegressionFail("closed loop was accepted")
 
+    arm = joints.demo_arm()
+    if len(arm.joints) < 2:
+        raise RegressionFail("arm demo needs two joints")
+    frames = arm.drive_sequence(joints.motion_study("arm_reach"))
+    if len(frames) < 5:
+        raise RegressionFail(f"arm_reach frames {len(frames)}")
+    fore = arm.world_mesh("fore")["bbox"]
+    if fore["min"][0] < 10:
+        raise RegressionFail(f"arm_reach fore bbox {fore}")
+    notes.append("Drive-sequence")
+
     return f"user joints [pinocchio]: " + ", ".join(notes)
 
 
@@ -1179,11 +1216,25 @@ def user_op_history_edit() -> str:
     if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
         raise RegressionFail("chamfer pick not stable after box edit")
 
+    # Session export/import (command log only — not .f3d).
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add("translate", {"offset": [5.0, 0.0, 0.0]})
+    exported = dag.export_session()
+    vol = dag.body.volume()
+    dag2 = hist.HistoryDAG()
+    dag2.load_session(exported)
+    if abs(dag2.body.volume() - vol) > 0.1 or len(dag2.order) != 2:
+        raise RegressionFail(
+            f"session reload vol={dag2.body.volume()} order={dag2.order}"
+        )
+
     return (
         f"user history edit [{dag.body.backend}]: "
         f"translate x=[{lo[0]:.2f}, {hi[0]:.2f}] "
         f"failed-at-box last-good, query-fillet r=0.5, "
-        f"stable fillet/press_pull/chamfer after upstream edit"
+        f"stable fillet/press_pull/chamfer after upstream edit, "
+        f"session-reload={dag2.body.volume():.0f}"
     )
 
 

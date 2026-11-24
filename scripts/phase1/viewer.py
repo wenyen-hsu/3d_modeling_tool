@@ -29,6 +29,8 @@ SKETCH_PATH = HERE.parent / "phase3" / "sketch.py"
 SOLVER_PATH = HERE.parent / "phase3" / "solver.py"
 JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
 STATIC = HERE / "static"
+SESSIONS_DIR = HERE / "sessions"
+DEFAULT_SESSION_PATH = SESSIONS_DIR / "session.json"
 
 
 def _load_module(name: str, path: Path):
@@ -134,11 +136,95 @@ class Session:
         self.assembly = None
         return self.payload()
 
+    def export_session(self) -> dict:
+        """Save-able session: timeline + optional assembly demo name / targets."""
+        data = self.dag.export_session()
+        if self.assembly is not None:
+            snap = self.assembly.snapshot()
+            data["assembly"] = {
+                "demo": snap.get("name"),
+                "joints": [
+                    {
+                        "id": j["id"],
+                        "target": j.get("target"),
+                        "slide": j.get("slide"),
+                        "slide_y": j.get("slide_y"),
+                    }
+                    for j in snap.get("joints") or []
+                ],
+            }
+        else:
+            data["assembly"] = None
+        return data
+
+    def import_session(self, data: dict) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("session payload must be an object")
+        self.dag.load_session(data)
+        asm = data.get("assembly")
+        self.assembly = None
+        if isinstance(asm, dict) and asm.get("demo"):
+            demo = str(asm["demo"])
+            if demo in _joints.DEMOS:
+                self.assembly = _joints.demo(demo)
+                for row in asm.get("joints") or []:
+                    jid = str(row.get("id") or "")
+                    if not jid or jid not in self.assembly.joints:
+                        continue
+                    joint = self.assembly.joints[jid]
+                    kwargs: dict = {}
+                    if row.get("slide") is not None:
+                        kwargs["slide"] = float(row["slide"])
+                    if row.get("slide_y") is not None:
+                        kwargs["slide_y"] = float(row["slide_y"])
+                    target = row.get("target")
+                    if joint.kind == "spherical" and isinstance(target, (list, tuple)):
+                        self.assembly.set_q(jid, rpy=list(target), **kwargs)
+                    elif target is not None:
+                        self.assembly.set_q(jid, float(target), **kwargs)
+                    elif kwargs:
+                        self.assembly.set_q(jid, None, **kwargs)
+        return self.payload()
+
+    def save_session(self, path: str | Path | None = None) -> dict:
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        dest = Path(path) if path else DEFAULT_SESSION_PATH
+        if not dest.is_absolute():
+            dest = SESSIONS_DIR / dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.export_session()
+        dest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        out = self.payload()
+        out["session_path"] = str(dest)
+        out["session_saved"] = True
+        return out
+
+    def open_session(self, path: str | Path | None = None, data: dict | None = None) -> dict:
+        if data is None:
+            src = Path(path) if path else DEFAULT_SESSION_PATH
+            if not src.is_absolute():
+                src = SESSIONS_DIR / src
+            if not src.is_file():
+                raise ValueError(f"session file not found: {src}")
+            data = json.loads(src.read_text(encoding="utf-8"))
+        out = self.import_session(data)
+        out["session_opened"] = True
+        return out
+
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
             return self.payload()
+        if action == "motion_study":
+            name = str(data.get("name") or "arm_reach")
+            if self.assembly is None or self.assembly.name != "arm":
+                self.assembly = _joints.demo_arm()
+            steps = data.get("steps") or _joints.motion_study(name)
+            self.assembly.drive_sequence(steps)
+            payload = self.payload()
+            payload["motion_study"] = name
+            return payload
         if self.assembly is None:
             self.assembly = _joints.demo_revolute()
         if action == "drive":
@@ -154,6 +240,12 @@ class Session:
             else:
                 start, end = float(data.get("start", 0.0)), float(data.get("end", 90.0))
             self.assembly.drive(jid, start, end, int(data.get("steps") or 8))
+            return self.payload()
+        if action == "drive_sequence":
+            steps = data.get("steps")
+            if not steps:
+                raise JointError("drive_sequence needs steps")
+            self.assembly.drive_sequence(steps)
             return self.payload()
         if action == "set_q":
             slide = data.get("slide")
@@ -445,6 +537,10 @@ def check_demos() -> int:
     if "replay-one" not in html or "collectParams" not in html:
         print("FAIL  viewport missing timeline parameter edit controls")
         return 1
+    for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing polish control {sid}")
+            return 1
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
         return 1
@@ -893,6 +989,48 @@ def check_demos() -> int:
         print(f"FAIL  equation var replay vol={vol2} expect 288")
         return 1
     print("PASS  equation variables update contour + dependent replay")
+
+    # Option C: sweep variants, session save/open, multi-joint drive sequence
+    session = Session()
+    for preset, lo, hi in (("L", 70, 90), ("U", 40, 70), ("straight", 30, 45), ("zigzag", 60, 85), ("round_elbow", 40, 90)):
+        session = Session()
+        mesh = session.apply("sweep", {"preset": preset})
+        vol = float(mesh.get("volume") or 0)
+        if not (lo < vol < hi) or not mesh.get("manifold"):
+            print(f"FAIL  sweep preset {preset} vol={vol}")
+            return 1
+    print("PASS  sweep path variants (L/U/straight/zigzag/round_elbow)")
+
+    session = Session()
+    session.apply("box")
+    session.apply("translate", {"offset": [5.0, 0.0, 0.0]})
+    saved = session.save_session("check-session.json")
+    if not saved.get("session_saved") or not Path(saved["session_path"]).is_file():
+        print(f"FAIL  session save {saved.get('session_path')}")
+        return 1
+    vol_saved = float(saved.get("volume") or 0)
+    session2 = Session()
+    session2.reset()
+    opened = session2.open_session("check-session.json")
+    if abs(float(opened.get("volume") or 0) - vol_saved) > 0.1:
+        print(f"FAIL  session open vol={opened.get('volume')} expect {vol_saved}")
+        return 1
+    if len(opened.get("history") or []) < 2:
+        print(f"FAIL  session open history {opened.get('history')}")
+        return 1
+    print("PASS  viewer session save/open")
+
+    session = Session()
+    seq = session.assembly_action("motion_study", {"name": "arm_reach"})
+    asm = seq.get("assembly") or {}
+    if asm.get("name") != "arm" or len(asm.get("joints") or []) < 2:
+        print(f"FAIL  arm motion study assembly {asm}")
+        return 1
+    fore = next((p for p in asm.get("parts") or [] if p.get("id") == "fore"), None)
+    if not fore or fore["bbox"]["min"][0] < 10:
+        print(f"FAIL  arm_reach did not extend fore {fore}")
+        return 1
+    print("PASS  multi-joint drive sequence (arm_reach)")
     print("viewport session ops tessellated via safe.py only")
     return 0
 
@@ -933,6 +1071,9 @@ class Handler(BaseHTTPRequestHandler):
                     "planes": list(PLANE_OPS),
                     "works": list(WORK_OPS),
                     "joints": list(_joints.FUSION_AUTHORED),
+                    "demos": list(_joints.DEMOS),
+                    "motion_studies": list(_joints.MOTION_STUDIES),
+                    "sweep_presets": ["L", "U", "straight", "zigzag", "round_elbow"],
                 },
             )
             return
@@ -964,6 +1105,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/session/reset":
                 self._json(200, SESSION.reset())
+                return
+            if parsed.path == "/api/session/save":
+                self._json(200, SESSION.save_session(data.get("path")))
+                return
+            if parsed.path == "/api/session/open":
+                self._json(
+                    200,
+                    SESSION.open_session(data.get("path"), data.get("session")),
+                )
                 return
             if parsed.path == "/api/sketch":
                 result = SESSION.sketch_action(str(data.get("action") or ""), data)

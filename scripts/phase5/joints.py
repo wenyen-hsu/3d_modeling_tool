@@ -404,6 +404,8 @@ class Assembly:
         steps: int = 12,
         *,
         axis: str | None = None,
+        slide: float | None = None,
+        slide_y: float | None = None,
     ) -> list[dict]:
         """Sweep a generalized coordinate. Ball accepts RPY triples or one axis."""
         if steps < 1:
@@ -432,7 +434,56 @@ class Assembly:
             return frames
         for i in range(steps + 1):
             t = i / steps
-            frames.append(self.set_q(jid, float(start) + (float(end) - float(start)) * t))
+            value = float(start) + (float(end) - float(start)) * t
+            kwargs: dict[str, Any] = {}
+            if slide is not None:
+                kwargs["slide"] = float(slide)
+            if slide_y is not None:
+                kwargs["slide_y"] = float(slide_y)
+            frames.append(self.set_q(jid, value, **kwargs))
+        return frames
+
+    def drive_sequence(self, steps: Sequence[dict], *, collect: bool = True) -> list[dict]:
+        """Run an ordered multi-joint Drive list (open-chain motion study).
+
+        Each step: ``{joint, start, end, steps?, axis?, slide?, slide_y?}``.
+        Joints are driven one after another; still no contact / closed loops.
+        """
+        if not steps:
+            raise JointError("drive_sequence needs at least one step")
+        frames: list[dict] = []
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise JointError(f"drive_sequence step {i} must be an object")
+            jid = str(step.get("joint") or "")
+            if not jid:
+                raise JointError(f"drive_sequence step {i} missing joint")
+            n = int(step.get("steps") or 4)
+            joint = self.joints.get(jid)
+            if joint is None:
+                raise JointError(f"drive_sequence unknown joint {jid!r}")
+            if joint.kind == "prismatic":
+                start = float(step.get("start", 0.0))
+                end = float(step.get("end", 5.0))
+            elif joint.kind == "spherical" and isinstance(step.get("start"), (list, tuple)):
+                start = step.get("start") or [0.0, 0.0, 0.0]
+                end = step.get("end") or [30.0, 45.0, 60.0]
+            else:
+                start = float(step.get("start", 0.0))
+                end = float(step.get("end", 90.0))
+            chunk = self.drive(
+                jid,
+                start,
+                end,
+                n,
+                axis=step.get("axis"),
+                slide=step.get("slide"),
+                slide_y=step.get("slide_y"),
+            )
+            if collect:
+                frames.extend(chunk)
+            else:
+                frames.append(chunk[-1] if chunk else self.snapshot())
         return frames
 
     def author_usd(self) -> Usd.Stage:
@@ -791,6 +842,44 @@ def demo_planar() -> Assembly:
     return asm
 
 
+def demo_arm() -> Assembly:
+    """Two-joint open chain: base → revolute shoulder → prismatic reach."""
+    asm = Assembly("arm")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part(
+        "upper",
+        _safe.box((0.0, 0.0, 0.0), 8.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_part(
+        "fore",
+        _safe.box((0.0, 0.0, 0.0), 3.0, 2.0, 2.0),
+        local_from_joint=pin.SE3(np.eye(3), np.array([-1.5, -1.0, -1.0])),
+    )
+    asm.add_joint(
+        "shoulder",
+        "revolute",
+        "base",
+        "upper",
+        origin=(10.0, 5.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-180.0,
+        upper=180.0,
+    )
+    asm.add_joint(
+        "reach",
+        "prismatic",
+        "upper",
+        "fore",
+        origin=(8.0, 1.0, 1.0),
+        axis=(1.0, 0.0, 0.0),
+        lower=0.0,
+        upper=6.0,
+    )
+    asm.build()
+    return asm
+
+
 DEMOS = {
     "revolute": demo_revolute,
     "slider": demo_slider,
@@ -799,6 +888,19 @@ DEMOS = {
     "spherical": demo_spherical,
     "pin_slot": demo_pin_slot,
     "planar": demo_planar,
+    "arm": demo_arm,
+}
+
+# Named ordered Drive lists for the arm (and reusable patterns).
+MOTION_STUDIES: dict[str, list[dict]] = {
+    "arm_reach": [
+        {"joint": "shoulder", "start": 0.0, "end": 70.0, "steps": 4},
+        {"joint": "reach", "start": 0.0, "end": 4.0, "steps": 4},
+    ],
+    "arm_retract": [
+        {"joint": "reach", "start": 4.0, "end": 0.0, "steps": 3},
+        {"joint": "shoulder", "start": 70.0, "end": 0.0, "steps": 3},
+    ],
 }
 
 
@@ -806,3 +908,9 @@ def demo(kind: str) -> Assembly:
     if kind not in DEMOS:
         raise JointError(f"unknown assembly demo {kind!r}")
     return DEMOS[kind]()
+
+
+def motion_study(name: str) -> list[dict]:
+    if name not in MOTION_STUDIES:
+        raise JointError(f"unknown motion study {name!r}")
+    return [dict(step) for step in MOTION_STUDIES[name]]

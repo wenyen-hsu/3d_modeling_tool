@@ -6,7 +6,7 @@ Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through 
 
 `scripts/phase0/safe.py`
 
-Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, simple sweep, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
+Tested: primitives, extrude (incl. oblique), unconstrained contour extrude, sketch-driven `extrude_contour` / `revolve_contour`, revolve, **sweep path presets** (`L` / `U` / `straight` / `zigzag` / `round_elbow`) plus circle profile, loft / loft_contours, hole, pattern_rectangular / pattern_circular, general boolean, symmetric union, true Mirror, own-body fillet / fillet-by-id, own-body chamfer / chamfer-by-id, recognized unfillet, replay_unfillet, shell both directions, planar cut, translate, Press/Pull (planar face offset), world/offset/face/3-point/axis-point/mid work planes, world/2-point/2-plane/edge work axes, origin/xyz/midpoint/axis∩plane work points, tessellate with face/edge pick ids.
 
 usd-brep `write_to_file` is SMLib-native (not OCCT `.brep`). When OCP is present, booleans / fillet / shell / official mirror source prefer OCCT so downstream defeaturing and tessellation see real topology; otherwise face-rebuild bridges usd→OCCT for planar solids.
 
@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, **timeline edit / stable picks / failure stop**, Press/Pull, chamfer, and joint drive (Ball 3-DOF, Pin-Slot, Planar), then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit / stable picks / failure stop, **sweep presets**, **session save/open**, Press/Pull, chamfer, joint drive (Ball 3-DOF, Pin-Slot, Planar), and **multi-joint motion study `arm_reach`**, then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -45,6 +45,11 @@ Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar
 | Ball | Authors `PhysicsSphericalJoint` + `DriveAPI:rotX/rotY/rotZ`. Full 3-DOF RPY drive via Pinocchio `JointModelSpherical` FK. |
 
 Closed loops refused (open-chain only).
+
+**Design-modeling v2 (product polish):**
+- **Sweep presets** — Create→Sweep with `preset` (`L`/`U`/`straight`/`zigzag`/`round_elbow`) or custom `profile`/`path`/`radius`/`transition` via `safe.sweep` / history op `sweep`.
+- **Session Save/Open** — timeline header Save / Open stores the command log as JSON under `scripts/phase1/sessions/` (`POST /api/session/save` / `/api/session/open`). Not `.f3d`; solids rebuild by replaying through `safe.py`.
+- **Drive sequences** — Joints→Arm loads a two-revolute open-chain demo; Sequence runs motion study `arm_reach` (`drive_sequence` / `MOTION_STUDIES`). Still open-chain, no contact.
 
 **Work features** (usable): world XY/XZ/YZ planes; offset from current plane or a picked face; plane from 3 points; plane from axis + point; midplane; world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 

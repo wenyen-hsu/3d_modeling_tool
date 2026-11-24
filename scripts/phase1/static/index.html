@@ -346,13 +346,17 @@
           <button data-asm="spherical" title="Ball"><svg><use href="#i-joint"/></svg><span>Ball</span></button>
           <button data-asm="pin_slot" title="Pin-Slot"><svg><use href="#i-joint"/></svg><span>Pin-Slot</span></button>
           <button data-asm="planar" title="Planar"><svg><use href="#i-joint"/></svg><span>Planar</span></button>
+          <button id="asm-arm" type="button" title="Two-joint arm demo"><svg><use href="#i-joint"/></svg><span>Arm</span></button>
           <button id="asm-drive" type="button" title="Drive joint"><svg><use href="#i-drive"/></svg><span>Drive</span></button>
+          <button id="asm-motion" type="button" title="Motion study arm_reach"><svg><use href="#i-drive"/></svg><span>Sequence</span></button>
         </div>
       </div>
     </nav>
     <section id="logpane">
       <header class="tree-head">
         <h1>時間軸</h1>
+        <button id="session-save" type="button" title="Save session JSON">Save</button>
+        <button id="session-open" type="button" title="Open last saved session">Open</button>
         <button id="replay">Replay</button>
         <button id="reset">Reset</button>
       </header>
@@ -360,7 +364,7 @@
         <div id="sel" class="hint">Nothing picked</div>
         <div id="plane" class="hint"></div>
       </div>
-      <p class="hint tree-note">時間軸 nodes are editable: change distance/angle/radius then Replay on that row (replays from the root). Selection is a geometric query (role/direction), not a pointer — fillet/chamfer/Press-Pull keep the same semantic face/edge after upstream edits. Replay failure stops at the failing step, keeps the last-good body, and marks the row. Sketch is a replay node; arc/rect/polygon/construction/vars as before.</p>
+      <p class="hint tree-note">時間軸: edit params + Replay. Save/Open stores the command log (not .f3d). Sweep presets via Create→Sweep args; Arm + Sequence runs a multi-joint motion study (open-chain). Semantic picks and failure stop as before.</p>
       <ol id="history"></ol>
     </section>
     <div id="view"></div>
@@ -825,6 +829,9 @@
     document.querySelectorAll("button[data-asm]").forEach((b) => {
       b.addEventListener("click", () => assemblyPost({ action: b.dataset.asm }));
     });
+    document.getElementById("asm-arm").addEventListener("click", () => {
+      assemblyPost({ action: "arm" });
+    });
     document.getElementById("asm-drive").addEventListener("click", () => {
       const joints = (current && current.assembly && current.assembly.joints) || [];
       const joint = joints.find((j) => j.drives) || joints[0];
@@ -840,6 +847,23 @@
         end: prismatic ? 5 : 90,
         steps: 8,
       });
+    });
+    document.getElementById("asm-motion").addEventListener("click", () => {
+      assemblyPost({ action: "motion_study", name: "arm_reach" });
+    });
+    document.getElementById("session-save").addEventListener("click", async () => {
+      try {
+        const data = await post("/api/session/save", {});
+        show(data);
+        status.textContent = `Saved session → ${data.session_path || "session.json"}`;
+      } catch (err) { surfaceFailure(err.payload, err.message); }
+    });
+    document.getElementById("session-open").addEventListener("click", async () => {
+      try {
+        const data = await post("/api/session/open", {});
+        show(data);
+        status.textContent = "Opened saved session (timeline replayed via safe.py)";
+      } catch (err) { surfaceFailure(err.payload, err.message); }
     });
 
     async function assemblyPost(body) {

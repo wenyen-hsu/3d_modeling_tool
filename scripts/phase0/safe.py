@@ -1516,22 +1516,75 @@ def revolve_contour(
     return out
 
 
+SWEEP_PRESETS: dict[str, dict] = {
+    "L": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0)),
+        "profile": "rect",
+    },
+    "U": {
+        "size_xy": (1.5, 1.5),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 8.0), (8.0, 0.0, 8.0), (8.0, 0.0, 0.0)),
+        "profile": "rect",
+    },
+    "straight": {
+        "size_xy": (3.0, 1.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 12.0)),
+        "profile": "rect",
+    },
+    "zigzag": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, 0.0, 8.0), (10.0, 0.0, 8.0)),
+        "profile": "rect",
+    },
+    "round_elbow": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0)),
+        "profile": "circle",
+        "radius": 1.0,
+    },
+}
+
+
 def sweep(
     size_xy: tuple[float, float] = (2.0, 2.0),
     path: Sequence[Sequence[float]] | None = None,
+    *,
+    profile: str = "rect",
+    radius: float | None = None,
+    preset: str | None = None,
+    transition: str = "right",
 ) -> Solid:
-    """Simple sweep: rectangular profile along a polyline (right-corner pipe)."""
+    """Sweep a profile along a polyline path (OCCT MakePipeShell).
+
+    ``profile`` is ``rect`` (uses ``size_xy``) or ``circle`` (uses ``radius``).
+    Named ``preset`` values: L, U, straight, zigzag, round_elbow.
+    """
+    if preset is not None:
+        if preset not in SWEEP_PRESETS:
+            raise KernelAssertError(f"sweep: unknown preset {preset!r}")
+        cfg = SWEEP_PRESETS[preset]
+        size_xy = tuple(cfg.get("size_xy") or size_xy)  # type: ignore[assignment]
+        path = cfg.get("path") or path
+        profile = str(cfg.get("profile") or profile)
+        if cfg.get("radius") is not None:
+            radius = float(cfg["radius"])
     if path is None:
         path = ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0))
     if len(path) < 2:
         raise KernelAssertError("sweep: path needs two or more points")
+    profile = str(profile or "rect").lower()
+    if profile not in ("rect", "circle"):
+        raise KernelAssertError(f"sweep: unknown profile {profile!r}")
     _require_occt()
     from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakeEdge,
         BRepBuilderAPI_MakePolygon,
+        BRepBuilderAPI_MakeWire,
         BRepBuilderAPI_TransitionMode,
     )
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
 
     poly = BRepBuilderAPI_MakePolygon()
     for pt in path:
@@ -1540,21 +1593,36 @@ def sweep(
     p0, p1 = path[0], path[1]
     direction = _unit((p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]))
     ax = gp_Ax2(gp_Pnt(float(p0[0]), float(p0[1]), float(p0[2])), gp_Dir(*direction))
-    xdir, ydir, loc = ax.XDirection(), ax.YDirection(), ax.Location()
-    hx, hy = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
-    prof = BRepBuilderAPI_MakePolygon()
-    for sx, sy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
-        prof.Add(
-            gp_Pnt(
-                loc.X() + xdir.X() * sx + ydir.X() * sy,
-                loc.Y() + xdir.Y() * sx + ydir.Y() * sy,
-                loc.Z() + xdir.Z() * sx + ydir.Z() * sy,
+    if profile == "circle":
+        r = float(radius if radius is not None else min(size_xy) / 2.0)
+        if r <= 0:
+            raise KernelAssertError("sweep: circle radius must be positive")
+        edge = BRepBuilderAPI_MakeEdge(gp_Circ(ax, r)).Edge()
+        prof_wire = BRepBuilderAPI_MakeWire(edge).Wire()
+    else:
+        xdir, ydir, loc = ax.XDirection(), ax.YDirection(), ax.Location()
+        hx, hy = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
+        prof = BRepBuilderAPI_MakePolygon()
+        for sx, sy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
+            prof.Add(
+                gp_Pnt(
+                    loc.X() + xdir.X() * sx + ydir.X() * sy,
+                    loc.Y() + xdir.Y() * sx + ydir.Y() * sy,
+                    loc.Z() + xdir.Z() * sx + ydir.Z() * sy,
+                )
             )
-        )
-    prof.Close()
+        prof.Close()
+        prof_wire = prof.Wire()
+    mode = {
+        "right": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner,
+        "round": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RoundCorner,
+        "transformed": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_Transformed,
+    }.get(str(transition).lower())
+    if mode is None:
+        raise KernelAssertError(f"sweep: unknown transition {transition!r}")
     mk = BRepOffsetAPI_MakePipeShell(spine)
-    mk.SetTransitionMode(BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner)
-    mk.Add(prof.Wire())
+    mk.SetTransitionMode(mode)
+    mk.Add(prof_wire)
     mk.Build()
     if not mk.IsDone():
         raise KernelAssertError("sweep: pipe shell failed")

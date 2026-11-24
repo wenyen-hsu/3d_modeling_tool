@@ -94,6 +94,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
     "pattern_circ": ("count", "angle_deg"),
     "point_xyz": ("origin",),
+    "sweep": ("radius",),
 }
 
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
@@ -104,7 +105,12 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "distance": 3.0,
     },
     "revolve": {"inner": 0.0, "outer": 2.0, "height": 10.0},
-    "sweep": {},
+    "sweep": {
+        "size_xy": [2.0, 2.0],
+        "path": [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [10.0, 0.0, 10.0]],
+        "profile": "rect",
+        "preset": None,
+    },
     "loft": {},
     "contour": {"distance": 4.0},
     "boolean": {},
@@ -499,7 +505,19 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             None,
         )
     if op == "sweep":
-        return safe.sweep(), None
+        size = p.get("size_xy") or (2.0, 2.0)
+        path = p.get("path")
+        return (
+            safe.sweep(
+                (float(size[0]), float(size[1])),
+                path,
+                profile=str(p.get("profile") or "rect"),
+                radius=p.get("radius"),
+                preset=p.get("preset"),
+                transition=str(p.get("transition") or "right"),
+            ),
+            None,
+        )
     if op == "loft":
         return safe.loft(p.get("sections")), None
     if op == "contour":
@@ -1031,6 +1049,68 @@ class HistoryDAG:
         self.last_error = None
         self.failed_at = None
         self.add("box")
+        return self.mesh or empty_mesh()
+
+    def export_session(self) -> dict:
+        """Serialize the command timeline (not a Fusion .f3d / B-Rep dump)."""
+        history = []
+        for nid in self.order:
+            node = self.nodes[nid]
+            history.append(
+                {
+                    "id": node.id,
+                    "op": node.op,
+                    "params": copy.deepcopy(node.params),
+                    "query": copy.deepcopy(node.query),
+                    "parents": list(node.parents),
+                }
+            )
+        return {
+            "format": "3d_modeling_tool.session",
+            "version": 1,
+            "history": history,
+            "selection": copy.deepcopy(self.selection),
+            "next_id": self._next_id,
+        }
+
+    def load_session(self, data: dict) -> dict:
+        """Rebuild the DAG from an exported session. Solids come from replay only."""
+        if not isinstance(data, dict):
+            raise HistoryReplayError("session data must be an object")
+        history = data.get("history")
+        if not isinstance(history, list) or not history:
+            raise HistoryReplayError("session needs a non-empty history list")
+        self.nodes = {}
+        self.order = []
+        self.selection = copy.deepcopy(data.get("selection"))
+        self.last_error = None
+        self.failed_at = None
+        max_n = 0
+        for row in history:
+            if not isinstance(row, dict) or "op" not in row:
+                raise HistoryReplayError("session history row missing op")
+            op = str(row["op"])
+            if op not in ALL_OPS:
+                raise HistoryReplayError(f"session unknown op {op!r}")
+            nid = str(row.get("id") or self._new_id())
+            if nid.startswith("n"):
+                try:
+                    max_n = max(max_n, int(nid[1:]))
+                except ValueError:
+                    pass
+            node = HistoryNode(
+                id=nid,
+                op=op,
+                params=copy.deepcopy(row.get("params") or {}),
+                query=copy.deepcopy(row.get("query")),
+                parents=list(row.get("parents") or []),
+            )
+            self.nodes[nid] = node
+            self.order.append(nid)
+        self._next_id = int(data.get("next_id") or (max_n + 1))
+        if self._next_id <= max_n:
+            self._next_id = max_n + 1
+        self.rebuild()
         return self.mesh or empty_mesh()
 
     def current_sketch(self) -> dict | None:

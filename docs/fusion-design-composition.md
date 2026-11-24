@@ -1,7 +1,7 @@
 # Fusion Design 工作區組成對照（僅公開 Autodesk API／Help）
 
-**版本：** 1.1  
-**日期：** 2026-11-02  
+**版本：** 1.2  
+**日期：** 2026-11-24（Asia/Taipei）  
 **依據（公開文件，非 REA、非 Fusion binary）：**
 
 - [User-Interface Customization](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/UserInterface_UM.htm) — Workspace → Toolbar Tabs → Toolbar Panels → Controls／CommandDefinitions  
@@ -69,7 +69,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 
 | Fusion Design 能力 | 公開 API／Help 說法 | 本倉庫現況（`safe.py`／phase1–5） | 落差 |
 |---|---|---|---|
-| SOLID 實體原語／擠出／旋轉／簡單掃掠 | `boxFeatures`／`extrudeFeatures`／`revolveFeatures`／`sweepFeatures` | 已有（含斜向擠出包裝） | 無重大落差 |
+| SOLID 實體原語／擠出／旋轉／掃掠 | `boxFeatures`／`extrudeFeatures`／`revolveFeatures`／`sweepFeatures` | 已有（含斜向擠出）；**Sweep 路徑預設** L／U／straight／zigzag／round_elbow＋圓剖面 | **掃掠路徑變體已清** |
 | 布林 Combine | `combineFeatures` | `boolean_*`（OCCT 優先以利後續倒圓辨識） | 無重大落差 |
 | Fillet | `filletFeatures` | `fillet_own_edges`／`fillet_by_ids` | 無重大落差 |
 | **Chamfer** | `chamferFeatures` | **`chamfer_own_edges`／`chamfer_by_ids`（已接）** | **已清** |
@@ -79,12 +79,13 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／**弧**／**矩形**／**多邊形**／**樣條**／**投影邊**／**建構幾何**；重合／水平垂直／平行／相切／線性／徑向；**等式變數**（`d2=d1/2`） | **草圖加深已清**（完整參數表 UI／跨零件變數仍不做） |
 | **時間軸特徵樹** | Feature 可編輯／失敗停步 | 指令 DAG＋時間軸：**可改已提交參數並重播**；語意面／邊 query 跨上游編輯仍命中；失敗停步＋`failed_at`／last-good | **可編輯時間軸已清**（完整 Fusion 特徵樹 UI／rollback 分支仍不做） |
 | 工作特徵 | construction planes／axes／points | phase4 齊全 | 無重大落差 |
-| Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**（`JointModelSpherical`＋`rotX/Y/Z`） | **Ball 3-DOF 已清** |
+| Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**；**多關節 `drive_sequence`／motion study `arm_reach`** | **Ball 3-DOF＋Drive 序列已清** |
+| 文件存檔／再開 | Design document / `.f3d` | **Session JSON**（時間軸指令日誌 Save／Open；重播經 `safe.py`） | **session 存開已清**（完整 `.f3d` 不做） |
 | **Pin-Slot** | 旋轉＋沿**不同**軸平移 | **`pin_slot`：RZ＋PX（已接）** | **已清** |
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數；時間軸可編輯參數並穩定重找面／邊、失敗停步；關節有 Ball 三自由度與 Pin-Slot／Planar。曲面／網格／鈑金／CAM／工程圖與完整 Fusion 特徵樹 UI 仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、掃掠路徑變體；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數；時間軸可編輯參數並穩定重找面／邊、失敗停步，且可 Save／Open session JSON（非 `.f3d`）；關節有 Ball 三自由度、Pin-Slot／Planar，以及多關節 Drive 序列。曲面／網格／鈑金／CAM／工程圖與完整 Fusion 特徵樹 UI 仍不在範圍。
 
 ---
 
