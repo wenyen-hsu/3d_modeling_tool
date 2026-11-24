@@ -26,7 +26,7 @@ Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` a
 python3 scripts/phase1/viewer.py
 ```
 
-Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, document parameters / feature expressions, sketch DOF + conflict names, and **sketch edit (trim/extend/offset/fillet/concentric/equal/mirror)**, then exits.
+Opens http://127.0.0.1:8765/ (`--host` / `--port` / `--no-open`). `--check` runs session ops, including loft, hole, patterns, sketch deepen, timeline edit, sweep presets, session save/open, Press/Pull, chamfer, joint drive, motion study `arm_reach`, document parameters / feature expressions, sketch DOF + conflict names, sketch edit (trim/extend/offset/fillet/concentric/equal/mirror), and **assembly deepen (multi-component / joint limits / motion link)**, then exits.
 
 Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar (Sketch / Create / Modify / Planes / Axes / Points / Joints), left **時間軸** history list, large center 3D view on a neutral engineering backdrop, thin bottom status bar. Same Phase 1–5 IDs and ops; no third-party CAD marks.
 
@@ -45,6 +45,11 @@ Chrome layout: top document strip (`Untitled` / `Part 1`) + grouped icon toolbar
 | Ball | Authors `PhysicsSphericalJoint` + `DriveAPI:rotX/rotY/rotZ`. Full 3-DOF RPY drive via Pinocchio `JointModelSpherical` FK. |
 
 Closed loops refused (open-chain only).
+
+**Design-modeling v3 (deeper assembly):**
+- **Multi-component** — Joints→Multi loads three named parts; toolbar **New Part** commits the active timeline body into `Session.components` and starts a fresh timeline. `assemble_components` / `assembly_from_components` joins committed meshes with open-chain joints.
+- **Joint limits** — Revolute/Slider (etc.) `lower`/`upper`; Drive clamps and **stops at the limit** (`drive_stopped` / `stopped_at_limit` on the snapshot). `POST /api/assembly` action `set_limits`.
+- **Motion link** — Joints→Gears demo links `shaft_a`→`shaft_b` at ratio −2 (`driven ≈ driver * ratio + offset`). Still open-chain, no contact. Action `motion_link`.
 
 **Design-modeling v2 (product polish):**
 - **Sweep presets** — Create→Sweep with `preset` (`L`/`U`/`straight`/`zigzag`/`round_elbow`) or custom `profile`/`path`/`radius`/`transition` via `safe.sweep` / history op `sweep`.

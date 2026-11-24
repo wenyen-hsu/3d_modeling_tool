@@ -1,14 +1,14 @@
 # 下一步計畫（Design-modeling v3）
 
-**版本：** 3.1  
+**版本：** 3.2  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 params → sketch edit）  
+**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；v3 assembly deepen）  
 **對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
 
 ---
 
-## 1. 已完成（到 v3 草圖編輯為止）
+## 1. 已完成（到 v3 組裝加深為止）
 
 | 區塊 | 狀態 |
 |---|---|
@@ -19,6 +19,7 @@
 | **Session Save／Open**、Drive 序列 | 完成（v2 C） |
 | **文件參數表／特徵運算式／草圖 DOF＋衝突約束** | 完成（v3 D） |
 | **Trim／Extend／Offset／草圖倒圓／同心／相等／草圖 Mirror** | 完成（v3 G） |
+| **多元件／關節限制／Motion link** | 完成（v3 E） |
 | Construct：工作平面／軸／點 | 完成 |
 | Assemble：七種開鏈關節 + Drive（含序列） | 完成 |
 | 閘門：`harness.py` 綠、`viewer.py --check` 綠 | 完成 |
@@ -29,25 +30,19 @@
 
 ## 2. 建議的下一目標（擇一開單）
 
-一次只開**一條**主線。建議順序：**E → F**（D、G 已完成）。
+一次只開**一條**主線。建議順序：**F**（D、G、E 已完成）。
 
 ### 選項 D — 參數化加深 — **已完成（v3）**
 
 ### 選項 G — 草圖編輯工具 — **已完成（v3）**
 
+### 選項 E — 組裝加深 — **已完成（v3）**
+
 | 交付項 | 狀態 |
 |---|---|
-| Trim／Extend | 完成：線段修剪／延伸至交點；harness + `--check` |
-| Offset／草圖倒圓 | 完成：封閉輪廓偏移；共用角點倒圓弧 |
-| 同心／相等約束、草圖鏡像 | 完成：可解、可擠出；軸上點焊接使半邊閉合 |
-
-### 選項 E — 組裝加深（建議下一優先）
-
-| 交付項 | 完成標準 |
-|---|---|
-| 多元件 | 時間軸中建立多個元件（各自歷史），再以關節組合 |
-| 關節限制 | Revolute／Slider 等可設上下限；Drive 超限即停 |
-| Motion link | 兩關節依比例連動（如齒輪比）；仍開鏈、無接觸 |
+| 多元件 | 完成：各自時間軸元件 → `assembly_from_components`；Toolbar Multi／New Part |
+| 關節限制 | 完成：`set_limits`；Drive 超限即停（`drive_stopped`） |
+| Motion link | 完成：比例連動（Gears ratio −2）；仍開鏈、無接觸 |
 
 ### 選項 F — 匯出／互通
 
@@ -71,4 +66,4 @@
 
 ## 4. 怎麼開下一輪
 
-回覆要開的選項代號（建議 **E**）。開單後會建追蹤任務 + goal，並在 Mac 本機 `/tmp` worktree 實作、推 private `main`。
+回覆要開的選項代號（建議 **F**）。開單後會建追蹤任務 + goal，並在 Mac 本機 `/tmp` worktree 實作、推 private `main`。

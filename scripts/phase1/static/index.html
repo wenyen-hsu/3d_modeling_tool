@@ -388,6 +388,9 @@
           <button data-asm="pin_slot" title="Pin-Slot"><svg><use href="#i-joint"/></svg><span>Pin-Slot</span></button>
           <button data-asm="planar" title="Planar"><svg><use href="#i-joint"/></svg><span>Planar</span></button>
           <button id="asm-arm" type="button" title="Two-joint arm demo"><svg><use href="#i-joint"/></svg><span>Arm</span></button>
+          <button id="asm-multi" type="button" title="Multi-component open chain"><svg><use href="#i-joint"/></svg><span>Multi</span></button>
+          <button id="asm-gears" type="button" title="Motion-linked gears demo"><svg><use href="#i-joint"/></svg><span>Gears</span></button>
+          <button id="asm-new-part" type="button" title="Commit current body and start a new component timeline"><svg><use href="#i-box"/></svg><span>New Part</span></button>
           <button id="asm-drive" type="button" title="Drive joint"><svg><use href="#i-drive"/></svg><span>Drive</span></button>
           <button id="asm-motion" type="button" title="Motion study arm_reach"><svg><use href="#i-drive"/></svg><span>Sequence</span></button>
         </div>
@@ -961,6 +964,15 @@
     });
     document.getElementById("asm-arm").addEventListener("click", () => {
       assemblyPost({ action: "arm" });
+    });
+    document.getElementById("asm-multi").addEventListener("click", () => {
+      assemblyPost({ action: "multi" });
+    });
+    document.getElementById("asm-gears").addEventListener("click", () => {
+      assemblyPost({ action: "gears" });
+    });
+    document.getElementById("asm-new-part").addEventListener("click", () => {
+      assemblyPost({ action: "new_component" });
     });
     document.getElementById("asm-drive").addEventListener("click", () => {
       const joints = (current && current.assembly && current.assembly.joints) || [];

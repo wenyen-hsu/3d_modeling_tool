@@ -81,6 +81,9 @@ class Session:
     def __init__(self):
         self.dag = HistoryDAG()
         self.assembly = None
+        # Named components: each holds its own timeline export + tessellated mesh.
+        self.components: dict[str, dict] = {}
+        self.active_component = "Part1"
 
     @property
     def log(self) -> list[dict]:
@@ -134,11 +137,93 @@ class Session:
     def reset(self) -> dict:
         self.dag.reset()
         self.assembly = None
+        self.components = {}
+        self.active_component = "Part1"
+        return self.payload()
+
+    def _component_mesh(self) -> dict | None:
+        if self.dag.mesh is None and self.dag.body is None:
+            return None
+        if self.dag.mesh is not None:
+            return copy.deepcopy(self.dag.mesh)
+        return self.dag.safe.tessellate(self.dag.body)
+
+    def commit_component(self, name: str | None = None) -> dict:
+        """Freeze the active timeline body as a named component (own history)."""
+        name = str(name or self.active_component).strip() or "Part1"
+        mesh = self._component_mesh()
+        if mesh is None:
+            raise ValueError("commit_component needs a solid body")
+        self.components[name] = {
+            "name": name,
+            "mesh": mesh,
+            "history": self.dag.export_session(),
+            "volume": float(mesh.get("volume") or 0.0),
+        }
+        self.active_component = name
+        return self.payload()
+
+    def new_component(self, name: str | None = None) -> dict:
+        """Commit the current part (if any) and start a fresh component timeline."""
+        if self.dag.body is not None and self.dag.order:
+            self.commit_component(self.active_component)
+        n = len(self.components) + 1
+        name = str(name or f"Part{n}").strip() or f"Part{n}"
+        if name in self.components:
+            raise ValueError(f"component {name!r} already exists")
+        self.active_component = name
+        self.dag.reset()
+        return self.payload()
+
+    def assemble_components(self, data: dict) -> dict:
+        """Join committed components with joints (open-chain)."""
+        comps = dict(self.components)
+        # Include the active unsaved body as a component when named.
+        active = str(data.get("active_name") or self.active_component)
+        if active and active not in comps and self.dag.body is not None:
+            self.commit_component(active)
+            comps = dict(self.components)
+        if len(comps) < 2:
+            raise ValueError("assemble needs at least two committed components")
+        joints = data.get("joints")
+        if not joints:
+            # Default: root = first, revolute each subsequent onto previous.
+            names = list(comps.keys())
+            joints = []
+            for i, child in enumerate(names[1:], start=1):
+                joints.append(
+                    {
+                        "id": f"j{i}",
+                        "kind": "revolute",
+                        "parent": names[i - 1],
+                        "child": child,
+                        "origin": [10.0 * i, 5.0, 1.0],
+                        "axis": [0.0, 0.0, 1.0],
+                        "lower": -90.0,
+                        "upper": 90.0,
+                    }
+                )
+        self.assembly = _joints.assembly_from_components(
+            comps,
+            joints,
+            name=str(data.get("name") or "components"),
+            root=data.get("root"),
+            motion_links=data.get("motion_links"),
+        )
         return self.payload()
 
     def export_session(self) -> dict:
         """Save-able session: timeline + optional assembly demo name / targets."""
         data = self.dag.export_session()
+        data["components"] = {
+            name: {
+                "name": name,
+                "history": copy.deepcopy(row.get("history")),
+                "volume": row.get("volume"),
+            }
+            for name, row in self.components.items()
+        }
+        data["active_component"] = self.active_component
         if self.assembly is not None:
             snap = self.assembly.snapshot()
             data["assembly"] = {
@@ -149,9 +234,12 @@ class Session:
                         "target": j.get("target"),
                         "slide": j.get("slide"),
                         "slide_y": j.get("slide_y"),
+                        "lower": j.get("lower"),
+                        "upper": j.get("upper"),
                     }
                     for j in snap.get("joints") or []
                 ],
+                "motion_links": list(snap.get("motion_links") or []),
             }
         else:
             data["assembly"] = None
@@ -161,6 +249,25 @@ class Session:
         if not isinstance(data, dict):
             raise ValueError("session payload must be an object")
         self.dag.load_session(data)
+        self.components = {}
+        for name, row in (data.get("components") or {}).items():
+            if not isinstance(row, dict):
+                continue
+            hist = row.get("history")
+            if not hist:
+                continue
+            dag = HistoryDAG()
+            dag.load_session(hist)
+            mesh = dag.mesh or (dag.safe.tessellate(dag.body) if dag.body is not None else None)
+            if mesh is None:
+                continue
+            self.components[str(name)] = {
+                "name": str(name),
+                "mesh": copy.deepcopy(mesh),
+                "history": copy.deepcopy(hist),
+                "volume": float(mesh.get("volume") or 0.0),
+            }
+        self.active_component = str(data.get("active_component") or self.active_component)
         asm = data.get("assembly")
         self.assembly = None
         if isinstance(asm, dict) and asm.get("demo"):
@@ -171,6 +278,12 @@ class Session:
                     jid = str(row.get("id") or "")
                     if not jid or jid not in self.assembly.joints:
                         continue
+                    if row.get("lower") is not None or row.get("upper") is not None:
+                        self.assembly.set_limits(
+                            jid,
+                            lower=row.get("lower"),
+                            upper=row.get("upper"),
+                        )
                     joint = self.assembly.joints[jid]
                     kwargs: dict = {}
                     if row.get("slide") is not None:
@@ -184,6 +297,17 @@ class Session:
                         self.assembly.set_q(jid, float(target), **kwargs)
                     elif kwargs:
                         self.assembly.set_q(jid, None, **kwargs)
+                for link in asm.get("motion_links") or []:
+                    if isinstance(link, dict) and link.get("driver") and link.get("driven"):
+                        try:
+                            self.assembly.add_motion_link(
+                                str(link["driver"]),
+                                str(link["driven"]),
+                                ratio=float(link.get("ratio", 1.0)),
+                                offset=float(link.get("offset", 0.0)),
+                            )
+                        except JointError:
+                            pass
         return self.payload()
 
     def save_session(self, path: str | Path | None = None) -> dict:
@@ -213,6 +337,12 @@ class Session:
 
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
+        if action == "commit_component":
+            return self.commit_component(data.get("name"))
+        if action == "new_component":
+            return self.new_component(data.get("name"))
+        if action == "assemble_components":
+            return self.assemble_components(data)
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
             return self.payload()
@@ -246,6 +376,18 @@ class Session:
             if not steps:
                 raise JointError("drive_sequence needs steps")
             self.assembly.drive_sequence(steps)
+            return self.payload()
+        if action == "set_limits":
+            jid = str(data.get("joint") or "")
+            self.assembly.set_limits(jid, lower=data.get("lower"), upper=data.get("upper"))
+            return self.payload()
+        if action == "motion_link":
+            self.assembly.add_motion_link(
+                str(data.get("driver") or ""),
+                str(data.get("driven") or ""),
+                ratio=float(data.get("ratio", 1.0)),
+                offset=float(data.get("offset", 0.0)),
+            )
             return self.payload()
         if action == "set_q":
             slide = data.get("slide")
@@ -298,6 +440,11 @@ class Session:
         mesh["failed_at"] = copy.deepcopy(self.dag.failed_at) if self.dag.failed_at else None
         mesh["sketch"] = self._sketch_payload()
         mesh["assembly"] = self.assembly.snapshot() if self.assembly else None
+        mesh["components"] = [
+            {"name": n, "volume": float(c.get("volume") or 0.0)}
+            for n, c in self.components.items()
+        ]
+        mesh["active_component"] = self.active_component
         mesh.update(self.dag.parameters_payload())
         return mesh
 
@@ -596,6 +743,10 @@ def check_demos() -> int:
     for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
         if f'id="{sid}"' not in html:
             print(f"FAIL  viewport missing polish control {sid}")
+            return 1
+    for sid in ("asm-multi", "asm-gears", "asm-new-part"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing assembly deepen control {sid}")
             return 1
     for sid in ("param-list", "param-add", "sketch-status"):
         if f'id="{sid}"' not in html:
@@ -1248,6 +1399,69 @@ def check_demos() -> int:
         print(f"FAIL  mirror extrude vol={mirrored.get('volume')} expect 80")
         return 1
     print("PASS  sketch edit trim/extend/offset/fillet/concentric/equal/mirror")
+
+    # Option E: multi-component, joint limits stop Drive, motion link
+    session = Session()
+    multi = session.assembly_action("multi")
+    asm = multi.get("assembly") or {}
+    if asm.get("name") != "multi" or len(asm.get("parts") or []) < 3:
+        print(f"FAIL  multi assembly {asm}")
+        return 1
+    lim = session.assembly_action("set_limits", {"joint": "hinge_a", "lower": -10.0, "upper": 35.0})
+    driven = session.assembly_action(
+        "drive", {"joint": "hinge_a", "start": 0.0, "end": 90.0, "steps": 9}
+    )
+    stopped = (driven.get("assembly") or {}).get("drive_stopped") or {}
+    tgt = next(j for j in (driven.get("assembly") or {}).get("joints") or [] if j["id"] == "hinge_a")
+    if not stopped or abs(float(tgt.get("target") or 0) - 35.0) > 0.2:
+        print(f"FAIL  drive limit stop {stopped} target={tgt}")
+        return 1
+    print("PASS  multi-component + Drive stops at joint limit")
+
+    session = Session()
+    gears = session.assembly_action("gears")
+    asm = gears.get("assembly") or {}
+    if not asm.get("motion_links"):
+        print(f"FAIL  gears missing motion_links {asm}")
+        return 1
+    linked = session.assembly_action("set_q", {"joint": "shaft_a", "value": 30.0})
+    ja = next(j for j in linked["assembly"]["joints"] if j["id"] == "shaft_a")
+    jb = next(j for j in linked["assembly"]["joints"] if j["id"] == "shaft_b")
+    if abs(float(ja["target"]) - 30.0) > 0.1 or abs(float(jb["target"]) - (-60.0)) > 0.1:
+        print(f"FAIL  motion link a={ja['target']} b={jb['target']}")
+        return 1
+    print("PASS  motion link gears (ratio −2)")
+
+    session = Session()
+    session.apply("box", {"length": 8.0, "width": 6.0, "height": 2.0})
+    session.assembly_action("new_component", {"name": "Part2"})
+    if "Part1" not in {c["name"] for c in session.payload().get("components") or []}:
+        print(f"FAIL  new_component did not commit Part1 {session.payload().get('components')}")
+        return 1
+    session.apply("box", {"length": 5.0, "width": 2.0, "height": 2.0})
+    assembled = session.assembly_action(
+        "assemble_components",
+        {
+            "active_name": "Part2",
+            "joints": [
+                {
+                    "id": "hinge",
+                    "kind": "revolute",
+                    "parent": "Part1",
+                    "child": "Part2",
+                    "origin": [8.0, 3.0, 1.0],
+                    "axis": [0.0, 0.0, 1.0],
+                    "lower": -45.0,
+                    "upper": 45.0,
+                }
+            ],
+        },
+    )
+    asm = assembled.get("assembly") or {}
+    if len(asm.get("parts") or []) < 2 or len(asm.get("joints") or []) < 1:
+        print(f"FAIL  assemble_components {asm}")
+        return 1
+    print("PASS  multi-component commit + assemble_components")
     print("viewport session ops tessellated via safe.py only")
     return 0
 

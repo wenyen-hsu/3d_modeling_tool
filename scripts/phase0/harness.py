@@ -628,6 +628,9 @@ def user_op_viewport_gate() -> str:
     for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing polish control {sid}")
+    for sid in ("asm-multi", "asm-gears", "asm-new-part"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing assembly deepen control {sid}")
     for sid in ("param-list", "param-add", "sketch-status"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
@@ -640,7 +643,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit/assembly wired"
     )
 
 
@@ -1138,6 +1141,31 @@ def user_op_joints() -> str:
     if fore["min"][0] < 10:
         raise RegressionFail(f"arm_reach fore bbox {fore}")
     notes.append("Drive-sequence")
+
+    # Option E: multi-component, joint limits stop Drive, motion link.
+    multi = joints.demo_multi()
+    if len(multi.parts) < 3 or len(multi.joints) < 2:
+        raise RegressionFail(f"multi parts/joints {list(multi.parts)} {list(multi.joints)}")
+    notes.append("multi-component")
+
+    lim = joints.demo_revolute()
+    lim.set_limits("hinge", lower=-10.0, upper=40.0)
+    frames = lim.drive("hinge", 0.0, 90.0, steps=9)
+    if not lim.last_drive_stopped or abs(lim.joints["hinge"].target - 40.0) > 0.1:
+        raise RegressionFail(f"drive did not stop at limit {lim.last_drive_stopped} t={lim.joints['hinge'].target}")
+    if len(frames) >= 10:
+        raise RegressionFail(f"drive should stop early frames={len(frames)}")
+    notes.append("joint-limits")
+
+    gears = joints.demo_gears()
+    gears.set_q("shaft_a", 30.0)
+    if abs(gears.joints["shaft_a"].target - 30.0) > 0.1 or abs(gears.joints["shaft_b"].target - (-60.0)) > 0.1:
+        raise RegressionFail(
+            f"motion link a={gears.joints['shaft_a'].target} b={gears.joints['shaft_b'].target}"
+        )
+    if not gears.motion_links:
+        raise RegressionFail("gears missing motion_links")
+    notes.append("motion-link")
 
     return f"user joints [pinocchio]: " + ", ".join(notes)
 
