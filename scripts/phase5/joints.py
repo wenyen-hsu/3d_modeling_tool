@@ -11,8 +11,12 @@ collision response, or FEA.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import math
+import os
+import tempfile
+from functools import wraps
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -51,6 +55,23 @@ class JointError(RuntimeError):
     """Assembly graph or drive failed. Not a kernel assert."""
 
 
+def _transactional_mutation(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        if self._mutation_depth:
+            return method(self, *args, **kwargs)
+        state = self._capture_mutation_state()
+        self._mutation_depth += 1
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self._restore_mutation_state(state)
+            raise
+        finally:
+            self._mutation_depth -= 1
+    return wrapped
+
+
 def _finite_number(value, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
         raise JointError(f"{label} must be a number")
@@ -87,6 +108,13 @@ def _unit(v) -> np.ndarray:
     if n < 1e-12:
         raise JointError("zero-length axis")
     return a / n
+
+
+def _validate_exported_usd(path: Path) -> Usd.Stage:
+    stage = Usd.Stage.Open(str(path))
+    if stage is None:
+        raise JointError(f"USD stage failed validation: {path}")
+    return stage
 
 
 def _arbitrary_x(z: np.ndarray) -> np.ndarray:
@@ -209,6 +237,48 @@ class Assembly:
         self.q = np.zeros(0)
         self.stage: Usd.Stage | None = None
         self.backend = "pinocchio"
+        # Motion links: driven_q ≈ driver_q * ratio (+ optional offset). Open-chain only.
+        self.motion_links: list[dict[str, Any]] = []
+        self.last_drive_stopped: dict | None = None
+        self._mutation_depth = 0
+
+    def _capture_mutation_state(self) -> dict:
+        return {
+            "model": self.model,
+            "data": self.data,
+            "q": self.q.copy(),
+            "joint_state": {
+                jid: (
+                    copy_joint_target(joint.target), joint.slide_target, joint.slide_y_target,
+                    joint.q_index, joint.slide_index, joint.slide_y_index, joint.nq,
+                )
+                for jid, joint in self.joints.items()
+            },
+            "poses": {pid: part.xform for pid, part in self.parts.items()},
+            "last_drive_stopped": copy.deepcopy(self.last_drive_stopped),
+            "stage": self.stage,
+            "stage_text": self.stage.GetRootLayer().ExportToString() if self.stage is not None else None,
+        }
+
+    def _restore_mutation_state(self, state: dict) -> None:
+        self.model = state["model"]
+        self.data = state["data"]
+        self.q = state["q"].copy()
+        for jid, values in state["joint_state"].items():
+            joint = self.joints[jid]
+            (joint.target, joint.slide_target, joint.slide_y_target,
+             joint.q_index, joint.slide_index, joint.slide_y_index, joint.nq) = values
+        self.last_drive_stopped = copy.deepcopy(state["last_drive_stopped"])
+        self.stage = state["stage"]
+        try:
+            if self.model is not None and self.data is not None:
+                self.fk()
+        finally:
+            self.stage = state["stage"]
+            for pid, transform in state["poses"].items():
+                self.parts[pid].xform = transform
+            if self.stage is not None and not self.stage.GetRootLayer().ImportFromString(state["stage_text"]):
+                raise JointError("could not restore authored USD after failed joint mutation")
 
     def add_part(self, pid: str, body=None, mesh: dict | None = None, local_from_joint=None) -> Part:
         if pid in self.parts:
@@ -367,7 +437,7 @@ class Assembly:
         self.author_usd()
 
     def definition(self) -> dict:
-        return {
+        definition = {
             **({"joint_origins": [{"id": ident, "xyz": list(xyz)} for ident, xyz in self.joint_origins.items()]}
                if self.joint_origins else {}),
             "name": self.name,
@@ -396,6 +466,9 @@ class Assembly:
                 for joint in (self.joints[jid] for jid in self.order)
             ],
         }
+        if self.motion_links:
+            definition["motion_links"] = copy.deepcopy(self.motion_links)
+        return definition
 
     def fk(self) -> None:
         if self.model is None or self.data is None:
@@ -412,6 +485,84 @@ class Assembly:
             world_joint = self.data.oMi[jid]
             self.parts[joint.child].xform = world_joint * self.parts[joint.child].local_from_joint
         self._write_xforms()
+
+    def set_limits(self, jid: str, lower: float | None = None, upper: float | None = None) -> dict:
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no limits")
+        new_lower = joint.lower if lower is None else _finite_number(lower, "joint lower limit")
+        new_upper = joint.upper if upper is None else _finite_number(upper, "joint upper limit")
+        if new_lower is not None and new_upper is not None and new_lower > new_upper:
+            raise JointError(f"joint {jid} lower > upper")
+        old = joint.lower, joint.upper
+        joint.lower, joint.upper = new_lower, new_upper
+        try:
+            value = joint.target if not isinstance(joint.target, list) else 0.0
+            return self.set_q(jid, float(value), apply_links=False)
+        except Exception:
+            joint.lower, joint.upper = old
+            raise
+
+    def joint_limits(self, jid: str) -> tuple[float | None, float | None]:
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        return joint.lower, joint.upper
+
+    def clamp_drive_value(self, jid: str, value: float) -> tuple[float, bool]:
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        v = _finite_number(value, "drive coordinate")
+        original = v
+        if joint.lower is not None:
+            v = max(v, float(joint.lower))
+        if joint.upper is not None:
+            v = min(v, float(joint.upper))
+        return v, v != original
+
+    def add_motion_link(self, driver: str, driven: str, ratio: float = 1.0, *, offset: float = 0.0) -> dict:
+        if driver not in self.joints or driven not in self.joints:
+            raise JointError("motion link needs existing driver and driven joints")
+        if driver == driven or self.joints[driver].kind in ("fixed", "spherical") or self.joints[driven].kind in ("fixed", "spherical"):
+            raise JointError("motion link needs distinct non-rigid scalar joints")
+        ratio = _finite_number(ratio, "motion-link ratio")
+        offset = _finite_number(offset, "motion-link offset")
+        if any(link["driven"] == driven for link in self.motion_links):
+            raise JointError(f"joint {driven!r} already has a motion link")
+        links = [*self.motion_links, {"driver": driver, "driven": driven, "ratio": ratio, "offset": offset}]
+        graph = {}
+        for link in links:
+            graph.setdefault(link["driver"], []).append(link["driven"])
+        def reaches(start, target, seen=None):
+            seen = set() if seen is None else seen
+            if start == target:
+                return True
+            if start in seen:
+                return False
+            seen.add(start)
+            return any(reaches(child, target, seen) for child in graph.get(start, ()))
+        if reaches(driven, driver):
+            raise JointError("motion link would cycle")
+        self.motion_links = links
+        return dict(links[-1])
+
+    def _apply_motion_links(self, source_jid: str, visiting: set[str] | None = None) -> None:
+        visiting = set() if visiting is None else visiting
+        if source_jid in visiting:
+            return
+        visiting.add(source_jid)
+        source = self.joints[source_jid]
+        if isinstance(source.target, list):
+            return
+        for link in self.motion_links:
+            if link["driver"] != source_jid or link["driven"] in visiting:
+                continue
+            value = float(source.target) * float(link["ratio"]) + float(link["offset"])
+            self.set_q(link["driven"], value, apply_links=False)
+            self._apply_motion_links(link["driven"], visiting)
 
     def poses_at(self, jid: str, value: float) -> dict[str, pin.SE3]:
         """Evaluate part poses for one bounded scalar joint value without mutation."""
@@ -446,6 +597,7 @@ class Assembly:
             raise JointError("sampled forward kinematics did not resolve every part pose")
         return poses
 
+    @_transactional_mutation
     def set_q(
         self,
         jid: str,
@@ -457,6 +609,7 @@ class Assembly:
         ry: float | None = None,
         rz: float | None = None,
         rpy: Sequence[float] | None = None,
+        apply_links: bool = True,
     ) -> dict:
         if not isinstance(jid, str) or not jid:
             raise JointError(f"unknown joint {jid!r}")
@@ -565,9 +718,12 @@ class Assembly:
             self.q[joint.q_index : joint.q_index + 4] = quat.coeffs()
             joint.target = [float(angles[0]), float(angles[1]), float(angles[2])]
         self._write_drive_target(joint)
+        if apply_links:
+            self._apply_motion_links(jid)
         self.fk()
         return self.snapshot()
 
+    @_transactional_mutation
     def drive(
         self,
         jid: str,
@@ -576,6 +732,8 @@ class Assembly:
         steps: int = 12,
         *,
         axis: str | None = None,
+        slide: float | None = None,
+        slide_y: float | None = None,
     ) -> list[dict]:
         """Sweep one coordinate, or all three Ball RPY coordinates."""
         if isinstance(steps, bool) or not isinstance(steps, int) or not 1 <= steps <= MAX_DRIVE_STEPS:
@@ -587,6 +745,12 @@ class Assembly:
             raise JointError(f"unknown joint {jid!r}")
         if joint.kind == "fixed":
             raise JointError("rigid joint has no drive DOF")
+        if slide is not None and joint.kind not in ("cylindrical", "pin_slot", "planar"):
+            raise JointError(f"{joint.kind} drive does not support a slide coordinate")
+        if slide_y is not None and joint.kind != "planar":
+            raise JointError(f"{joint.kind} drive does not support a slide-y coordinate")
+        slide = None if slide is None else _finite_number(slide, "joint slide target")
+        slide_y = None if slide_y is None else _finite_number(slide_y, "joint slide-y target")
         vector_start = isinstance(start, (list, tuple, np.ndarray))
         vector_end = isinstance(end, (list, tuple, np.ndarray))
         if vector_start != vector_end:
@@ -629,6 +793,7 @@ class Assembly:
         if self.model is None:
             self.build()
         frames = []
+        self.last_drive_stopped = None
         if joint.kind == "spherical":
             if vector_start:
                 s = start
@@ -650,10 +815,53 @@ class Assembly:
         }.get(coordinate)
         if parameter is None:
             raise JointError("unsupported drive coordinate")
+        if parameter == "slide" and slide is not None:
+            raise JointError("drive cannot vary and fix the slide coordinate at once")
+        if parameter == "slide_y" and slide_y is not None:
+            raise JointError("drive cannot vary and fix the slide-y coordinate at once")
         for i in range(steps + 1):
             t = i / steps
             coordinate_value = start + (end - start) * t
-            frames.append(self.set_q(jid, **{parameter: coordinate_value}))
+            clamped, hit = self.clamp_drive_value(jid, coordinate_value)
+            coordinates = {parameter: clamped}
+            if slide is not None and parameter != "slide":
+                coordinates["slide"] = slide
+            if slide_y is not None and parameter != "slide_y":
+                coordinates["slide_y"] = slide_y
+            frames.append(self.set_q(jid, **coordinates))
+            if hit and abs(clamped - float(end)) > 1e-9:
+                self.last_drive_stopped = {"joint": jid, "at": clamped, "requested_end": float(end), "lower": joint.lower, "upper": joint.upper, "step": i}
+                frames[-1]["stopped_at_limit"] = True
+                frames[-1]["drive_stopped"] = dict(self.last_drive_stopped)
+                break
+        return frames
+
+    @_transactional_mutation
+    def drive_sequence(self, steps: Sequence[dict], *, collect: bool = True) -> list[dict]:
+        if not isinstance(steps, (list, tuple)) or not steps:
+            raise JointError("drive_sequence needs at least one step")
+        normalized = []
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise JointError(f"drive_sequence step {index} must be an object")
+            jid = step.get("joint")
+            if not isinstance(jid, str) or jid not in self.joints:
+                raise JointError(f"drive_sequence unknown joint {jid!r}")
+            n = step.get("steps", 4)
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DRIVE_STEPS:
+                raise JointError(f"drive_sequence step {index} has invalid steps")
+            start, end = step.get("start", 0.0), step.get("end", 90.0)
+            if self.joints[jid].kind == "prismatic":
+                start = _finite_number(start, "drive start")
+                end = _finite_number(end, "drive end")
+            else:
+                start = _finite_number(start, "drive start")
+                end = _finite_number(end, "drive end")
+            normalized.append((jid, start, end, n, step.get("axis"), step.get("slide"), step.get("slide_y")))
+        frames = []
+        for jid, start, end, n, axis, slide, slide_y in normalized:
+            chunk = self.drive(jid, start, end, n, axis=axis, slide=slide, slide_y=slide_y)
+            frames.extend(chunk if collect else chunk[-1:])
         return frames
 
     def author_usd(self) -> Usd.Stage:
@@ -895,6 +1103,54 @@ class Assembly:
             self.author_usd()
         return self.stage.GetRootLayer().ExportToString()
 
+    def export_usd(self, path: str | Path) -> dict:
+        """Write the UsdPhysics joint stage to a .usda / .usd file (usdview-openable)."""
+        dest = Path(path)
+        previous_stage = self.stage
+        previous_text = previous_stage.GetRootLayer().ExportToString() if previous_stage is not None else None
+        temporary = None
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if self.stage is None:
+                self.author_usd()
+            descriptor, name = tempfile.mkstemp(
+                prefix=f".{dest.name}.", suffix=dest.suffix, dir=dest.parent
+            )
+            os.close(descriptor)
+            temporary = Path(name)
+            if not self.stage.GetRootLayer().Export(str(temporary)):
+                raise JointError(f"USD Export failed: {dest}")
+            if not temporary.is_file() or temporary.stat().st_size <= 0:
+                raise JointError(f"USD file missing/empty: {dest}")
+            _validate_exported_usd(temporary)
+            text = temporary.read_text(encoding="utf-8", errors="ignore")
+            size = temporary.stat().st_size
+            os.replace(temporary, dest)
+            temporary = None
+        except Exception:
+            self.stage = previous_stage
+            if previous_stage is not None and previous_text is not None:
+                previous_stage.GetRootLayer().ImportFromString(previous_text)
+            raise
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return {
+            "path": str(dest),
+            "format": "usd",
+            "bytes": size,
+            "has_physics_joint": any(
+                token in text
+                for token in (
+                    "PhysicsRevoluteJoint",
+                    "PhysicsPrismaticJoint",
+                    "PhysicsFixedJoint",
+                    "PhysicsSphericalJoint",
+                    "PhysicsJoint",
+                )
+            ),
+        }
+
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
         t = np.array(se3_to_list(part.xform))
@@ -960,7 +1216,7 @@ class Assembly:
                     ),
                 }
             )
-        return {
+        out = {
             "name": self.name,
             "root": self.root,
             "grounded": self.root,
@@ -976,6 +1232,10 @@ class Assembly:
             },
             "usda": self.usda(),
         }
+        if self.last_drive_stopped:
+            out["drive_stopped"] = dict(self.last_drive_stopped)
+            out["stopped_at_limit"] = True
+        return out
 
 
 def copy_joint_target(target):
@@ -1105,6 +1365,175 @@ def demo_planar() -> Assembly:
     return asm
 
 
+def demo_arm() -> Assembly:
+    """Two-joint open chain: base → revolute shoulder → prismatic reach."""
+    asm = Assembly("arm")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 2.0))
+    asm.add_part(
+        "upper",
+        _safe.box((0.0, 0.0, 0.0), 8.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_part(
+        "fore",
+        _safe.box((0.0, 0.0, 0.0), 3.0, 2.0, 2.0),
+        local_from_joint=pin.SE3(np.eye(3), np.array([-1.5, -1.0, -1.0])),
+    )
+    asm.add_joint(
+        "shoulder",
+        "revolute",
+        "base",
+        "upper",
+        origin=(10.0, 5.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-180.0,
+        upper=180.0,
+    )
+    asm.add_joint(
+        "reach",
+        "prismatic",
+        "upper",
+        "fore",
+        origin=(8.0, 1.0, 1.0),
+        axis=(1.0, 0.0, 0.0),
+        lower=0.0,
+        upper=6.0,
+    )
+    asm.build()
+    return asm
+
+
+def demo_multi() -> Assembly:
+    """Three named components: base + two arms (open chain)."""
+    asm = Assembly("multi")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 12.0, 8.0, 2.0))
+    asm.add_part(
+        "arm_a",
+        _safe.box((0.0, 0.0, 0.0), 6.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_part(
+        "arm_b",
+        _safe.box((0.0, 0.0, 0.0), 5.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_joint(
+        "hinge_a",
+        "revolute",
+        "base",
+        "arm_a",
+        origin=(12.0, 2.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-45.0,
+        upper=60.0,
+    )
+    asm.add_joint(
+        "hinge_b",
+        "revolute",
+        "arm_a",
+        "arm_b",
+        origin=(6.0, 1.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-90.0,
+        upper=90.0,
+    )
+    asm.build()
+    return asm
+
+
+def demo_gears() -> Assembly:
+    """Two revolute joints with a motion link (gear ratio −2) and limits."""
+    asm = Assembly("gears")
+    asm.add_part("base", _safe.box((0.0, 0.0, 0.0), 14.0, 6.0, 2.0))
+    asm.add_part(
+        "gear_a",
+        _safe.box((0.0, 0.0, 0.0), 4.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_part(
+        "gear_b",
+        _safe.box((0.0, 0.0, 0.0), 4.0, 2.0, 2.0),
+        local_from_joint=_hinge_local(),
+    )
+    asm.add_joint(
+        "shaft_a",
+        "revolute",
+        "base",
+        "gear_a",
+        origin=(4.0, 3.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-90.0,
+        upper=90.0,
+    )
+    asm.add_joint(
+        "shaft_b",
+        "revolute",
+        "base",
+        "gear_b",
+        origin=(10.0, 3.0, 1.0),
+        axis=(0.0, 0.0, 1.0),
+        lower=-180.0,
+        upper=180.0,
+    )
+    asm.build()
+    asm.add_motion_link("shaft_a", "shaft_b", ratio=-2.0)
+    return asm
+
+
+def assembly_from_components(
+    components: dict[str, dict],
+    joints: Sequence[dict],
+    *,
+    name: str = "components",
+    root: str | None = None,
+    motion_links: Sequence[dict] | None = None,
+) -> Assembly:
+    """Build an open-chain assembly from named component meshes + joint specs.
+
+    Each component value needs ``mesh`` (tessellation dict) or ``body`` (safe solid).
+    Joint rows: ``{id, kind, parent, child, origin?, axis?, lower?, upper?}``.
+    """
+    if not components:
+        raise JointError("assembly_from_components needs components")
+    asm = Assembly(name)
+    order = list(components.keys())
+    if root is None:
+        root = order[0]
+    if root not in components:
+        raise JointError(f"unknown root component {root!r}")
+    # Add root first, then the rest.
+    for pid in [root] + [p for p in order if p != root]:
+        spec = components[pid]
+        if not isinstance(spec, dict):
+            raise JointError(f"component {pid!r} must be an object")
+        mesh = spec.get("mesh")
+        body = spec.get("body")
+        local = spec.get("local_from_joint")
+        asm.add_part(pid, body=body, mesh=mesh, local_from_joint=local)
+    for row in joints:
+        if not isinstance(row, dict) or "id" not in row or "kind" not in row:
+            raise JointError("joint row needs id and kind")
+        asm.add_joint(
+            str(row["id"]),
+            str(row["kind"]),
+            str(row["parent"]),
+            str(row["child"]),
+            origin=row.get("origin") or (0.0, 0.0, 0.0),
+            axis=row.get("axis") or (0.0, 0.0, 1.0),
+            lower=row.get("lower"),
+            upper=row.get("upper"),
+        )
+    asm.build()
+    for link in motion_links or ():
+        asm.add_motion_link(
+            str(link["driver"]),
+            str(link["driven"]),
+            ratio=float(link.get("ratio", 1.0)),
+            offset=float(link.get("offset", 0.0)),
+        )
+    return asm
+
+
 DEMOS = {
     "revolute": demo_revolute,
     "slider": demo_slider,
@@ -1113,6 +1542,21 @@ DEMOS = {
     "spherical": demo_spherical,
     "pin_slot": demo_pin_slot,
     "planar": demo_planar,
+    "arm": demo_arm,
+    "multi": demo_multi,
+    "gears": demo_gears,
+}
+
+# Named ordered Drive lists for the arm (and reusable patterns).
+MOTION_STUDIES: dict[str, list[dict]] = {
+    "arm_reach": [
+        {"joint": "shoulder", "start": 0.0, "end": 70.0, "steps": 4},
+        {"joint": "reach", "start": 0.0, "end": 4.0, "steps": 4},
+    ],
+    "arm_retract": [
+        {"joint": "reach", "start": 4.0, "end": 0.0, "steps": 3},
+        {"joint": "shoulder", "start": 70.0, "end": 0.0, "steps": 3},
+    ],
 }
 
 
@@ -1120,3 +1564,9 @@ def demo(kind: str) -> Assembly:
     if kind not in DEMOS:
         raise JointError(f"unknown assembly demo {kind!r}")
     return DEMOS[kind]()
+
+
+def motion_study(name: str) -> list[dict]:
+    if name not in MOTION_STUDIES:
+        raise JointError(f"unknown motion study {name!r}")
+    return [dict(step) for step in MOTION_STUDIES[name]]

@@ -623,6 +623,31 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing create/modify op {needed}")
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         raise RegressionFail("viewport missing sketch spline/project tools")
+    for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
+        if f'id="{sk_id}"' not in html:
+            raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
+    for sk_id in ("sk-trim", "sk-extend", "sk-offset", "sk-fillet", "sk-mirror"):
+        if f'id="{sk_id}"' not in html:
+            raise RegressionFail(f"viewport missing sketch edit tool {sk_id}")
+    for kind in ("concentric", "equal"):
+        if f'data-constrain="{kind}"' not in html:
+            raise RegressionFail(f"viewport missing constraint {kind}")
+    if "replay-one" not in html or "collectParams" not in html:
+        raise RegressionFail("viewport missing timeline parameter edit controls")
+    for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing polish control {sid}")
+    for sid in ("asm-multi", "asm-gears", "asm-new-part"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing assembly deepen control {sid}")
+    for sid in ("export-step", "export-stl", "export-usd"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing export control {sid}")
+    if "if (colors)" not in html or "paintSelection" not in html:
+        raise RegressionFail("viewport paintSelection must null-guard vertex colors")
+    for sid in ("param-list", "param-add", "sketch-status"):
+        if f'id="{sid}"' not in html:
+            raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
     safe = _load_safe()
     mesh = safe.tessellate(safe.box((0, 0, 0), 10, 10, 10))
     if len(mesh["face_frames"]) != 6 or len(mesh["edge_frames"]) != 12:
@@ -632,7 +657,7 @@ def user_op_viewport_gate() -> str:
     return (
         f"user viewport gate: safe-only, "
         f"box faces={len(mesh['face_frames'])} edges={len(mesh['edge_frames'])} "
-        f"loft/hole/pattern/spline/project wired"
+        f"loft/hole/pattern/sketch/timeline/session/motion/params/edit/assembly/export wired"
     )
 
 
@@ -641,7 +666,30 @@ def user_op_sweep() -> str:
     out = safe.sweep()
     if not (70.0 < out.volume() < 90.0):
         raise RegressionFail(f"sweep volume {out.volume()} expected ~80")
-    return f"user sweep [{out.backend}]: volume={out.volume():.3f} manifold=True"
+    notes = [f"default={out.volume():.3f}"]
+    expect = {
+        "L": (70.0, 90.0),
+        "U": (45.0, 65.0),
+        "straight": (30.0, 45.0),
+        "zigzag": (60.0, 85.0),
+        "round_elbow": (50.0, 75.0),
+    }
+    for name, (lo, hi) in expect.items():
+        body = safe.sweep(preset=name)
+        if not body.is_manifold_solid() or not (lo < body.volume() < hi):
+            raise RegressionFail(f"sweep preset {name} vol={body.volume()}")
+        notes.append(f"{name}={body.volume():.2f}")
+    # Explicit path + circle profile (not only presets).
+    circled = safe.sweep(
+        (2.0, 2.0),
+        ((0.0, 0.0, 0.0), (0.0, 0.0, 6.0), (6.0, 0.0, 6.0)),
+        profile="circle",
+        radius=0.8,
+    )
+    if not circled.is_manifold_solid() or circled.volume() < 5:
+        raise RegressionFail(f"sweep circle path vol={circled.volume()}")
+    notes.append(f"circle={circled.volume():.2f}")
+    return f"user sweep [{out.backend}]: " + ", ".join(notes)
 
 
 def user_op_loft() -> str:
@@ -806,6 +854,9 @@ def user_op_sketch_constraints() -> str:
     over = sk.solve(bad)
     if over["status"] != "overconstrained" or not over.get("diagnosis"):
         raise RegressionFail(f"overconstrained did not diagnose {over}")
+    conflicts = over.get("conflicts") or []
+    if "c_bad" not in conflicts and "c_bad" not in str(over.get("diagnosis")):
+        raise RegressionFail(f"overconstrained missing conflict names {over}")
     notes.append("overconstrained-diagnose")
 
     profile = sk.default_extrude_sketch()
@@ -835,10 +886,151 @@ def user_op_sketch_constraints() -> str:
         raise RegressionFail(f"project_edges created {projected} lines={proj_sk['lines']}")
     notes.append("projected-edges")
 
+    arc_sk = sk.default_arc_slot_sketch(safe.work_plane("xy"))
+    arc_out = sk.solve(arc_sk)
+    if not arc_out["ok"]:
+        raise RegressionFail(f"arc slot solve {arc_out}")
+    # Scale both end radii together so the slot stays consistent.
+    for con in arc_sk["constraints"]:
+        if con.get("kind") == "radius":
+            con["value"] = 2.5
+    arc_out = sk.solve(arc_sk)
+    if not arc_out["ok"] or abs(arc_sk["arcs"]["aL"]["r"] - 2.5) > 1e-2:
+        raise RegressionFail(f"arc radius constraint {arc_out} r={arc_sk['arcs']['aL']['r']}")
+    arc_loop = sk.closed_loop_uv(arc_sk)
+    if len(arc_loop) < 8:
+        raise RegressionFail(f"arc loop too short {len(arc_loop)}")
+    arc_body = safe.extrude_contour(arc_loop, 3.0, arc_sk["plane"])
+    if arc_body.volume() < 20 or not arc_body.is_manifold_solid():
+        raise RegressionFail(f"arc extrude volume {arc_body.volume()}")
+    notes.append("arc")
+
+    poly_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_polygon(poly_sk, (0.0, 0.0), 5.0, sides=6, constrained=True)
+    poly_out = sk.solve(poly_sk)
+    if not poly_out["ok"]:
+        raise RegressionFail(f"polygon solve {poly_out}")
+    poly_body = safe.extrude_contour(sk.closed_loop_uv(poly_sk), 2.0, poly_sk["plane"])
+    if poly_body.volume() < 5 or not poly_body.is_manifold_solid():
+        raise RegressionFail(f"polygon extrude volume {poly_body.volume()}")
+    rect_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_rectangle(rect_sk, 0.0, 0.0, 6.0, 3.0, constrained=True)
+    sk.solve(rect_sk)
+    rect_body = safe.extrude_contour(sk.closed_loop_uv(rect_sk), 2.0, rect_sk["plane"])
+    if abs(rect_body.volume() - 36.0) > 1.0:
+        raise RegressionFail(f"rectangle extrude volume {rect_body.volume()}")
+    notes.append("rectangle")
+    notes.append("polygon")
+
+    cons_sk = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_rectangle(cons_sk, 0.0, 0.0, 8.0, 4.0, constrained=True)
+    sk.add_line(cons_sk, (-2.0, -2.0), (10.0, 6.0), construction=True)
+    sk.add_circle(cons_sk, (4.0, 2.0), 6.0, construction=True)
+    sk.solve(cons_sk)
+    if len(cons_sk.get("construction") or []) < 2:
+        raise RegressionFail(f"construction ids {cons_sk.get('construction')}")
+    cons_body = safe.extrude_contour(sk.closed_loop_uv(cons_sk), 4.0, cons_sk["plane"])
+    if abs(cons_body.volume() - 128.0) > 2.0:
+        raise RegressionFail(f"construction excluded volume {cons_body.volume()}")
+    notes.append("construction")
+
+    var_sk = sk.rectangle(0.0, 0.0, 8.0, 4.0, constrained=True, plane=safe.work_plane("xy"))
+    for con in var_sk["constraints"]:
+        if con.get("id") == "c_w":
+            con["var"] = "d1"
+        if con.get("id") == "c_h":
+            con["var"] = "d2"
+    sk.set_variable(var_sk, "d1", value=10.0)
+    sk.set_variable(var_sk, "d2", expr="d1/2")
+    var_out = sk.solve(var_sk)
+    if not var_out["ok"]:
+        raise RegressionFail(f"equation variables solve {var_out}")
+    var_body = safe.extrude_contour(sk.closed_loop_uv(var_sk), 4.0, var_sk["plane"])
+    if abs(var_body.volume() - 200.0) > 2.0:
+        raise RegressionFail(f"equation vars volume {var_body.volume()} expect 200")
+    sk.set_variable(var_sk, "d1", value=12.0)
+    sk.solve(var_sk)
+    var_body2 = safe.extrude_contour(sk.closed_loop_uv(var_sk), 4.0, var_sk["plane"])
+    if abs(var_body2.volume() - 288.0) > 2.0:
+        raise RegressionFail(f"equation vars replay volume {var_body2.volume()} expect 288")
+    notes.append("equation-variables")
+
+    # Option G: trim / extend / offset / fillet / concentric / equal / mirror
+    ext = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_line(ext, (0, 0), (4, 0), "l0")
+    sk.add_line(ext, (6, -2), (6, 2), "l1")
+    sk.extend_to(ext, "l0", "l1")
+    if max(ext["points"][p][0] for p in ext["lines"]["l0"]) < 5.5:
+        raise RegressionFail(f"extend failed {ext['points']}")
+    notes.append("extend")
+
+    tr = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_line(tr, (0, 0), (10, 0), "l0")
+    sk.add_line(tr, (4, -2), (4, 2), "l1")
+    sk.trim_to(tr, "l0", "l1", keep=[1, 0])
+    a, b = tr["lines"]["l0"]
+    if abs(tr["points"][a][0] - tr["points"][b][0]) > 4.2:
+        raise RegressionFail(f"trim failed {tr['points']}")
+    notes.append("trim")
+
+    off = sk.rectangle(0, 0, 10, 8, constrained=True, plane=safe.work_plane("xy"))
+    sk.solve(off)
+    sk.offset_loop(off, 2.0)
+    off_body = safe.extrude_contour(sk.closed_loop_uv(off), 2.0, off["plane"])
+    if abs(off_body.volume() - 336.0) > 2.0:
+        raise RegressionFail(f"offset volume {off_body.volume()} expect 336")
+    notes.append("offset")
+
+    fil = sk.rectangle(0, 0, 10, 8, constrained=False, plane=safe.work_plane("xy"))
+    sk.fillet_corner(fil, "l0", "l1", 1.5)
+    fil_out = sk.solve(fil)
+    if not fil_out.get("ok") and fil_out.get("status") == "overconstrained":
+        raise RegressionFail(f"fillet overconstrained {fil_out}")
+    fil_body = safe.extrude_contour(sk.closed_loop_uv(fil), 2.0, fil["plane"])
+    if fil_body.volume() < 10 or fil_body.volume() > 160.5:
+        raise RegressionFail(f"fillet volume {fil_body.volume()}")
+    notes.append("sketch-fillet")
+
+    con = sk.empty_sketch(safe.work_plane("xy"))
+    sk.add_circle(con, (0, 0), 3.0, "k0")
+    sk.add_circle(con, (2, 1), 1.5, "k1")
+    sk.add_constraint(con, "concentric", a="k0", b="k1")
+    sk.add_constraint(con, "equal", a="k0", b="k1")
+    sk.add_constraint(con, "radius", a="k0", value=4.0)
+    con_out = sk.solve(con)
+    if not con_out.get("ok"):
+        raise RegressionFail(f"concentric/equal {con_out}")
+    if abs(con["circles"]["k0"]["r"] - 4.0) > 0.05 or abs(con["circles"]["k1"]["r"] - 4.0) > 0.05:
+        raise RegressionFail(f"equal radii {con['circles']}")
+    c0 = con["points"][con["circles"]["k0"]["center"]]
+    c1 = con["points"][con["circles"]["k1"]["center"]]
+    if abs(c0[0] - c1[0]) > 0.05 or abs(c0[1] - c1[1]) > 0.05:
+        raise RegressionFail(f"concentric centers {c0} {c1}")
+    notes.append("concentric")
+    notes.append("equal")
+
+    mir = sk.empty_sketch(safe.work_plane("xy"))
+    p0 = sk.add_point(mir, 0, 0, "p0")
+    p1 = sk.add_point(mir, 5, 0, "p1")
+    p2 = sk.add_point(mir, 5, 4, "p2")
+    p3 = sk.add_point(mir, 0, 4, "p3")
+    sk.add_line(mir, p0, p1, "lbot")
+    sk.add_line(mir, p1, p2, "lright")
+    sk.add_line(mir, p2, p3, "ltop")
+    sk.add_line(mir, (0, -1), (0, 5), "axis", construction=True)
+    sk.mirror_entities(mir, "axis", entities=["lbot", "lright", "ltop"])
+    mir_body = safe.extrude_contour(sk.closed_loop_uv(mir), 2.0, mir["plane"] or safe.work_plane("xy"))
+    if abs(mir_body.volume() - 80.0) > 1.0:
+        raise RegressionFail(f"mirror volume {mir_body.volume()} expect 80")
+    notes.append("mirror")
+
     return (
         f"user sketch constraints [{body.backend}]: "
         + ", ".join(notes)
         + f" extrude=128 revolve={spun.volume():.2f} spline={spline_body.volume():.2f}"
+        + f" arc={arc_body.volume():.2f} poly={poly_body.volume():.2f}"
+        + f" vars={var_body2.volume():.2f}"
+        + f" offset={off_body.volume():.0f} fillet={fil_body.volume():.2f} mirror={mir_body.volume():.0f}"
     )
 
 
@@ -965,7 +1157,78 @@ def user_op_joints() -> str:
     else:
         raise RegressionFail("closed loop was accepted")
 
+    arm = joints.demo_arm()
+    if len(arm.joints) < 2:
+        raise RegressionFail("arm demo needs two joints")
+    frames = arm.drive_sequence(joints.motion_study("arm_reach"))
+    if len(frames) < 5:
+        raise RegressionFail(f"arm_reach frames {len(frames)}")
+    fore = arm.world_mesh("fore")["bbox"]
+    if fore["min"][0] < 10:
+        raise RegressionFail(f"arm_reach fore bbox {fore}")
+    notes.append("Drive-sequence")
+
+    # Option E: multi-component, joint limits stop Drive, motion link.
+    multi = joints.demo_multi()
+    if len(multi.parts) < 3 or len(multi.joints) < 2:
+        raise RegressionFail(f"multi parts/joints {list(multi.parts)} {list(multi.joints)}")
+    notes.append("multi-component")
+
+    lim = joints.demo_revolute()
+    lim.set_limits("hinge", lower=-10.0, upper=40.0)
+    frames = lim.drive("hinge", 0.0, 90.0, steps=9)
+    if not lim.last_drive_stopped or abs(lim.joints["hinge"].target - 40.0) > 0.1:
+        raise RegressionFail(f"drive did not stop at limit {lim.last_drive_stopped} t={lim.joints['hinge'].target}")
+    if len(frames) >= 10:
+        raise RegressionFail(f"drive should stop early frames={len(frames)}")
+    notes.append("joint-limits")
+
+    gears = joints.demo_gears()
+    gears.set_q("shaft_a", 30.0)
+    if abs(gears.joints["shaft_a"].target - 30.0) > 0.1 or abs(gears.joints["shaft_b"].target - (-60.0)) > 0.1:
+        raise RegressionFail(
+            f"motion link a={gears.joints['shaft_a'].target} b={gears.joints['shaft_b'].target}"
+        )
+    if not gears.motion_links:
+        raise RegressionFail("gears missing motion_links")
+    notes.append("motion-link")
+
     return f"user joints [pinocchio]: " + ", ".join(notes)
+
+
+def user_op_export() -> str:
+    """Option F: STEP/STL OCCT round-trip volume + USD stage with UsdPhysics joints."""
+    import tempfile
+
+    from pxr import Usd
+
+    safe = _load_safe()
+    joints = _load_joints()
+    notes = []
+    body = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        step_meta = safe.export_roundtrip(body, "step", Path(tmp) / "box.step")
+        if not step_meta.get("roundtrip_ok"):
+            raise RegressionFail(f"STEP round-trip {step_meta}")
+        notes.append(f"STEP Δ={step_meta['volume_delta']:.4g}")
+        stl_meta = safe.export_roundtrip(body, "stl", Path(tmp) / "box.stl")
+        if not stl_meta.get("roundtrip_ok"):
+            raise RegressionFail(f"STL round-trip {stl_meta}")
+        notes.append(f"STL Δ={stl_meta['volume_delta']:.4g}")
+        asm = joints.demo_revolute()
+        asm.set_q("hinge", 45.0)
+        usd_path = Path(tmp) / "revolute.usda"
+        usd_meta = asm.export_usd(usd_path)
+        if not usd_meta.get("has_physics_joint"):
+            raise RegressionFail(f"USD missing Physics joint {usd_meta}")
+        stage = Usd.Stage.Open(str(usd_path))
+        if stage is None:
+            raise RegressionFail("USD Stage.Open failed")
+        text = usd_path.read_text(encoding="utf-8")
+        if "PhysicsRevoluteJoint" not in text:
+            raise RegressionFail("USD file missing PhysicsRevoluteJoint")
+        notes.append("USD+UsdPhysics")
+    return "user export [occt/usd]: " + ", ".join(notes)
 
 
 def user_op_work_features() -> str:
@@ -1063,6 +1326,8 @@ def user_op_history_edit() -> str:
     except hist.HistoryReplayError:
         if not dag.last_error:
             raise RegressionFail("failed replay did not surface last_error")
+        if not dag.failed_at or dag.failed_at.get("op") != "box":
+            raise RegressionFail(f"failed replay did not stop at box {dag.failed_at}")
         after_lo, after_hi = dag.body.bounding_box(True)
         if abs(after_lo[0] - 10.0) > 0.2 or abs(dag.body.volume() - before_vol) > 0.1:
             raise RegressionFail("failed replay mutated the last-good body")
@@ -1071,16 +1336,94 @@ def user_op_history_edit() -> str:
 
     dag = hist.HistoryDAG()
     dag.add("box")
-    dag.add("fillet", {"radius": 1.0}, {"kind": "edge", "near": [10.0, 0.0, 5.0]})
+    dag.add(
+        "fillet",
+        {"radius": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
     if dag.nodes[dag.order[1]].query is None:
         raise RegressionFail("fillet must store a geometric query, not a pointer")
     dag.edit(dag.order[1], {"radius": 0.5})
     if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
         raise RegressionFail("query fillet edit did not keep a filleted solid")
+
+    # Upstream param edit must keep later fillet + press_pull on the same semantic entities.
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add(
+        "fillet",
+        {"radius": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
+    dag.add(
+        "press_pull",
+        {"distance": 2.0},
+        {
+            "kind": "face",
+            "near": [10.0, 5.0, 5.0],
+            "normal": [1.0, 0.0, 0.0],
+            "role": "+x",
+        },
+    )
+    faces_before = dag.body.face_count()
+    dag.edit(dag.order[0], {"length": 14.0})
+    if dag.body.face_count() < faces_before or not dag.body.is_manifold_solid():
+        raise RegressionFail(
+            f"stable pick lost after upstream edit faces={dag.body.face_count()}"
+        )
+    if dag.body.volume() < 1500:
+        raise RegressionFail(f"stable pick volume {dag.body.volume()}")
+    if (dag.nodes[dag.order[2]].query or {}).get("role") not in (None, "+x"):
+        raise RegressionFail(f"press_pull role drifted {dag.nodes[dag.order[2]].query}")
+
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add(
+        "chamfer",
+        {"distance": 1.0},
+        {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]},
+    )
+    dag.edit(dag.order[0], {"length": 12.0})
+    if dag.body.face_count() <= 6 or not dag.body.is_manifold_solid():
+        raise RegressionFail("chamfer pick not stable after box edit")
+
+    # Session export/import (command log only — not .f3d).
+    dag = hist.HistoryDAG()
+    dag.add("box")
+    dag.add("translate", {"offset": [5.0, 0.0, 0.0]})
+    exported = dag.export_session()
+    vol = dag.body.volume()
+    dag2 = hist.HistoryDAG()
+    dag2.load_session(exported)
+    if abs(dag2.body.volume() - vol) > 0.1 or len(dag2.order) != 2:
+        raise RegressionFail(
+            f"session reload vol={dag2.body.volume()} order={dag2.order}"
+        )
+
+    # Document parameters + feature expressions.
+    dag = hist.HistoryDAG()
+    dag.set_parameter("d1", value=12.0, rebuild=False)
+    dag.set_parameter("d2", expr="d1/2", rebuild=False)
+    dag.add("box", {"length": "d1", "width": "d2", "height": 10.0})
+    if abs(dag.body.volume() - 720.0) > 1.0:
+        raise RegressionFail(f"param box vol={dag.body.volume()} expect 720")
+    dag.set_parameter("d1", value=14.0)
+    if abs(dag.body.volume() - 980.0) > 1.0:
+        raise RegressionFail(f"param replay vol={dag.body.volume()} expect 980")
+    dag.add("fillet", {"radius": "d2*0.2"})
+    if dag.body.volume() >= 980.0:
+        raise RegressionFail(f"fillet expr vol={dag.body.volume()}")
+    dag.add("pattern_rect", {"count_u": "1+1", "count_v": 1, "spacing_u": 20.0, "spacing_v": 12.0})
+    if dag.body.volume() < 1500:
+        raise RegressionFail(f"pattern count expr vol={dag.body.volume()}")
+
     return (
         f"user history edit [{dag.body.backend}]: "
         f"translate x=[{lo[0]:.2f}, {hi[0]:.2f}] "
-        f"failed box length=0 surfaced query-fillet r=0.5"
+        f"failed-at-box last-good, query-fillet r=0.5, "
+        f"stable fillet/press_pull/chamfer after upstream edit, "
+        f"session-reload={dag2.body.volume():.0f}, "
+        f"params-expr={dag.body.volume():.0f}"
     )
 
 
@@ -1112,6 +1455,7 @@ def run_user_ops() -> int:
         user_op_sketch_constraints,
         user_op_work_features,
         user_op_joints,
+        user_op_export,
         user_op_viewport_gate,
     )
     failed = 0

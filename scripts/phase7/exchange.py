@@ -249,11 +249,14 @@ def _write(path, content, format, **details):
     }
 
 
-def _mesh(session):
+def _mesh(session, *, deflection=None):
     body = session.dag.body
     if body is None or body.backend != "occt":
         raise ValueError("export requires an active native OCCT body")
-    mesh = session.dag.safe.tessellate(body.copy())
+    if deflection is None:
+        mesh = session.dag.safe.tessellate(body.copy())
+    else:
+        mesh = session.dag.safe.tessellate(body.copy(), deflection=deflection)
     raw = mesh["positions"]
     points, lookup, remap = [], {}, []
     for offset in range(0, len(raw), 3):
@@ -398,7 +401,7 @@ def _sat_body(body):
     return ("\n".join([*header, *records, "End-of-ACIS-data"]) + "\n").encode("ascii")
 
 
-def export_body(session, path, format):
+def export_body(session, path, format, *, deflection=None):
     """Export only the active body, without changing live BRep triangulation."""
     format = format.lower()
     if format not in {"stl", "obj", "3mf", "iges", "usdz", "fbx", "sat"}:
@@ -420,7 +423,7 @@ def export_body(session, path, format):
                     raise OSError("IGES writer failed")
                 content = temporary.read_bytes()
             return _write(path, content, format, unit="MM", write_mode=1)
-        points, triangles = _mesh(session)
+        points, triangles = _mesh(session, deflection=deflection)
         if format == "fbx":
             vertices = ",".join(str(value) for point in points for value in point)
             indices = ",".join(str(value) for a, b, c in triangles for value in (a, b, -c - 1))

@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 const html = readFileSync(new URL("./static/index.html", import.meta.url), "utf8");
 const source = html.match(/    function addImportedMesh\(group, body, selected\) \{[\s\S]*?\n    \}/)[0];
+const paintSelectionSource = html.match(/    function paintSelection\(sel\) \{[\s\S]*?\n    \}/)[0];
 
 class BufferGeometry {
   constructor() { this.attributes = {}; this.index = null; }
@@ -69,4 +70,14 @@ test("overlapping named sets remain unchanged when their preview is rendered", (
   assert.equal(mesh.userData.meshFaceGroups, body.face_groups);
   assert.equal(mesh.geometry.attributes.color.array.length, 18);
   assert.equal(JSON.stringify(body), before);
+});
+
+test("colorless face geometry still recolors selected edges", () => {
+  const edge = { userData: { edgeId: "edge-a" }, material: { color: { setHex(value) { this.value = value; } } } };
+  vm.runInNewContext(`${paintSelectionSource}\npaintSelection({ kind: "edge", id: "edge-a" });`, {
+    faceMesh: { geometry: { getAttribute: () => undefined } },
+    current: { indices: [], tri_face_ids: [] },
+    edgeLines: [edge],
+  });
+  assert.equal(edge.material.color.value, 0xf0c040);
 });

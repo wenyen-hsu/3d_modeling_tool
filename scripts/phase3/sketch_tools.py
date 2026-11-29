@@ -565,6 +565,23 @@ def _delete(sk, ids):
 
 def _corner(sk, first, second):
     shared = set(s.line_points(sk["lines"][first])).intersection(s.line_points(sk["lines"][second]))
+    if not shared:
+        first_points = s.line_points(sk["lines"][first])
+        second_points = s.line_points(sk["lines"][second])
+        matches = [(left, right) for left in first_points for right in second_points
+                   if math.dist(xy(sk, left), xy(sk, right)) <= EPS]
+        if len(matches) == 1:
+            left, right = matches[0]
+            if any(right in {constraint.get(key) for key in ("a", "b", "line")}
+                   for constraint in sk.get("constraints", [])):
+                raise SolverError("coincident corner point is constrained independently")
+            line = sk["lines"][second]
+            ends = [left if point_id == right else point_id for point_id in second_points]
+            if isinstance(line, dict):
+                line["points"] = ends
+            else:
+                sk["lines"][second] = ends
+            shared = {left}
     if len(shared) != 1:
         raise SolverError("lines must share exactly one corner point")
     corner = shared.pop()
@@ -682,11 +699,11 @@ def _intersections(sk, first, second, extend_first=False):
     return _profiles().intersections(sk, first, second, extend_first)
 
 
-def _all_intersections(sk, eid, extend=False):
+def _all_intersections(sk, eid, extend=False, cutter_id=None):
     points = []
     for collection in ("lines", "arcs", "circles", "ellipses", "splines", "conics"):
         for other in sk[collection]:
-            if other != eid:
+            if other != eid and (cutter_id is None or other == cutter_id):
                 points.extend(_intersections(sk, eid, other, extend))
     values = sorted(_parameter(sk, eid, p) for p in points)
     return [t for i, t in enumerate(values) if i == 0 or t-values[i-1] > 1e-12]
@@ -731,9 +748,9 @@ def break_curve(sk, eid, at=None):
 
 
 @transactional
-def trim(sk, eid, pick):
+def trim(sk, eid, pick, cutter_id=None):
     t = _parameter(sk, eid, xy(sk, pick))
-    cuts = _all_intersections(sk, eid)
+    cuts = _all_intersections(sk, eid, cutter_id=cutter_id)
     if (eid in sk["circles"] or eid in sk["ellipses"] and "start" not in sk["ellipses"][eid]
             or eid in sk["splines"] and sk["splines"][eid].get("closed")):
         if len(cuts) < 2:
@@ -756,10 +773,14 @@ def trim(sk, eid, pick):
 
 
 @transactional
-def extend(sk, eid, endpoint="end"):
-    if eid not in sk["lines"] or endpoint not in ("start", "end"):
+def extend(sk, eid, endpoint="end", cutter_id=None):
+    if eid not in sk["lines"] or endpoint not in ("start", "end", "nearest"):
         raise SolverError("extend requires a line endpoint")
-    cuts = _all_intersections(sk, eid, True)
+    cuts = _all_intersections(sk, eid, True, cutter_id)
+    if endpoint == "nearest":
+        candidates = [t for t in cuts if t < -EPS or t > 1+EPS]
+        if candidates:
+            endpoint = "start" if min(candidates, key=lambda t: abs(t) if t < 0 else abs(t - 1)) < 0 else "end"
     candidates = [t for t in cuts if t > 1+EPS] if endpoint == "end" else [t for t in cuts if t < -EPS]
     if not candidates:
         raise SolverError("no curve intersects the extension")
@@ -1223,11 +1244,11 @@ def refresh_three_point_arcs(sk):
         row.update(start=points[0], end=points[2], ccw=cross(sub(b, a), sub(c, b)) > 0)
 
 
-def validate_entities(sk):
+def validate_entities(sk, *, allow_degenerate_lines=False):
     try:
         refresh_three_point_arcs(sk)
         for lid in sk.get("lines", {}):
-            if math.dist(*line_points(sk, lid)) <= EPS:
+            if math.dist(*line_points(sk, lid)) <= EPS and not allow_degenerate_lines:
                 raise SolverError(f"line {lid!r} is degenerate")
         for row in sk.get("arcs", {}).values():
             c, a, b = [xy(sk, row[key]) for key in ("center", "start", "end")]

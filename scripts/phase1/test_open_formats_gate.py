@@ -4,14 +4,23 @@ import sys
 import unittest
 
 
-def main():
+def build_suite():
     import test_open_formats
     import test_open_formats_browser
+    import test_v3_reconstructed_api_compat_http
 
-    suite = unittest.TestSuite(
+    return unittest.TestSuite(
         unittest.defaultTestLoader.loadTestsFromModule(module)
-        for module in (test_open_formats, test_open_formats_browser)
+        for module in (
+            test_open_formats,
+            test_open_formats_browser,
+            test_v3_reconstructed_api_compat_http,
+        )
     )
+
+
+def main():
+    suite = build_suite()
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if result.skipped:
         print("Open formats gate does not allow skipped checks.", file=sys.stderr)

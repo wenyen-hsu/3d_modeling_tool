@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 
 .venv/
+
+# Viewer session JSON (command-log save/open; not .f3d)
+scripts/phase1/sessions/*.json
+scripts/phase1/exports/*

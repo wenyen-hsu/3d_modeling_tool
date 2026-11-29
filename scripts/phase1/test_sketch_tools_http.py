@@ -185,6 +185,74 @@ class SketchToolsHTTPTests(unittest.TestCase):
             self.assertAlmostEqual(next(iter(sk["circles"].values()))["r"], 3)
         self.assertFalse(set(viewer.SKETCH_TOOL_ACTIONS)-self.covered)
 
+    def test_owner_action_dialect_adapts_without_ambiguous_mutation(self):
+        session = self.fresh()
+        created = session.sketch_action("rectangle", {"x": 1, "y": 2, "w": 6, "h": 4, "constrained": False})
+        self.assertEqual(created["compatibility_action"], "rectangle")
+        self.assertEqual(len(created["sketch"]["lines"]), 4)
+        before = session._document_bytes(include_replay=True)[1]
+        with self.assertRaisesRegex(ValueError, "mixes"):
+            session.sketch_action("rectangle", {"a": [0, 0], "b": [2, 2], "x": 1})
+        self.assertEqual(session._document_bytes(include_replay=True)[1], before)
+
+        variable = session.sketch_action("variable", {"name": "width", "expr": "2+3"})
+        self.assertEqual(variable["compatibility_action"], "variable")
+        self.assertIsInstance(variable["parameters"], list)
+        self.assertEqual(variable["parameters_eval"], {})
+        self.assertIsNone(variable["parameters_error"])
+        self.assertEqual(variable["sketch"]["variables"], {"width": {"expr": "2+3"}})
+        self.assertEqual(variable["sketch"]["variables_eval"], {"width": 5.0})
+
+        session = self.fresh()
+        target = self.added_line(session, [0, 0], [10, 0])
+        cutter = self.added_line(session, [4, -2], [4, 2])
+        trimmed = session.sketch_action("trim", {"target": target, "cutter": cutter, "keep": [0, 0]})
+        spans = [math.dist(*self.endpoints(trimmed["sketch"], lid)) for lid in trimmed["sketch"]["lines"]]
+        self.assertTrue(any(abs(span - 4) < 1e-6 for span in spans), spans)
+
+        session = self.fresh()
+        first = self.added_line(session, [0, 0], [4, 0])
+        second = self.added_line(session, [4, 0], [4, 3])
+        filleted = session.sketch_action("fillet", {"a": first, "b": second, "radius": 1})
+        self.assertEqual(filleted["compatibility_action"], "fillet")
+        self.assertTrue(filleted["sketch"]["arcs"])
+
+    def test_owner_session_v1_history_replays_on_canonical_dag(self):
+        dag = viewer.HistoryDAG()
+        dag.add("box")
+        dag.add("translate", {"offset": [5, 0, 0]})
+        dag.selection = {"kind": "face", "id": 0}
+        saved = dag.export_session()
+        restored = viewer.HistoryDAG()
+        restored.load_session(saved)
+        self.assertEqual([node["id"] for node in restored.to_list()], [row["id"] for row in saved["history"]])
+        self.assertEqual([node["parents"] for node in restored.to_list()], [row["parents"] for row in saved["history"]])
+        self.assertEqual(restored.selection, saved["selection"])
+        self.assertEqual(restored._next_id, saved["next_id"])
+        self.assertAlmostEqual(restored.body.volume(), dag.body.volume(), places=6)
+
+    def test_owner_session_open_edit_save_and_native_roundtrip(self):
+        source = viewer.Session()
+        source.apply("box")
+        source.parameters_action("set", {"name": "width", "expr": "12"})
+        legacy = source.export_session()
+        target = viewer.Session()
+        target.import_session(legacy)
+        node_id = legacy["history"][0]["id"]
+        target.edit(node_id, {"length": 14})
+        saved = target.export_session()
+        self.assertEqual(saved["history"][0]["id"], node_id)
+        reopened = viewer.Session()
+        reopened.open_session(data=saved)
+        self.assertEqual(reopened.export_session()["history"], saved["history"])
+        self.assertEqual(reopened.export_session()["parameters"], saved["parameters"])
+
+        native = reopened.save_document()
+        native_reopened = viewer.Session()
+        native_reopened.load_document(native)
+        self.assertEqual(native_reopened.export_session()["history"], saved["history"])
+        self.assertEqual(native_reopened.export_session()["parameters"], saved["parameters"])
+
     def exercise_modifications(self):
         session = self.fresh()
         sk = self.call(session, "centerline", a=[-2, 0], b=[2, 0])
@@ -380,6 +448,24 @@ class SketchToolsHTTPTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=10)
                 server.server_close()
+
+    def test_edit_sketch_keeps_unrelated_sketch_solid_snapshot(self):
+        session = viewer.Session()
+        extrusion_ids = []
+        for index, (a, b, distance) in enumerate((([0, 0], [4, 4], 2), ([10, 0], [14, 4], 3))):
+            session.apply("sketch")
+            session.sketch_action("rectangle_two_point", {"a": a, "b": b})
+            params = {"distance": distance}
+            if index:
+                params["output_mode"] = "new_component"
+            session.apply("sketch_extrude", params)
+            extrusion_ids.append(session.dag.order[-1])
+
+        self.assertEqual(len(session.dag.bodies), 2)
+        second_snapshot = copy.deepcopy(session.dag.nodes[extrusion_ids[1]].params["sketch"])
+        first_sketch_id = next(nid for nid, node in session.dag.nodes.items() if node.op == "sketch")
+        session.dag.edit(first_sketch_id, {})
+        self.assertEqual(session.dag.nodes[extrusion_ids[1]].params["sketch"], second_snapshot)
 
 
 if __name__ == "__main__":

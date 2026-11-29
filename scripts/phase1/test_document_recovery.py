@@ -47,6 +47,275 @@ class DocumentRecoveryTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    @staticmethod
+    def _owner_box_session(length: float) -> dict:
+        dag = viewer.HistoryDAG()
+        dag.add("box", {"origin": [0, 0, 0], "length": length, "width": 2, "height": 3})
+        return dag.export_session()
+
+    def test_owner_session_native_roundtrip_preserves_metadata_and_unassembled_components(self) -> None:
+        for kind in ("face", "edge"):
+            with self.subTest(selection=kind):
+                source = Session()
+                source.dag.add("box", {"origin": [0, 0, 0], "length": 10, "width": 8, "height": 6})
+                owner = source.export_session()
+                owner["parameters"] = {"owner_span": {"expr": "2 + 3"}}
+                owner["history"][0]["parents"] = ["document_parameters"]
+                owner["next_id"] = 41
+                owner["selection"] = {"kind": kind, "id": 0}
+                owner["components"] = {
+                    name: {"name": name, "history": self._owner_box_session(length)}
+                    for name, length in (("Part A", 4), ("Part B", 7))
+                }
+                owner["active_component"] = "Part B"
+
+                imported = Session()
+                imported.import_session(owner)
+                native = imported.save_document()
+                self.assertEqual(native["compatibility"]["version"], 2)
+                self.assertNotIn("session", native["compatibility"])
+                reopened = Session()
+                reopened.load_document(native)
+
+                self.assertEqual(reopened.dag._next_id, 41)
+                self.assertEqual(reopened.dag.selection, owner["selection"])
+                self.assertEqual(reopened.active_component, "Part B")
+                self.assertEqual(reopened.export_session()["parameters"], owner["parameters"])
+                exported = reopened.export_session()["components"]
+                self.assertEqual(set(exported), {"Part A", "Part B"})
+                self.assertEqual(exported["Part A"]["history"]["history"], owner["components"]["Part A"]["history"]["history"])
+                self.assertEqual(exported["Part B"]["history"]["history"], owner["components"]["Part B"]["history"]["history"])
+                invalid_native = copy.deepcopy(native)
+                invalid_native["compatibility"]["next_id"] = 10**63
+                invalid_native["integrity"]["digest"] = _document_content_digest(invalid_native)
+                untouched = Session()
+                before_document = untouched.save_document()
+                before_bytes = untouched.save_document_to_backup()
+                with self.assertRaises(DocumentError):
+                    untouched.load_document(invalid_native)
+                self.assertEqual(untouched.save_document(), before_document)
+                self.assertEqual(untouched.save_document_to_backup(), before_bytes)
+
+    def test_owner_demo_materializes_canonical_components_and_roundtrips_assembly(self) -> None:
+        source = Session()
+        source.assembly_action("multi")
+        driver, driven = source.assembly.order[:2]
+        source.assembly.set_limits(driver, lower=-45, upper=75)
+        source.assembly.set_q(driver, 20)
+        source.assembly.add_motion_link(driver, driven, ratio=-0.5, offset=3)
+        owner = source.export_session()
+        owner["components"] = {}
+
+        imported = Session()
+        imported.import_session(owner)
+        self.assertTrue(imported.components)
+        self.assertIsNotNone(imported.assembly)
+        native = imported.save_document()
+        self.assertTrue(native["components"])
+        self.assertIsNotNone(native["assembly"])
+
+        reopened = Session(document_backup_path=Path(self.temporary.name) / "component-state-backup.json")
+        reopened.load_document(native)
+        self.assertEqual(reopened.assembly.definition(), imported.assembly.definition())
+        self.assertEqual(reopened.assembly.snapshot()["joints"], imported.assembly.snapshot()["joints"])
+        self.assertEqual(set(reopened.components), set(imported.components))
+
+    def test_component_selection_next_id_and_canonical_edits_survive_owner_export(self) -> None:
+        owner = Session().export_session()
+        part_history = self._owner_box_session(4)
+        part_history["next_id"] = 47
+        part_history["selection"] = {"kind": "edge", "id": 0}
+        owner["components"] = {"Part A": {"name": "Part A", "history": part_history}}
+        owner["active_component"] = "Part A"
+        session = Session()
+        session.import_session(owner)
+        pid = viewer._legacy_component_id("Part A")
+
+        edited = viewer._fresh_dag(session.components[pid]["history"], session.components[pid].get("body_id"))
+        edited.add("translate", {"offset": [3, 0, 0]})
+        session.components[pid]["history"] = _history_definitions(edited)
+        session.component_bodies[pid] = edited.body
+        exported = session.export_session()["components"]["Part A"]["history"]
+        self.assertEqual(exported["history"][-1]["op"], "translate")
+        self.assertEqual(exported["next_id"], 47)
+        self.assertEqual(exported["selection"], part_history["selection"])
+
+        native = session.save_document()
+        self.assertEqual(native["compatibility"]["version"], 3)
+        self.assertEqual(native["compatibility"]["components"][pid]["next_id"], 47)
+        reopened = Session()
+        reopened.load_document(native)
+        roundtrip = reopened.export_session()["components"]["Part A"]["history"]
+        self.assertEqual(roundtrip["history"][-1]["op"], "translate")
+        self.assertEqual(roundtrip["next_id"], 47)
+        self.assertEqual(roundtrip["selection"], part_history["selection"])
+
+        invalid = copy.deepcopy(native)
+        invalid["compatibility"]["components"][pid]["next_id"] = 2
+        invalid["integrity"]["digest"] = _document_content_digest(invalid)
+        saved = reopened.save_document_to_backup()
+        saved_bytes = reopened.document_backup_path.read_bytes()
+        before = reopened.document_signature()
+        with self.assertRaises(DocumentError):
+            reopened.load_document(invalid)
+        self.assertEqual(reopened.document_signature(), before)
+        self.assertEqual(reopened.save_document_to_backup(), saved)
+        self.assertEqual(reopened.document_backup_path.read_bytes(), saved_bytes)
+
+        unknown = copy.deepcopy(native)
+        unknown["compatibility"]["components"][pid]["unexpected"] = None
+        unknown["integrity"]["digest"] = _document_content_digest(unknown)
+        with self.assertRaises(DocumentError):
+            reopened.load_document(unknown)
+        self.assertEqual(reopened.document_signature(), before)
+        self.assertEqual(reopened.document_backup_path.read_bytes(), saved_bytes)
+
+        committed = Session()
+        committed.dag.add("box", {"origin": [0, 0, 0], "length": 4, "width": 3, "height": 2})
+        committed.dag._next_id = 52
+        committed.dag.selection = {"kind": "edge", "id": 0}
+        committed.commit_component("Committed")
+        committed_native = committed.save_document()
+        committed_id = viewer._legacy_component_id("Committed")
+        self.assertEqual(committed_native["compatibility"]["components"][committed_id]["next_id"], 52)
+        committed_reopen = Session()
+        committed_reopen.load_document(committed_native)
+        committed_history = committed_reopen.export_session()["components"]["Committed"]["history"]
+        self.assertEqual(committed_history["next_id"], 52)
+        self.assertEqual(committed_history["selection"], {"kind": "edge", "id": 0})
+
+    def test_duplicate_component_labels_roundtrip_natively_but_reject_owner_export(self) -> None:
+        session = Session()
+        result = session.apply("box", {"length": 4, "width": 3, "height": 2})
+        self.assertTrue(result["ok"], result.get("error"))
+        session.capture_component({"id": "A", "name": "Duplicate"})
+        session.capture_component({"id": "B", "name": "Duplicate", "parent": "A", "kind": "fixed"})
+        native = session.save_document()
+
+        reopened = Session()
+        reopened.load_document(native)
+        self.assertEqual([row["name"] for row in native["components"]], ["Duplicate", "Duplicate"])
+        with self.assertRaises(DocumentError):
+            reopened.export_session()
+
+    def test_rehashed_legacy_compatibility_mismatch_is_atomic(self) -> None:
+        source = Session()
+        source.dag.add("box", {"origin": [0, 0, 0], "length": 5, "width": 4, "height": 3})
+        source.compatibility_extension = {"version": 2}
+        tampered = source.save_document()
+        owner = source.export_session()
+        matching = copy.deepcopy(tampered)
+        matching["compatibility"] = {"version": 1, "session": copy.deepcopy(owner)}
+        matching["integrity"]["digest"] = _document_content_digest(matching)
+        migrated = Session()
+        migrated.load_document(matching)
+        self.assertAlmostEqual(migrated.dag.body.volume(), source.dag.body.volume())
+        owner["history"][0]["params"]["length"] = 6
+        tampered["compatibility"] = {"version": 1, "session": owner}
+        tampered["integrity"]["digest"] = _document_content_digest(tampered)
+
+        target = Session()
+        target.dag.add("box", {"origin": [0, 0, 0], "length": 2, "width": 2, "height": 2})
+        before_document = target.save_document()
+        before_bytes = target.save_document_to_backup()
+        with self.assertRaisesRegex(DocumentError, "disagrees with canonical"):
+            target.load_document(tampered)
+        self.assertEqual(target.save_document(), before_document)
+        self.assertEqual(target.save_document_to_backup(), before_bytes)
+
+    def test_malformed_owner_sessions_reject_without_changing_document_or_bytes(self) -> None:
+        source = Session()
+        source.dag.add("box", {"origin": [0, 0, 0], "length": 3, "width": 3, "height": 3})
+        valid = source.export_session()
+        malformed = copy.deepcopy(valid)
+        malformed["version"] = 2
+        unknown = copy.deepcopy(valid)
+        unknown["unexpected"] = True
+        duplicate = copy.deepcopy(valid)
+        duplicate["history"].append(copy.deepcopy(duplicate["history"][0]))
+        bool_version = copy.deepcopy(valid)
+        bool_version["version"] = True
+        stale_selection = copy.deepcopy(valid)
+        stale_selection["selection"] = {"kind": "face", "id": 999999}
+        unknown_selection = copy.deepcopy(valid)
+        unknown_selection["selection"] = {"kind": "face", "id": 0, "owner": "unknown"}
+
+        for invalid in (malformed, unknown, duplicate, bool_version, stale_selection, unknown_selection):
+            with self.subTest(invalid=invalid.get("version"), keys=set(invalid)):
+                target = Session()
+                target.dag.add("box", {"origin": [0, 0, 0], "length": 2, "width": 2, "height": 2})
+                before_document = target.save_document()
+                before_bytes = target.save_document_to_backup()
+                with self.assertRaises(DocumentError):
+                    target.import_session(invalid)
+                self.assertEqual(target.save_document(), before_document)
+                self.assertEqual(target.save_document_to_backup(), before_bytes)
+
+        valid_selection = copy.deepcopy(valid)
+        valid_selection["selection"] = {"kind": "face", "id": 0}
+        selected = viewer.HistoryDAG()
+        root_session = {key: valid_selection[key] for key in
+                        ("format", "version", "history", "parameters", "selection", "next_id")}
+        selected.load_session(root_session)
+        self.assertEqual(selected.selection, valid_selection["selection"])
+
+    def test_legacy_export_rejects_native_only_state_without_touching_destination(self) -> None:
+        scenarios = {
+            "text type": [{"name": "label", "type": "text", "unit": "", "expression": "plate"}],
+            "unit": [{"name": "length", "type": "number", "unit": "mm", "expression": 4}],
+        }
+        for label, rows in scenarios.items():
+            with self.subTest(state=label):
+                session = Session(document_backup_path=self.backup_path)
+                session.dag.add("box")
+                session.dag.update_parameters(rows=rows)
+                if label == "text type":
+                    session.commit_component("Core text")
+                existing = Path(self.temporary.name) / label.replace(" ", "-") / "session.json"
+                existing.parent.mkdir(parents=True)
+                existing.write_bytes(b"preserve-this")
+                with self.assertRaisesRegex(DocumentError, "native document save") as failure:
+                    session.save_session(existing)
+                self.assertEqual(failure.exception.code, "legacy_export_unsupported")
+                self.assertEqual(existing.read_bytes(), b"preserve-this")
+                missing_parent = Path(self.temporary.name) / f"not-created-{label.replace(' ', '-')}" / "nested"
+                with self.assertRaisesRegex(DocumentError, "native document save"):
+                    session.save_session(missing_parent / "session.json")
+                self.assertFalse(missing_parent.exists())
+
+                native = session.save_document()
+                reopened = Session()
+                reopened.load_document(native)
+                self.assertEqual(reopened.dag.document_parameters(), session.dag.document_parameters())
+
+        configured = Session(document_backup_path=self.backup_path)
+        configured.dag.add("box")
+        configured.dag.update_parameters(rows=[{
+            "name": "length", "type": "number", "unit": "mm", "expression": 4,
+        }])
+        configured.dag.add_configuration("SMALL", [{
+            "name": "length", "type": "number", "unit": "mm", "expression": 3,
+        }])
+        with self.assertRaisesRegex(DocumentError, "configurations.*native document save"):
+            configured.export_session()
+        native_configured = configured.save_document()
+        configured_reopened = Session()
+        configured_reopened.load_document(native_configured)
+        self.assertEqual(configured_reopened.dag._parameter_table(), configured.dag._parameter_table())
+
+        kinematic = Session(document_backup_path=self.backup_path)
+        kinematic.assembly_action("kin_add_component", {"cid": "BASE", "grounded": True})
+        self.assertIsNotNone(kinematic.kinematics)
+        destination = Path(self.temporary.name) / "kinematic-session.json"
+        destination.write_bytes(b"preserve-kinematics")
+        with self.assertRaisesRegex(DocumentError, "kinematics.*native document save"):
+            kinematic.save_session(destination)
+        self.assertEqual(destination.read_bytes(), b"preserve-kinematics")
+        native_kinematic = kinematic.save_document()
+        kinematic_reopened = Session()
+        kinematic_reopened.load_document(native_kinematic)
+        self.assertEqual(kinematic_reopened.kinematics.definition(), kinematic.kinematics.definition())
+
     def test_legacy_hundred_feature_migration_preserves_checksum_and_reopens(self) -> None:
         legacy = _fixture()
         self.assertEqual(legacy["version"], 1)

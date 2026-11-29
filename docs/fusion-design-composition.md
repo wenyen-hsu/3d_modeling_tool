@@ -1,7 +1,9 @@
 # Fusion Design 工作區組成對照（僅公開 Autodesk API／Help）
 
-**版本：** 1.1  
-**日期：** 2026-11-02  
+> **Historical owner comparison (2026-11-24), not current product scope or acceptance.** The repository-parity and exclusion notes below are the owner's dated v3 comparison. They do not establish that SURFACE, MESH, or sheet-metal capabilities are currently excluded. See [`usage.md`](../usage.md) for current documented capabilities and the named current candidate checks for acceptance status.
+
+**版本：** 1.4  
+**日期：** 2026-11-24（Asia/Taipei）  
 **依據（公開文件，非 REA、非 Fusion binary）：**
 
 - [User-Interface Customization](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/UserInterface_UM.htm) — Workspace → Toolbar Tabs → Toolbar Panels → Controls／CommandDefinitions  
@@ -42,9 +44,9 @@ Application
 | 分頁 | Fusion 公開意義 | 本倉庫對標 |
 |---|---|---|
 | **SOLID** | 實體建立／修改（擠出、倒圓、倒角、布林、抽殼…） | 主路徑：`safe.py` + 歷史／草圖／關節 |
-| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | 未對標（排除） |
-| **MESH** | 網格修復／減面／轉換等 | 排除（鑲嵌僅顯示） |
-| **SHEET METAL** | 鈑金 | 排除 |
+| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | Historical v3 comparison did not map full Fusion parity; current documented support is in [`usage.md`](../usage.md) |
+| **MESH** | 網格修復／減面／轉換等 | Historical v3 comparison was limited; current documented mesh workflows are in [`usage.md`](../usage.md) |
+| **SHEET METAL** | 鈑金 | Not assessed as a current exclusion by this historical comparison; consult [`usage.md`](../usage.md) |
 | **TOOLS** | 外掛／公用工具 | 排除 |
 
 ---
@@ -59,7 +61,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | Create | Extrude、Revolve、Sweep、Loft、Box… | `features.extrudeFeatures` 等 | `safe.extrude`／`revolve`／`sweep`／`loft`／`box`… |
 | Modify | Fillet、Chamfer、Hole、Pattern、Shell、Combine、Press Pull… | `filletFeatures`／`chamferFeatures`／`holeFeatures`／pattern／`shellFeatures`／`combineFeatures`／`moveFeatures` | `safe.fillet_*`／`chamfer_*`／`hole`／`pattern_*`／`shell`／`boolean_*`／`press_pull` |
 | Construct | Offset Plane、Axis、Point | construction 物件 | `safe.work_plane`／`work_axis`／`work_point`… |
-| Assemble | Joint、As-Built Joint、Drive | Joint（七種） | `scripts/phase5/joints.py` |
+| Assemble | Joint、As-Built Joint、Drive、Motion Link | Joint（七種）＋限制／連動 | `scripts/phase5/joints.py`（多元件／limits／motion link） |
 
 草圖不是「面板上的一次性繪圖」：`Sketches.add(planarEntity)` 建立可重播的 Sketch 物件；輪廓再交給 `extrudeFeatures.addSimple`／`add` 變成 ExtrudeFeature。本倉庫對應：草圖是歷史重播節點（時間軸），擠出／旋轉只呼叫 `safe.py`。
 
@@ -75,16 +77,21 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | **Chamfer** | `chamferFeatures` | **`chamfer_own_edges`／`chamfer_by_ids`（已接）** | **已清** |
 | Shell／平面切割／Press Pull／Mirror | shell／split／move／mirror Features | 已有；usd→OCCT 以面重建／原語捷徑補橋 | 已清 silent cut／轉換缺口 |
 | **Loft／Hole／Pattern** | `loftFeatures`／`holeFeatures`／pattern Features | **`loft`／`hole`／`pattern_rectangular`／`pattern_circular`（已接）** | **已清** |
-| SURFACE／MESH 工具 | 對應分頁 panels | 無 | 排除 |
-| **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／**樣條**／**投影邊**；重合／水平垂直／平行／相切／線性／徑向 | **樣條／投影已清**；等式變數後期 |
-| 時間軸特徵樹 | Feature 可編輯／失敗停步 | 指令 DAG＋時間軸列表；非完整 Fusion 特徵樹 | 有意縮範圍 |
+| SURFACE／MESH 工具 | 對應分頁 panels | Historical v3 comparison only; consult `usage.md` for current workflows | No current-scope claim |
+| **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／弧／矩形／多邊形／樣條／投影／建構；重合／水平垂直／平行／相切／線性／徑向／**同心**／**相等**；等式變數；剩餘 DOF／衝突約束 | **草圖約束已清** |
+| **草圖編輯** | Trim／Extend／Offset／Fillet／Mirror | **Trim／Extend** 線段至交點；**Offset** 封閉輪廓；**草圖倒圓**；**Mirror** 跨建構線（軸上點焊接） | **草圖編輯已清** |
+| **參數表／特徵運算式** | User Parameters / 特徵參數引用 | 文件級參數表（新增／改名／改值重播）；擠出距離／倒圓半徑／Pattern 數量等可填 `d1*2` | **參數化加深已清**（跨零件變數／完整 Fusion 參數 UI 仍不做） |
+| **時間軸特徵樹** | Feature 可編輯／失敗停步 | 指令 DAG＋時間軸：**可改已提交參數並重播**；語意面／邊 query 跨上游編輯仍命中；失敗停步＋`failed_at`／last-good | **可編輯時間軸已清**（完整 Fusion 特徵樹 UI／rollback 分支仍不做） |
 | 工作特徵 | construction planes／axes／points | phase4 齊全 | 無重大落差 |
-| Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**（`JointModelSpherical`＋`rotX/Y/Z`） | **Ball 3-DOF 已清** |
+| Rigid／Revolute／Slider／Cylindrical／**Ball** | Joint reference 七種之一 | phase5 開鏈 FK＋UsdPhysics；**Ball 三軸 RPY Drive**；**多關節 `drive_sequence`／motion study `arm_reach`** | **Ball 3-DOF＋Drive 序列已清** |
+| **多元件／關節限制／Motion link** | 多 Component＋Joint limits＋Motion Link | **各自時間軸元件**→`assembly_from_components`；**Drive 超限即停**；**比例連動**（齒輪比 demo） | **組裝加深已清**（閉環／接觸仍不做） |
+| **STEP／STL／USD 匯出** | 匯出實體／場景 | **OCCT STEP／STL**（讀回體積一致）；**USD＋UsdPhysics 關節**（可 `usdview`） | **匯出已清**（完整 `.f3d` 仍不做） |
+| 文件存檔／再開 | Design document / `.f3d` | **Session JSON**（時間軸指令日誌 Save／Open；重播經 `safe.py`） | **session 存開已清**（完整 `.f3d` 不做） |
 | **Pin-Slot** | 旋轉＋沿**不同**軸平移 | **`pin_slot`：RZ＋PX（已接）** | **已清** |
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、草圖樣條／投影邊、Ball 三自由度、Pin-Slot／Planar，以及限制範圍內的多實體 Combine；曲面／網格／鈑金／CAM／工程圖與完整特徵樹仍不在範圍，亦不宣稱 Fusion 等同。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本文件記錄的是 2026-11-24 的 owner 比較，不是目前倉庫能力或驗收範圍的權威來源；請以 [`usage.md`](../usage.md) 為準。本倉庫不宣稱 Fusion 等同。
 
 ---
 

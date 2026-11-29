@@ -110,6 +110,33 @@ class ParameterAcceptanceTests(unittest.TestCase):
             lambda: self.set_rows(parameter("width", "height"), parameter("height", "width")), "cycle"
         )
 
+    def test_owner_raw_expression_updates_cached_dependency_without_rebuilding_unrelated_primitive(self):
+        self.session.parameters_action("set", {"name": "length", "expr": "10"})
+        dependent = self.session.apply("box", {"length": "length", "width": 4, "height": 3})["active_body_id"]
+        unrelated = self.session.apply("box", {
+            "origin": [30, 0, 0], "length": 5, "width": 3, "height": 2, "new_body": True,
+        })["active_body_id"]
+        dag = self.session.dag
+        baseline_counts = dict(dag.node_evaluations)
+        edits = 0
+
+        def assert_cached_replay(expression, expected_length):
+            nonlocal edits
+            self.session.parameters_action("set", {"name": "length", "expr": expression})
+            edits += 1
+            self.assertAlmostEqual(dag.bodies[dependent].volume(), expected_length * 4 * 3, places=6)
+            self.assertAlmostEqual(dag.bodies[unrelated].volume(), 5 * 3 * 2, places=6)
+            self.assertEqual(dag.node_evaluations.get(dependent), baseline_counts[dependent] + edits)
+            self.assertEqual(dag.node_evaluations.get(unrelated), baseline_counts[unrelated])
+            rebuilt = viewer.HistoryDAG(dag.safe)
+            rebuilt.load_definitions(viewer._history_definitions(dag), active_body_id=dag.active_body_id)
+            self.assertAlmostEqual(rebuilt.bodies[dependent].volume(), dag.bodies[dependent].volume(), places=6)
+            self.assertAlmostEqual(rebuilt.bodies[unrelated].volume(), dag.bodies[unrelated].volume(), places=6)
+
+        assert_cached_replay("8 + 4", 12)
+        assert_cached_replay("7 * 2", 14)
+        self.assertEqual(dag.document_parameters()["length"]["expression"], "7 * 2")
+
     def test_fx_param_timeline_text_parameters(self):
         self.set_rows(parameter("PART_CODE", "P-01", "", "text"), parameter("SERIAL", "0007", "", "text"))
         self.rectangle(10, 10)
@@ -666,6 +693,44 @@ class ParameterAcceptanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "combine references missing body ids"):
                 self.aspect_entry(action, ident, {**value, "suppressed": [tool]}, **extra)
             self.assertEqual(self.session.save_document_to_backup(), saved)
+
+    def test_owner_parameter_dialect_renames_dependencies_transactionally(self):
+        self.session.parameters_action("set", {"name": "width", "expr": "20"})
+        result = self.session.apply("box", {"length": "width", "width": 10, "height": 10})
+        body_id = result["active_body_id"]
+        before_volume = self.volume(body_id)
+        node_id = self.session.dag.order[-1]
+        self.session.parameters_action("rename", {"old": "width", "new": "span"})
+        self.assertEqual(self.session.dag.nodes[node_id].params["length"], "span")
+        self.assertAlmostEqual(self.volume(body_id), before_volume, places=6)
+        self.assert_rejected_without_change(
+            lambda: self.session.parameters_action("delete", {"name": "span"}),
+            "undefined|missing|unknown",
+        )
+        self.assert_rejected_without_change(
+            lambda: self.session.parameters_action("set", {"name": "span", "value": 10, "expr": "11"}),
+            "exactly one",
+        )
+
+    def test_owner_parameter_dialect_uses_owner_row_types(self):
+        expression = self.session.parameters_action("set", {"name": "owner_span", "expr": "2 + 3"})
+        self.assertIsInstance(expression["parameters"], list)
+        self.assertEqual(expression["parameters_eval"], {"owner_span": 5.0})
+        self.assertIsNone(expression["parameters_error"])
+        expr_row = next(row for row in expression["parameters"] if row["name"] == "owner_span")
+        self.assertEqual(set(expr_row), {"name", "value", "expr", "evaluated"})
+        self.assertIsNone(expr_row["value"])
+        self.assertEqual(expr_row["expr"], "2 + 3")
+        self.assertIs(type(expr_row["evaluated"]), float)
+        self.assertEqual(expr_row["evaluated"], 5.0)
+
+        numeric = self.session.parameters_action("set", {"name": "owner_height", "value": 7})
+        value_row = next(row for row in numeric["parameters"] if row["name"] == "owner_height")
+        self.assertIs(type(value_row["value"]), float)
+        self.assertEqual(value_row["value"], 7.0)
+        self.assertIsNone(value_row["expr"])
+        self.assertIs(type(value_row["evaluated"]), float)
+        self.assertEqual(numeric["parameters_eval"]["owner_height"], 7.0)
 
     def test_http_parameters_routes(self):
         with patch.object(viewer, "SESSION", self.session):

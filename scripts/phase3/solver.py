@@ -155,6 +155,16 @@ class ConstraintSystem:
     def clear_pins(self) -> None:
         self._pins = []
 
+    def _radial_ids(self) -> list[str]:
+        return list(self.circles.keys()) + list(self.arcs.keys())
+
+    def _radial_bucket(self, rid: str) -> dict[str, Any]:
+        if rid in self.circles:
+            return self.circles[rid]
+        if rid in self.arcs:
+            return self.arcs[rid]
+        raise SolverError(f"unknown radial entity {rid}")
+
     def _var_index(self) -> tuple[list[str], dict[str, int]]:
         names: list[str] = []
         index: dict[str, int] = {}

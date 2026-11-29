@@ -373,8 +373,11 @@
     }
     #history li:last-child { color: var(--text); background: #243140; }
     #history li:last-child::before { border-color: var(--accent); background: var(--accent); }
+    #history li.failed { background: #3a2222; color: #f0c0c0; }
+    #history li.failed::before { border-color: #d06060; background: #d06060; }
     #history .op { color: var(--text); font-weight: 650; font-size: 11px; }
     #history .query { color: var(--muted); font-size: 10px; margin: 2px 0 5px; }
+    #history .fail-note { color: #e09090; font-size: 10px; margin: 2px 0 5px; }
     #history .fields { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
     #history label { display: flex; flex-direction: column; gap: 1px; font-size: 9px; color: var(--muted); }
     #history input {
@@ -447,9 +450,13 @@
       <div class="meta"><span data-i18n="workbench.meta">mm · solids via safe.py</span></div>
       <button id="save-document" type="button"><span data-i18n="workbench.save_document">Save + download</span></button>
       <label class="file-button"><span data-i18n="workbench.open_document">Open</span><input id="open-document" type="file" accept=".cadworkbench.json,application/json,.igs,.iges,.ige,.obj,.stl,.dxf,.dwg,.3dm,.sat,.fbx,.brep" /></label>
+      <button id="session-save" type="button"><span data-i18n="workbench.save_session">Save session</span></button>
+      <label class="file-button"><span data-i18n="workbench.open_session">Open session</span><input id="session-open" type="file" accept=".session.json,application/json" /></label>
       <label class="file-button"><span data-i18n="workbench.open_step">Open STEP</span><input id="open-step" type="file" accept=".step,.stp,application/step,model/step" /></label>
       <label class="locale-label step-scope-select"><span data-i18n="workbench.export_step_scope">Export scope</span><select id="export-step-scope" data-i18n-aria-label="workbench.export_step_scope" aria-label="Export scope"><option value="active" data-i18n-option="workbench.export_step_active">Active body</option><option value="all" data-i18n-option="workbench.export_step_all">All model bodies</option></select></label>
       <button id="export-step" type="button"><span data-i18n="workbench.export_step">Export STEP</span></button>
+      <button id="export-stl" type="button"><span data-i18n="workbench.export_stl">Export STL</span></button>
+      <button id="export-usd" type="button"><span data-i18n="workbench.export_usd">Export USD</span></button>
       <details class="step-info"><summary><span data-i18n="workbench.step_limitations_label">STEP limits</span></summary><p><span data-i18n="workbench.step_limitations">STEP keeps geometry only; assembly structure, names, colors, metadata, and source design history are lost. Placements are flattened. Export includes model bodies only, not assembly components or poses.</span></p></details>
       <button id="recover-document" type="button" disabled data-i18n-title="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it."><span data-i18n="workbench.recover_document">Recover last saved</span></button>
       <span id="document-backup-scope" class="backup-scope" tabindex="0" role="note" data-i18n-title="workbench.document_backup_scope" data-i18n-aria-label="workbench.document_backup_scope" title="Only the latest explicit save is kept on this device; Open does not overwrite it." aria-label="Only the latest explicit save is kept on this device; Open does not overwrite it.">ⓘ</span>
@@ -573,6 +580,7 @@
           <button data-op="extrude" data-i18n-title="workbench.extrude" title="Extrude"><svg><use href="#i-extrude"/></svg><span data-i18n="workbench.extrude">Extrude</span></button>
           <button data-op="revolve" data-i18n-title="workbench.revolve" title="Revolve"><svg><use href="#i-revolve"/></svg><span data-i18n="workbench.revolve">Revolve</span></button>
           <button data-op="sweep" data-i18n-title="workbench.sweep" title="Sweep"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.sweep">Sweep</span></button>
+          <label class="field-row"><span data-i18n="workbench.sweep_preset">Sweep preset</span><select id="sweep-preset" data-i18n-aria-label="workbench.sweep_preset" aria-label="Sweep preset"><option value="L" data-i18n-option="workbench.sweep_preset_l">L</option><option value="straight" data-i18n-option="workbench.sweep_preset_straight">Straight</option><option value="U" data-i18n-option="workbench.sweep_preset_u">U</option><option value="zigzag" data-i18n-option="workbench.sweep_preset_zigzag">Zigzag</option><option value="round_elbow" data-i18n-option="workbench.sweep_preset_round_elbow">Round elbow</option></select></label>
           <button data-op="loft" data-i18n-title="workbench.loft" title="Loft"><svg><use href="#i-sweep"/></svg><span data-i18n="workbench.loft">Loft</span></button>
           <button data-op="contour" data-i18n-title="workbench.contour_extrude" title="Contour extrude"><svg><use href="#i-contour"/></svg><span data-i18n="workbench.contour">Contour</span></button>
           <button id="open-combine-panel" type="button" data-i18n-title="workbench.combine" title="Combine"><svg><use href="#i-bool"/></svg><span data-i18n="workbench.combine">Combine</span></button>
@@ -648,6 +656,11 @@
           <button data-asm="spherical" data-i18n-title="workbench.ball_demo" title="Load ball demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.ball_demo_short">Ball demo</span></button>
           <button data-asm="pin_slot" data-i18n-title="workbench.pin_slot_demo" title="Load pin-slot demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.pin_slot_short">Pin-Slot demo</span></button>
           <button data-asm="planar" data-i18n-title="workbench.planar_demo" title="Load planar demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.planar_demo">Planar demo</span></button>
+          <button id="asm-arm" data-asm="arm" data-i18n-title="workbench.arm_demo" title="Load arm demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.arm_demo">Arm demo</span></button>
+          <button id="asm-multi" data-asm="multi" data-i18n-title="workbench.multi_demo" title="Load multi-joint demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.multi_demo">Multi demo</span></button>
+          <button id="asm-gears" data-asm="gears" data-i18n-title="workbench.gears_demo" title="Load gear demo"><svg><use href="#i-joint"/></svg><span data-i18n="workbench.gears_demo">Gears demo</span></button>
+          <button id="asm-new-part" data-asm="new_component" data-i18n-title="workbench.new_part" title="Create a new part"><svg><use href="#i-box"/></svg><span data-i18n="workbench.new_part">New Part</span></button>
+          <button id="asm-motion" data-asm="motion_study" data-i18n-title="workbench.motion_study" title="Run a motion study"><svg><use href="#i-drive"/></svg><span data-i18n="workbench.motion_study">Motion study</span></button>
           <button id="asm-drive" type="button" data-i18n-title="workbench.drive_selected" title="Drive the selected joint"><svg><use href="#i-drive"/></svg><span data-i18n="workbench.drive_selected_short">Drive selected</span></button>
         </div>
       </div>
@@ -797,6 +810,7 @@
         <h2 id="export-heading"><span data-i18n="workbench.exchange_export">Export</span></h2>
         <label><span data-i18n="workbench.exchange_format">Format</span><select id="export-format">
           <option value="stl">STL</option><option value="obj">OBJ</option><option value="3mf">3MF</option><option value="iges">IGES</option><option value="usdz">USDZ</option>
+          <option value="usd" data-i18n-option="workbench.export_usd">USD assembly</option>
           <option value="step" data-i18n-option="workbench.exchange_step">STEP</option>
           <option value="dxf" data-i18n-option="workbench.exchange_design_dxf">Design DXF</option><option value="sketch-dxf" data-i18n-option="workbench.exchange_sketch_dxf">Sketch DXF</option>
           <option value="dwg">DWG</option>
@@ -1928,6 +1942,7 @@
     let documentStatusRevision = 0;
     const documentRecoveryButton = document.getElementById("recover-document");
     const documentFileInput = document.getElementById("open-document");
+    const sessionFileInput = document.getElementById("session-open");
     const stepFileInput = document.getElementById("open-step");
     const stepExportScope = document.getElementById("export-step-scope");
     const stepExportButton = document.getElementById("export-step");
@@ -3400,7 +3415,7 @@
         axis: ax.name || "—",
         point: pt.name || "—",
       });
-      renderHistory(mesh.history || mesh.log || []);
+      renderHistory(mesh.history || mesh.log || [], mesh.failed_at);
       renderLinkAndStackPanels(mesh);
       updateHistoryButtons(mesh);
       document.querySelectorAll("button[data-op]").forEach((b) => {
@@ -4064,6 +4079,13 @@
       return value;
     }
 
+    function parseParamInput(raw) {
+      const text = String(raw ?? "").trim();
+      if (text === "") return 0;
+      if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text)) return Number(text);
+      return text;
+    }
+
     function collectParams(li, node) {
       const params = {};
       let valid = true;
@@ -4201,7 +4223,7 @@
     }
 
     const modelingFailures = new Map();
-    function renderHistory(nodes) {
+    function renderHistory(nodes, failedAt = null) {
       const list = document.getElementById("history");
       const suppressed = new Set(current?.configuration_aspects?.active?.suppressed || []);
       list.innerHTML = "";
@@ -4209,6 +4231,10 @@
         const li = document.createElement("li");
         li.dataset.id = node.id;
         li.dataset.featureSelectable = String(filterState.enabled_kinds.includes("feature"));
+        if (failedAt?.id === node.id) {
+          li.classList.add("failed");
+          li.setAttribute("aria-current", "step");
+        }
         li.tabIndex = 0;
         const selectFeature = () => {
           if (!workbenchBusy && !pressPullPending && filterState.enabled_kinds.includes("feature")) {
@@ -4867,21 +4893,22 @@
     function paintSelection(sel) {
       if (!faceMesh || !current) return;
       const colors = faceMesh.geometry.getAttribute("color");
-      if (!colors) return;
       const appearance = current.configuration_aspects?.active?.appearance?.color;
       const color = appearance ? new THREE.Color(appearance) : { r: 0.54, g: 0.64, b: 0.72 };
-      for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
-      if (sel && sel.kind === "face") {
-        const ids = current.tri_face_ids || [];
-        for (let t = 0; t < ids.length; t++) {
-          if (ids[t] !== sel.id) continue;
-          for (let k = 0; k < 3; k++) {
-            const vi = current.indices[t * 3 + k];
-            colors.setXYZ(vi, 0.92, 0.74, 0.32);
+      if (colors) {
+        for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
+        if (sel && sel.kind === "face") {
+          const ids = current.tri_face_ids || [];
+          for (let t = 0; t < ids.length; t++) {
+            if (ids[t] !== sel.id) continue;
+            for (let k = 0; k < 3; k++) {
+              const vi = current.indices[t * 3 + k];
+              colors.setXYZ(vi, 0.92, 0.74, 0.32);
+            }
           }
         }
+        colors.needsUpdate = true;
       }
-      colors.needsUpdate = true;
       edgeLines.forEach((line) => {
         line.material.color.setHex(
           sel && sel.kind === "edge" && line.userData.edgeId === sel.id ? 0xf0c040 : 0x1a1e24
@@ -6503,6 +6530,42 @@
       }
     });
 
+    document.getElementById("session-save").addEventListener("click", async () => {
+      if (workbenchBusy) return;
+      setWorkbenchBusy(true);
+      try {
+        const saved = await post("/api/session/save", {});
+        setStatus("workbench.status_session_saved", { path: saved.session_path || "session.json" });
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    });
+
+    sessionFileInput.addEventListener("change", async (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file || workbenchBusy) return;
+      event.target.value = "";
+      if (file.size > 16 * 1024 * 1024) {
+        surfaceFailure({ code: "document_too_large" });
+        return;
+      }
+      setWorkbenchBusy(true);
+      try {
+        const session = JSON.parse(await file.text());
+        const loaded = await post("/api/session/open", { session });
+        closeCreationPanels();
+        showLoadedDocument(loaded);
+        renderDocumentStatus(loaded.document_status);
+        setStatus("workbench.status_session_opened");
+      } catch (err) {
+        surfaceFailure(err.payload, err.message);
+      } finally {
+        setWorkbenchBusy(false);
+      }
+    });
+
     stepFileInput.addEventListener("change", async (event) => {
       const file = event.target.files && event.target.files[0];
       if (!file || workbenchBusy) return;
@@ -6940,6 +7003,12 @@
         b.addEventListener("click", () => openSolidPatternPanel(b.dataset.op));
         return;
       }
+      if (b.dataset.op === "sweep") {
+        b.addEventListener("click", () => apply("sweep", {
+          preset: document.getElementById("sweep-preset").value,
+        }));
+        return;
+      }
       if (["sketch_extrude", "sketch_revolve"].includes(b.dataset.op)) {
         b.addEventListener("click", () => openProfilePanel(b.dataset.op));
         return;
@@ -7331,7 +7400,10 @@
       setWorkbenchBusy(true);
       setStatus("workbench.status_running_assembly", { action: actionLabel(body.action) });
       try {
-        show(await post("/api/assembly", body));
+        const result = await post("/api/assembly", body);
+        show(result);
+        const stopped = result.assembly && result.assembly.drive_stopped;
+        if (stopped) setStatus("workbench.status_drive_stopped", { joint: stopped.joint || "—", at: stopped.at ?? "—" });
       } catch (err) {
         surfaceFailure(err.payload, err.message);
       } finally {
@@ -7736,9 +7808,6 @@
     toolFields.addEventListener("input", updateSketchToolPreview);
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") clearSketchTool(); });
     document.getElementById("sketch-entity-ids").addEventListener("input", prefillSketchToolEntities);
-    document.getElementById("sk-project").addEventListener("click", async () => {
-      document.querySelector('[data-sketch-tool="project"]').click();
-    });
     document.querySelectorAll("button[data-constrain]").forEach((b) => {
       b.addEventListener("click", () => constrain(b.dataset.constrain));
     });

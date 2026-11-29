@@ -52,6 +52,12 @@ SOLVER_PATH = HERE.parent / "phase3" / "solver.py"
 JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
 KINEMATICS_PATH = HERE.parent / "phase5" / "kinematics.py"
 STATIC = HERE / "static"
+SESSIONS_DIR = HERE / "sessions"
+DEFAULT_SESSION_PATH = SESSIONS_DIR / "session.json"
+EXPORTS_DIR = HERE / "exports"
+DEFAULT_STEP_PATH = EXPORTS_DIR / "part.step"
+DEFAULT_STL_PATH = EXPORTS_DIR / "part.stl"
+DEFAULT_USD_PATH = EXPORTS_DIR / "assembly.usda"
 
 
 def _load_module(name: str, path: Path):
@@ -103,8 +109,8 @@ SKETCH_TOOL_ACTIONS = {
     "text_on_path": {"text": "text", "path": "id", "height": "number", "font": "font?"},
     "construction_toggle": {"ids": "ids"},
     "centerline": {"a": "point", "b": "point"},
-    "trim": {"entity_id": "id", "pick": "point"},
-    "extend": {"entity_id": "id", "endpoint": "endpoint?"},
+    "trim": {"entity_id": "id", "pick": "point", "cutter_id": "id?"},
+    "extend": {"entity_id": "id", "endpoint": "endpoint?", "cutter_id": "id?"},
     "break_curve": {"entity_id": "id", "at": "point?"},
     "fillet": {"first": "id", "second": "id", "radius": "number"},
     "chamfer_equal": {"first": "id", "second": "id", "distance": "number"},
@@ -485,7 +491,7 @@ def _validate_document_envelope(document: dict) -> tuple[int, str]:
         allowed |= {"undo_redo", "integrity"}
         allowed.update(("active_body_id", "link_source_id"))
     if version == DOCUMENT_VERSION:
-        allowed.add("kinematics")
+        allowed.update(("kinematics", "compatibility"))
     if not required.issubset(document) or set(document) - allowed:
         raise DocumentError("invalid_document", "document has missing or unsupported fields")
     if version == LEGACY_DOCUMENT_VERSION:
@@ -596,6 +602,10 @@ def _identifier(value, label: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value):
         raise ValueError(f"{label} must be a 1–64 character identifier")
     return value
+
+
+def _legacy_component_id(name: str) -> str:
+    return "part_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
 
 
 def _finite_number(value, label: str) -> float:
@@ -815,6 +825,48 @@ def _validate_document_shapes(document: dict) -> None:
         and type(document["active_body_id"]) is not str
     ):
         raise DocumentError("invalid_document", "active_body_id must be a string or null")
+    if "compatibility" in document:
+        extension = document["compatibility"]
+        if document.get("version") != DOCUMENT_VERSION or type(extension) is not dict:
+            raise DocumentError("invalid_document", "compatibility extension has an unsupported version or shape")
+        if extension.get("version") == 1:
+            if set(extension) != {"version", "session"} or type(extension.get("session")) is not dict:
+                raise DocumentError("invalid_document", "compatibility extension has an unsupported version or shape")
+            try:
+                Session().import_session(extension["session"])
+            except Exception as exc:
+                raise DocumentError("invalid_document", f"compatibility session is invalid: {exc}") from exc
+        elif extension.get("version") == 2:
+            if set(extension) != {"version", "next_id", "selection", "active_component"}:
+                raise DocumentError("invalid_document", "compatibility metadata has an unsupported shape")
+            if type(extension["next_id"]) is not int or not 1 <= extension["next_id"] < 10**63:
+                raise DocumentError("invalid_document", "compatibility next_id must be a positive integer")
+            if extension["selection"] is not None and type(extension["selection"]) is not dict:
+                raise DocumentError("invalid_document", "compatibility selection must be an object or null")
+            active = extension["active_component"]
+            if active is not None and (type(active) is not str or not active.strip() or len(active) > 100):
+                raise DocumentError("invalid_document", "compatibility active_component is invalid")
+        elif extension.get("version") == 3:
+            if set(extension) != {"version", "next_id", "selection", "active_component", "components"}:
+                raise DocumentError("invalid_document", "compatibility metadata has an unsupported shape")
+            if type(extension["next_id"]) is not int or not 1 <= extension["next_id"] < 10**63:
+                raise DocumentError("invalid_document", "compatibility next_id must be a positive integer")
+            if extension["selection"] is not None and type(extension["selection"]) is not dict:
+                raise DocumentError("invalid_document", "compatibility selection must be an object or null")
+            active = extension["active_component"]
+            if active is not None and (type(active) is not str or not active.strip() or len(active) > 100):
+                raise DocumentError("invalid_document", "compatibility active_component is invalid")
+            components = extension["components"]
+            if type(components) is not dict or len(components) > MAX_COMPONENTS:
+                raise DocumentError("invalid_document", "compatibility component metadata is invalid")
+            for pid, state in components.items():
+                if (type(pid) is not str or type(state) is not dict
+                        or set(state) != {"next_id", "selection"}
+                        or type(state["next_id"]) is not int or not 1 <= state["next_id"] < 10**63
+                        or (state["selection"] is not None and type(state["selection"]) is not dict)):
+                    raise DocumentError("invalid_document", "compatibility component metadata has an invalid shape")
+        else:
+            raise DocumentError("invalid_document", "compatibility extension has an unsupported version or shape")
     if type(document.get("material")) is not dict or set(document["material"]) != material_keys:
         raise DocumentError("invalid_document", "document material has an invalid shape")
     if type(document.get("history")) is not list or len(document["history"]) > 1000 or any(
@@ -846,12 +898,18 @@ def _validate_document_shapes(document: dict) -> None:
     if assembly is None:
         return
     assembly_keys = {"name", "root", "parts", "joints"}
-    if type(assembly) is not dict or set(assembly) not in (assembly_keys, assembly_keys | {"joint_origins"}):
+    optional_assembly = {"joint_origins", "motion_links"}
+    if type(assembly) is not dict or set(assembly) - (assembly_keys | optional_assembly) or not assembly_keys <= set(assembly):
         raise DocumentError("invalid_document", "assembly definition has an invalid shape")
     origins = assembly.get("joint_origins", [])
     if (type(origins) is not list or len(origins) > MAX_ASSEMBLY_JOINTS
             or any(type(row) is not dict or set(row) != {"id", "xyz"} for row in origins)):
         raise DocumentError("invalid_document", "assembly joint origins have an invalid shape")
+    motion_links = assembly.get("motion_links", [])
+    if (type(motion_links) is not list or len(motion_links) > MAX_ASSEMBLY_JOINTS
+            or any(type(row) is not dict or set(row) != {"driver", "driven", "ratio", "offset"}
+                   for row in motion_links)):
+        raise DocumentError("invalid_document", "assembly motion links have an invalid shape")
     if type(assembly.get("parts")) is not list or len(assembly["parts"]) > MAX_COMPONENTS or any(
         type(part) is not dict or set(part) != {"id", "local_from_joint"}
         for part in assembly["parts"]
@@ -879,6 +937,9 @@ DEMO_BOXES = {
     "spherical": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
     "pin_slot": {"base": (10.0, 10.0, 2.0), "arm": (8.0, 2.0, 2.0)},
     "planar": {"base": (10.0, 10.0, 2.0), "plate": (4.0, 3.0, 1.0)},
+    "arm": {"base": (10.0, 10.0, 2.0), "upper": (8.0, 2.0, 2.0), "fore": (3.0, 2.0, 2.0)},
+    "multi": {"base": (12.0, 8.0, 2.0), "arm_a": (6.0, 2.0, 2.0), "arm_b": (5.0, 2.0, 2.0)},
+    "gears": {"base": (14.0, 6.0, 2.0), "gear_a": (4.0, 2.0, 2.0), "gear_b": (4.0, 2.0, 2.0)},
 }
 
 
@@ -921,6 +982,11 @@ class Session:
         self._persist_active_body_selection = False
         self.components: dict[str, dict] = {}
         self.component_bodies: dict[str, object] = {}
+        self._legacy_component_histories: dict[str, dict] = {}
+        self._compatibility_component_state: dict[str, dict] = {}
+        self.active_component: str | None = "Part1"
+        self._legacy_assembly_state: dict | None = None
+        self.compatibility_extension: dict | None = None
         self._surface_measurement = None
         self._measurement_cache: dict[int, dict] = {}
         self.selection_filters = _selection.FilterState()
@@ -1079,6 +1145,11 @@ class Session:
             "persist_active_body_selection": self._persist_active_body_selection,
             "components": copy.deepcopy(self.components),
             "component_bodies": dict(self.component_bodies),
+            "legacy_component_histories": copy.deepcopy(self._legacy_component_histories),
+            "compatibility_component_state": copy.deepcopy(self._compatibility_component_state),
+            "active_component": self.active_component,
+            "legacy_assembly_state": copy.deepcopy(self._legacy_assembly_state),
+            "compatibility_extension": copy.deepcopy(self.compatibility_extension),
         }
         self._modeling_command_depth = 1
         try:
@@ -1147,6 +1218,11 @@ class Session:
         self._persist_active_body_selection = snapshot["persist_active_body_selection"]
         self.components = snapshot["components"]
         self.component_bodies = snapshot["component_bodies"]
+        self._legacy_component_histories = snapshot["legacy_component_histories"]
+        self._compatibility_component_state = snapshot["compatibility_component_state"]
+        self.active_component = snapshot["active_component"]
+        self._legacy_assembly_state = snapshot["legacy_assembly_state"]
+        self.compatibility_extension = snapshot["compatibility_extension"]
         if error is not None:
             self.dag.last_error = error
 
@@ -1560,6 +1636,109 @@ class Session:
 
     @_session_locked
     def parameters_action(self, action: str, data: dict) -> dict:
+        if action in ("list", "set", "rename", "delete"):
+            def owner_rows(*, definitions=False):
+                fields = ("name", "type", "unit", "expression") if definitions else None
+                return [
+                    ({"name": name, **{key: copy.deepcopy(row[key]) for key in fields if key != "name"}}
+                     if fields else {"name": name, **copy.deepcopy(row)})
+                    for name, row in self.dag.document_parameters().items()
+                ]
+
+            def owner_payload():
+                rows = []
+                evaluated = {}
+                error = None
+                try:
+                    definitions = self.dag.document_parameters()
+                except Exception as exc:
+                    definitions = {}
+                    error = str(exc)
+                for name, definition in sorted(definitions.items()):
+                    expression = definition.get("expression")
+                    value = None
+                    expr = None
+                    evaluated_value = None
+                    if definition.get("type") == "number":
+                        if isinstance(expression, str):
+                            expr = expression
+                        else:
+                            value = float(expression)
+                        if definition.get("value") is not None:
+                            evaluated_value = float(definition["value"])
+                            evaluated[name] = evaluated_value
+                    else:
+                        value = expression
+                    rows.append({
+                        "name": name,
+                        "value": value,
+                        "expr": expr,
+                        "evaluated": evaluated_value,
+                    })
+                payload = self.payload()
+                payload.update({
+                    "parameters": rows,
+                    "parameters_eval": evaluated,
+                    "parameters_error": error,
+                })
+                return payload
+
+            if action == "list":
+                return owner_payload()
+            elif action == "set":
+                name = data.get("name")
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                    raise _hist.ParameterError("name", "parameter name must be an ASCII identifier")
+                if ("value" in data) == ("expr" in data):
+                    raise _hist.ParameterError("expression", "set requires exactly one of value or expr")
+                expression = data.get("expr", data.get("value"))
+                if isinstance(expression, bool) or not isinstance(expression, (str, int, float)):
+                    raise _hist.ParameterError("expression", "parameter expression must be a number or string")
+                rows = owner_rows(definitions=True)
+                existing = next((row for row in rows if row["name"] == name), None)
+                row = {"name": name, "type": "number", "unit": "", "expression": expression}
+                if existing is None:
+                    rows.append(row)
+                else:
+                    existing.update(row)
+                self._run_modeling_command(lambda: self.dag.update_parameters(rows=rows))
+                rows = owner_rows(definitions=True)
+            elif action == "rename":
+                old, new = data.get("old"), data.get("new")
+                if not isinstance(old, str) or not isinstance(new, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", new):
+                    raise _hist.ParameterError("name", "rename requires valid old and new names")
+                rows = owner_rows(definitions=True)
+                if not any(row["name"] == old for row in rows):
+                    raise _hist.ParameterError("name", f"unknown parameter {old!r}")
+                if any(row["name"] == new for row in rows):
+                    raise _hist.ParameterError("duplicate", f"duplicate parameter {new!r}")
+                rows = [{**row, "name": new if row["name"] == old else row["name"],
+                         "expression": re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])", new, row["expression"])
+                         if isinstance(row.get("expression"), str) else row.get("expression")}
+                        for row in rows]
+                def rename_dependencies():
+                    for node in self.dag.nodes.values():
+                        def rename(value, key=""):
+                            if isinstance(value, dict):
+                                return {k: rename(v, k) for k, v in value.items()}
+                            if isinstance(value, list):
+                                return [rename(v, key) for v in value]
+                            if isinstance(value, str) and (key in ("expr", "expression") or key in _hist.EDITABLE.get(node.op, ())):
+                                return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])", new, value)
+                            return value
+                        node.params = rename(node.params)
+                    self.dag.update_parameters(rows=rows)
+                self._run_modeling_command(rename_dependencies)
+                rows = owner_rows(definitions=True)
+            else:
+                name = data.get("name")
+                rows = owner_rows(definitions=True)
+                if not any(row["name"] == name for row in rows):
+                    raise _hist.ParameterError("name", f"unknown parameter {name!r}")
+                rows = [row for row in rows if row["name"] != name]
+                self._run_modeling_command(lambda: self.dag.update_parameters(rows=rows))
+                rows = owner_rows(definitions=True)
+            return owner_payload()
         if action in ("configure_aspects", "put_configuration_asset", "put_theme_variant"):
             def configure_aspects():
                 self.dag.configure_aspect_entry(action, data)
@@ -1649,6 +1828,11 @@ class Session:
         self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
+        self._legacy_component_histories = {}
+        self._compatibility_component_state = {}
+        self.active_component = "Part1"
+        self._legacy_assembly_state = None
+        self.compatibility_extension = None
         self.material = dict(DEFAULT_MATERIAL)
         self.link_source_id = None
         self._surface_measurement = None
@@ -1687,6 +1871,12 @@ class Session:
         data = dict(data or {})
         if action.startswith("kin_"):
             return self._kinematics_action(action[4:], data)
+        if action == "commit_component":
+            return self.commit_component(data.get("name"))
+        if action == "new_component":
+            return self.new_component(data.get("name"))
+        if action == "assemble_components":
+            return self.assemble_components(data)
         if action in _joints.DEMOS:
             self.assembly = _joints.demo(action)
             self._set_demo_components(action)
@@ -1711,6 +1901,16 @@ class Session:
             self.components = components
             self._mark_document_modified()
             return self.payload()
+        if action == "motion_study":
+            name = str(data.get("name") or "arm_reach")
+            candidate = self.assembly if self.assembly is not None and self.assembly.name == "arm" else _joints.demo_arm()
+            steps = data.get("steps") or _joints.motion_study(name)
+            candidate.drive_sequence(steps)
+            self.assembly = candidate
+            self._mark_document_modified()
+            payload = self.payload()
+            payload["motion_study"] = name
+            return payload
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
         if action == "check_static_interference":
@@ -1739,8 +1939,48 @@ class Session:
             else:
                 start, end = data.get("start", 0.0), data.get("end", 90.0)
             drive_options = {"axis": data["axis"]} if "axis" in data else {}
+            if "slide" in data:
+                drive_options["slide"] = data["slide"]
+            if "slide_y" in data:
+                drive_options["slide_y"] = data["slide_y"]
+            if joint.kind != "spherical" and (
+                (data.get("axis") in {"slide", "slide_x"} and "slide" in data)
+                or (data.get("axis") == "slide_y" and "slide_y" in data)
+            ):
+                drive_options.pop("axis", None)
             steps = data.get("steps", 8)
             self.assembly.drive(jid, start, end, steps, **drive_options)
+            self._mark_document_modified()
+            return self.payload()
+        if action == "drive_sequence":
+            steps = data.get("steps")
+            if not steps:
+                raise JointError("drive_sequence needs steps")
+            normalized_steps = copy.deepcopy(steps)
+            for step in normalized_steps:
+                if type(step) is not dict:
+                    continue
+                joint = self.assembly.joints.get(step.get("joint"))
+                if joint is not None and joint.kind != "spherical" and (
+                    (step.get("axis") in {"slide", "slide_x"} and "slide" in step)
+                    or (step.get("axis") == "slide_y" and "slide_y" in step)
+                ):
+                    step.pop("axis", None)
+            self.assembly.drive_sequence(normalized_steps)
+            self._mark_document_modified()
+            return self.payload()
+        if action == "set_limits":
+            jid = str(data.get("joint") or "")
+            self.assembly.set_limits(jid, lower=data.get("lower"), upper=data.get("upper"))
+            self._mark_document_modified()
+            return self.payload()
+        if action == "motion_link":
+            self.assembly.add_motion_link(
+                str(data.get("driver") or ""),
+                str(data.get("driven") or ""),
+                ratio=float(data.get("ratio", 1.0)),
+                offset=float(data.get("offset", 0.0)),
+            )
             self._mark_document_modified()
             return self.payload()
         if action == "set_q":
@@ -2235,7 +2475,7 @@ class Session:
         self._surface_measurement = None
         return self.payload()
 
-    def _set_demo_components(self, kind: str) -> None:
+    def _demo_components(self, kind: str) -> tuple[dict, dict]:
         components: dict[str, dict] = {}
         bodies = {}
         for pid, dims in DEMO_BOXES[kind].items():
@@ -2261,8 +2501,11 @@ class Session:
                 "history": history,
             }
             bodies[pid] = dag.body
-        self.components = components
-        self.component_bodies = bodies
+        return components, bodies
+
+    def _set_demo_components(self, kind: str) -> None:
+        self.components, self.component_bodies = self._demo_components(kind)
+        self._compatibility_component_state = {}
         self._measurement_cache = {}
 
     def _pose_from_definition(self, value):
@@ -2284,6 +2527,8 @@ class Session:
     def _build_assembly(self, definition: dict, components: dict, bodies: dict):
         if not isinstance(definition, dict):
             raise ValueError("assembly must be an object")
+        if set(definition) - {"joint_origins", "name", "root", "parts", "joints", "motion_links"}:
+            raise ValueError("assembly contains unsupported fields")
         name = definition.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ValueError("assembly name must contain 1–100 characters")
@@ -2373,6 +2618,13 @@ class Session:
                     assembly.set_q(jid, target, slide=slide, slide_y=slide_y)
                 else:
                     assembly.set_q(jid, target)
+        motion_links = definition.get("motion_links", [])
+        if not isinstance(motion_links, list):
+            raise ValueError("assembly motion_links must be a list")
+        for link in motion_links:
+            if type(link) is not dict or set(link) != {"driver", "driven", "ratio", "offset"}:
+                raise ValueError("assembly motion link has an invalid shape")
+            assembly.add_motion_link(link["driver"], link["driven"], ratio=link["ratio"], offset=link["offset"])
         return assembly
 
     def _body_component(self, body_id):
@@ -2445,6 +2697,9 @@ class Session:
         if body_id not in source.bodies:
             raise ValueError(f"unknown body id {body_id!r}")
         source.select_body(body_id)
+        source._next_id = max(source._next_id, self.dag._next_id)
+        if body_id == self.dag.active_body_id:
+            source.selection = copy.deepcopy(self.dag.selection)
         if source.body is None:
             raise ValueError("the current part has no solid to capture")
         if source.body.kind != "solid":
@@ -2506,6 +2761,14 @@ class Session:
         self.components = proposed_components
         self.component_bodies = proposed_bodies
         self.assembly = proposed_assembly
+        reconstructed = _fresh_dag(component["history"], component.get("body_id"))
+        if source._next_id != reconstructed._next_id or source.selection is not None:
+            self._compatibility_component_state[pid] = {
+                "next_id": source._next_id,
+                "selection": copy.deepcopy(source.selection),
+            }
+        else:
+            self._compatibility_component_state.pop(pid, None)
         self.material = material
         self._measurement_cache = {}
         self._mark_document_modified()
@@ -2701,13 +2964,357 @@ class Session:
     @_session_locked
     def clear_assembly(self) -> dict:
         self.assembly = None
+        self._legacy_assembly_state = None
         self.kinematics = None
         self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
+        self._compatibility_component_state = {}
         self._measurement_cache = {}
         self._mark_document_modified()
         return self.payload()
+
+    @_session_locked
+    def commit_component(self, name: str | None = None) -> dict:
+        name = str(name or self.active_component or "Part1").strip()
+        if not name or len(name) > 100:
+            raise ValueError("component name must contain 1–100 characters")
+        definitions = _history_definitions(self.dag)
+        source = _fresh_dag(definitions, self.dag.active_body_id)
+        source._next_id = max(source._next_id, self.dag._next_id)
+        source.selection = copy.deepcopy(self.dag.selection)
+        if source.body is None or source.body.kind != "solid":
+            raise ValueError("commit_component needs a solid body")
+        pid = _legacy_component_id(name)
+        if pid in self.components:
+            components = copy.deepcopy(self.components)
+            previous = components[pid]
+            components[pid] = {"id": pid, "name": name, "body_id": source.active_body_id,
+                                "material": copy.deepcopy(previous.get("material", self.material)),
+                                "history": _history_definitions(source)}
+            bodies = dict(self.component_bodies)
+            bodies[pid] = source.body
+            definition = self.assembly.definition() if self.assembly else {
+                "name": "Assembly", "root": pid, "parts": [], "joints": []}
+            if not any(part.get("id") == pid for part in definition["parts"]):
+                definition["parts"].append({"id": pid, "local_from_joint": _joints.se3_to_list(_joints.pin.SE3.Identity())})
+            if definition.get("root") not in components:
+                definition["root"] = pid
+            assembly = self._build_assembly(definition, components, bodies)
+            self.components, self.component_bodies, self.assembly = components, bodies, assembly
+        else:
+            component = {"id": pid, "name": name, "material": self.material}
+            if self.assembly is not None:
+                component.update({"parent": self.assembly.root, "kind": "fixed",
+                                  "joint_id": "owner_" + hashlib.sha256(name.encode()).hexdigest()[:20]})
+            self.capture_component(component)
+        canonical = _fresh_dag(_history_definitions(source), source.active_body_id)
+        if source._next_id != canonical._next_id or source.selection is not None:
+            self._compatibility_component_state[pid] = {
+                "next_id": source._next_id,
+                "selection": copy.deepcopy(source.selection),
+            }
+        else:
+            self._compatibility_component_state.pop(pid, None)
+        self._legacy_component_histories[name] = {
+            "name": name,
+        }
+        self.active_component = name
+        self.compatibility_extension = {"version": 2}
+        self._mark_document_modified()
+        return self.payload()
+
+    @_session_locked
+    def new_component(self, name: str | None = None) -> dict:
+        current_name = str(self.active_component or "Part1")
+        next_name = str(name).strip() if name is not None else None
+        if next_name is not None and (not next_name or len(next_name) > 100):
+            raise ValueError("component name must contain 1–100 characters")
+        if next_name is not None and next_name in self._legacy_component_histories and next_name != current_name:
+            raise ValueError(f"component {next_name!r} already exists")
+        if self.dag.body is not None and self.dag.order:
+            self.commit_component(current_name)
+        if next_name is None:
+            next_name = f"Part{len(self._legacy_component_histories) + 1}"
+        self.active_component = next_name
+        self.dag = HistoryDAG()
+        self.dag.reset()
+        self.undo_stack, self.redo_stack = [], []
+        self._surface_measurement = None
+        self._measurement_cache = {}
+        self.compatibility_extension = {"version": 2}
+        self._mark_document_modified()
+        return self.payload()
+
+    @_session_locked
+    def assemble_components(self, data: dict) -> dict:
+        if type(data) is not dict or set(data) - {"action", "name", "root", "joints", "motion_links", "active_name"}:
+            raise ValueError("assemble_components contains unsupported fields")
+        components = copy.deepcopy(self.components)
+        bodies = dict(self.component_bodies)
+        histories = copy.deepcopy(self._legacy_component_histories)
+        active = str(data.get("active_name") or self.active_component or "")
+        if active and active not in histories and self.dag.body is not None:
+            source = _fresh_dag(_history_definitions(self.dag), self.dag.active_body_id)
+            if source.body is None or source.body.kind != "solid":
+                raise ValueError("assemble_components needs a solid active body")
+            pid = _legacy_component_id(active)
+            components[pid] = {"id": pid, "name": active, "material": copy.deepcopy(self.material),
+                               "history": _history_definitions(source)}
+            bodies[pid] = source.body
+            histories[active] = {"name": active}
+        if len(components) < 2:
+            raise ValueError("assemble needs at least two committed components")
+        names_by_id = {component["name"]: pid for pid, component in components.items()}
+        id_by_name = names_by_id
+        names = list(names_by_id)
+        raw_joints = data.get("joints")
+        if not raw_joints:
+            raw_joints = [{"id": f"j{i}", "kind": "revolute", "parent": names[i - 1], "child": child,
+                           "origin": [10.0 * i, 5.0, 1.0], "axis": [0.0, 0.0, 1.0],
+                           "lower": -90.0, "upper": 90.0}
+                          for i, child in enumerate(names[1:], start=1)]
+        joints = []
+        for row in raw_joints:
+            if type(row) is not dict:
+                raise ValueError("assembly joint must be an object")
+            row = copy.deepcopy(row)
+            row["parent"] = id_by_name.get(row.get("parent"), row.get("parent"))
+            row["child"] = id_by_name.get(row.get("child"), row.get("child"))
+            joints.append(row)
+        root_name = data.get("root") or names[0]
+        root = id_by_name.get(root_name, root_name)
+        specs = {pid: {"body": bodies[pid]} for pid in components}
+        assembly = _joints.assembly_from_components(
+            specs, joints, name=str(data.get("name") or "components"), root=root,
+            motion_links=data.get("motion_links"),
+        )
+        self.components, self.component_bodies, self.assembly = components, bodies, assembly
+        self._legacy_component_histories, self.active_component = histories, active or self.active_component
+        self._legacy_assembly_state = None
+        self.compatibility_extension = {"version": 2}
+        self._mark_document_modified()
+        return self.payload()
+
+    @_session_locked
+    def export_session(self) -> dict:
+        if self.kinematics is not None or self.kinematic_components:
+            raise DocumentError(
+                "legacy_export_unsupported",
+                "legacy session export cannot preserve native kinematics; use native document save",
+            )
+        try:
+            data = self.dag.export_session()
+        except HistoryReplayError as exc:
+            raise DocumentError(
+                "legacy_export_unsupported", f"{exc}; use native document save"
+            ) from exc
+        components = copy.deepcopy(self._legacy_component_histories)
+        canonical_components = {}
+        for pid, component in self.components.items():
+            name = component.get("name", component["id"])
+            if name in canonical_components:
+                raise DocumentError("ambiguous_components", f"legacy export cannot map duplicate component name {name!r}")
+            part = _fresh_dag(component["history"], component.get("body_id"))
+            state = self._compatibility_component_state.get(pid)
+            if state:
+                part._next_id = max(part._next_id, state["next_id"])
+                part.selection = copy.deepcopy(state["selection"])
+            row = components.get(name, {"name": name})
+            try:
+                row["history"] = part.export_session()
+            except HistoryReplayError as exc:
+                raise DocumentError(
+                    "legacy_export_unsupported", f"{exc}; use native document save"
+                ) from exc
+            row["volume"] = float(part.body.volume()) if part.body else 0.0
+            canonical_components[name] = row
+        components.update(canonical_components)
+        data["components"] = components
+        data["active_component"] = self.active_component
+        data["assembly"] = copy.deepcopy(self._legacy_assembly_state)
+        if self.assembly is not None:
+            snap = self.assembly.snapshot()
+            data["assembly"] = {
+                "demo": snap.get("name"),
+                "joints": [{key: copy.deepcopy(row.get(key)) for key in
+                            ("id", "target", "slide", "slide_y", "lower", "upper")}
+                           for row in snap.get("joints") or []],
+                "motion_links": copy.deepcopy(self.assembly.motion_links),
+            }
+            if self.assembly.name not in _joints.DEMOS and self.components:
+                data["assembly"].update({"definition_version": 1, "definition": self.assembly.definition()})
+        return data
+
+    @_session_locked
+    def import_session(self, data: dict) -> dict:
+        allowed = {"format", "version", "history", "parameters", "selection", "next_id",
+                   "components", "active_component", "assembly"}
+        if (type(data) is not dict or data.get("format") != "3d_modeling_tool.session"
+                or type(data.get("version")) is not int or data["version"] != 1):
+            raise DocumentError("invalid_session", "unsupported session format or version")
+        if set(data) - allowed:
+            raise DocumentError("unsupported_fields", "session contains unsupported fields")
+        candidate = HistoryDAG()
+        try:
+            candidate.load_session({key: copy.deepcopy(data[key]) for key in
+                                    ("format", "version", "history", "parameters", "selection", "next_id")
+                                    if key in data})
+        except Exception as exc:
+            raise DocumentError("invalid_session", str(exc)) from exc
+        raw_components = data.get("components", {})
+        if type(raw_components) is not dict or len(raw_components) > MAX_COMPONENTS:
+            raise DocumentError("invalid_session", "session components must be a bounded object")
+        components = {}
+        for name, row in raw_components.items():
+            if type(row) is not dict or set(row) - {"name", "history", "volume"} or not {"name", "history"} <= set(row):
+                raise DocumentError("invalid_session", f"component {name!r} has an invalid shape")
+            if type(name) is not str or row["name"] != name or type(row["history"]) is not dict:
+                raise DocumentError("invalid_session", f"component {name!r} has an invalid name or history")
+            part = HistoryDAG()
+            try:
+                part.load_session(row["history"])
+            except Exception as exc:
+                raise DocumentError("invalid_session", f"component {name!r}: {exc}") from exc
+            components[name] = {"name": name, "history": part.export_session(),
+                                "volume": part.body.volume() if part.body else 0.0}
+        active = data.get("active_component")
+        if active is not None and (type(active) is not str or not active.strip() or len(active) > 100):
+            raise DocumentError("invalid_session", "active_component must be a non-empty component name")
+        core_components = {}
+        core_bodies = {}
+        component_state = {}
+        for name, row in components.items():
+            part = HistoryDAG()
+            part.load_session(row["history"])
+            if part.body is not None and part.body.kind == "solid":
+                pid = _legacy_component_id(name)
+                history = _history_definitions(part)
+                core_components[pid] = {"id": pid, "name": name, "material": copy.deepcopy(self.material),
+                                        "history": history, "body_id": part.active_body_id}
+                core_bodies[pid] = part.body
+                reconstructed = _fresh_dag(history, part.active_body_id)
+                if part._next_id != reconstructed._next_id or part.selection is not None:
+                    component_state[pid] = {
+                        "next_id": part._next_id,
+                        "selection": copy.deepcopy(part.selection),
+                    }
+        assembly_state = data.get("assembly")
+        assembly = None
+        use_core_components = False
+        if assembly_state is not None:
+            required = {"demo", "joints", "motion_links"}
+            allowed_assembly = required | {"definition_version", "definition"}
+            if (type(assembly_state) is not dict or not required <= set(assembly_state)
+                    or set(assembly_state) - allowed_assembly or type(assembly_state["joints"]) is not list
+                    or type(assembly_state["motion_links"]) is not list):
+                raise DocumentError("invalid_session", "assembly state has an invalid shape")
+            version = assembly_state.get("definition_version")
+            if version is not None:
+                if type(version) is not int or version != 1 or type(assembly_state.get("definition")) is not dict:
+                    raise DocumentError("invalid_session", "assembly definition has an unsupported version or shape")
+                try:
+                    assembly = self._build_assembly(assembly_state["definition"], core_components, core_bodies)
+                    definition_links = assembly_state["definition"].get("motion_links")
+                    if definition_links is not None and definition_links != assembly_state["motion_links"]:
+                        raise ValueError("motion links disagree with the assembly definition")
+                    if definition_links is None:
+                        for link in assembly_state["motion_links"]:
+                            if type(link) is not dict or set(link) - {"driver", "driven", "ratio", "offset"}:
+                                raise ValueError("motion link state is invalid")
+                            assembly.add_motion_link(link.get("driver"), link.get("driven"),
+                                                     ratio=link.get("ratio", 1.0), offset=link.get("offset", 0.0))
+                except Exception as exc:
+                    raise DocumentError("invalid_session", f"assembly definition is invalid: {exc}") from exc
+                use_core_components = True
+            else:
+                demo = assembly_state["demo"]
+                if type(demo) is not str or demo not in _joints.DEMOS:
+                    raise DocumentError("invalid_session", "assembly references an unsupported demo or lacks a definition")
+                assembly = _joints.demo(demo)
+                for row in assembly_state["joints"]:
+                    if type(row) is not dict or set(row) - {"id", "target", "slide", "slide_y", "lower", "upper"} or row.get("id") not in assembly.joints:
+                        raise DocumentError("invalid_session", "assembly joint state is invalid")
+                    jid = row["id"]
+                    if row.get("lower") is not None or row.get("upper") is not None:
+                        assembly.set_limits(jid, lower=row.get("lower"), upper=row.get("upper"))
+                    supported = {
+                        "planar": {"slide", "slide_y"},
+                        "cylindrical": {"slide"},
+                        "pin_slot": {"slide"},
+                    }.get(assembly.joints[jid].kind, set())
+                    extra = {}
+                    for key in ("slide", "slide_y"):
+                        value = row.get(key)
+                        if value is None:
+                            continue
+                        if key in supported:
+                            extra[key] = value
+                        elif value != 0:
+                            raise DocumentError("invalid_session", f"joint {jid!r} has unsupported {key} state")
+                    target = row.get("target")
+                    if target is not None:
+                        if assembly.joints[jid].kind == "spherical" and isinstance(target, (list, tuple)):
+                            assembly.set_q(jid, rpy=list(target), **extra)
+                        else:
+                            assembly.set_q(jid, target, **extra)
+                    elif extra:
+                        assembly.set_q(jid, None, **extra)
+                for link in assembly_state["motion_links"]:
+                    if type(link) is not dict or set(link) - {"driver", "driven", "ratio", "offset"}:
+                        raise DocumentError("invalid_session", "motion link state is invalid")
+                    assembly.add_motion_link(link.get("driver"), link.get("driven"),
+                                             ratio=link.get("ratio", 1.0), offset=link.get("offset", 0.0))
+                if not core_components:
+                    core_components, core_bodies = self._demo_components(demo)
+        self.dag, self.assembly = candidate, assembly
+        self.components = core_components
+        self.component_bodies = core_bodies
+        self._legacy_component_histories, self.active_component = components, active
+        self._compatibility_component_state = component_state
+        self._legacy_assembly_state = copy.deepcopy(assembly_state)
+        self.kinematics, self.kinematic_components = None, {}
+        self.undo_stack, self.redo_stack = [], []
+        self._surface_measurement, self._measurement_cache = None, {}
+        self.compatibility_extension = {"version": 3 if component_state else 2}
+        self._mark_document_modified()
+        return self.payload()
+
+    @_session_locked
+    def save_session(self, path: str | Path | None = None) -> dict:
+        base = self.document_backup_path.parent / "sessions"
+        dest = Path(path) if path else base / "session.json"
+        if not dest.is_absolute():
+            dest = base / dest
+        encoded = json.dumps(self.export_session(), ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=f".{dest.name}.", delete=False) as target:
+                temporary = Path(target.name)
+                target.write(encoded)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(temporary, dest)
+        except Exception:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise
+        result = self.payload()
+        result.update({"session_path": str(dest), "session_saved": True})
+        return result
+
+    @_session_locked
+    def open_session(self, path: str | Path | None = None, data: dict | None = None) -> dict:
+        if data is None:
+            base = self.document_backup_path.parent / "sessions"
+            source = Path(path) if path else base / "session.json"
+            if not source.is_absolute():
+                source = base / source
+            data = json.loads(source.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object)
+        result = self.import_session(data)
+        result["session_opened"] = True
+        return result
 
     @_session_locked
     def _document_bytes(self, *, include_replay: bool = False) -> tuple[dict, bytes]:
@@ -2723,9 +3330,23 @@ class Session:
             "material": copy.deepcopy(self.material),
             "history": _history_definitions(self.dag),
             "components": [copy.deepcopy(component) for component in self.components.values()],
-            "assembly": self.assembly.definition() if self.assembly else None,
+            "assembly": self.assembly.definition() if self.assembly and (self.components or self.compatibility_extension is None) else None,
             "undo_redo": undo_redo,
         }
+        if self.compatibility_extension is not None:
+            component_state = {
+                pid: copy.deepcopy(state)
+                for pid, state in self._compatibility_component_state.items()
+                if pid in self.components
+            }
+            document["compatibility"] = {
+                "version": 3 if component_state else 2,
+                "next_id": self.dag._next_id,
+                "selection": copy.deepcopy(self.dag.selection),
+                "active_component": self.active_component,
+            }
+            if component_state:
+                document["compatibility"]["components"] = component_state
         if self._persist_active_body_selection:
             document["active_body_id"] = self.dag.active_body_id
         if self.kinematics is not None:
@@ -2986,8 +3607,6 @@ class Session:
             candidate_bodies[pid] = part_dag.body
         raw_assembly = document.get("assembly")
         if raw_assembly is None:
-            if candidate_components:
-                raise ValueError("components require an assembly definition")
             candidate_assembly = None
         else:
             candidate_assembly = self._build_assembly(
@@ -2996,6 +3615,103 @@ class Session:
         candidate_kinematics, candidate_kinematic_components = self._build_kinematics(
             document.get("kinematics")
         )
+
+        compatibility_metadata = None
+        component_metadata = {}
+        if "compatibility" in document:
+            extension = document["compatibility"]
+            if extension["version"] == 1:
+                owner_session = extension["session"]
+                compatibility_session = Session()
+                compatibility_session.import_session(owner_session)
+                owner_root = compatibility_session.dag.export_session()
+                native_root = candidate_dag.export_session()
+                owner_components = {
+                    component["name"]: component["history"]
+                    for component in compatibility_session.components.values()
+                }
+                native_components = {
+                    component["name"]: component["history"]
+                    for component in candidate_components.values()
+                }
+                owner_assembly = compatibility_session.assembly.definition() if compatibility_session.assembly else None
+                native_assembly = candidate_assembly.definition() if candidate_assembly else None
+                if (
+                    owner_root["history"] != native_root["history"]
+                    or owner_root["parameters"] != native_root["parameters"]
+                    or owner_components != native_components
+                    or owner_assembly != native_assembly
+                ):
+                    raise DocumentError(
+                        "invalid_document",
+                        "compatibility session disagrees with canonical history, components, or assembly",
+                    )
+                compatibility_metadata = {
+                    "next_id": compatibility_session.dag._next_id,
+                    "selection": copy.deepcopy(compatibility_session.dag.selection),
+                    "active_component": compatibility_session.active_component,
+                }
+                component_metadata = copy.deepcopy(compatibility_session._compatibility_component_state)
+            else:
+                compatibility_metadata = extension
+                if extension["version"] == 3:
+                    component_metadata = copy.deepcopy(extension["components"])
+            next_id = compatibility_metadata["next_id"]
+            if next_id < candidate_dag._next_id:
+                raise DocumentError("invalid_document", "compatibility next_id precedes a canonical history ID")
+            active_component = compatibility_metadata["active_component"]
+            selection = compatibility_metadata["selection"]
+            if selection is not None:
+                allowed_selection = {"kind", "id", "body_id", "point", "surface", "internal"}
+                if type(selection) is not dict or set(selection) - allowed_selection:
+                    raise DocumentError("invalid_document", "compatibility selection has an invalid shape")
+                kind, ident = selection.get("kind"), selection.get("id")
+                if type(kind) is not str:
+                    raise DocumentError("invalid_document", "compatibility selection kind is invalid")
+                if ("point" in selection and
+                        (kind != "face" or type(selection["point"]) is not list or len(selection["point"]) != 3
+                         or any(type(value) not in (int, float) or not math.isfinite(value)
+                                for value in selection["point"]))):
+                    raise DocumentError("invalid_document", "compatibility selection point is invalid")
+                if "surface" in selection and (kind != "face" or type(selection["surface"]) is not dict):
+                    raise DocumentError("invalid_document", "compatibility selection surface is invalid")
+                if "internal" in selection and (kind != "face" or type(selection["internal"]) is not bool):
+                    raise DocumentError("invalid_document", "compatibility selection internal flag is invalid")
+                if "body_id" in selection and (kind != "face" or type(selection["body_id"]) is not str):
+                    raise DocumentError("invalid_document", "compatibility selection body_id is invalid")
+                if kind in {"face", "edge", "vertex"}:
+                    body_id = selection.get("body_id", candidate_dag.active_body_id)
+                    body_mesh = candidate_dag.body_meshes.get(body_id, {})
+                    collection = {"face": "face_surfaces", "edge": "edge_frames", "vertex": "vertices"}[kind]
+                    rows = body_mesh.get(collection) or []
+                    if (type(ident) is not int or ident < 0 or ident >= len(rows)
+                            or body_id != candidate_dag.active_body_id):
+                        raise DocumentError("invalid_document", "compatibility selection references an unavailable entity")
+                elif kind in {"body", "feature"}:
+                    known = candidate_dag.bodies if kind == "body" else candidate_dag.nodes
+                    if type(ident) is not str or ident not in known:
+                        raise DocumentError("invalid_document", "compatibility selection references an unavailable ID")
+                elif kind == "mesh_body":
+                    if type(ident) is not str or ident not in candidate_dag.mesh_bodies:
+                        raise DocumentError("invalid_document", "compatibility selection references an unavailable mesh body")
+                else:
+                    raise DocumentError("invalid_document", "compatibility selection kind is unsupported")
+            candidate_dag._next_id = next_id
+            candidate_dag.selection = copy.deepcopy(selection)
+            for pid, state in component_metadata.items():
+                if pid not in candidate_components:
+                    raise DocumentError("invalid_document", "compatibility metadata references an unknown component")
+                component = candidate_components[pid]
+                part = _fresh_dag(component["history"], component.get("body_id"))
+                if state["next_id"] < part._next_id:
+                    raise DocumentError("invalid_document", "component compatibility next_id precedes a canonical history ID")
+                owner_state = part.export_session()
+                owner_state["next_id"] = state["next_id"]
+                owner_state["selection"] = copy.deepcopy(state["selection"])
+                try:
+                    HistoryDAG().load_session(owner_state)
+                except Exception as exc:
+                    raise DocumentError("invalid_document", f"component compatibility state is invalid: {exc}") from exc
 
         normalized_document = {
             "format": DOCUMENT_FORMAT,
@@ -3023,6 +3739,8 @@ class Session:
             }
         if source_id is not None:
             normalized_document["link_source_id"] = source_id
+        if "compatibility" in document:
+            normalized_document["compatibility"] = copy.deepcopy(document["compatibility"])
         if _document_content_digest(normalized_document) != source_digest:
             raise DocumentError(
                 "unsupported_fields",
@@ -3042,6 +3760,13 @@ class Session:
         proposed.components = candidate_components
         proposed.component_bodies = candidate_bodies
         proposed.assembly = candidate_assembly
+        proposed.compatibility_extension = (
+            {"version": 3 if component_metadata else 2} if compatibility_metadata is not None else None
+        )
+        proposed._compatibility_component_state = component_metadata
+        proposed._legacy_component_histories = {}
+        proposed.active_component = compatibility_metadata["active_component"] if compatibility_metadata else None
+        proposed._legacy_assembly_state = None
         proposed.kinematics = candidate_kinematics
         proposed.kinematic_components = candidate_kinematic_components
         proposed._surface_measurement = None
@@ -3506,6 +4231,8 @@ class Session:
         mesh["sheet_metal"] = copy.deepcopy(self.dag.sheet_metal_payload)
         mesh["ok"] = True
         mesh["error"] = None
+        mesh["last_error"] = self.dag.last_error
+        mesh["failed_at"] = copy.deepcopy(self.dag.failed_at) if self.dag.failed_at else None
         mesh["sketch"] = self._sketch_payload()
         if mesh["sketch"]:
             mesh["sketch"].update(_selection.sketch_metadata(mesh["sketch"]))
@@ -3544,6 +4271,7 @@ class Session:
         pts3 = {}
         for pid, uv in sk["points"].items():
             pts3[pid] = list(self.dag.safe.plane_point_uv(plane, float(uv[0]), float(uv[1])))
+        construction = {str(x) for x in (sk.get("construction") or [])}
         circles3 = []
         for cid, circ in (sk.get("circles") or {}).items():
             c = pts3.get(circ["center"])
@@ -3600,6 +4328,9 @@ class Session:
             "splines": splines,
             **self.dag.safe.sketch_region_summary(sk),
             "projected": sk.get("projected") or {},
+            "construction": list(sk.get("construction") or []),
+            "variables": sk.get("variables") or {},
+            "variables_eval": sk.get("_variables_eval") or {},
             "constraints": sk.get("constraints") or [],
             "parameters": sk.get("parameters") or {},
             "text_labels": sk.get("text_labels") or [],
@@ -3689,6 +4420,141 @@ class Session:
 
     @_session_locked
     def sketch_action(self, action: str, data: dict) -> dict:
+        owner_fields = {
+            "trim": {"target", "cutter", "keep"},
+            "extend": {"target", "to"},
+            "offset": {"distance"},
+            "fillet": {"a", "b"},
+            "mirror": {"entities"},
+        }
+        owner_payload = action in {"rectangle", "polygon", "variable", "construction"} or (
+            action in owner_fields
+            and bool(set(data) & owner_fields[action])
+            and not (action == "offset" and "ids" in data)
+            and not (action == "fillet" and ({"first", "second"} & set(data)))
+            and not (action == "mirror" and "ids" in data)
+        )
+        if owner_payload:
+            if not isinstance(data, dict):
+                raise ValueError("sketch action arguments must be an object")
+            args = {key: value for key, value in data.items() if key != "action"}
+            original_action = action
+            construction = False
+            if action == "rectangle":
+                allowed = {"x", "y", "w", "h", "constrained", "construction"}
+                if {"a", "b"} & args.keys() or set(args) - allowed:
+                    raise ValueError("rectangle payload mixes or contains unsupported fields")
+                x, y = _finite_number(args.get("x", 0), "x"), _finite_number(args.get("y", 0), "y")
+                width, height = _finite_number(args.get("w", 8), "w"), _finite_number(args.get("h", 4), "h")
+                constrained = args.get("constrained", True)
+                construction = args.get("construction", False)
+                if type(constrained) is not bool or type(construction) is not bool:
+                    raise ValueError("rectangle constrained and construction must be booleans")
+                if constrained:
+                    action, args = "rectangle_two_point", {"a": [x, y], "b": [x + width, y + height]}
+                else:
+                    action, args = "line", {"_rectangle_lines": [[x, y], [x + width, y], [x + width, y + height], [x, y + height]]}
+            elif action == "polygon":
+                allowed = {"center", "radius", "sides", "constrained", "construction"}
+                if {"a", "b", "ids"} & args.keys() or set(args) - allowed:
+                    raise ValueError("polygon payload mixes or contains unsupported fields")
+                constrained = args.get("constrained", True)
+                construction = args.get("construction", False)
+                if type(constrained) is not bool or type(construction) is not bool:
+                    raise ValueError("polygon constrained and construction must be booleans")
+                action, args = "polygon_inscribed", {
+                    "center": args.get("center", [0, 0]), "radius": args.get("radius", 4),
+                    "sides": args.get("sides", 6),
+                }
+            elif action == "variable":
+                if set(args) - {"name", "value", "expr"} or ("value" in args) == ("expr" in args):
+                    raise ValueError("variable requires name and exactly one of value or expr")
+                result = self._run_modeling_command(lambda: self._sketch_action("variable", args))
+                owner_parameters = self.parameters_action("list", {})
+                for key in ("parameters", "parameters_eval", "parameters_error"):
+                    result[key] = owner_parameters[key]
+                result["compatibility_action"] = original_action
+                return result
+            elif action == "construction":
+                if set(args) - {"id", "on"} or "id" not in args or type(args.get("on", True)) is not bool:
+                    raise ValueError("construction requires id and an optional boolean on")
+                sketch = self.dag.current_sketch() or {}
+                current = args["id"] in sketch.get("construction", [])
+                if current == args.get("on", True):
+                    result = self.payload()
+                    result["compatibility_action"] = original_action
+                    return result
+                action, args = "construction_toggle", {"ids": [args["id"]]}
+            elif action == "trim":
+                if {"entity_id", "pick", "cutter_id"} & args.keys() or set(args) - {"target", "cutter", "keep"}:
+                    raise ValueError("trim payload mixes or contains unsupported fields")
+                target, cutter = args.get("target"), args.get("cutter")
+                sketch = self.dag.current_sketch() or {}
+                if target not in sketch.get("lines", {}) or not isinstance(cutter, str) or cutter not in {**sketch.get("lines", {}), **sketch.get("arcs", {}), **sketch.get("circles", {}), **sketch.get("ellipses", {}), **sketch.get("splines", {}), **sketch.get("conics", {})}:
+                    raise ValueError("trim target and cutter must identify sketch entities")
+                points = sketch["points"]
+                a, b = (points[pid] for pid in sketch["lines"][target])
+                keep = args.get("keep")
+                if keep is None:
+                    pick = [a[i] * 0.25 + b[i] * 0.75 for i in range(2)]
+                elif isinstance(keep, (list, tuple)) and len(keep) == 2:
+                    keep_point = [_finite_number(v, "keep") for v in keep]
+                    pick = a if math.dist(a, keep_point) >= math.dist(b, keep_point) else b
+                else:
+                    raise ValueError("trim keep must be a 2D point or null")
+                action, args = "trim", {"entity_id": target, "cutter_id": cutter, "pick": pick}
+            elif action == "extend":
+                if {"entity_id", "endpoint", "cutter_id"} & args.keys() or set(args) - {"target", "to"}:
+                    raise ValueError("extend payload mixes or contains unsupported fields")
+                action, args = "extend", {"entity_id": args.get("target"), "cutter_id": args.get("to"), "endpoint": "end"}
+            elif action == "offset":
+                if {"ids"} & args.keys() or set(args) - {"distance"}:
+                    raise ValueError("offset payload mixes or contains unsupported fields")
+                sketch = self.dag.current_sketch() or {}
+                ids = [eid for eid in sketch.get("lines", {}) if eid not in sketch.get("construction", [])]
+                distance = _finite_number(args.get("distance"), "distance")
+                action, args = "offset", {"ids": ids, "distance": -distance}
+            elif action == "fillet":
+                if set(args) - {"a", "b", "first", "second", "radius"} or (
+                    {"a", "b"} & args.keys() and {"first", "second"} & args.keys()
+                ):
+                    raise ValueError("fillet payload mixes or contains unsupported fields")
+                if "a" in args or "b" in args:
+                    action, args = "fillet", {"first": args.get("a"), "second": args.get("b"), "radius": args.get("radius")}
+            else:
+                if "ids" in args or set(args) - {"axis", "entities"}:
+                    raise ValueError("mirror payload mixes or contains unsupported fields")
+                action, args = "mirror", {"axis": args.get("axis"), "ids": args.get("entities")}
+
+            def compatibility_action():
+                before = self.dag.current_sketch() or {}
+                before_ids = {eid for name in ("lines", "circles", "arcs", "ellipses", "conics", "splines") for eid in before.get(name, {})}
+                if "_rectangle_lines" in args:
+                    pts = args.pop("_rectangle_lines")
+                    result = self.payload()
+                    for first, second in zip(pts, pts[1:] + pts[:1]):
+                        result = self.sketch_action("line", {"a": first, "b": second})
+                elif original_action == "offset":
+                    source_ids = list(args.get("ids") or [])
+                    result = self.sketch_action(action, args)
+                    if result.get("ok") is not False and source_ids:
+                        result = self.sketch_action("delete_entities", {"ids": source_ids})
+                else:
+                    result = self.sketch_action(action, args)
+                if construction:
+                    after = self.dag.current_sketch() or {}
+                    created = [eid for name in ("lines", "circles", "arcs", "ellipses", "conics", "splines") for eid in after.get(name, {}) if eid not in before_ids]
+                    if created:
+                        result = self.sketch_action("construction_toggle", {"ids": created})
+                result["compatibility_action"] = original_action
+                return result
+
+            try:
+                result = self._run_modeling_command(compatibility_action)
+                result["compatibility_action"] = original_action
+                return result
+            except Exception as exc:
+                raise
         try:
             return self._run_modeling_command(lambda: self._sketch_action(action, data))
         except Exception as exc:
@@ -3786,6 +4652,17 @@ class Session:
         elif action == "spline":
             pts = data.get("points") or [[0, 2], [3, 0], [6, 2], [3, 4]]
             skmod.add_spline(sk, pts, closed=bool(data.get("closed", True)))
+        elif action == "variable":
+            name = data.get("name")
+            if set(data) - {"name", "value", "expr"} or not isinstance(name, str):
+                raise ValueError("variable requires a name and exactly one of value or expr")
+            if ("value" in data) == ("expr" in data):
+                raise ValueError("variable requires a name and exactly one of value or expr")
+            skmod.set_variable(
+                sk, name,
+                value=data.get("value") if "value" in data else None,
+                expr=data.get("expr") if "expr" in data else None,
+            )
         elif action in ("arc", "update_arc"):
             skmod.add_arc(sk, data.get("points") or [], data.get("id"), data.get("mode", "three_point"), update=action == "update_arc")
         elif action == "constrain":
@@ -4920,6 +5797,25 @@ def check_demos() -> int:
     if 'id="history"' not in html:
         print("FAIL  viewport missing replayable history list")
         return 1
+    if "replay-one" not in html or "collectParams" not in html:
+        print("FAIL  viewport missing timeline parameter edit controls")
+        return 1
+    for sid in ("session-save", "session-open", "asm-arm", "asm-motion"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing polish control {sid}")
+            return 1
+    for sid in ("asm-multi", "asm-gears", "asm-new-part"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing assembly deepen control {sid}")
+            return 1
+    for sid in ("export-step", "export-stl", "export-usd"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing export control {sid}")
+            return 1
+    for sid in ("user-parameter-rows", "parameter-add", "sketch-constraint-summary"):
+        if f'id="{sid}"' not in html:
+            print(f"FAIL  viewport missing parameter/DOF control {sid}")
+            return 1
     if 'data-op="sketch"' not in html or 'data-op="sketch_extrude"' not in html:
         print("FAIL  viewport missing sketch tools")
         return 1
@@ -5075,6 +5971,77 @@ def check_demos() -> int:
         print("FAIL  fillet stored a pointer instead of a query")
         return 1
     print("PASS  query-based fillet edit (radius 1→0.5)")
+
+    # Option B: edit committed params; stable semantic picks; failure stop
+    session = Session()
+    session.apply("box")
+    session.apply("fillet", {"query": {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "radius": 1.0})
+    session.apply(
+        "press_pull",
+        {
+            "distance": 2.0,
+            "query": {
+                "kind": "face",
+                "near": [10.0, 5.0, 5.0],
+                "normal": [1.0, 0.0, 0.0],
+                "role": "+x",
+            },
+        },
+    )
+    before_faces = session.payload()["faces"]
+    grown = session.edit(session.log[0]["id"], {"length": 14.0})
+    if grown["faces"] < before_faces or not grown["manifold"]:
+        print(f"FAIL  upstream box edit lost fillet/press_pull faces={grown['faces']}")
+        return 1
+    if grown["volume"] < 1500:
+        print(f"FAIL  upstream box edit volume {grown['volume']} too small")
+        return 1
+    # Fillet query should still be an edge query (semantic, not a pointer).
+    fq = session.log[1].get("query") or {}
+    if fq.get("kind") != "edge" or "near" not in fq:
+        print(f"FAIL  fillet query not semantic after upstream edit {fq}")
+        return 1
+    pq = session.log[2].get("query") or {}
+    if pq.get("role") != "+x" and (pq.get("normal") or [0])[0] <= 0:
+        print(f"FAIL  press_pull face query lost +x role {pq}")
+        return 1
+    print("PASS  stable face/edge picks across upstream box edit")
+
+    session = Session()
+    session.apply("box")
+    session.apply("chamfer", {"query": {"kind": "edge", "near": [10.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "distance": 1.0})
+    ch = session.edit(session.log[0]["id"], {"length": 12.0})
+    if ch["faces"] <= 6 or not ch["manifold"]:
+        print(f"FAIL  chamfer not stable after box edit faces={ch['faces']}")
+        return 1
+    print("PASS  chamfer edge pick stable after timeline edit")
+
+    session = Session()
+    session.apply("box")
+    session.apply("translate", {"offset": [5.0, 0.0, 0.0]})
+    session.apply("fillet", {"query": {"kind": "edge", "near": [15.0, 0.0, 5.0], "direction": [0.0, 0.0, 1.0]}, "radius": 1.0})
+    before = session.payload()
+    try:
+        session.edit(session.log[0]["id"], {"length": 0.0})
+        print("FAIL  mid-chain failure looked like success")
+        return 1
+    except HistoryReplayError:
+        after = session.payload()
+        if abs(after["volume"] - before["volume"]) > 0.1:
+            print("FAIL  failure did not keep last-good body")
+            return 1
+        if not session.dag.last_error:
+            print("FAIL  failure missing last_error")
+            return 1
+        if not session.dag.failed_at or session.dag.failed_at.get("op") != "box":
+            print(f"FAIL  failure did not stop at box step {session.dag.failed_at}")
+            return 1
+        # Params restored (last-good graph): box length still 10.
+        box_len = (session.log[0].get("params") or {}).get("length")
+        if abs(float(box_len) - 10.0) > 1e-6:
+            print(f"FAIL  failed edit mutated committed params length={box_len}")
+            return 1
+    print("PASS  replay failure stops at step, keeps last-good body")
 
     session = Session()
     sketched = session.apply("sketch")
@@ -6308,6 +7275,12 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._json(400, {"ok": False, "error": str(exc)})
                 return
+            if parsed.path == "/api/session/save":
+                self._json(200, SESSION.save_session(data.get("path")))
+                return
+            if parsed.path == "/api/session/open":
+                self._json(200, SESSION.open_session(data.get("path"), data.get("session")))
+                return
             if parsed.path == "/api/form":
                 self._json(200, SESSION.form_action(data))
                 return
@@ -6447,13 +7420,51 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("request must be a JSON object")
             if route == "/api/export":
+                format = data.get("format", data.get("fmt"))
+                if "format" in data and "fmt" in data and data["format"] != data["fmt"]:
+                    raise ValueError("format and fmt must agree when both are provided")
+                if not isinstance(format, str) or not format.strip():
+                    raise ValueError("export format is required")
+                format = format.lower().strip()
                 path = data.get("path")
-                if not isinstance(path, str) or not path.strip() or len(path) > 4096:
-                    raise ValueError("destination file path is required")
-                path = Path(path).expanduser().absolute()
-                format = data.get("format")
-                if format == "step":
-                    result = _exchange.export_step(SESSION, path, data.get("scope", "active"))
+                if path is None:
+                    path = {"step": DEFAULT_STEP_PATH, "stp": DEFAULT_STEP_PATH,
+                            "stl": DEFAULT_STL_PATH, "usd": DEFAULT_USD_PATH,
+                            "usda": DEFAULT_USD_PATH, "usdc": DEFAULT_USD_PATH}.get(
+                                format, EXPORTS_DIR / f"part.{format}")
+                elif not isinstance(path, str) or not path.strip() or len(path) > 4096:
+                    raise ValueError("destination file path must be a non-empty string")
+                path = Path(path).expanduser()
+                if not path.is_absolute():
+                    path = EXPORTS_DIR / path
+                path = path.absolute()
+                if format in ("usd", "usda", "usdc") and path.suffix.lower() not in (".usd", ".usda", ".usdc"):
+                    path = path.with_suffix(".usda")
+                roundtrip = data.get("roundtrip", True)
+                if type(roundtrip) is not bool:
+                    raise ValueError("roundtrip must be a boolean")
+                scope = data.get("scope", "active")
+                if format in ("step", "stp"):
+                    result = _exchange.export_step(SESSION, path, scope)
+                elif format == "stl":
+                    result = _exchange.export_body(SESSION, path, "stl")
+                elif format in ("usd", "usda", "usdc"):
+                    assembly = SESSION.assembly or _joints.demo_revolute()
+                    suffix = path.suffix or ".usda"
+                    temporary = path.with_name(f".{path.stem}.{uuid.uuid4().hex}{suffix}")
+                    try:
+                        result = assembly.export_usd(temporary)
+                        os.replace(temporary, path)
+                        result["path"] = str(path)
+                        if roundtrip:
+                            from pxr import Usd
+                            stage = Usd.Stage.Open(str(path))
+                            if stage is None:
+                                raise ValueError(f"USD stage failed to reopen: {path}")
+                            result["reopened"] = True
+                            result["prim_count"] = sum(1 for _ in stage.Traverse())
+                    finally:
+                        temporary.unlink(missing_ok=True)
                 elif format == "dxf":
                     result = _exchange.export_design_dxf(SESSION, path)
                 elif format == "dwg":
@@ -6468,6 +7479,20 @@ class Handler(BaseHTTPRequestHandler):
                     result = _exchange.export_body(SESSION, path, format)
                 else:
                     raise ValueError("unsupported export format")
+                result["path"] = str(path)
+                result["roundtrip"] = roundtrip
+                if roundtrip and format in ("step", "stp", "stl"):
+                    source_bodies = list(SESSION.dag.bodies.values()) if format in ("step", "stp") and scope == "all" else [SESSION.dag.body]
+                    source_volume = sum(float(body.volume()) for body in source_bodies)
+                    reader = SESSION.dag.safe.import_stl if format == "stl" else SESSION.dag.safe.import_step
+                    imported = reader(path)
+                    imported_volume = float(imported.volume())
+                    delta = abs(imported_volume - source_volume)
+                    tolerance = max(0.5, 0.01 * abs(source_volume)) if format == "stl" else max(1e-3, 0.001 * abs(source_volume))
+                    result.update({"volume_src": source_volume, "volume_back": imported_volume,
+                                   "volume_delta": delta, "roundtrip_ok": delta <= tolerance})
+                result_payload = copy.deepcopy(result)
+                result.update({"export": result_payload})
             elif route in {"/api/insert/svg", "/api/insert/dxf", "/api/insert/canvas"}:
                 name = data.get("name")
                 if not isinstance(name, str) or not name.strip() or len(name) > 120:

@@ -81,6 +81,56 @@ class F7FormatExchangeTests(unittest.TestCase):
     def setUp(self):
         self.assertEqual(self.request("/api/session/reset", {})[0], 200)
 
+    def test_owner_step_import_accepts_multiple_solids_as_a_canonical_compound(self):
+        safe = viewer.SESSION.dag.safe
+        first = safe.box((0, 0, 0), 2, 2, 2)
+        second = safe.box((5, 0, 0), 3, 3, 3)
+        step = safe.export_step_bytes([first, second])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "two-solids.step"
+            path.write_bytes(step)
+            imported = safe.import_step(path)
+        self.assertAlmostEqual(imported.volume(), first.volume() + second.volume(), places=8)
+
+    def test_owner_export_fmt_default_path_and_nested_metadata(self):
+        with patch.object(viewer._exchange, "export_step", return_value={"format": "step", "body_count": 1}) as export:
+            status, raw = self.request("/api/export", {"fmt": "step", "roundtrip": False})
+        self.assertEqual(status, 200, raw)
+        result = json.loads(raw)
+        self.assertEqual(result["export"]["format"], "step")
+        self.assertEqual(result["export"]["body_count"], 1)
+        self.assertEqual(result["path"], str(viewer.DEFAULT_STEP_PATH))
+        self.assertEqual(export.call_args.args[2], "active")
+        self.assertEqual(export.call_args.args[1], viewer.DEFAULT_STEP_PATH)
+
+    def test_safe_owner_export_adapters_preserve_destinations_on_write_and_validation_failure(self):
+        safe = viewer.SESSION.dag.safe
+        body = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
+        exchange = viewer._exchange
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before_saved = viewer.SESSION.save_document_to_backup()
+            before_document = viewer.SESSION.document_signature()
+            for suffix, writer in (("step", safe.export_step), ("stl", safe.export_stl)):
+                destination = root / f"existing.{suffix}"
+                destination.write_bytes(b"existing destination")
+                with self.subTest(format=suffix), patch.object(
+                    exchange, "atomic_write_bytes", side_effect=OSError("injected write failure")
+                ):
+                    with self.assertRaises(OSError):
+                        writer(body, destination)
+                    self.assertEqual(destination.read_bytes(), b"existing destination")
+
+            destination = root / "roundtrip.step"
+            destination.write_bytes(b"existing destination")
+            invalid_body = safe.box((0.0, 0.0, 0.0), 1.0, 1.0, 1.0)
+            with patch.object(safe, "import_step", return_value=invalid_body):
+                with self.assertRaises(safe.KernelAssertError):
+                    safe.export_roundtrip(body, "step", destination)
+            self.assertEqual(destination.read_bytes(), b"existing destination")
+            self.assertEqual(viewer.SESSION.document_signature(), before_document)
+            self.assertEqual(viewer.SESSION.save_document_to_backup(), before_saved)
+
     def open_dwg(self, source):
         return self.request("/api/exchange/open?filename=autocad_dwg-open.dwg", source,
                             "application/octet-stream")

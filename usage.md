@@ -160,7 +160,18 @@ curves sharing endpoints; non-affine topology/geometry changes can conservativel
 
 **Other work features:** world X/Y/Z axes; axis from 2 points; axis from 2 planes; axis from a picked edge; origin; XYZ point; midpoint; axis ∩ plane.
 
-**Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **closed spline** / **projected body edges**. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+**Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **arc** / **rectangle** / **polygon** / **closed spline** / **projected body edges**. **Construction** lines/circles/arcs constrain only (excluded from solid contours). **Equation variables** (`d1`, `d2 = d1/2`) drive named dims; changing a var replays dependent `sketch_extrude` / `sketch_revolve`. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
+
+**Design-modeling v3 (sketch edit):** Toolbar Trim / Extend / Offset / Sk fillet / Mirror. `/api/sketch` actions `trim`, `extend`, `offset`, `fillet`, `mirror`. Constraints **concentric** and **equal** (radii or line lengths). Trim/extend lines to a cutter; offset a closed loop; fillet a shared corner with an arc; mirror across a construction line (axis points weld so halves close). All solvable and extrudable through `safe.py`.
+
+**Design-modeling v2 (sketch deepen):** `/api/sketch` actions `arc`, `rectangle`, `polygon`, `construction`, `variable` (plus existing line/circle/spline/project/constrain/drag). Toolbar: Arc / Rect / Polygon / Constr / Vars.
+
+**Design-modeling v2 (editable timeline):** Left **時間軸** lists committed features with editable params (distance / angle / radius / …). Change a field and hit that row’s Replay (`POST /api/session/edit`) to recompute the affected history. Face/edge picks are semantic queries (`role` / `direction` + near), so later fillet / chamfer / Press-Pull still hit the same entity after an upstream size edit. Replay failure stops at the failing step (`failed_at`), restores the last-good graph, and surfaces `last_error`.
+
+**Design-modeling v3 (deeper parameters):**
+- **Parameter table** — left panel lists document parameters; Add / rename / Set / delete via `POST /api/parameters` (`set` / `rename` / `delete`). Changing a value replays history; unchanged standalone primitive results are reused from cache while dependent operations are reevaluated.
+- **Feature expressions** — timeline fields accept numbers or expressions (`d1*2`, `2+1`) for extrude distance, fillet radius, pattern counts, box sizes, etc. Resolved against the parameter table at replay.
+- **Sketch constraint status** — sketch responses report remaining DOF and conflicting constraint IDs (`dof`, `conflict_constraint_ids`); the current UI does not expose a persistent status control.
 
 **3D sketch / spatial curves** (`scripts/phase3/sketch3d.py`, history op `sketch3d`, `POST /api/sketch3d` with `{"action":"add","entity":{...}}` / `{"action":"delete","entity_id":...}` / `{"action":"new"}`; **3D sketch · spatial curves** panel): world-millimetre Point, Line, Arc (center/radius/normal with start and end on the declared circle), Circle, Ellipse (orthogonal major/minor vectors), Rectangle (perpendicular `u`/`v` edges, closed), fit Spline (`GeomAPI_Interpolate`), Conic (rational quadratic Bézier from start/end/shoulder and `rho` in (0,1)), and Text (glyph outlines from `StdPrs_BRepTextBuilder` on the plane given by anchor/`u`/`v`). **Include 3D geometry** references one active-body edge by viewport edge ID as a non-profile curve; **Intersection curve** is the native `BRepAlgoAPI_Section` of the active body (or one `face_id`) with a plane, rejected when it yields no curve. Every entity is rebuilt as an OCCT edge on replay; invalid input is rejected with a reason and leaves history, the 3D sketch, undo/redo, and the saved document unchanged. Tests: `scripts/phase1/test_sketch3d.py`, `scripts/phase1/test_sketch3d_http.sh`. Not yet: dragging/constraints on 3D entities, editing an entity in place, and using 3D sketch curves as sweep/loft paths.
 
@@ -363,6 +374,7 @@ Enable **T-Spline Bodies** to ignore solid picks and select only forms.
 
 `docs/project-plan.md`  
 `docs/next-plan.md`  
+`docs/v3-test-report.md` — hands-on v3 retest (pass/fail per manual step)  
 `docs/fusion-design-composition.md` — Design workspace → tabs → panels → commands → feature/sketch objects; gap table vs viewer  
 `docs/fusion-modeling-scope.md`  
 `docs/fusion360-feasibility-plan.md`  

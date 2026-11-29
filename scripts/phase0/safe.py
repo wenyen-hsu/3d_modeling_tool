@@ -31,6 +31,7 @@ import threading
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Sequence
 
 PINNED_KERNEL = "1.0.0"
@@ -3823,22 +3824,101 @@ def revolve_contour(
     return out
 
 
+SWEEP_PRESETS: dict[str, dict] = {
+    "L": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0)),
+        "profile": "rect",
+    },
+    "U": {
+        "size_xy": (1.5, 1.5),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 8.0), (8.0, 0.0, 8.0), (8.0, 0.0, 0.0)),
+        "profile": "rect",
+    },
+    "straight": {
+        "size_xy": (3.0, 1.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 12.0)),
+        "profile": "rect",
+    },
+    "zigzag": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (5.0, 0.0, 0.0), (5.0, 0.0, 8.0), (10.0, 0.0, 8.0)),
+        "profile": "rect",
+    },
+    "round_elbow": {
+        "size_xy": (2.0, 2.0),
+        "path": ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0)),
+        "profile": "circle",
+        "radius": 1.0,
+    },
+}
+
+
 def sweep(
     size_xy: tuple[float, float] = (2.0, 2.0),
     path: Sequence[Sequence[float]] | None = None,
+    *,
+    profile: str = "rect",
+    radius: float | None = None,
+    preset: str | None = None,
+    transition: str = "right",
 ) -> Solid:
-    """Simple sweep: rectangular profile along a polyline (right-corner pipe)."""
+    """Sweep a profile along a polyline path (OCCT MakePipeShell).
+
+    ``profile`` is ``rect`` (uses ``size_xy``) or ``circle`` (uses ``radius``).
+    Named ``preset`` values: L, U, straight, zigzag, round_elbow.
+    """
+    if preset is not None:
+        if preset not in SWEEP_PRESETS:
+            raise KernelAssertError(f"sweep: unknown preset {preset!r}")
+        cfg = SWEEP_PRESETS[preset]
+        size_xy = tuple(cfg.get("size_xy") or size_xy)  # type: ignore[assignment]
+        path = cfg.get("path") or path
+        profile = str(cfg.get("profile") or profile)
+        if cfg.get("radius") is not None:
+            radius = float(cfg["radius"])
     if path is None:
         path = ((0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (10.0, 0.0, 10.0))
-    if len(path) < 2:
+    if not isinstance(path, Sequence) or len(path) < 2:
         raise KernelAssertError("sweep: path needs two or more points")
+    points = []
+    for index, point in enumerate(path):
+        if not isinstance(point, Sequence) or len(point) != 3:
+            raise KernelAssertError("sweep: path points must be finite 3-vectors")
+        coords = tuple(float(value) for value in point)
+        if not all(math.isfinite(value) for value in coords):
+            raise KernelAssertError("sweep: path points must be finite 3-vectors")
+        if points and math.dist(points[-1], coords) <= 1e-12:
+            raise KernelAssertError(f"sweep: path segment {index - 1} has zero length")
+        points.append(coords)
+    path = points
+    profile = str(profile or "rect").lower()
+    if profile not in ("rect", "circle"):
+        raise KernelAssertError(f"sweep: unknown profile {profile!r}")
+    if not isinstance(size_xy, Sequence) or isinstance(size_xy, (str, bytes)) or len(size_xy) != 2:
+        raise KernelAssertError("sweep: profile sizes must be finite positive values")
+    try:
+        size_xy = tuple(float(value) for value in size_xy)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise KernelAssertError("sweep: profile sizes must be finite positive values") from exc
+    if any(not math.isfinite(value) or value <= 0 for value in size_xy):
+        raise KernelAssertError("sweep: profile sizes must be finite positive values")
+    if radius is not None:
+        try:
+            radius = float(radius)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise KernelAssertError("sweep: circle radius must be finite and positive") from exc
+        if not math.isfinite(radius) or radius <= 0:
+            raise KernelAssertError("sweep: circle radius must be finite and positive")
     _require_occt()
     from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakeEdge,
         BRepBuilderAPI_MakePolygon,
+        BRepBuilderAPI_MakeWire,
         BRepBuilderAPI_TransitionMode,
     )
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
 
     poly = BRepBuilderAPI_MakePolygon()
     for pt in path:
@@ -3847,21 +3927,36 @@ def sweep(
     p0, p1 = path[0], path[1]
     direction = _unit((p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]))
     ax = gp_Ax2(gp_Pnt(float(p0[0]), float(p0[1]), float(p0[2])), gp_Dir(*direction))
-    xdir, ydir, loc = ax.XDirection(), ax.YDirection(), ax.Location()
-    hx, hy = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
-    prof = BRepBuilderAPI_MakePolygon()
-    for sx, sy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
-        prof.Add(
-            gp_Pnt(
-                loc.X() + xdir.X() * sx + ydir.X() * sy,
-                loc.Y() + xdir.Y() * sx + ydir.Y() * sy,
-                loc.Z() + xdir.Z() * sx + ydir.Z() * sy,
+    if profile == "circle":
+        r = float(radius if radius is not None else min(size_xy) / 2.0)
+        if r <= 0:
+            raise KernelAssertError("sweep: circle radius must be positive")
+        edge = BRepBuilderAPI_MakeEdge(gp_Circ(ax, r)).Edge()
+        prof_wire = BRepBuilderAPI_MakeWire(edge).Wire()
+    else:
+        xdir, ydir, loc = ax.XDirection(), ax.YDirection(), ax.Location()
+        hx, hy = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
+        prof = BRepBuilderAPI_MakePolygon()
+        for sx, sy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)):
+            prof.Add(
+                gp_Pnt(
+                    loc.X() + xdir.X() * sx + ydir.X() * sy,
+                    loc.Y() + xdir.Y() * sx + ydir.Y() * sy,
+                    loc.Z() + xdir.Z() * sx + ydir.Z() * sy,
+                )
             )
-        )
-    prof.Close()
+        prof.Close()
+        prof_wire = prof.Wire()
+    mode = {
+        "right": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner,
+        "round": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RoundCorner,
+        "transformed": BRepBuilderAPI_TransitionMode.BRepBuilderAPI_Transformed,
+    }.get(str(transition).lower())
+    if mode is None:
+        raise KernelAssertError(f"sweep: unknown transition {transition!r}")
     mk = BRepOffsetAPI_MakePipeShell(spine)
-    mk.SetTransitionMode(BRepBuilderAPI_TransitionMode.BRepBuilderAPI_RightCorner)
-    mk.Add(prof.Wire())
+    mk.SetTransitionMode(mode)
+    mk.Add(prof_wire)
     mk.Build()
     if not mk.IsDone():
         raise KernelAssertError("sweep: pipe shell failed")
@@ -5943,11 +6038,21 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
                 n1, n2, n3 = n1, n3, n2
             indices.extend((base + n1 - 1, base + n2 - 1, base + n3 - 1))
             tri_face_ids.append(face_id)
-        # centroid + normal from the first triangle of this face
-        i0, i1, i2 = indices[first_tri * 3 : first_tri * 3 + 3]
-        ax = [positions[i1 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
-        bx = [positions[i2 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
-        normal = _unit(_cross(ax, bx))
+        normal = None
+        for triangle_index in range(1, tri.NbTriangles() + 1):
+            n1, n2, n3 = tri.Triangle(triangle_index).Get()
+            if reversed_face:
+                n1, n2, n3 = n1, n3, n2
+            i0, i1, i2 = (base + n1 - 1, base + n2 - 1, base + n3 - 1)
+            ax = [positions[i1 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
+            bx = [positions[i2 * 3 + k] - positions[i0 * 3 + k] for k in range(3)]
+            try:
+                normal = _unit(_cross(ax, bx))
+            except KernelAssertError:
+                continue
+            break
+        if normal is None:
+            raise KernelAssertError("face triangulation has no non-degenerate triangle")
         n_nodes = tri.NbNodes()
         cx = sum(positions[(base + i) * 3] for i in range(n_nodes)) / n_nodes
         cy = sum(positions[(base + i) * 3 + 1] for i in range(n_nodes)) / n_nodes
@@ -6020,4 +6125,130 @@ def tessellate(body: Solid, *, deflection: float = TESSELLATION_DEFLECTION) -> d
         "geometry_measurement": {"available": True, "kind": body.kind, **_brep_features().open_properties(body.raw)} if body.kind != "solid" else None,
         "bbox": {"min": [float(lo[0]), float(lo[1]), float(lo[2])],
                  "max": [float(hi[0]), float(hi[1]), float(hi[2])]},
+    }
+
+
+def _phase7_exchange():
+    name = "phase7_exchange"
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    path = Path(__file__).resolve().parent.parent / "phase7" / "exchange.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise KernelAssertError(f"cannot load canonical exchange module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def export_step(body: Solid, path: str | Path) -> dict:
+    """Compatibility adapter to the canonical native STEP exchange writer."""
+    dest = Path(path)
+    volume = float(body.volume())
+    session = SimpleNamespace(export_step=lambda scope: export_step_bytes([body]))
+    result = _phase7_exchange().export_step(session, dest, "active")
+    return {"path": str(dest), "format": "step", "volume": volume, "bytes": result["size"]}
+
+
+def import_step(path: str | Path) -> Solid:
+    """Compatibility adapter to the canonical native STEP exchange reader."""
+    src = Path(path)
+    if not src.is_file():
+        raise KernelAssertError(f"STEP file not found: {src}")
+    payloads = import_step_breps(src.read_bytes())
+    if not payloads:
+        raise KernelAssertError("STEP import produced no native solids")
+    bodies = {str(index): deserialize_native_brep(payload) for index, payload in enumerate(payloads)}
+    out = bodies["0"] if len(bodies) == 1 else native_compound(bodies, list(bodies))
+    assert_solid(out, label="import_step")
+    return out
+
+
+def export_stl(body: Solid, path: str | Path, *, deflection: float = 0.1) -> dict:
+    """Compatibility adapter to the canonical atomic mesh exchange writer."""
+    dest = Path(path)
+    deflection = float(deflection)
+    if not math.isfinite(deflection) or deflection <= 0:
+        raise KernelAssertError("STL deflection must be positive and finite")
+    volume = float(body.volume())
+    session = SimpleNamespace(
+        lock=threading.RLock(),
+        dag=SimpleNamespace(body=body, safe=SimpleNamespace(tessellate=tessellate)),
+    )
+    result = _phase7_exchange().export_body(session, dest, "stl", deflection=deflection)
+    return {
+        "path": str(dest),
+        "format": "stl",
+        "volume": volume,
+        "bytes": result["size"],
+        "deflection": deflection,
+    }
+
+
+def import_stl(path: str | Path) -> Solid:
+    """Compatibility adapter to the canonical STL solid importer."""
+    src = Path(path)
+    if not src.is_file():
+        raise KernelAssertError(f"STL file not found: {src}")
+    return import_exchange_solid("stl", src.read_bytes())
+
+
+def export_roundtrip(
+    body: Solid,
+    fmt: str,
+    path: str | Path | None = None,
+    *,
+    deflection: float = 0.1,
+    tol: float | None = None,
+) -> dict:
+    """Export STEP or STL, read back, assert volume matches within tol.
+
+    Default tol: STEP exact (1e-3 absolute or 0.1%); STL looser (1% of volume,
+    floor 0.5) because meshing approximates curved faces.
+    """
+    fmt = str(fmt or "").lower().strip()
+    if fmt not in ("step", "stp", "stl"):
+        raise KernelAssertError(f"unsupported export format {fmt!r}")
+    kind = "stl" if fmt == "stl" else "step"
+    if path is None:
+        suffix = ".stl" if kind == "stl" else ".step"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / f"part{suffix}"
+            return export_roundtrip(body, kind, dest, deflection=deflection, tol=tol)
+    dest = Path(path)
+    src_vol = float(body.volume())
+    with tempfile.TemporaryDirectory() as temporary_directory:
+        temporary = Path(temporary_directory) / f"part.{kind}"
+        if kind == "step":
+            meta = export_step(body, temporary)
+            back = import_step(temporary)
+            default_tol = max(1e-3, 0.001 * abs(src_vol))
+        else:
+            meta = export_stl(body, temporary, deflection=deflection)
+            back = import_stl(temporary)
+            default_tol = max(0.5, 0.01 * abs(src_vol))
+        back_vol = float(back.volume())
+        limit = float(tol) if tol is not None else default_tol
+        if not math.isfinite(limit) or limit < 0:
+            raise KernelAssertError("round-trip tolerance must be nonnegative and finite")
+        if abs(back_vol - src_vol) > limit:
+            raise KernelAssertError(
+                f"{kind} round-trip volume {back_vol:.6f} != source {src_vol:.6f} (tol={limit})"
+            )
+        content = temporary.read_bytes()
+    _phase7_exchange().atomic_write_bytes(dest, content)
+    meta["path"] = str(dest)
+    meta["bytes"] = len(content)
+    return {
+        **meta,
+        "volume_src": src_vol,
+        "volume_back": back_vol,
+        "volume_delta": abs(back_vol - src_vol),
+        "roundtrip_ok": True,
     }

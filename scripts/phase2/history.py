@@ -2,8 +2,9 @@
 """Phase 2 application-layer history.
 
 Each node is an op + params + a geometric selection query (not a pointer
-and not a USD index). Editing a parameter replays from the root through
-``scripts/phase0/safe.py`` only. Failed replay restores the last good
+and not a USD index). Parameter edits replay the DAG, reusing unchanged
+standalone primitive results from the local cache and reevaluating dependent
+nodes through ``scripts/phase0/safe.py``. Failed replay restores the last good
 graph and raises; it must not look like success.
 
 Sketch is a replay node, so the viewer list may be labeled 時間軸.
@@ -343,6 +344,7 @@ EDITABLE: dict[str, tuple[str, ...]] = {
     "pattern_path": ("count", "path_start", "path_end", "result_mode", "path_source", "path_body_id",
                      "path_edge_ref", "path_sketch_id", "path_curve_ref", "orientation", "reverse", "path_fraction", "banking", "up_vector", "bank_deg"),
     "point_xyz": ("origin",),
+    "sweep": ("radius",),
 }
 EDITABLE.update({op: tuple(sorted(required | optional)) for op, (required, optional) in _sheet.SCHEMAS.items()})
 
@@ -481,6 +483,46 @@ EDITABLE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
     },
 }
 
+# Feature fields that may be a number or an expression referencing document parameters.
+EXPR_FIELDS: dict[str, tuple[str, ...]] = {
+    "box": ("length", "width", "height"),
+    "extrude": ("distance",),
+    "revolve": ("outer", "height", "inner"),
+    "contour": ("distance",),
+    "fillet": ("radius",),
+    "chamfer": ("distance",),
+    "shell": ("distance",),
+    "plane_offset": ("distance",),
+    "sketch_extrude": ("distance",),
+    "press_pull": ("distance",),
+    "hole": ("diameter", "depth"),
+    "pattern_rect": ("count_u", "count_v", "spacing_u", "spacing_v"),
+    "pattern_circ": ("count", "angle_deg"),
+    "sweep": ("radius",),
+}
+INT_EXPR_FIELDS = frozenset({"count_u", "count_v", "count"})
+
+
+def _resolve_field(params: dict, key: str, default, env: dict[str, float], *, as_int: bool = False):
+    raw = params.get(key, default)
+    try:
+        value = _sketch.evaluate_expression({"parameters": env}, raw) if isinstance(raw, str) else raw
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError("expression must resolve to a finite number")
+        if as_int and not float(value).is_integer():
+            raise ValueError("expression must resolve to an integer")
+        return int(value) if as_int else float(value)
+    except Exception as exc:
+        raise HistoryReplayError(f"bad param {key}={raw!r}: {exc}") from exc
+
+
+def _num(params: dict, key: str, default, env: dict[str, float]) -> float:
+    return float(_resolve_field(params, key, default, env, as_int=False))
+
+
+def _int(params: dict, key: str, default, env: dict[str, float]) -> int:
+    return int(_resolve_field(params, key, default, env, as_int=True))
+
 DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
     "box": {"origin": [0.0, 0.0, 0.0], "length": 10.0, "width": 10.0, "height": 10.0},
     "cylinder": {"origin": [0.0, 0.0, 0.0], "radius": 5.0, "height": 10.0},
@@ -491,7 +533,12 @@ DEFAULT_PARAMS: dict[str, dict[str, Any]] = {
         "distance": 3.0,
     },
     "revolve": {"inner": 0.0, "outer": 2.0, "height": 10.0},
-    "sweep": {},
+    "sweep": {
+        "size_xy": [2.0, 2.0],
+        "path": [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [10.0, 0.0, 10.0]],
+        "profile": "rect",
+        "preset": None,
+    },
     "loft": {},
     "contour": {"distance": 4.0},
     "boolean": {},
@@ -833,8 +880,30 @@ def empty_mesh() -> dict:
     }
 
 
+def _face_role(normal) -> str | None:
+    """Dominant axis role for a planar face (+x/-x/+y/-y/+z/-z), or None."""
+    n = _unit(normal)
+    axes = (
+        ("+x", (1.0, 0.0, 0.0)),
+        ("-x", (-1.0, 0.0, 0.0)),
+        ("+y", (0.0, 1.0, 0.0)),
+        ("-y", (0.0, -1.0, 0.0)),
+        ("+z", (0.0, 0.0, 1.0)),
+        ("-z", (0.0, 0.0, -1.0)),
+    )
+    name, axis = max(axes, key=lambda item: _dot(n, item[1]))
+    if _dot(n, axis) >= 0.9:
+        return name
+    return None
+
+
 def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | None:
-    """Turn a current pick into a geometric query. Never store a kernel pointer."""
+    """Turn a current pick into a geometric query. Never store a kernel pointer.
+
+    Face queries keep near + normal + optional axis ``role``. Edge queries keep
+    mid + direction so replay can re-find the same semantic entity after
+    upstream parameter edits move the geometry.
+    """
     if not selection or not mesh:
         return None
     kind = selection.get("kind")
@@ -856,11 +925,16 @@ def query_from_selection(selection: dict | None, mesh: dict | None) -> dict | No
     if kind == "face":
         frames = mesh.get("face_frames") or []
         if 0 <= ident < len(frames):
-            return {
+            fr = frames[ident]
+            q = {
                 "kind": "face",
-                "near": list(frames[ident]["centroid"]),
-                "normal": list(frames[ident]["normal"]),
+                "near": list(fr["centroid"]),
+                "normal": list(fr["normal"]),
             }
+            role = _face_role(fr["normal"])
+            if role:
+                q["role"] = role
+            return q
     return None
 
 
@@ -948,27 +1022,60 @@ def resolve_query(
             best = min(frames, key=lambda fr: _dist(near, fr["mid"]))
         return {
             "edge_ids": [int(best["id"])],
-            "resolved": {"kind": "edge", "id": int(best["id"])},
+            "resolved": {"kind": "edge", "id": int(best["id"]), "frame": best},
         }
     if kind == "face":
         frames = mesh.get("face_frames") or []
         if not frames:
             raise HistoryReplayError("selection query: no faces to match")
+        role = query.get("role")
 
-        def score(fr):
+        def face_score(fr):
             d = _dist(near, fr["centroid"])
-            if nrm is None:
-                return d
-            return d + (1.0 - abs(_dot(nrm, _unit(fr["normal"])))) * 2.0
+            nscore = 0.0
+            if nrm is not None:
+                nscore = (1.0 - abs(_dot(nrm, _unit(fr["normal"])))) * 4.0
+            role_pen = 0.0
+            if role:
+                fr_role = _face_role(fr["normal"])
+                if fr_role != role:
+                    role_pen = 40.0
+            return d + nscore + role_pen
 
-        best = min(frames, key=score)
+        best = min(frames, key=face_score)
         return {
             "face_id": int(best["id"]),
             "point": list(best["centroid"]),
             "normal": list(best["normal"]),
-            "resolved": {"kind": "face", "id": int(best["id"])},
+            "resolved": {"kind": "face", "id": int(best["id"]), "frame": best},
         }
     raise HistoryReplayError(f"unknown query kind {kind!r}")
+
+
+def refresh_query(query: dict | None, resolved: dict) -> dict | None:
+    """Update stored near/normal from the matched frame so later edits stay stable."""
+    if not query or not resolved.get("resolved"):
+        return query
+    frame = (resolved.get("resolved") or {}).get("frame")
+    if not frame:
+        return query
+    updated = dict(query)
+    kind = updated.get("kind")
+    if kind == "edge":
+        updated["near"] = list(frame["mid"])
+        if frame.get("direction") is not None:
+            updated["direction"] = list(_unit(frame["direction"]))
+        if frame.get("start") is not None:
+            updated["start"] = list(frame["start"])
+        if frame.get("end") is not None:
+            updated["end"] = list(frame["end"])
+    elif kind == "face":
+        updated["near"] = list(frame["centroid"])
+        updated["normal"] = list(frame["normal"])
+        role = _face_role(frame["normal"])
+        if role:
+            updated["role"] = role
+    return updated
 
 
 class WorkBook:
@@ -1217,8 +1324,9 @@ def _legacy_sketch_feature(safe, op, params, sk, used, works, resolved):
     return result, None
 
 
-def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook, bodies=None):
+def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook, bodies=None, env=None):
     """Execute one node through safe.py only. Work features update ``works``."""
+    env = env or {}
     op = node.op
     p = dict(node.params)
     for slot, value in resolved.get("picked_refs", {}).items():
@@ -1294,9 +1402,9 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         origin = _vec(p.get("origin") or (0.0, 0.0, 0.0))
         return safe.box(
             origin,
-            float(p.get("length", 10.0)),
-            float(p.get("width", 10.0)),
-            float(p.get("height", 10.0)),
+            _num(p, "length", 10.0, env),
+            _num(p, "width", 10.0, env),
+            _num(p, "height", 10.0, env),
         ), None
     if op == "cylinder":
         return (
@@ -1326,14 +1434,31 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "revolve":
         return (
             safe.revolve(
-                inner=float(p.get("inner", 0.0)),
-                outer=float(p.get("outer", 2.0)),
-                height=float(p.get("height", 10.0)),
+                inner=_num(p, "inner", 0.0, env),
+                outer=_num(p, "outer", 2.0, env),
+                height=_num(p, "height", 10.0, env),
             ),
             None,
         )
     if op == "sweep":
-        return safe.sweep(), None
+        size = p.get("size_xy") or (2.0, 2.0)
+        path = p.get("path")
+        radius = p.get("radius")
+        if radius is not None and not isinstance(radius, (int, float)):
+            radius = _num(p, "radius", 1.0, env)
+        elif radius is not None:
+            radius = float(radius)
+        return (
+            safe.sweep(
+                (float(size[0]), float(size[1])),
+                path,
+                profile=str(p.get("profile") or "rect"),
+                radius=radius,
+                preset=p.get("preset"),
+                transition=str(p.get("transition") or "right"),
+            ),
+            None,
+        )
     if op == "loft":
         return safe.loft(p.get("sections")), None
     if op == "contour":
@@ -1343,7 +1468,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             direction = works.resolve_axis(p["axis_ref"])["direction"]
         return (
             safe.extrude_contour(
-                distance=float(p.get("distance", 4.0)),
+                distance=_num(p, "distance", 4.0, env),
                 plane=used,
                 direction=direction,
             ),
@@ -1396,7 +1521,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
         if body is None:
             raise HistoryReplayError("fillet needs a part")
         kept = body.copy()
-        radius = float(p.get("radius", 1.0))
+        radius = _num(p, "radius", 1.0, env)
         ids = resolved.get("edge_ids") or []
         if ids:
             return safe.fillet_by_ids(body, ids, radius=radius), kept
@@ -1404,7 +1529,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "chamfer":
         if body is None:
             raise HistoryReplayError("chamfer needs a part")
-        distance = float(p.get("distance", 1.0))
+        distance = _num(p, "distance", 1.0, env)
         ids = resolved.get("edge_ids") or []
         if ids:
             return safe.chamfer_by_ids(body, ids, distance=distance), pre_fillet
@@ -1412,7 +1537,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
     if op == "shell":
         if body is None:
             raise HistoryReplayError("shell needs a part")
-        return safe.shell(body, float(p.get("distance", -1.0))), pre_fillet
+        return safe.shell(body, _num(p, "distance", -1.0, env)), pre_fillet
     if op == "planar_cut":
         if body is None:
             raise HistoryReplayError("planar_cut needs a part")
@@ -1433,7 +1558,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             raise HistoryReplayError("press_pull needs a part")
         point = tuple(resolved.get("point") or p.get("point") or (10.0, 5.0, 5.0))
         normal = tuple(resolved.get("normal") or p.get("normal") or (1.0, 0.0, 0.0))
-        return safe.press_pull(body, point, normal, float(p.get("distance", 2.0))), pre_fillet
+        return safe.press_pull(body, point, normal, _num(p, "distance", 2.0, env)), pre_fillet
     if op == "hole":
         if body is None:
             raise HistoryReplayError("hole needs a part")
@@ -1459,7 +1584,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
                                                    params["target_point"], params["target_normal"], child_params.pop("target_face_point"))
                 child = HistoryNode(node.id, "hole", child_params)
                 child_resolved = {}
-                body, pre_fillet = run_node(safe, child, child_resolved, body, pre_fillet, works, bodies=bodies)
+                body, pre_fillet = run_node(safe, child, child_resolved, body, pre_fillet, works, bodies=bodies, env=env)
                 resolved["hole_seeds"].append({"params": params, **child_resolved})
             return body, pre_fillet
         origin = p.get("origin", [10.0, 10.0, 0.0])
@@ -1996,6 +2121,7 @@ class HistoryDAG:
         self.selection: dict | None = None
         self.topology_revision: str | None = None
         self.last_error: str | None = None
+        self.failed_at: dict | None = None
         self._pre_fillet = None
         self._pre_fillets: dict[str, Any] = {}
         self.incremental_rebuild = True
@@ -2433,7 +2559,7 @@ class HistoryDAG:
     def _node_memo_key(self, node, resolved: dict, target_body) -> str | None:
         """Input fingerprint of a standalone primitive node, whose result depends only on its own resolved
         parameters (not on upstream bodies or work features). Other nodes always re-execute."""
-        if node.op not in MEMO_OPS or target_body is not None:
+        if node.op not in MEMO_OPS or (target_body is not None and node.params.get("new_body") is not True):
             return None
         inputs = {k: v for k, v in resolved.items() if k != "projection_context"}
         try:
@@ -2456,6 +2582,7 @@ class HistoryDAG:
         self._validate_source_sketch_references()
         self.recomputed = []
         parameters = self.document_parameters()
+        env = {name: row["value"] for name, row in parameters.items() if row.get("type") == "number"}
         overrides = self._feature_overrides()
         aspects = self.active_aspects()
         suppressed = set(aspects["suppressed"])
@@ -2709,6 +2836,7 @@ class HistoryDAG:
                         pre_fillets.get(target_id) if target_id is not None else None,
                         works,
                         bodies=bodies,
+                        env=env,
                     )
                     self.recomputed.append(nid)
                     self.node_evaluations[nid] = self.node_evaluations.get(nid, 0) + 1
@@ -2851,7 +2979,7 @@ class HistoryDAG:
                     source_pre = pre_fillets.get(source_id)
                     if source_pre is not None:
                         pre_result, _ = run_node(
-                            self.safe, replay_node, resolved, source_pre, None, works
+                            self.safe, replay_node, resolved, source_pre, None, works, env=env
                         )
                         if isinstance(pre_result, list):
                             copied_pre = pre_result
@@ -2967,7 +3095,8 @@ class HistoryDAG:
         else:
             self.topology_revision = None
         self.last_error = None
-        return self.mesh
+        self.failed_at = None
+        return self.mesh or empty_mesh()
 
     def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
         if op not in ALL_OPS:
@@ -3124,8 +3253,11 @@ class HistoryDAG:
             if direct:
                 self.freeze_geometry("direct_model", retain_checkpoint_id=True)
         except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"apply {op} failed")
             self._restore(snap)
-            self.last_error = _exc_text(exc, f"apply {op} failed")
+            self.last_error = err
+            self.failed_at = failed_at or {"id": node.id, "op": op}
             raise HistoryReplayError(self.last_error) from exc
         return node
 
@@ -3255,8 +3387,11 @@ class HistoryDAG:
                 self._sync_downstream_sketches(node_id, original, merged)
             self.rebuild()
         except Exception as exc:
+            failed_at = self.failed_at
+            err = _exc_text(exc, f"edit {node_id} failed")
             self._restore(snap)
-            self.last_error = _exc_text(exc, f"edit {node_id} failed")
+            self.last_error = err
+            self.failed_at = failed_at or {"id": node_id, "op": node.op}
             raise HistoryReplayError(self.last_error) from exc
         return self.mesh or empty_mesh()
 
@@ -3510,6 +3645,44 @@ class HistoryDAG:
             self._restore(snap)
             raise
 
+    def set_parameter(
+        self,
+        name: str,
+        value: float | None = None,
+        expr: str | None = None,
+        *,
+        rebuild: bool = True,
+    ):
+        name = str(name).strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) or keyword.iskeyword(name):
+            raise HistoryReplayError(f"bad parameter name {name!r}")
+        if expr is not None and value is not None:
+            raise HistoryReplayError("parameter takes value or expr, not both")
+        if expr is None and value is None:
+            raise HistoryReplayError("parameter needs value or expr")
+        table = self._parameter_table()
+        rows = copy.deepcopy(table["rows"])
+        unit = next((row.get("unit", "") for row in rows if row.get("name") == name), "")
+        expression = str(expr).strip() if expr is not None else float(value)
+        replacement = {"name": name, "type": "number", "unit": unit, "expression": expression}
+        for index, row in enumerate(rows):
+            if row.get("name") == name:
+                rows[index] = replacement
+                break
+        else:
+            rows.append(replacement)
+        if rebuild:
+            self.update_parameters(rows=rows)
+        else:
+            snapshot = self._snapshot()
+            try:
+                self._set_parameter_table({**table, "rows": rows})
+                self.document_parameters()
+            except Exception:
+                self._restore(snapshot)
+                raise
+        return self.mesh or empty_mesh()
+
     @staticmethod
     def _model_value(field: str, expression, parameters: dict):
         unit = model_parameter_unit(field)
@@ -3602,6 +3775,110 @@ class HistoryDAG:
             raise HistoryReplayError(f"unknown mesh body id {body_id!r}")
         self.selection = {"kind": "mesh_body", "id": body_id}
         return self.mesh_bodies[body_id]
+
+    def export_session(self) -> dict:
+        parameters = {}
+        table = self._parameter_table()
+        if "configurations" in table:
+            raise HistoryReplayError(
+                "legacy session export cannot preserve parameter configurations; use native document save"
+            )
+        for name, row in self.document_parameters().items():
+            if row["type"] != "number":
+                raise HistoryReplayError(
+                    f"legacy session export cannot preserve parameter {name!r} type; use native document save"
+                )
+            if row["unit"] != "":
+                raise HistoryReplayError(
+                    f"legacy session export cannot preserve parameter {name!r} unit; use native document save"
+                )
+            expression = row["expression"]
+            parameters[name] = {"expr": expression} if isinstance(expression, str) else {"value": expression}
+        return {
+            "format": "3d_modeling_tool.session",
+            "version": 1,
+            "history": [
+                {key: copy.deepcopy(getattr(self.nodes[nid], key)) for key in ("id", "op", "params", "query", "parents")}
+                for nid in self.order if nid != PARAMETER_NODE
+            ],
+            "parameters": parameters,
+            "selection": copy.deepcopy(self.selection),
+            "next_id": self._next_id,
+        }
+
+    def load_session(self, data: dict) -> dict:
+        if (type(data) is not dict or data.get("format") != "3d_modeling_tool.session"
+                or type(data.get("version")) is not int or data["version"] != 1):
+            raise HistoryReplayError("unsupported session format or version")
+        allowed = {"format", "version", "history", "parameters", "selection", "next_id"}
+        if set(data) - allowed or not isinstance(data.get("history"), list):
+            raise HistoryReplayError("session contains unsupported fields or an invalid history")
+        parameters = data.get("parameters", {})
+        if not isinstance(parameters, dict):
+            raise HistoryReplayError("session parameters must be an object")
+        rows = []
+        for name, spec in parameters.items():
+            if isinstance(spec, dict) and set(spec) == {"expr"}:
+                expression = spec["expr"]
+            elif isinstance(spec, dict) and set(spec) == {"value"}:
+                expression = spec["value"]
+            elif type(spec) in (int, float, str):
+                expression = spec
+            else:
+                raise HistoryReplayError(f"invalid session parameter {name!r}")
+            rows.append({"name": name, "type": "number", "unit": "", "expression": expression})
+        definitions = copy.deepcopy(data["history"])
+        next_id = data.get("next_id")
+        if next_id is not None and (type(next_id) is not int or next_id < 1 or next_id >= 10**63):
+            raise HistoryReplayError("session next_id must be a positive integer")
+        if rows:
+            definitions.insert(0, {"id": PARAMETER_NODE, "op": PARAMETER_NODE, "params": {"rows": rows}, "query": None, "parents": []})
+        candidate = HistoryDAG(self.safe)
+        candidate.load_definitions(definitions)
+        if next_id is not None:
+            candidate._next_id = max(candidate._next_id, next_id)
+        selection = data.get("selection")
+        candidate.selection = candidate._validate_session_selection(selection)
+        self.__dict__.update(candidate.__dict__)
+        return self.mesh or empty_mesh()
+
+    def _validate_session_selection(self, selection):
+        if selection is None:
+            return None
+        allowed = {"kind", "id", "body_id", "point", "surface", "internal"}
+        if type(selection) is not dict or set(selection) - allowed:
+            raise HistoryReplayError("session selection has an invalid shape")
+        kind, ident = selection.get("kind"), selection.get("id")
+        if type(kind) is not str:
+            raise HistoryReplayError("session selection kind is invalid")
+        if "point" in selection and (
+            kind != "face" or type(selection["point"]) is not list or len(selection["point"]) != 3
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in selection["point"])
+        ):
+            raise HistoryReplayError("session selection point is invalid")
+        if "surface" in selection and (kind != "face" or type(selection["surface"]) is not dict):
+            raise HistoryReplayError("session selection surface is invalid")
+        if "internal" in selection and (kind != "face" or type(selection["internal"]) is not bool):
+            raise HistoryReplayError("session selection internal flag is invalid")
+        if "body_id" in selection and (kind != "face" or type(selection["body_id"]) is not str):
+            raise HistoryReplayError("session selection body_id is invalid")
+        if kind in {"face", "edge", "vertex"}:
+            body_id = selection.get("body_id", self.active_body_id)
+            body_mesh = self.body_meshes.get(body_id, {})
+            collection = {"face": "face_surfaces", "edge": "edge_frames", "vertex": "vertices"}[kind]
+            rows = body_mesh.get(collection) or []
+            if type(ident) is not int or ident < 0 or ident >= len(rows) or body_id != self.active_body_id:
+                raise HistoryReplayError("session selection references an unavailable entity")
+        elif kind in {"body", "feature"}:
+            known = self.bodies if kind == "body" else self.nodes
+            if type(ident) is not str or ident not in known:
+                raise HistoryReplayError("session selection references an unavailable ID")
+        elif kind == "mesh_body":
+            if type(ident) is not str or ident not in self.mesh_bodies:
+                raise HistoryReplayError("session selection references an unavailable mesh body")
+        else:
+            raise HistoryReplayError("session selection kind is unsupported")
+        return copy.deepcopy(selection)
 
     def current_sketch(self) -> dict | None:
         snapshot = None

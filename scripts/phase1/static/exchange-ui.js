@@ -186,12 +186,21 @@
     }));
     get("export-submit").addEventListener("click", () => run("export-result", async () => {
       const format = get("export-format").value;
+      const path = get("export-path").value.trim();
       const data = await post("/api/export", {
-        format, path: get("export-path").value,
-        ...(format === "step" ? { scope: get("export-step-scope").value } : { sketch: get("export-sketch").value }),
+        format, ...(path ? { path } : {}),
+        ...(format === "step" ? { scope: get("export-step-scope").value } : format === "sketch-dxf" ? { sketch: get("export-sketch").value } : {}),
       });
       status("export-result", "exchange_export_done", data);
     }));
+    get("export-stl").addEventListener("click", () => {
+      get("export-format").value = "stl";
+      get("export-submit").click();
+    });
+    get("export-usd").addEventListener("click", () => {
+      get("export-format").value = "usd";
+      get("export-submit").click();
+    });
     get("insert-submit").addEventListener("click", () => run("insert-result", async () => {
       const selected = await file("insert-file", 4);
       const extension = selected.name.split(".").pop().toLowerCase();

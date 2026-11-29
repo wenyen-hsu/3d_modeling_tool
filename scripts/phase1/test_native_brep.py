@@ -503,6 +503,58 @@ class NativeBrepAcceptanceTests(unittest.TestCase):
         self.rejected(lambda: self.session.apply("native_sweep", {"radius": 11}))
         self.roundtrip()
 
+    def test_owner_sweep_presets_replay_edit_and_reject_zero_length_path(self):
+        presets = ("L", "U", "straight", "zigzag", "round_elbow")
+        for index, preset in enumerate(presets):
+            with self.subTest(preset=preset):
+                self.session.dag.reset()
+                result = self.session.apply("sweep", {"preset": preset})
+                self.assertTrue(result["ok"], result.get("error"))
+                node_id = self.session.dag.order[-1]
+                self.assertEqual(self.session.dag.nodes[node_id].params["preset"], preset)
+                self.assertTrue(self.session.dag.body.native_exact)
+                self.assertTrue(self.session.dag.body.is_manifold_solid())
+                edited_preset = presets[(index + 1) % len(presets)]
+                self.session.edit(node_id, {"preset": edited_preset})
+                expected = self.session.dag.safe.sweep(preset=edited_preset).volume()
+                self.assertAlmostEqual(self.session.dag.body.volume(), expected, places=6)
+                replay = viewer.HistoryDAG(self.session.dag.safe)
+                replay.load_definitions(viewer._history_definitions(self.session.dag))
+                self.assertAlmostEqual(replay.body.volume(), expected, places=6)
+
+        self.session.dag.reset()
+        rect = {"path": [[0, 0, 0], [0, 0, 8], [0, 0, 16]], "profile": "rect",
+                "size_xy": [2, 1], "transition": "right"}
+        result = self.session.apply("sweep", rect)
+        self.assertTrue(result["ok"], result.get("error"))
+        node_id = self.session.dag.order[-1]
+        edited_rect = {**rect, "path": [[0, 0, 0], [0, 0, 10], [0, 0, 20]],
+                       "size_xy": [3, 2], "transition": "transformed"}
+        self.session.edit(node_id, edited_rect)
+        self.assertTrue(self.session.dag.body.native_exact)
+        self.assertEqual(self.session.dag.nodes[node_id].params["size_xy"], [3, 2])
+        self.assertEqual(self.session.dag.nodes[node_id].params["transition"], "transformed")
+        expected_rect = self.session.dag.safe.sweep((3, 2), edited_rect["path"], transition="transformed").volume()
+        self.assertAlmostEqual(self.session.dag.body.volume(), expected_rect, places=6)
+        self.session.dag.reset()
+        params = {"path": [[0, 0, 0], [0, 0, 6], [6, 0, 6]],
+                  "profile": "circle", "radius": 0.8, "transition": "round"}
+        self.session.apply("sweep", params)
+        node_id = self.session.dag.order[-1]
+        edited_circle = {**params, "radius": 1.1, "path": [[0, 0, 0], [0, 0, 8], [8, 0, 8]],
+                         "transition": "right"}
+        self.session.edit(node_id, edited_circle)
+        expected_circle = self.session.dag.safe.sweep(
+            (2, 2), edited_circle["path"], profile="circle", radius=1.1, transition="right",
+        ).volume()
+        self.assertAlmostEqual(self.session.dag.body.volume(), expected_circle, places=6)
+        for value in (0, -1, math.inf, math.nan):
+            self.rejected(lambda value=value: self.session.apply("sweep", {"size_xy": [value, 2]}))
+            self.rejected(lambda value=value: self.session.apply(
+                "sweep", {"profile": "circle", "radius": value},
+            ))
+        self.rejected(lambda: self.session.apply("sweep", {"path": [[0, 0, 0], [0, 0, 0]]}))
+
     def test_loft(self):
         self.create("native_loft")
         self.volume(1750 * math.pi / 3)

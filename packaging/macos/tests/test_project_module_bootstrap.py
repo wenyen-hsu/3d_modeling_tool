@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import backend
+import bundle_data
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -63,8 +64,15 @@ class ProjectModuleBootstrapTests(unittest.TestCase):
         modules = backend._project_modules(ROOT)
         self.assertEqual(len(modules), len(set(modules)))
         self.assertEqual(set(modules), expected)
+        project_modules = json.loads((PACKAGE / "PROJECT_MODULES.json").read_text())
+        self.assertEqual(project_modules, modules)
         spec = (PACKAGE / "ModelingBackend.spec").read_text()
-        self.assertIn('(str(REPO_ROOT / "scripts"), "project/scripts")', spec)
+        bundled = {(Path(dest) / Path(src).name).relative_to("project").as_posix()
+                   for src, dest in bundle_data.project_script_datas(ROOT)}
+        for module in project_modules:
+            self.assertIn(module, bundled)
+        for harness in bundle_data.TEST_HARNESS_FILES:
+            self.assertNotIn(harness, bundled)
         self.assertIn('(str(PACKAGE_DIR / "PROJECT_MODULES.json"), "metadata")', spec)
 
     def test_verifier_reports_every_missing_module_before_bootstrap(self):

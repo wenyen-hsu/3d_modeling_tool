@@ -96,6 +96,47 @@ class F7AssemblySessionTests(unittest.TestCase):
         self.assertIs(assembly.model, model)
         self.assertIs(assembly.stage, stage)
 
+    def test_owner_component_timelines_are_isolated_and_persisted(self):
+        fresh = viewer.Session(document_backup_path=Path(self.temporary.name) / "components.json")
+        fresh.new_component("Part2")
+        first_history = copy.deepcopy(fresh._legacy_component_histories["Part1"])
+        translated = fresh.apply("translate", {"offset": [10, 0, 0]})
+        self.assertTrue(translated["ok"], translated.get("error"))
+        fresh.commit_component("Part2")
+        self.assertEqual(fresh._legacy_component_histories["Part1"], first_history)
+        fresh.new_component("Part3")
+        translated = fresh.apply("translate", {"offset": [20, 0, 0]})
+        self.assertTrue(translated["ok"], translated.get("error"))
+        fresh.commit_component("Part3")
+        fresh.assemble_components({})
+        first_id = viewer._legacy_component_id("Part1")
+        second_id = viewer._legacy_component_id("Part2")
+        self.assertAlmostEqual(fresh.component_bodies[second_id].bounding_box()[0][0]
+                               - fresh.component_bodies[first_id].bounding_box()[0][0], 10.0)
+        fresh.assembly.set_limits("j1", lower=-25, upper=75)
+        fresh.assembly.set_q("j1", 30)
+        fresh.assembly.add_motion_link("j1", "j2", ratio=0.5, offset=2)
+        expected = fresh.assembly.snapshot()
+        expected_definition = fresh.assembly.definition()
+        reopened = viewer.Session(document_backup_path=Path(self.temporary.name) / "components-reopen.json")
+        reopened.load_document(fresh.save_document())
+        self.assertEqual(reopened.export_session()["active_component"], "Part3")
+        self.assertEqual(reopened.export_session()["components"]["Part1"], first_history)
+        np.testing.assert_allclose(reopened.assembly.snapshot()["q"], expected["q"], atol=1e-9, rtol=0)
+        self.assertEqual(reopened.assembly.snapshot()["joints"], expected["joints"])
+        self.assertEqual(reopened.assembly.definition(), expected_definition)
+
+    def test_owner_drive_preserves_legacy_same_coordinate_fixed_precedence(self):
+        self.request("/api/assembly", {"action": "planar"})
+        planar = next(joint for joint in self.session.assembly.joints.values() if joint.kind == "planar")
+        self.request("/api/assembly", {
+            "action": "drive", "joint": planar.id, "axis": "slide",
+            "start": 5, "end": 15, "steps": 1, "slide": 3,
+        })
+        state = next(row for row in self.session.assembly.snapshot()["joints"] if row["id"] == planar.id)
+        self.assertAlmostEqual(state["target"], 15)
+        self.assertAlmostEqual(state["slide"], 3)
+
     def joint(self, kind="revolute", jid="joint", child="LINK", child_origin="link_origin", parent_origin="base_origin"):
         return self.kin("add_joint", jid=jid, kind=kind, parent="BASE", child=child,
                         parent_origin=parent_origin, child_origin=child_origin)
@@ -618,6 +659,112 @@ class F7AssemblySessionTests(unittest.TestCase):
         saved = self.request("/api/document/save", {})
         self.request("/api/document/open", {"document": saved})
         self.assertEqual(self.request("/api/document"), saved)
+
+
+    def test_owner_planar_drive_preserves_slide_coordinates_and_axis(self):
+        from pxr import Usd, UsdPhysics
+
+        joints = viewer._joints
+        assembly = joints.demo_planar()
+        assembly.drive("plane", 0.0, 45.0, steps=1, slide=2.0, slide_y=1.0)
+        joint = assembly.joints["plane"]
+        self.assertEqual((joint.target, joint.slide_target, joint.slide_y_target), (45.0, 2.0, 1.0))
+        root2 = math.sqrt(0.5)
+        pose = assembly.parts["plate"].xform
+        np.testing.assert_allclose(pose.translation, [12.0, 6.0, 2.0], atol=1e-7)
+        np.testing.assert_allclose(pose.rotation[:2, :2], [[root2, -root2], [root2, root2]], atol=1e-7)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "planar.usda"
+            result = assembly.export_usd(path)
+            stage = Usd.Stage.Open(str(path))
+            prim = stage.GetPrimAtPath("/World/joints/plane")
+            self.assertEqual(result["bytes"], len(path.read_bytes()))
+            for name, target in (("rotZ", 45.0), ("transX", 2.0), ("transY", 1.0)):
+                self.assertAlmostEqual(UsdPhysics.DriveAPI(prim, name).GetTargetPositionAttr().Get(), target)
+
+        axis_assembly = joints.demo_planar()
+        axis_assembly.drive("plane", 0.0, 2.0, steps=1, axis="slide", slide_y=1.0)
+        axis_joint = axis_assembly.joints["plane"]
+        self.assertEqual((axis_joint.target, axis_joint.slide_target, axis_joint.slide_y_target), (0.0, 2.0, 1.0))
+
+    def test_owner_linked_joint_failures_restore_usd_and_all_coordinates(self):
+        joints = viewer._joints
+        assembly = joints.Assembly("linked-rollback")
+        body = joints._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0)
+        for pid in ("root", "middle", "tip", "end"):
+            assembly.add_part(pid, body=body)
+        for jid, parent, child in (("j1", "root", "middle"), ("j2", "middle", "tip"), ("j3", "tip", "end")):
+            assembly.add_joint(jid, "revolute", parent, child)
+        assembly.build()
+        assembly.add_motion_link("j1", "j2", 1.0)
+        assembly.add_motion_link("j2", "j3", 2.0)
+        assembly.set_q("j1", 10.0)
+        assembly.last_drive_stopped = {"joint": "j1", "at": 10.0}
+
+        def state():
+            return (
+                assembly.q.copy(),
+                {jid: (copy.deepcopy(j.target), j.slide_target, j.slide_y_target) for jid, j in assembly.joints.items()},
+                {pid: joints.se3_to_list(part.xform) for pid, part in assembly.parts.items()},
+                copy.deepcopy(assembly.last_drive_stopped),
+                assembly.usda(),
+            )
+
+        def assert_state(before):
+            np.testing.assert_array_equal(assembly.q, before[0])
+            self.assertEqual({jid: (j.target, j.slide_target, j.slide_y_target) for jid, j in assembly.joints.items()}, before[1])
+            self.assertEqual({pid: joints.se3_to_list(part.xform) for pid, part in assembly.parts.items()}, before[2])
+            self.assertEqual(assembly.last_drive_stopped, before[3])
+            self.assertEqual(assembly.usda(), before[4])
+
+        original_write = assembly._write_drive_target
+
+        def fail_tip(joint):
+            if joint.id == "j3" and joint.target > 0:
+                raise joints.JointError("injected linked drive failure")
+            return original_write(joint)
+
+        for operation in (lambda: assembly.set_q("j1", 20.0), lambda: assembly.drive("j1", 0.0, 30.0, steps=1)):
+            before = state()
+            with patch.object(assembly, "_write_drive_target", side_effect=fail_tip):
+                with self.assertRaises(joints.JointError):
+                    operation()
+            assert_state(before)
+
+        before = state()
+        with self.assertRaises(joints.JointError):
+            assembly.drive_sequence([
+                {"joint": "j1", "start": 0.0, "end": 20.0, "steps": 1},
+                {"joint": "j2", "start": 0.0, "end": 10.0, "steps": 1, "axis": "slide"},
+            ])
+        assert_state(before)
+
+    def test_owner_usd_export_failures_preserve_destination_and_assembly(self):
+        joints = viewer._joints
+        assembly = joints.demo_revolute()
+        before_definition, before_snapshot = assembly.definition(), assembly.snapshot()
+        before_stage = assembly.stage
+        before_usd = assembly.usda()
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "existing.usda"
+            original = b"existing USD destination"
+            destination.write_bytes(original)
+            with patch.object(joints, "_validate_exported_usd", side_effect=joints.JointError("injected validation failure")):
+                with self.assertRaises(joints.JointError):
+                    assembly.export_usd(destination)
+            self.assertEqual(destination.read_bytes(), original)
+            self.assertEqual(assembly.definition(), before_definition)
+            self.assertEqual(assembly.snapshot(), before_snapshot)
+            self.assertIs(assembly.stage, before_stage)
+            self.assertEqual(assembly.usda(), before_usd)
+            with patch.object(joints.os, "replace", side_effect=OSError("injected write failure")):
+                with self.assertRaises(OSError):
+                    assembly.export_usd(destination)
+            self.assertEqual(destination.read_bytes(), original)
+            self.assertEqual(assembly.definition(), before_definition)
+            self.assertEqual(assembly.snapshot(), before_snapshot)
+            self.assertIs(assembly.stage, before_stage)
+            self.assertEqual(assembly.usda(), before_usd)
 
 
 if __name__ == "__main__":

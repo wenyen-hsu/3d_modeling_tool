@@ -1,0 +1,186 @@
+[
+  {
+    "suite": "D",
+    "step": "1 params box d1=12 d2=d1/2",
+    "expected": "vol\u2248720",
+    "actual": "vol=719.9999999999999",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "D",
+    "step": "1 change d1\u219214 updates volume",
+    "expected": "vol\u2248980",
+    "actual": "vol=980.0",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "D",
+    "step": "2 fillet radius=d2*0.2",
+    "expected": "vol shrinks below 980",
+    "actual": "vol=963.1752160103599",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "D",
+    "step": "2 pattern count=2+1",
+    "expected": "vol\u22483000",
+    "actual": "vol=2999.999999999998",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "D",
+    "step": "3 over-constrain shows conflicts",
+    "expected": "status=overconstrained + conflict ids (c_bad)",
+    "actual": "status=overconstrained conflicts=['c_bad', 'c_w', 'c_v3', 'c_v1'] dof=2 diagnosis=over-constrained: c_bad, c_w, c_v3, c_v1",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "1 extend to cutter",
+    "expected": "l0 endpoint x\u22655.5 (hits x=6)",
+    "actual": "xs=[0.0, 6.0]",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "1 trim at cutter",
+    "expected": "span\u22644.2",
+    "actual": "span=4.0",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "2 offset 2 + extrude",
+    "expected": "vol\u2248336",
+    "actual": "vol=336.0",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "3 sketch fillet + extrude",
+    "expected": "10 < vol < 160.5",
+    "actual": "vol=159.03176897842772",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "4 concentric+equal+R",
+    "expected": "centers coincide, r=4",
+    "actual": "r0=3.9999999708434415 r1=3.999999953349662 c0=[1.0, 0.5] c1=[1.0, 0.5]",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "G",
+    "step": "5 mirror + extrude",
+    "expected": "vol\u224880",
+    "actual": "vol=79.99999999999999",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "1 Multi demo loads",
+    "expected": "\u22653 parts name=multi",
+    "actual": "name=multi nparts=3",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "1 Drive past 60 stops at limit",
+    "expected": "drive_stopped at 60",
+    "actual": "stopped={'joint': 'hinge_a', 'at': 60.0, 'requested_end': 100.0, 'lower': -10.0, 'upper': 60.0, 'step': 7} target=60.0",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "2 Gears motion link ratio \u22122",
+    "expected": "shaft_a=30 shaft_b=-60",
+    "actual": "a=30.0 b=-60.0 links=[{'driver': 'shaft_a', 'driven': 'shaft_b', 'ratio': -2.0, 'offset': 0.0}]",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "3 New Part commits Part1",
+    "expected": "Part1 in components",
+    "actual": "components=[{'name': 'Part1', 'volume': 95.99999999999999}]",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "3 assemble_components",
+    "expected": "\u22652 parts, \u22651 joint",
+    "actual": "parts=2 joints=1",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "E",
+    "step": "3 Drive within \u00b145",
+    "expected": "target\u224840",
+    "actual": "target=40.0 stopped=None",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "1 STEP export + roundtrip",
+    "expected": "roundtrip_ok file exists",
+    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-box.step', 'format': 'step', 'volume': 999.9999999999998, 'bytes': 15416, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "1 STEP re-import volume",
+    "expected": "vol\u2248999.9999999999998",
+    "actual": "vol_back=999.9999999999998",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "2 STL export + roundtrip",
+    "expected": "roundtrip_ok file exists",
+    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-box.stl', 'format': 'stl', 'volume': 999.9999999999998, 'bytes': 684, 'deflection': 0.1, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "2 STL re-import volume",
+    "expected": "vol\u2248999.9999999999998",
+    "actual": "vol_back=999.9999999999998",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "3 USD export PhysicsRevoluteJoint",
+    "expected": "has PhysicsRevoluteJoint + reopen",
+    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-revolute.usda', 'format': 'usd', 'bytes': 1250, 'has_physics_joint': True, 'reopened': True, 'prim_count': 5} has_joint=True",
+    "pass": true,
+    "notes": ""
+  },
+  {
+    "suite": "F",
+    "step": "3 USD pxr Stage.Open type",
+    "expected": "PhysicsRevoluteJoint prim",
+    "actual": "prims=['/World', '/World/base', '/World/arm', '/World/joints', '/World/joints/hinge'] has_rev=True",
+    "pass": true,
+    "notes": ""
+  }
+]
