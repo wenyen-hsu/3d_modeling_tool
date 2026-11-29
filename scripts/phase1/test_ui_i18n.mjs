@@ -153,6 +153,7 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_face_unavailable", entity_id: "F5" }],
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_gap", limit: "1e-06" }],
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_angle", limit: "0.0001" }],
+      ["native_feature_rejected", { operation: "surface_reverse_normal", reason_code: "surface_normal_undefined" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n42", body_kind: "solid" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n9", body_kind: "curve" }],
       ["feature_pattern_rejected", { reason_code: "optimized_termination" }],
@@ -162,9 +163,12 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
     ]) {
       const message = ui.modelingFailureMessage({ code, params, error: "Do not display this English backend diagnostic" });
       const text = ui.t(message.key, message.params);
-      assert.ok(!/undefined|\[object Object\]|Do not display/.test(text));
+      assert.ok(!/\[object Object\]|Do not display/.test(text));
+      if (params?.reason_code !== "surface_normal_undefined") assert.ok(!/\bundefined\b/.test(text));
       if (params?.entity_id) assert.ok(text.includes(params.entity_id));
-      if (locale === "en" && params?.operation === "surface_reverse_normal") assert.ok(text.includes("surface_reverse_normal requires surface bodies; n116 is a solid"));
+      if (locale === "en" && params?.operation === "surface_reverse_normal" && params?.reason_code === "surface_body_required") {
+        assert.ok(text.includes("surface_reverse_normal requires surface bodies; n116 is a solid"));
+      }
       if (locale === "en" && params?.reason_code === "surface_face_unavailable") {
         assert.ok(text.includes("continuity patch source face F5 is unavailable"));
       }
@@ -173,6 +177,9 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       }
       if (locale === "en" && params?.reason_code === "surface_boundary_angle") {
         assert.ok(text.includes("patch boundary tangent angle exceeds 0.0001 rad"));
+      }
+      if (locale === "en" && params?.reason_code === "surface_normal_undefined") {
+        assert.ok(text.includes("surface normal is undefined (degenerate surface)"));
       }
       if (locale === "zh-TW") assert.ok(!/[A-Za-z]{3,}/.test(text), text);
       if (params?.reason_code === "optimized_termination") assert.ok(text.includes(locale === "en" ? "fixed-distance" : "固定距離"));

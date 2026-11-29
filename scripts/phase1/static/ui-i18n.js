@@ -146,7 +146,7 @@
     if (!data || typeof data.code !== "string" || !own(keys, data.code)) return null;
     const params = isPlainObject(data.params) ? data.params : {};
     const reasons = ["edge_fingerprint_stale", "open_profile", "no_closed_regions", "invalid_region_selection", "invalid_compute",
-      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking", "optimized_termination", "surface_body_required", "surface_face_unavailable", "surface_boundary_gap", "surface_boundary_angle"];
+      "invalid_count", "invalid_number", "invalid_direction", "stale_path", "invalid_reference", "invalid_geometry", "invalid_arc", "invalid_banking", "optimized_termination", "surface_body_required", "surface_face_unavailable", "surface_boundary_gap", "surface_boundary_angle", "surface_normal_undefined"];
     const reason = reasons.includes(params.reason_code) ? params.reason_code : "invalid_geometry";
     const kinds = { solid: "body_kind_solid", sheet: "body_kind_sheet", curve: "body_kind_curve" };
     const reasonParams = { operation: typeof params.operation === "string" ? params.operation : "—",
@@ -652,6 +652,7 @@
       modeling_reason_surface_face_unavailable: "continuity patch source face {id} is unavailable",
       modeling_reason_surface_boundary_gap: "patch boundary position gap exceeds {limit} mm",
       modeling_reason_surface_boundary_angle: "patch boundary tangent angle exceeds {limit} rad",
+      modeling_reason_surface_normal_undefined: "surface normal is undefined (degenerate surface)",
       modeling_reason_optimized_termination: "Optimized compute requires a fixed-distance termination; instance terminations may differ — use Adjust",
       body_kind_solid: "solid", body_kind_sheet: "surface", body_kind_curve: "curve", body_kind_unknown: "body",
       modeling_feature_instance_rejected: "Feature pattern instance {instance} ({feature}): {reason}",
@@ -1423,6 +1424,7 @@
       modeling_reason_surface_face_unavailable: "連續性修補的來源面 {id} 無法使用。",
       modeling_reason_surface_boundary_gap: "修補邊界位置間隙超過 {limit} 毫米。",
       modeling_reason_surface_boundary_angle: "修補邊界切線角度超過 {limit} 弧度。",
+      modeling_reason_surface_normal_undefined: "退化曲面的法線未定義。",
       modeling_reason_optimized_termination: "最佳化需要固定距離終止；各實例的終止位置可能不同。請使用「調整」。",
       body_kind_solid: "實體", body_kind_sheet: "曲面", body_kind_curve: "曲線", body_kind_unknown: "本體",
       modeling_reason_invalid_compute: "請選擇「調整」、「相同」或「最佳化」（固定距離終止）。",
