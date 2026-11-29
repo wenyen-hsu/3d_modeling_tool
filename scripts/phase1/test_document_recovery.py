@@ -178,6 +178,23 @@ class DocumentRecoveryTests(unittest.TestCase):
                 assert_roundtrip(owner_reopened, f"{kind} owner session")
                 assert_post_open_drive(owner_reopened)
 
+                if kind == "multi":
+                    componentless_owner = json.loads(owner_bytes)
+                    componentless_owner["components"] = {}
+                    componentless_imported = Session(
+                        document_backup_path=Path(self.temporary.name) / "multi-componentless-owner.json"
+                    )
+                    componentless_imported.import_session(componentless_owner)
+                    assert_roundtrip(componentless_imported, "multi componentless owner session")
+                    componentless_native = componentless_imported.save_document()
+                    self.assertTrue(componentless_native["components"])
+                    self.assertIsNotNone(componentless_native["assembly"])
+                    componentless_reopened = Session(
+                        document_backup_path=Path(self.temporary.name) / "multi-componentless-native.json"
+                    )
+                    componentless_reopened.load_document(componentless_native)
+                    assert_roundtrip(componentless_reopened, "multi componentless native document")
+
                 native_bytes = source.save_document_to_backup()
                 native_document = json.loads(native_bytes)
                 native_reopened = Session(
