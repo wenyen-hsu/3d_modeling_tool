@@ -189,7 +189,8 @@
       const path = get("export-path").value.trim();
       const data = await post("/api/export", {
         format, ...(path ? { path } : {}),
-        ...(format === "step" ? { scope: get("export-step-scope").value } : format === "sketch-dxf" ? { sketch: get("export-sketch").value } : {}),
+        sketch: format === "sketch-dxf" ? get("export-sketch").value : "",
+        ...(format === "step" ? { scope: get("export-step-scope").value } : {}),
       });
       status("export-result", "exchange_export_done", data);
     }));

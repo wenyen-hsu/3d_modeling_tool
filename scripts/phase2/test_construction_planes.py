@@ -24,6 +24,13 @@ from scripts.phase1.viewer import HistoryDAG, HistoryReplayError, Session
 from scripts.phase2.history import CONSTRUCTION_PLANE_OPS, query_from_selection, picked_query_from_selection, resolve_query, HistoryReplayError as QueryResolutionError
 
 
+def atomic_snapshot(session):
+    payload = copy.deepcopy(session.payload())
+    payload.pop("last_error", None)
+    payload.pop("failed_at", None)
+    return payload, session._document_bytes()[1]
+
+
 def assert_frame(test, frame):
     normal, xdir = frame["normal"], frame["xdir"]
     ydir = frame.get("ydir") or (
@@ -117,14 +124,14 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
         reopened = Session()
         reopened.load_document(session.save_document())
         self.assertEqual(session.mesh["bbox"], reopened.mesh["bbox"])
-        before = session.payload(), session._document_bytes()[1]
+        before = atomic_snapshot(session)
         with self.assertRaises(HistoryReplayError):
             session.edit(sketch_id, {"splines": {}})
-        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        self.assertEqual(atomic_snapshot(session), before)
         for bad in ({"sketch_id": "missing", "entity_ids": ["s1"]}, {"sketch_id": sketch_id, "entity_ids": ["absent"]}):
             with self.assertRaises(HistoryReplayError):
                 session.edit(plane_id, {"sketch_path": bad})
-            self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+            self.assertEqual(atomic_snapshot(session), before)
         circle_session = Session()
         circle_session.apply("sketch", {"plane_ref": "world-xy", "points": {"p1": [0, 0]}, "lines": {},
                              "splines": {}, "circles": {"c1": {"center": "p1", "r": 2}}})
@@ -146,14 +153,14 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
         self.assertNotEqual(old["origin"], session.dag.plane["origin"])
         reopened.load_document(session.save_document())
         self.assertEqual(reopened.dag.nodes[plane_id].params["path_edges"], refs)
-        before = session.payload(), session._document_bytes()[1]
+        before = atomic_snapshot(session)
         with self.assertRaisesRegex(HistoryReplayError, "same body"):
             session.edit(plane_id, {"path_edges": refs+[other]})
-        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        self.assertEqual(atomic_snapshot(session), before)
         for patch in ({"distance": -1, "extent_mode": "distance"}, {"fraction": 1.1}, {"path_edges": []}, {"path_edges": refs+refs}):
             with self.assertRaises(HistoryReplayError):
                 session.edit(plane_id, patch)
-            self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+            self.assertEqual(atomic_snapshot(session), before)
 
     def test_topological_edge_and_vertex_export(self):
         arcs = [BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(gp_Pnt(1, 0, 0), gp_Pnt(0, y, 0), gp_Pnt(-1, 0, 0)).Value()).Edge()
@@ -232,18 +239,18 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
                               {"query": {**refs[slot]["query"], "relative": [[math.nan, 0, 0]]}}):
                     invalid = copy.deepcopy(refs)
                     invalid[slot].update(patch)
-                    before = session.payload(), session._document_bytes()[1]
+                    before = atomic_snapshot(session)
                     with self.assertRaises(HistoryReplayError):
                         session.edit(plane_id, {"picked_refs": invalid})
-                    self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+                    self.assertEqual(atomic_snapshot(session), before)
         session = Session()
         body = session.apply("cylinder")["active_body_id"]
         curve = next(f for f in session.mesh["edge_frames"] if not f["is_straight"])
-        before = session.payload(), session._document_bytes()[1]
+        before = atomic_snapshot(session)
         with self.assertRaisesRegex(HistoryReplayError, "straight edge"):
             session.apply("plane_angle", {"picked_refs": {"axis": {"body_id": body, "query":
                 picked_query_from_selection({"kind": "edge", "id": curve["id"]}, session.mesh)}}})
-        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        self.assertEqual(atomic_snapshot(session), before)
 
     def test_cross_body_vertex_references_and_topology_change_guard(self):
         session = Session()
@@ -258,10 +265,10 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
             refs[slot] = {"body_id": body_id, "query": picked_query_from_selection({"kind": "vertex", "id": vertex["id"]}, mesh)}
         session.select("vertex", refs["b"]["query"]["index"], second)
         self.assertEqual(session.dag.selection["kind"], "vertex")
-        before = session.payload(), session._document_bytes()[1]
+        before = atomic_snapshot(session)
         with self.assertRaises(ValueError):
             session.select("vertex", 100, second)
-        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        self.assertEqual(atomic_snapshot(session), before)
         session.apply("plane_points", {"picked_refs": refs})
         self.assertAlmostEqual(abs(session.dag.plane["normal"][0]), 1)
         session = Session()
@@ -274,10 +281,10 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
             vertex = next(v for v in mesh["vertices"] if v["position"] == point)
             refs[slot] = {"body_id": body_id, "query": picked_query_from_selection({"kind": "vertex", "id": vertex["id"]}, mesh)}
         session.apply("plane_points", {"picked_refs": refs})
-        before = session.payload(), session._document_bytes()[1]
+        before = atomic_snapshot(session)
         with self.assertRaisesRegex(HistoryReplayError, "topology changed"):
             session.edit(pattern_id, {"count_u": 3})
-        self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+        self.assertEqual(atomic_snapshot(session), before)
 
     def test_general_face_normals_and_perpendicular_angles(self):
         cone = safe.revolve_contour([[0, 0], [4, 0], [0, 4]], plane=safe.plane_frame([0, 0, 0], [0, -1, 0], [1, 0, 0]),
@@ -371,10 +378,10 @@ class ConstructionPlaneAcceptance(unittest.TestCase):
                 self.assertEqual(reopened.dag.to_list(), json.loads(json.dumps(session.dag.to_list())))
                 self.assertEqual(reopened.mesh["bbox"], session.mesh["bbox"])
                 for point in ([0, 0, 5], [0, 0, 6]):
-                    before = session.payload(), session._document_bytes()[1]
+                    before = atomic_snapshot(session)
                     with self.assertRaises(HistoryReplayError):
                         session.edit(node_id, {"point": point})
-                    self.assertEqual((session.payload(), session._document_bytes()[1]), before)
+                    self.assertEqual(atomic_snapshot(session), before)
                 other = session.apply("sphere", {"new_body": True})["active_body_id"]
                 session.select("face", 0, other)
                 self._assert_face_rebind_failure_is_atomic(session, node_id, {"point": [0, 3, 4]})

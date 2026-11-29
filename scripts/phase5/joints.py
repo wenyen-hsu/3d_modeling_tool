@@ -1546,6 +1546,9 @@ DEMOS = {
     "multi": demo_multi,
     "gears": demo_gears,
 }
+ALL_DEMOS = DEMOS
+OWNER_DEMOS = {name: ALL_DEMOS[name] for name in ("arm", "multi", "gears")}
+DEMOS = {name: factory for name, factory in ALL_DEMOS.items() if name not in OWNER_DEMOS}
 
 # Named ordered Drive lists for the arm (and reusable patterns).
 MOTION_STUDIES: dict[str, list[dict]] = {
@@ -1561,9 +1564,9 @@ MOTION_STUDIES: dict[str, list[dict]] = {
 
 
 def demo(kind: str) -> Assembly:
-    if kind not in DEMOS:
+    if kind not in ALL_DEMOS:
         raise JointError(f"unknown assembly demo {kind!r}")
-    return DEMOS[kind]()
+    return ALL_DEMOS[kind]()
 
 
 def motion_study(name: str) -> list[dict]:

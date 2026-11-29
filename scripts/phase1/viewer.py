@@ -1152,12 +1152,27 @@ class Session:
             "compatibility_extension": copy.deepcopy(self.compatibility_extension),
         }
         self._modeling_command_depth = 1
+
+        def restore_failure(error: str) -> None:
+            failed_at = copy.deepcopy(self.dag.failed_at)
+            last_error = self.dag.last_error
+            prior_failed_at = snapshot["dag"].get("failed_at")
+            prior_error = snapshot["dag"].get("last_error")
+            self._restore_modeling_command(snapshot)
+            if (
+                failed_at
+                and failed_at.get("id") in snapshot["dag"]["nodes"]
+                and (failed_at != prior_failed_at or last_error != prior_error)
+            ):
+                self.dag.failed_at = failed_at
+                self.dag.last_error = last_error or error
+
         try:
             result = operation()
             if isinstance(result, dict) and result.get("ok") is False:
                 error = str(result.get("error") or "Modeling operation failed")
                 sketch_diagnostics = copy.deepcopy(result.get("sketch_diagnostics"))
-                self._restore_modeling_command(snapshot, error)
+                restore_failure(error)
                 failed = self.payload()
                 failed["ok"] = False
                 failed["error"] = error
@@ -1195,7 +1210,7 @@ class Session:
             return result
         except Exception as exc:
             sketch_diagnostics = copy.deepcopy(getattr(exc, "sketch_diagnostics", None))
-            self._restore_modeling_command(snapshot, str(exc))
+            restore_failure(str(exc))
             if sketch_diagnostics is not None:
                 failed = self.payload()
                 failed["ok"] = False
@@ -1206,7 +1221,7 @@ class Session:
         finally:
             self._modeling_command_depth = 0
 
-    def _restore_modeling_command(self, snapshot: dict, error: str | None = None) -> None:
+    def _restore_modeling_command(self, snapshot: dict) -> None:
         self.dag._restore(snapshot["dag"])
         self.undo_stack = snapshot["undo"]
         self.redo_stack = snapshot["redo"]
@@ -1223,8 +1238,6 @@ class Session:
         self.active_component = snapshot["active_component"]
         self._legacy_assembly_state = snapshot["legacy_assembly_state"]
         self.compatibility_extension = snapshot["compatibility_extension"]
-        if error is not None:
-            self.dag.last_error = error
 
     def _trim_undo_redo_stacks(self) -> None:
         del self.undo_stack[:-MAX_UNDO_REDO_DEPTH]
@@ -1877,7 +1890,7 @@ class Session:
             return self.new_component(data.get("name"))
         if action == "assemble_components":
             return self.assemble_components(data)
-        if action in _joints.DEMOS:
+        if action in _joints.ALL_DEMOS:
             self.assembly = _joints.demo(action)
             self._set_demo_components(action)
             self._mark_document_modified()
@@ -3142,7 +3155,7 @@ class Session:
                            for row in snap.get("joints") or []],
                 "motion_links": copy.deepcopy(self.assembly.motion_links),
             }
-            if self.assembly.name not in _joints.DEMOS and self.components:
+            if self.assembly.name not in _joints.ALL_DEMOS and self.components:
                 data["assembly"].update({"definition_version": 1, "definition": self.assembly.definition()})
         return data
 
@@ -3229,7 +3242,7 @@ class Session:
                 use_core_components = True
             else:
                 demo = assembly_state["demo"]
-                if type(demo) is not str or demo not in _joints.DEMOS:
+                if type(demo) is not str or demo not in _joints.ALL_DEMOS:
                     raise DocumentError("invalid_session", "assembly references an unsupported demo or lacks a definition")
                 assembly = _joints.demo(demo)
                 for row in assembly_state["joints"]:
@@ -4328,7 +4341,6 @@ class Session:
             "splines": splines,
             **self.dag.safe.sketch_region_summary(sk),
             "projected": sk.get("projected") or {},
-            "construction": list(sk.get("construction") or []),
             "variables": sk.get("variables") or {},
             "variables_eval": sk.get("_variables_eval") or {},
             "constraints": sk.get("constraints") or [],

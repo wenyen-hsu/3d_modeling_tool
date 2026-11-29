@@ -623,14 +623,15 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing create/modify op {needed}")
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         raise RegressionFail("viewport missing sketch spline/project tools")
-    for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
+    for sk_id in ("sk-arc-three", "sk-arc-center"):
         if f'id="{sk_id}"' not in html:
-            raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
-    for sk_id in ("sk-trim", "sk-extend", "sk-offset", "sk-fillet", "sk-mirror"):
-        if f'id="{sk_id}"' not in html:
-            raise RegressionFail(f"viewport missing sketch edit tool {sk_id}")
+            raise RegressionFail(f"viewport missing sketch arc tool {sk_id}")
+    for sk_tool in ("rectangle_two_point", "polygon_inscribed", "construction_toggle", "change_parameters",
+                    "trim", "extend", "offset", "fillet", "mirror"):
+        if f'data-sketch-tool="{sk_tool}"' not in html:
+            raise RegressionFail(f"viewport missing sketch tool {sk_tool}")
     for kind in ("concentric", "equal"):
-        if f'data-constrain="{kind}"' not in html:
+        if f'<option value="{kind}"' not in html:
             raise RegressionFail(f"viewport missing constraint {kind}")
     if "replay-one" not in html or "collectParams" not in html:
         raise RegressionFail("viewport missing timeline parameter edit controls")
@@ -645,7 +646,8 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing export control {sid}")
     if "if (colors)" not in html or "paintSelection" not in html:
         raise RegressionFail("viewport paintSelection must null-guard vertex colors")
-    for sid in ("param-list", "param-add", "sketch-status"):
+    for sid in ("parameters-panel", "user-parameter-rows", "parameter-add", "joint-dof-readout",
+                "sketch-parameter-name", "sketch-set-parameter"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
     safe = _load_safe()

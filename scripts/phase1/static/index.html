@@ -3415,7 +3415,7 @@
         axis: ax.name || "—",
         point: pt.name || "—",
       });
-      renderHistory(mesh.history || mesh.log || [], mesh.failed_at);
+      renderHistory(mesh.history || mesh.log || []);
       renderLinkAndStackPanels(mesh);
       updateHistoryButtons(mesh);
       document.querySelectorAll("button[data-op]").forEach((b) => {
@@ -4223,7 +4223,8 @@
     }
 
     const modelingFailures = new Map();
-    function renderHistory(nodes, failedAt = null) {
+    function renderHistory(nodes) {
+      const failedAt = current?.failed_at || null;
       const list = document.getElementById("history");
       const suppressed = new Set(current?.configuration_aspects?.active?.suppressed || []);
       list.innerHTML = "";

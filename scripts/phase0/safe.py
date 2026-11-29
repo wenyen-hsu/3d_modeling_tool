@@ -154,6 +154,17 @@ def modeling_error_details(exc, operation):
     if operation == "sketch_arc":
         return {"code": codes[operation], "params": {"operation": operation, "reason_code": "invalid_arc"}}
     text = str(cause).lower()
+    if operation == "surface_continuity_patch":
+        unavailable_face = re.search(r"continuity patch source face (f\d+) is unavailable", text)
+        if unavailable_face:
+            return {
+                "code": codes[operation],
+                "params": {
+                    "operation": operation,
+                    "reason_code": "surface_face_unavailable",
+                    "entity_id": unavailable_face.group(1).upper(),
+                },
+            }
     reason = "invalid_geometry"
     for phrase, value in (("edge fingerprint", "edge_fingerprint_stale"), ("open contour", "open_profile"),
             ("no closed profile", "no_closed_regions"), ("region", "invalid_region_selection"),

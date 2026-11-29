@@ -476,7 +476,7 @@ for (const [format, name] of [["iges", "iges-export.igs"], ["obj", "obj-export.o
     h.get("export-sketch").value = "sketch-1";
     const result = { ok: true, format, path: "/saved/" + name, size: 684, sha256: "f7-output-sha", writer: { unit: "mm" } };
     h.response(result); await h.get("export-submit").click();
-    const request = { method: "POST", path: "/api/export", body: { format, path: result.path, sketch: "sketch-1" } };
+    const request = { method: "POST", path: "/api/export", body: { format, path: result.path, sketch: format === "sketch-dxf" ? "sketch-1" : "" } };
     assert.deepEqual(h.requests.at(-1), request); assert.ok(h.get("export-result").textContent.includes(name)); assert.match(h.get("export-result").textContent, /684.*f7-output-sha/);
     const before = snapshot(h), scene = clone(h.scene); h.fail("Permission denied: existing target"); await h.get("export-submit").click();
     assert.deepEqual(h.requests.at(-1), request); assert.match(h.get("export-result").textContent, /Permission denied/);
@@ -487,7 +487,7 @@ for (const [format, name] of [["iges", "iges-export.igs"], ["obj", "obj-export.o
 const openCode = section('    document.getElementById("open-document").addEventListener("change"', '    stepExportButton.addEventListener("click"');
 function openHarness() {
   return indexHarness(declaration("async function postRawDocument(path, body, contentType") + "\n" + declaration("async function postRawStep(path, body)")
-    + '\nconst stepFileInput = document.getElementById("open-step");\n' + openCode);
+    + '\nconst sessionFileInput = document.getElementById("session-open");\nconst stepFileInput = document.getElementById("open-step");\n' + openCode);
 }
 for (const [suffix, name] of [["RHINO", "rhino-open.3dm"], ["IGES", "iges-open.igs"], ["SAT", "sat-open.sat"], ["STEP", "cube-step-open.step"], ["FBX", "fbx-open.fbx"], ["OBJ", "obj-open.obj"], ["STL", "stl-open.stl"], ["DXF", "two-entities-dxf-open.dxf"]]) {
   test("CMD-F7-FORMAT-OPEN-" + suffix, async () => {
@@ -541,7 +541,7 @@ test("CMD-F7-FORMAT-EXPORT-STEP", async () => {
     h.get("export-path").value = "/saved/cube-step-export.step";
     const result = { format: "step", path: h.get("export-path").value, size: 684, sha256: "f7-output-sha", writer: { unit: "mm" } };
     h.get("export-step-scope").value = scope;
-    const request = { method: "POST", path: "/api/export", body: { format: "step", path: result.path, scope } };
+    const request = { method: "POST", path: "/api/export", body: { format: "step", path: result.path, sketch: "", scope } };
     h.response(result); await h.get("export-submit").click();
     assert.deepEqual(h.requests.at(-1), request);
     assert.match(h.get("export-result").textContent, /cube-step-export\.step.*684.*f7-output-sha/);

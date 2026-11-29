@@ -2455,6 +2455,7 @@ class HistoryDAG:
                 "point": self.works.point,
             }),
             "last_error": self.last_error,
+            "failed_at": copy.deepcopy(self.failed_at),
             "canvases": copy.deepcopy(self.canvases),
             "node_memo": dict(self._node_memo),
             "node_evaluations": dict(self.node_evaluations),
@@ -2503,6 +2504,7 @@ class HistoryDAG:
         self.axis = self.works.axis
         self.point = self.works.point
         self.last_error = snap["last_error"]
+        self.failed_at = copy.deepcopy(snap.get("failed_at"))
         self.canvases = snap["canvases"]
 
     def _run_form(self, node, forms, bodies):
@@ -2559,7 +2561,7 @@ class HistoryDAG:
     def _node_memo_key(self, node, resolved: dict, target_body) -> str | None:
         """Input fingerprint of a standalone primitive node, whose result depends only on its own resolved
         parameters (not on upstream bodies or work features). Other nodes always re-execute."""
-        if node.op not in MEMO_OPS or (target_body is not None and node.params.get("new_body") is not True):
+        if node.op not in MEMO_OPS or node.params.get("new_body") is True or target_body is not None:
             return None
         inputs = {k: v for k, v in resolved.items() if k != "projection_context"}
         try:
@@ -3253,12 +3255,15 @@ class HistoryDAG:
             if direct:
                 self.freeze_geometry("direct_model", retain_checkpoint_id=True)
         except Exception as exc:
-            failed_at = self.failed_at
+            failed_at = copy.deepcopy(self.failed_at)
             err = _exc_text(exc, f"apply {op} failed")
             self._restore(snap)
-            self.last_error = err
-            self.failed_at = failed_at or {"id": node.id, "op": op}
-            raise HistoryReplayError(self.last_error) from exc
+            if failed_at and failed_at.get("id") in snap["nodes"] and (
+                failed_at != snap.get("failed_at") or err != snap.get("last_error")
+            ):
+                self.last_error = err
+                self.failed_at = failed_at
+            raise HistoryReplayError(err) from exc
         return node
 
     @staticmethod

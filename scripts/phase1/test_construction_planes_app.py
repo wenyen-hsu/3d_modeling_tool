@@ -235,7 +235,10 @@ class ApiClient:
         return canonical_snapshot(session, document)
 
     def strict_snapshot(self) -> dict[str, Any]:
-        return {"session": self.get("/api/session"), "document": self.get("/api/document")}
+        session = self.get("/api/session")
+        session.pop("last_error", None)
+        session.pop("failed_at", None)
+        return {"session": session, "document": self.get("/api/document")}
 
 
 def free_loopback_port() -> int:
