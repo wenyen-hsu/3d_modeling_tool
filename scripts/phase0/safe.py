@@ -162,6 +162,14 @@ def modeling_error_details(exc, operation):
                 "reason_code": "surface_normal_undefined",
             },
         }
+    if operation == "surface_untrim" and "selected edge does not belong to the untrim source surface" in text:
+        return {
+            "code": codes[operation],
+            "params": {
+                "operation": operation,
+                "reason_code": "surface_untrim_edge_mismatch",
+            },
+        }
     if operation == "surface_continuity_patch":
         unavailable_face = re.search(r"continuity patch source face (f\d+) is unavailable", text)
         if unavailable_face:

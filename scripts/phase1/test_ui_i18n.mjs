@@ -154,6 +154,7 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_gap", limit: "1e-06" }],
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_angle", limit: "0.0001" }],
       ["native_feature_rejected", { operation: "surface_reverse_normal", reason_code: "surface_normal_undefined" }],
+      ["native_feature_rejected", { operation: "surface_untrim", reason_code: "surface_untrim_edge_mismatch" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n42", body_kind: "solid" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n9", body_kind: "curve" }],
       ["feature_pattern_rejected", { reason_code: "optimized_termination" }],
@@ -180,6 +181,9 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       }
       if (locale === "en" && params?.reason_code === "surface_normal_undefined") {
         assert.ok(text.includes("surface normal is undefined (degenerate surface)"));
+      }
+      if (locale === "en" && params?.reason_code === "surface_untrim_edge_mismatch") {
+        assert.ok(text.includes("selected edge does not belong to the untrim source surface"));
       }
       if (locale === "zh-TW") assert.ok(!/[A-Za-z]{3,}/.test(text), text);
       if (params?.reason_code === "optimized_termination") assert.ok(text.includes(locale === "en" ? "fixed-distance" : "固定距離"));
