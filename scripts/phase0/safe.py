@@ -165,6 +165,20 @@ def modeling_error_details(exc, operation):
                     "entity_id": unavailable_face.group(1).upper(),
                 },
             }
+        for phrase, reason in (
+            (r"patch boundary position gap exceeds ([0-9.e+-]+) mm", "surface_boundary_gap"),
+            (r"patch boundary tangent angle exceeds ([0-9.e+-]+) rad", "surface_boundary_angle"),
+        ):
+            boundary_error = re.search(phrase, text)
+            if boundary_error:
+                return {
+                    "code": codes[operation],
+                    "params": {
+                        "operation": operation,
+                        "reason_code": reason,
+                        "limit": boundary_error.group(1),
+                    },
+                }
     reason = "invalid_geometry"
     for phrase, value in (("edge fingerprint", "edge_fingerprint_stale"), ("open contour", "open_profile"),
             ("no closed profile", "no_closed_regions"), ("region", "invalid_region_selection"),

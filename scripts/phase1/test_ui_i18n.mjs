@@ -151,6 +151,8 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
     for (const [code, params] of [
       ["native_feature_rejected", { operation: "surface_reverse_normal", reason_code: "surface_body_required", entity_id: "n116", body_kind: "solid" }],
       ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_face_unavailable", entity_id: "F5" }],
+      ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_gap", limit: "1e-06" }],
+      ["native_feature_rejected", { operation: "surface_continuity_patch", reason_code: "surface_boundary_angle", limit: "0.0001" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n42", body_kind: "solid" }],
       ["native_feature_rejected", { reason_code: "surface_body_required", entity_id: "n9", body_kind: "curve" }],
       ["feature_pattern_rejected", { reason_code: "optimized_termination" }],
@@ -165,6 +167,12 @@ test("native and Optimized rejection codes localize reasons, preserve entity ids
       if (locale === "en" && params?.operation === "surface_reverse_normal") assert.ok(text.includes("surface_reverse_normal requires surface bodies; n116 is a solid"));
       if (locale === "en" && params?.reason_code === "surface_face_unavailable") {
         assert.ok(text.includes("continuity patch source face F5 is unavailable"));
+      }
+      if (locale === "en" && params?.reason_code === "surface_boundary_gap") {
+        assert.ok(text.includes("patch boundary position gap exceeds 1e-06 mm"));
+      }
+      if (locale === "en" && params?.reason_code === "surface_boundary_angle") {
+        assert.ok(text.includes("patch boundary tangent angle exceeds 0.0001 rad"));
       }
       if (locale === "zh-TW") assert.ok(!/[A-Za-z]{3,}/.test(text), text);
       if (params?.reason_code === "optimized_termination") assert.ok(text.includes(locale === "en" ? "fixed-distance" : "固定距離"));
