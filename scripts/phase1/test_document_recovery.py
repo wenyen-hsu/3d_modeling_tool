@@ -96,29 +96,127 @@ class DocumentRecoveryTests(unittest.TestCase):
                 self.assertEqual(untouched.save_document(), before_document)
                 self.assertEqual(untouched.save_document_to_backup(), before_bytes)
 
-    def test_owner_demo_materializes_canonical_components_and_roundtrips_assembly(self) -> None:
-        source = Session()
-        source.assembly_action("multi")
-        driver, driven = source.assembly.order[:2]
-        source.assembly.set_limits(driver, lower=-45, upper=75)
-        source.assembly.set_q(driver, 20)
-        source.assembly.add_motion_link(driver, driven, ratio=-0.5, offset=3)
-        owner = source.export_session()
-        owner["components"] = {}
+    @staticmethod
+    def _assembly_poses(assembly) -> dict:
+        return {pid: assembly.world_mesh(pid)["xform"] for pid in assembly.parts}
 
-        imported = Session()
-        imported.import_session(owner)
-        self.assertTrue(imported.components)
-        self.assertIsNotNone(imported.assembly)
-        native = imported.save_document()
-        self.assertTrue(native["components"])
-        self.assertIsNotNone(native["assembly"])
+    def test_owner_arm_multi_gears_roundtrip_canonical_assembly_and_drive(self) -> None:
+        for kind in ("arm", "multi", "gears"):
+            with self.subTest(demo=kind):
+                source = Session(document_backup_path=Path(self.temporary.name) / f"{kind}-source.json")
+                source.assembly_action(kind)
+                driver, driven = source.assembly.order[:2]
+                if kind == "arm":
+                    source.assembly.add_motion_link(driver, driven, ratio=0.1)
+                elif kind == "multi":
+                    source.assembly.set_limits(driver, lower=-45, upper=75)
+                    source.assembly.add_motion_link(driver, driven, ratio=-0.5, offset=3)
+                source.assembly.set_q(driver, 20)
+                link = next(row for row in source.assembly.motion_links if row["driver"] == driver)
+                ratio, offset = link["ratio"], link["offset"]
 
-        reopened = Session(document_backup_path=Path(self.temporary.name) / "component-state-backup.json")
-        reopened.load_document(native)
-        self.assertEqual(reopened.assembly.definition(), imported.assembly.definition())
-        self.assertEqual(reopened.assembly.snapshot()["joints"], imported.assembly.snapshot()["joints"])
-        self.assertEqual(set(reopened.components), set(imported.components))
+                expected_definition = source.assembly.definition()
+                expected_joints = source.assembly.snapshot()["joints"]
+                expected_poses = self._assembly_poses(source.assembly)
+                expected_components = {
+                    component["name"]: copy.deepcopy(component["history"])
+                    for pid, component in source.components.items()
+                }
+                expected_volumes = {
+                    source.components[pid]["name"]: round(source.component_bodies[pid].volume(), 6)
+                    for pid in source.component_bodies
+                }
+
+                def assert_roundtrip(reopened: Session, label: str) -> None:
+                    self.assertIsNotNone(reopened.assembly, label)
+                    reopened_by_name = {
+                        component["name"]: component for component in reopened.components.values()
+                    }
+                    self.assertEqual(set(reopened_by_name), set(expected_components), label)
+                    self.assertEqual(
+                        {name.lower().replace(" ", "_") for name in reopened_by_name},
+                        set(reopened.assembly.parts),
+                        label,
+                    )
+                    self.assertEqual(
+                        {name: component["history"] for name, component in reopened_by_name.items()},
+                        expected_components,
+                        label,
+                    )
+                    self.assertEqual(
+                        {component["name"]: round(reopened.component_bodies[pid].volume(), 6)
+                         for pid, component in reopened.components.items()},
+                        expected_volumes,
+                        label,
+                    )
+                    self.assertEqual(reopened.assembly.definition(), expected_definition, label)
+                    self.assertEqual(reopened.assembly.motion_links, source.assembly.motion_links, label)
+                    self.assertEqual(reopened.assembly.snapshot()["joints"], expected_joints, label)
+                    self.assertEqual(self._assembly_poses(reopened.assembly), expected_poses, label)
+
+                def assert_post_open_drive(reopened: Session) -> None:
+                    before = self._assembly_poses(reopened.assembly)
+                    result = reopened.assembly_action(
+                        "drive", {"joint": driver, "start": 20, "end": 20.5, "steps": 2}
+                    )
+                    self.assertTrue(result["ok"])
+                    after = self._assembly_poses(reopened.assembly)
+                    child = reopened.assembly.joints[driver].child
+                    self.assertNotEqual(before[child], after[child])
+                    targets = {
+                        row["id"]: row["target"]
+                        for row in reopened.assembly.snapshot()["joints"]
+                    }
+                    self.assertAlmostEqual(float(targets[driver]), 20.5)
+                    self.assertAlmostEqual(float(targets[driven]), ratio * 20.5 + offset)
+
+                owner_bytes = json.dumps(source.export_session(), sort_keys=True).encode("utf-8")
+                owner_reopened = Session(
+                    document_backup_path=Path(self.temporary.name) / f"{kind}-owner-open.json"
+                )
+                owner_reopened.import_session(json.loads(owner_bytes))
+                assert_roundtrip(owner_reopened, f"{kind} owner session")
+                assert_post_open_drive(owner_reopened)
+
+                native_bytes = source.save_document_to_backup()
+                native_document = json.loads(native_bytes)
+                native_reopened = Session(
+                    document_backup_path=Path(self.temporary.name) / f"{kind}-native-open.json"
+                )
+                native_reopened.load_document(native_document)
+                assert_roundtrip(native_reopened, f"{kind} native document")
+                assert_post_open_drive(native_reopened)
+
+    def test_rejected_edit_keeps_saved_bytes_and_clears_failure_markers(self) -> None:
+        self.session.apply("box", {"origin": [0, 0, 0], "length": 10, "width": 8, "height": 6})
+        box_id = self.session.dag.order[-1]
+        saved_before_failure = self.session.save_document_to_backup()
+
+        with self.assertRaises(Exception):
+            self.session.edit(box_id, {"length": -1})
+        failed = self.session.payload()
+        self.assertEqual(failed["failed_at"], {"id": box_id, "op": "box"})
+        self.assertTrue(failed["last_error"])
+        self.assertEqual(self.session.save_document_to_backup(), saved_before_failure)
+
+        self.session.edit(box_id, {"length": 12})
+        recovered = self.session.payload()
+        self.assertIsNone(recovered["failed_at"])
+        self.assertIsNone(recovered["last_error"])
+        saved_after_success = self.session.save_document_to_backup()
+
+        with self.assertRaises(Exception):
+            self.session.edit(box_id, {"length": -2})
+        failed_again = self.session.payload()
+        self.assertEqual(failed_again["failed_at"], {"id": box_id, "op": "box"})
+        self.assertTrue(failed_again["last_error"])
+        self.assertEqual(self.session.save_document_to_backup(), saved_after_success)
+
+        reopened = Session(document_backup_path=Path(self.temporary.name) / "recovered-edit.json")
+        reopened.load_document(json.loads(saved_after_success))
+        recovered_after_open = reopened.payload()
+        self.assertIsNone(recovered_after_open["failed_at"])
+        self.assertIsNone(recovered_after_open["last_error"])
 
     def test_component_selection_next_id_and_canonical_edits_survive_owner_export(self) -> None:
         owner = Session().export_session()

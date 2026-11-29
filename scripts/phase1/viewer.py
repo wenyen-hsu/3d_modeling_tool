@@ -3245,6 +3245,7 @@ class Session:
                 if type(demo) is not str or demo not in _joints.ALL_DEMOS:
                     raise DocumentError("invalid_session", "assembly references an unsupported demo or lacks a definition")
                 assembly = _joints.demo(demo)
+                assembly.motion_links = []
                 for row in assembly_state["joints"]:
                     if type(row) is not dict or set(row) - {"id", "target", "slide", "slide_y", "lower", "upper"} or row.get("id") not in assembly.joints:
                         raise DocumentError("invalid_session", "assembly joint state is invalid")
