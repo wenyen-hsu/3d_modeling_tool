@@ -2561,7 +2561,9 @@ class HistoryDAG:
     def _node_memo_key(self, node, resolved: dict, target_body) -> str | None:
         """Input fingerprint of a standalone primitive node, whose result depends only on its own resolved
         parameters (not on upstream bodies or work features). Other nodes always re-execute."""
-        if node.op not in MEMO_OPS or node.params.get("new_body") is True or target_body is not None:
+        if node.op not in MEMO_OPS or (
+            target_body is not None and node.params.get("new_body") is not True
+        ):
             return None
         inputs = {k: v for k, v in resolved.items() if k != "projection_context"}
         try:
