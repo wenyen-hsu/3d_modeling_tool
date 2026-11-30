@@ -138,13 +138,16 @@ class Assembly:
         return matrix(origin["frame"])
 
     @transaction
-    def add_component(self, cid, body, pose=None, grounded=False):
+    def add_component(self, cid, body, pose=None, grounded=False, *, geometry_optional=False):
         identifier(cid)
         if cid in self.components or type(grounded) is not bool:
             raise JointError("duplicate component or invalid grounding flag")
         if any(p.get("path") == "ROOT/" + cid for p in self.components.values()):
             raise JointError("duplicate component path")
-        legacy._safe.validate_native_solid(body)
+        if body is None and not geometry_optional:
+            raise JointError("component requires native geometry")
+        if body is not None:
+            legacy._safe.validate_native_solid(body)
         pose = matrix(np.eye(4) if pose is None else pose)
         self.components[cid] = {"pose": pose.tolist(), "grounded": grounded}
         self.bodies[cid] = body
@@ -573,6 +576,8 @@ class Assembly:
                 raise JointError("invalid contact pair")
             for cid in pair:
                 self._component(cid)
+                if self.bodies.get(cid) is None:
+                    raise JointError("native geometry is required for contact operations")
                 legacy._safe.validate_native_solid(self.bodies[cid])
             normalized = sorted(pair)
             if normalized not in self.contacts:
@@ -585,6 +590,8 @@ class Assembly:
 
         gaps, overlap = [], 0.0
         for left, right in self.contacts:
+            if self.bodies.get(left) is None or self.bodies.get(right) is None:
+                raise JointError("native geometry is required for contact operations")
             bodies = [legacy._safe.transform_native_solid(self.bodies[cid], self.components[cid]["pose"])
                       for cid in (left, right)]
             distance = BRepExtrema_DistShapeShape(bodies[0].raw, bodies[1].raw)
@@ -602,6 +609,8 @@ class Assembly:
     def _travel_bound(self, start):
         radius = 1.0
         for cid, body in self.bodies.items():
+            if body is None:
+                continue
             mesh = legacy._safe.tessellate(body)
             vertices = np.array(mesh["positions"]).reshape(-1, 3)
             radius += float(np.max(np.linalg.norm(vertices, axis=1)))
@@ -724,7 +733,7 @@ class Assembly:
         for key, value in result.items():
             if key in joint["limits"]:
                 lo, hi = joint["limits"][key]
-                if not lo <= value <= hi:
+                if (lo is not None and value < lo) or (hi is not None and value > hi):
                     raise JointError(f"{key} is outside its limits")
         return result
 
@@ -738,14 +747,24 @@ class Assembly:
         self._propagate_link(jid)
         self._rebuild()
 
-    def _propagate_link(self, source):
+    def _propagate_link(self, source, visiting=None):
+        visiting = set() if visiting is None else visiting
+        if source in visiting:
+            return
+        visiting.add(source)
         for link in self.links.values():
             if link["source"] == source:
                 joint = self._joint(source, movable=True)
                 target = self._joint(link["target"], movable=True)
                 value = joint["coordinates"][link["source_coordinate"]] * link["ratio"] + link["offset"]
+                if link.get("owner_compatible_clamp"):
+                    coordinate = link["target_coordinate"]
+                    lower, upper = target["limits"].get(coordinate, (None, None))
+                    default = 1e6 if coordinate == "distance" else 180.0
+                    value = max(-default if lower is None else lower, value)
+                    value = min(default if upper is None else upper, value)
                 target["coordinates"].update(self._validate_coordinates(target, {link["target_coordinate"]: value}))
-                self._propagate_link(link["target"])
+                self._propagate_link(link["target"], visiting=visiting)
 
     @transaction
     def set_coordinates(self, jid, **coordinates):
@@ -868,7 +887,10 @@ class Assembly:
             "name": self.name,
             **{key: copy.deepcopy(getattr(self, key)) for key in (
                 "components", "origins", "joints", "groups", "links", "constraints", "contacts")},
-            "geometry": {cid: legacy._safe.tessellate(body) for cid, body in self.bodies.items()},
+            "geometry": {
+                cid: None if body is None else legacy._safe.tessellate(body)
+                for cid, body in self.bodies.items()
+            },
             "q": self.q.tolist(), "usd": self.stage.GetRootLayer().ExportToString(),
         }
 
@@ -1143,7 +1165,9 @@ class Assembly:
                     lo, hi = joint["limits"][coordinate]
                     limit_name = "rotZ" if coordinate == "angle" else "transZ" if coordinate == "distance" else name
                     limit = UsdPhysics.LimitAPI.Apply(prim, limit_name)
-                    limit.CreateLowAttr(lo)
-                    limit.CreateHighAttr(hi)
+                    if lo is not None:
+                        limit.CreateLowAttr(lo)
+                    if hi is not None:
+                        limit.CreateHighAttr(hi)
                 prim.SetCustomDataByKey("units_" + coordinate, "deg" if angular else "mm")
         self.stage = stage

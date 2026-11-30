@@ -358,10 +358,12 @@ class F7JointTests(unittest.TestCase):
 
     def test_contact_sets_drive_stops_even_with_disjoint_endpoints(self):
         self.asm.as_built("joint", "slider", "BASE", "LINK", kernel.frame((15, 0, 0), z=(-1, 0, 0)))
+        self.asm.add_component("DISPLAY_ONLY", None, geometry_optional=True)
         self.asm.add_contact_set([("BASE", "LINK")])
         frames = self.asm.drive("joint", "distance", 0, 40, steps=1)
         self.assertAlmostEqual(self.asm.joints["joint"]["coordinates"]["distance"], 5, delta=1e-6)
         self.assertAlmostEqual(frames[-1]["components"]["LINK"]["pose"][0][3], 10, delta=1e-6)
+        self.assertIsNone(frames[-1]["geometry"]["DISPLAY_ONLY"])
         self.assertLessEqual(self.asm.contact_distances()["overlap_mm3"], 1e-9)
 
     def test_free_flyer_multiple_grounds_nested_and_usd_frames(self):
