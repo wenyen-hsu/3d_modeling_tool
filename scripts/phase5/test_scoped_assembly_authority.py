@@ -249,6 +249,122 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
              for jid, joint in owner.joints.items()],
         )
 
+    def test_live_adapter_and_bound_owner_share_canonical_engine_and_rollback(self):
+        body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)
+        owner = owner_api.Assembly("owner")
+        owner.add_part("root", body=body)
+        owner.add_part("link", body=body)
+        owner.add_part("other", body=body)
+        owner.add_joint("joint", "revolute", "root", "link", upper=50)
+        owner.add_joint("second", "revolute", "root", "other", upper=45)
+        owner.set_q("joint", 10)
+
+        forest = kernel.Assembly("forest")
+        forest.add_component("root", body, grounded=True)
+        forest.add_component("link", body, pose(20))
+        forest.add_component("other", body, pose(40))
+        forest.as_built("joint", "revolute", "root", "link", kernel.frame((10, 0, 0)))
+        forest.as_built("second", "revolute", "root", "other", kernel.frame((30, 0, 0)))
+        forest.set_coordinates("joint", angle=5)
+        isolated_forest = kernel.Assembly.from_definition(forest.definition(), dict(forest.bodies))
+
+        authority = kernel.ScopedAssemblyAuthority(kernel.Assembly("canonical"))
+        owner_aliases = authority.import_owner_scope("owner", owner)
+        forest_aliases = authority.import_scope("forest", forest.definition(), dict(forest.bodies))
+        canonical = authority.engine
+        owner_q = owner.q.tolist()
+        owner.bind_scoped_authority(authority, "owner")
+        typed = authority.adapter("forest")
+        self.assertIs(owner.engine.canonical_engine, canonical)
+        self.assertIs(typed.canonical_engine, canonical)
+        self.assertEqual(owner.q.tolist(), owner_q)
+        self.assertEqual(typed.q.tolist(), forest.q.tolist())
+        self.assertLess(len(typed.q), len(canonical.q))
+
+        canonical_model, canonical_data, canonical_stage = canonical.model, canonical.data, canonical.stage
+        canonical_usd = canonical_stage.GetRootLayer().ExportToString()
+        owner_stage = owner.author_usd()
+        owner_usd = owner_stage.GetRootLayer().ExportToString()
+        owner_snapshot = owner.snapshot()
+        self.assertEqual(
+            typed.drive("joint", "angle", 5, 25, steps=2, restore=True),
+            isolated_forest.drive("joint", "angle", 5, 25, steps=2, restore=True),
+        )
+        self.assertEqual(typed.dof_summary(), isolated_forest.dof_summary())
+        self.assertEqual(typed.measure_dof("root", "link"),
+                         isolated_forest.measure_dof("root", "link"))
+        self.assertEqual(typed._component("link"), isolated_forest._component("link"))
+        owner.validate()
+        owner.poses_at("joint", 20)
+        owner.fk()
+        self.assertEqual(owner.snapshot(), owner_snapshot)
+        self.assertIs(canonical.model, canonical_model)
+        self.assertIs(canonical.data, canonical_data)
+        self.assertIs(canonical.stage, canonical_stage)
+        self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_usd)
+        self.assertIs(owner.stage, owner_stage)
+        self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_usd)
+
+        owner_result = owner.set_q("joint", 25)
+        self.assertEqual(owner_result["q"], owner.q.tolist())
+        self.assertEqual(canonical.joints[owner_aliases["joints"]["joint"]]["coordinates"]["angle"], 25)
+        self.assertEqual(typed.snapshot()["joints"]["joint"]["coordinates"]["angle"], 5)
+
+        self.assertIsNone(typed.set_coordinates("joint", angle=40))
+        typed_result = typed.snapshot()
+        self.assertEqual(set(typed_result["joints"]), {"joint", "second"})
+        self.assertEqual(len(typed_result["q"]), len(forest.q))
+        self.assertEqual(canonical.joints[forest_aliases["joints"]["joint"]]["coordinates"]["angle"], 40)
+        self.assertEqual(owner.joints["joint"].target, 25)
+
+        canonical.set_coordinates(forest_aliases["joints"]["joint"], angle=55)
+        self.assertEqual(typed.snapshot()["joints"]["joint"]["coordinates"]["angle"], 55)
+        canonical.set_coordinates(owner_aliases["joints"]["joint"], angle=32)
+        self.assertEqual(owner.joints["joint"].target, 32)
+
+        owner_stage = owner.author_usd()
+        canonical_stage = canonical.stage
+        owner_stage_text = owner_stage.GetRootLayer().ExportToString()
+        canonical_stage_text = canonical_stage.GetRootLayer().ExportToString()
+        owner_before = owner.snapshot()
+        forest_before = typed.snapshot()
+        with self.assertRaises(owner_api.JointError):
+            owner.drive_sequence([
+                {"joint": "joint", "start": 0, "end": 20, "steps": 1},
+                {"joint": "second", "start": 0, "end": 20, "steps": 1, "axis": "unsupported"},
+            ])
+        self.assertEqual(owner.snapshot(), owner_before)
+        self.assertEqual(typed.snapshot(), forest_before)
+        self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_stage_text)
+        self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_stage_text)
+
+    def test_bound_owner_can_be_imported_and_rebound_for_staging(self):
+        body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)
+        owner = owner_api.Assembly("owner")
+        owner.add_part("root", body=body)
+        owner.add_part("link", body=body)
+        owner.add_joint("joint", "revolute", "root", "link")
+        owner.set_q("joint", 15)
+        owner_definition = owner.engine.definition()
+        owner_bodies = dict(owner.engine.bodies)
+
+        source = kernel.Assembly("typed source")
+        source.add_component("root", body, grounded=True)
+        source.add_component("link", body, pose(20))
+        source.as_built("joint", "revolute", "root", "link", kernel.frame((10, 0, 0)))
+        original = kernel.ScopedAssemblyAuthority(kernel.Assembly("original"))
+        original.import_owner_scope("owner", owner, metadata={"source": "owner"})
+        original.import_scope("typed", source.definition(), dict(source.bodies))
+        owner.bind_scoped_authority(original, "owner")
+
+        staging = kernel.ScopedAssemblyAuthority(kernel.Assembly("staging"))
+        owner.bind_scoped_authority(staging, "owner")
+        self.assertEqual(set(staging._scopes), {"owner"})
+        self.assertEqual(staging.project_scope("owner"), (owner_definition, owner_bodies))
+        self.assertEqual(staging.scope_metadata("owner"), {"source": "owner"})
+        self.assertIs(owner.engine.canonical_engine, staging.engine)
+        self.assertIn("typed", original._scopes)
+
     def test_internal_paths_are_scope_unique_and_project_original_names(self):
         body = kernel.legacy._safe.box((0, 0, 0), 2, 2, 2)
         first = kernel.Assembly("first internal")

@@ -806,6 +806,15 @@ class Assembly:
     def engine(self):
         return self._engine
 
+    def bind_scoped_authority(self, authority, scope):
+        if scope not in authority._scopes:
+            authority.import_owner_scope(scope, self)
+        self._engine = authority.adapter(scope)
+        self._invalidate_usd()
+        self._neutral_joint_frames = None
+        self._neutral_signature = None
+        return self
+
     @property
     def name(self):
         return self._engine.name
@@ -839,7 +848,7 @@ class Assembly:
         for cid, component in candidate.components.items():
             component["grounded"] = cid == ident
         candidate._rebuild()
-        self._engine.__dict__.update(candidate.__dict__)
+        self._replace_engine_candidate(candidate)
         self._stage_projection = None
         self._neutral_joint_frames = None
 
@@ -917,8 +926,9 @@ class Assembly:
         self._stage_signature = self._engine_signature() if value is not None else None
 
     def _engine_signature(self):
-        return (id(self._engine.components), id(self._engine.joints), id(self._engine.origins),
-                id(self._engine.model), id(self._engine.data), id(self._engine.q), id(self._engine.stage))
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        return (id(engine.components), id(engine.joints), id(engine.origins),
+                id(engine.model), id(engine.data), id(engine.q), id(engine.stage))
 
     def _joint_world_frame(self, jid):
         signature = self._engine_signature()
@@ -950,7 +960,7 @@ class Assembly:
 
     def _commit(self, candidate, preserve_stage=False):
         stage = self._stage_projection
-        self._engine.__dict__.update(candidate.__dict__)
+        self._replace_engine_candidate(candidate)
         if preserve_stage and stage is not None:
             self._stage_projection = stage
             self._stage_signature = self._engine_signature()
@@ -960,6 +970,13 @@ class Assembly:
         else:
             self._invalidate_usd()
 
+    def _replace_engine_candidate(self, candidate):
+        commit = getattr(self._engine, "commit_candidate", None)
+        if commit is not None:
+            commit(candidate)
+        else:
+            self._engine.__dict__.update(candidate.__dict__)
+
     def _copy_for_engine(self, engine):
         result = copy.copy(self)
         result._engine = engine
@@ -968,10 +985,13 @@ class Assembly:
         return result
 
     def _capture_mutation_state(self):
-        engine_stage = self._engine.stage
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        engine_stage = engine.stage
         owner_stage = self._stage_projection
+        adapter_capture = getattr(self._engine, "capture_state", None)
         return {
-            "engine_dict": self._engine.__dict__.copy(),
+            "engine_dict": None if adapter_capture else self._engine.__dict__.copy(),
+            "adapter_state": adapter_capture() if adapter_capture else None,
             "engine_stage_text": engine_stage.GetRootLayer().ExportToString() if engine_stage else None,
             "stage": owner_stage,
             "stage_text": owner_stage.GetRootLayer().ExportToString() if owner_stage else None,
@@ -982,10 +1002,15 @@ class Assembly:
         }
 
     def _restore_mutation_state(self, state):
-        self._engine.__dict__.clear()
-        self._engine.__dict__.update(state["engine_dict"])
-        if self._engine.stage is not None and state["engine_stage_text"] is not None:
-            if not self._engine.stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
+        adapter_restore = getattr(self._engine, "restore_state", None)
+        if adapter_restore:
+            adapter_restore(state["adapter_state"])
+        else:
+            self._engine.__dict__.clear()
+            self._engine.__dict__.update(state["engine_dict"])
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        if engine.stage is not None and state["engine_stage_text"] is not None:
+            if not engine.stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
                 raise JointError("could not restore forest USD after failed owner mutation")
         self._stage_projection = state["stage"]
         self._stage_signature = state["stage_signature"]
@@ -1101,8 +1126,11 @@ class Assembly:
         self._invalidate_usd()
 
     def fk(self):
-        self._engine._rebuild()
-        self._invalidate_usd()
+        if getattr(self._engine, "commit_candidate", None) is not None:
+            self._engine._candidate()._rebuild()
+        else:
+            self._engine._rebuild()
+            self._invalidate_usd()
 
     def _limit(self, jid):
         joint = self._engine.joints[jid]

@@ -1436,9 +1436,17 @@ class ScopedAssemblyAuthority:
 
     def import_owner_scope(self, scope, owner, *, metadata=None, replace=False):
         owner_engine = getattr(owner, "engine", None)
-        if not isinstance(owner_engine, Assembly) or not hasattr(owner, "_mesh_overrides"):
+        if not hasattr(owner, "_mesh_overrides"):
             raise TypeError("owner scope requires a joints.Assembly facade")
-        return self._import_scope(scope, owner_engine.definition(), owner_engine.bodies,
+        if isinstance(owner_engine, ScopedAssemblyAdapter):
+            source = owner_engine._candidate()
+            if metadata is None:
+                metadata = owner_engine._authority.scope_metadata(owner_engine._scope)
+        elif isinstance(owner_engine, Assembly):
+            source = owner_engine
+        else:
+            raise TypeError("owner scope requires a joints.Assembly facade")
+        return self._import_scope(scope, source.definition(), source.bodies,
                                   metadata=metadata, replace=replace, owner_fields=True)
 
     def _import_scope(self, scope, definition, bodies, *, metadata, replace, owner_fields):
@@ -1653,3 +1661,104 @@ class ScopedAssemblyAuthority:
         if scope not in self._scopes:
             raise KeyError(scope)
         return copy.deepcopy(self._scopes[scope]["metadata"])
+
+    def adapter(self, scope):
+        return ScopedAssemblyAdapter(self, scope)
+
+
+class ScopedAssemblyAdapter:
+    """Live scope view that stages mutations before committing to its authority."""
+
+    _MUTATING_HELPERS = {"_rebuild"}
+
+    def __init__(self, authority, scope):
+        if not isinstance(authority, ScopedAssemblyAuthority):
+            raise TypeError("scoped adapter requires a ScopedAssemblyAuthority")
+        if scope not in authority._scopes:
+            raise KeyError(scope)
+        object.__setattr__(self, "_authority", authority)
+        object.__setattr__(self, "_scope", scope)
+
+    @property
+    def canonical_engine(self):
+        return self._authority.engine
+
+    def _candidate(self):
+        definition, bodies = self._authority.project_scope(self._scope)
+        record = self._authority._scopes[self._scope]
+        return Assembly._from_scoped_definition(
+            definition, bodies, owner_fields=record["owner_fields"],
+            optional_geometry=True, enforce_caps=False,
+        )
+
+    def commit_candidate(self, candidate):
+        record = self._authority._scopes[self._scope]
+        self._authority._import_scope(
+            self._scope, candidate.definition(), candidate.bodies,
+            metadata=record["metadata"], replace=True,
+            owner_fields=record["owner_fields"],
+        )
+
+    def capture_state(self):
+        engine = self._authority.engine
+        stage = engine.stage
+        return {
+            "engine_dict": engine.__dict__.copy(),
+            "engine_stage": stage,
+            "engine_stage_text": stage.GetRootLayer().ExportToString() if stage else None,
+            "scopes": self._authority._scopes.copy(),
+        }
+
+    def restore_state(self, state):
+        engine = self._authority.engine
+        engine.__dict__.clear()
+        engine.__dict__.update(state["engine_dict"])
+        self._authority._scopes.clear()
+        self._authority._scopes.update(state["scopes"])
+        stage = state["engine_stage"]
+        if stage is not None and state["engine_stage_text"] is not None:
+            if not stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
+                raise JointError("could not restore canonical USD after failed scoped mutation")
+
+    def _should_commit(self, name, method, args, kwargs):
+        if name in {"drive", "animate"}:
+            restore = kwargs.get("restore", name == "animate")
+            if len(args) > 5:
+                restore = args[5]
+            return not restore
+        if name in self._MUTATING_HELPERS:
+            return True
+        operation = getattr(method, "__func__", method)
+        return hasattr(operation, "__wrapped__")
+
+    def __getattr__(self, name):
+        if name == "_candidate":
+            return self._candidate
+        if name == "_commit":
+            return self.commit_candidate
+        if name == "definition":
+            return lambda: self._authority.project_scope(self._scope)[0]
+        if name == "snapshot":
+            return lambda: self._authority.project_snapshot(self._scope)
+        candidate = self._candidate()
+        value = getattr(candidate, name)
+        if not callable(value):
+            return value
+
+        def invoke(*args, **kwargs):
+            proposed = self._candidate()
+            method = getattr(proposed, name)
+            result = method(*args, **kwargs)
+            if self._should_commit(name, method, args, kwargs):
+                self.commit_candidate(proposed)
+            return result
+
+        return invoke
+
+    def __setattr__(self, name, value):
+        if name in {"_authority", "_scope"}:
+            object.__setattr__(self, name, value)
+            return
+        proposed = self._candidate()
+        setattr(proposed, name, value)
+        self.commit_candidate(proposed)
