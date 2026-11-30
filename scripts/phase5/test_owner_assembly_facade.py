@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import gc
 import json
 import sys
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -238,7 +240,7 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         assembly.set_q("revolute", 13.0)
         stage = assembly.author_usd()
         self.assertIsNot(stage, assembly.engine.stage)
-        self.assertIsNot(assembly.stage, stage)
+        self.assertIs(assembly.stage, stage)
         self.assertEqual(_usd_contract(assembly.stage), _usd_contract(stage))
         self.assertTrue(stage.GetPrimAtPath("/World").HasAPI(JOINTS.UsdPhysics.ArticulationRootAPI))
         self.assertEqual(stage.GetPrimAtPath("/World/joints/revolute").GetTypeName(), "PhysicsRevoluteJoint")
@@ -260,6 +262,210 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
             joint = assembly.joints[row["id"]]
             expected_q = assembly.q[joint.q_index:joint.q_index + joint.nq].tolist()
             self.assertEqual(row["configuration"], expected_q)
+
+    def test_temporary_stage_prim_handle_tracks_drives_and_releases_view(self):
+        prim = self.assembly.stage.GetPrimAtPath("/World/joints/driver")
+        stage_ref = self.assembly._stage_view_ref
+        self.assertIsInstance(prim, Usd.Prim)
+        self.assertIsNotNone(stage_ref())
+        self.assertFalse(hasattr(self.assembly, "_stage_projection"))
+        self.assertTrue(
+            all(isinstance(reference, weakref.ReferenceType)
+                for reference in self.assembly._stage_view_refs)
+        )
+
+        self.assembly.set_q("driver", 28.0)
+        self.assertAlmostEqual(
+            float(JOINTS.UsdPhysics.DriveAPI(prim, "angular").GetTargetPositionAttr().Get()),
+            28.0,
+        )
+
+        del prim
+        gc.collect()
+        self.assertIsNone(stage_ref())
+        self.assertFalse(any(reference() is not None for reference in self.assembly._stage_view_refs))
+
+    def test_stage_prim_returning_methods_preserve_native_handles(self):
+        pseudo_root = self.assembly.stage.GetPseudoRoot()
+        stage_ref = self.assembly._stage_view_ref
+        self.assertIsInstance(pseudo_root, Usd.Prim)
+        self.assertIsNotNone(stage_ref())
+
+        stage = self.assembly.stage
+        stage.SetDefaultPrim(stage.GetPrimAtPath("/World"))
+        del stage
+        default_prim = self.assembly.stage.GetDefaultPrim()
+        defined_prim = self.assembly.stage.DefinePrim("/World/caller_defined")
+        overridden_prim = self.assembly.stage.OverridePrim("/World/caller_override")
+        class_prim = self.assembly.stage.CreateClassPrim("/__class")
+        traversed_prim = next(iter(self.assembly.stage.Traverse()))
+        traversed_all_prim = next(iter(self.assembly.stage.TraverseAll()))
+        prototypes = self.assembly.stage.GetPrototypes()
+
+        prims = (
+            pseudo_root,
+            default_prim,
+            defined_prim,
+            overridden_prim,
+            class_prim,
+            traversed_prim,
+            traversed_all_prim,
+        )
+        self.assertTrue(all(isinstance(prim, Usd.Prim) for prim in prims))
+        self.assertTrue(
+            all(prim._owner_assembly_stage_keepalive is stage_ref() for prim in prims)
+        )
+        self.assertIsInstance(prototypes, list)
+        self.assertNotIn("/World/caller_defined", self.assembly.usda())
+        self.assertNotIn("/World/caller_override", self.assembly.usda())
+
+    def test_derived_navigation_prims_survive_drive_and_rejected_export_then_release(self):
+        source = self.assembly.stage.GetPrimAtPath("/World/joints/driver")
+        stage_ref = self.assembly._stage_view_ref
+        source_path = source.GetPath()
+        parent = source.GetParent()
+        children = parent.GetChildren()
+        all_children = parent.GetAllChildren()
+        filtered_children = parent.GetFilteredChildren(Usd.TraverseInstanceProxies())
+        derived = parent.GetChild("driver")
+        sibling = source.GetNextSibling()
+        filtered_sibling = source.GetFilteredNextSibling(Usd.TraverseInstanceProxies())
+        source_copy = source.GetPrim()
+        self.assertTrue(all(isinstance(prim, Usd.Prim) for prim in (parent, derived, sibling)))
+        self.assertTrue(derived)
+        self.assertTrue(sibling)
+        self.assertTrue(filtered_sibling)
+        self.assertEqual(str(derived.GetPath()), str(source_path))
+        self.assertTrue(all(
+            prim._owner_assembly_stage_keepalive is stage_ref()
+            for prim in (parent, derived, sibling, filtered_sibling, source_copy, *children,
+                         *all_children, *filtered_children)
+            if prim
+        ))
+        del source, source_copy, parent, children, all_children, filtered_children
+        gc.collect()
+        self.assertIsNotNone(stage_ref())
+
+        self.assembly.set_q("driver", 28.0)
+        self.assertTrue(derived)
+        self.assertAlmostEqual(
+            float(JOINTS.UsdPhysics.DriveAPI(derived, "angular").GetTargetPositionAttr().Get()),
+            28.0,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "rejected.usda"
+            with patch.object(
+                JOINTS, "_validate_exported_usd",
+                side_effect=JOINTS.JointError("injected navigation-view export rejection"),
+            ):
+                with self.assertRaisesRegex(JOINTS.JointError, "navigation-view export rejection"):
+                    self.assembly.export_usd(destination)
+        self.assertTrue(derived)
+        self.assertAlmostEqual(
+            float(JOINTS.UsdPhysics.DriveAPI(derived, "angular").GetTargetPositionAttr().Get()),
+            28.0,
+        )
+
+        del derived, sibling, filtered_sibling
+        gc.collect()
+        self.assertIsNone(stage_ref())
+
+    def test_traversal_yield_alone_keeps_temporary_view_alive(self):
+        iterator = iter(self.assembly.stage.Traverse())
+        stage_ref = self.assembly._stage_view_ref
+        yielded = next(iterator)
+        self.assertIsInstance(yielded, Usd.Prim)
+        self.assertIs(yielded._owner_assembly_stage_keepalive, stage_ref())
+        del iterator
+        gc.collect()
+        self.assertIsNotNone(stage_ref())
+
+        self.assembly.set_q("driver", 17.0)
+        self.assertTrue(yielded)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                JOINTS, "_validate_exported_usd",
+                side_effect=JOINTS.JointError("injected traversal-view export rejection"),
+            ):
+                with self.assertRaisesRegex(JOINTS.JointError, "traversal-view export rejection"):
+                    self.assembly.export_usd(Path(directory) / "rejected.usda")
+        self.assertTrue(yielded)
+
+        del yielded
+        gc.collect()
+        self.assertIsNone(stage_ref())
+
+    def test_nonempty_prototype_navigation_keeps_view_alive_until_last_prim_release(self):
+        stage = self.assembly.stage
+        UsdGeom.Xform.Define(stage, "/World/LeaseAsset")
+        UsdGeom.Xform.Define(stage, "/World/LeaseAsset/LeaseChild")
+        instance = UsdGeom.Xform.Define(stage, "/World/LeaseInstance").GetPrim()
+        instance.GetReferences().AddInternalReference("/World/LeaseAsset")
+        instance.SetInstanceable(True)
+
+        prototypes = stage.GetPrototypes()
+        self.assertEqual(len(prototypes), 1)
+        prototype = prototypes[0]
+        instance_prim = stage.GetPrimAtPath("/World/LeaseInstance")
+        instance_proxy = stage.GetPrimAtPath("/World/LeaseInstance/LeaseChild")
+        prototype_from_instance = instance_prim.GetPrototype()
+        prototype_child = instance_proxy.GetPrimInPrototype()
+        instances = prototype_from_instance.GetInstances()
+        prototype_child_from_parent = prototype_from_instance.GetChild("LeaseChild")
+        stage_ref = self.assembly._stage_view_ref
+
+        derived_prims = (
+            prototype,
+            instance_prim,
+            instance_proxy,
+            prototype_from_instance,
+            prototype_child,
+            prototype_child_from_parent,
+            *instances,
+        )
+        self.assertTrue(all(isinstance(prim, Usd.Prim) and prim for prim in derived_prims))
+        self.assertTrue(all(
+            prim._owner_assembly_stage_keepalive is stage_ref()
+            for prim in derived_prims
+        ))
+        self.assertEqual(len(instances), 1)
+
+        del derived_prims
+        del stage, instance, instance_prim, instance_proxy, prototype_from_instance
+        del prototype_child, prototype_child_from_parent, instances, prototypes
+        gc.collect()
+        self.assertIsNotNone(stage_ref())
+        self.assertTrue(prototype)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(
+                JOINTS, "_validate_exported_usd",
+                side_effect=JOINTS.JointError("injected prototype-view export rejection"),
+            ):
+                with self.assertRaisesRegex(JOINTS.JointError, "prototype-view export rejection"):
+                    self.assembly.export_usd(Path(directory) / "rejected.usda")
+        self.assertTrue(prototype)
+
+        del prototype
+        gc.collect()
+        self.assertIsNone(stage_ref())
+
+    def test_unmarked_pxr_stage_wrappers_do_not_add_keepalives(self):
+        stage = Usd.Stage.CreateInMemory()
+        stage.DefinePrim("/World")
+        stage.DefinePrim("/World/Child")
+        prim = stage.GetPrimAtPath("/World/Child")
+        parent = prim.GetParent()
+        stage_ref = weakref.ref(stage)
+        self.assertIsInstance(prim, Usd.Prim)
+        self.assertIsInstance(parent, Usd.Prim)
+        self.assertFalse(hasattr(prim, "_owner_assembly_stage_keepalive"))
+        self.assertFalse(hasattr(parent, "_owner_assembly_stage_keepalive"))
+
+        del stage
+        gc.collect()
+        self.assertIsNone(stage_ref())
+        self.assertFalse(prim)
+        self.assertFalse(parent)
 
     def test_late_mutation_failures_restore_the_canonical_usd_stage(self):
         engine = self.assembly.engine
@@ -309,7 +515,7 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assembly.engine.set_coordinates("driver", angle=12.0)
         refreshed = self.assembly.stage
         self.assembly._joint_world_frame("driver")
-        self.assertIsNot(refreshed, owner_stage)
+        self.assertIs(refreshed, owner_stage)
         self.assertNotEqual(refreshed.GetRootLayer().ExportToString(), old_text)
         self.assertIsNot(self.assembly._neutral_joint_frames, neutral_cache)
 

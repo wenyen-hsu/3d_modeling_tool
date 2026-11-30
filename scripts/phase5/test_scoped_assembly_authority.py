@@ -4,7 +4,10 @@ import copy
 import hashlib
 import json
 import sys
+import tempfile
 import unittest
+import weakref
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -280,12 +283,15 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertEqual(owner.q.tolist(), owner_q)
         self.assertEqual(typed.q.tolist(), forest.q.tolist())
         self.assertLess(len(typed.q), len(canonical.q))
-        self.assertFalse(hasattr(owner, "_stage_projection"))
         self.assertEqual(typed.usda(), isolated_forest.usda())
 
         canonical_model, canonical_data, canonical_stage = canonical.model, canonical.data, canonical.stage
         canonical_usd = canonical_stage.GetRootLayer().ExportToString()
         owner_stage = owner.author_usd()
+        self.assertFalse(hasattr(owner, "_stage_projection"))
+        self.assertIs(owner._stage_view_ref(), owner_stage)
+        self.assertTrue(all(isinstance(reference, weakref.ReferenceType) for reference in owner._stage_view_refs))
+        self.assertIsNot(owner_stage, canonical_stage)
         owner_usd = owner_stage.GetRootLayer().ExportToString()
         owner_snapshot = owner.snapshot()
         self.assertEqual(
@@ -304,7 +310,7 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertIs(canonical.data, canonical_data)
         self.assertIs(canonical.stage, canonical_stage)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_usd)
-        self.assertIsNot(owner.stage, owner_stage)
+        self.assertIs(owner.stage, owner_stage)
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_usd)
 
         owner_result = owner.set_q("joint", 25)
@@ -337,11 +343,11 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
             ])
         self.assertEqual(owner.snapshot(), owner_before)
         self.assertEqual(typed.snapshot(), forest_before)
-        self.assertIsNot(owner.stage, owner_stage)
+        self.assertIs(owner.stage, owner_stage)
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_stage_text)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_stage_text)
 
-    def test_bound_owner_stage_assignment_preserves_shared_stage_identity(self):
+    def test_bound_owner_stage_assignment_is_local_and_tracks_owner_scope(self):
         body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)
         owner = owner_api.Assembly("owner stage setter")
         owner.add_part("root", body=body)
@@ -351,19 +357,80 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         authority.import_owner_scope("owner", owner)
         owner.bind_scoped_authority(authority, "owner")
 
-        assigned_stage = owner_api.Usd.Stage.CreateInMemory()
-        assigned_stage.SetMetadata("comment", "assigned through owner adapter")
+        assigned_stage = owner.author_usd()
+        canonical_stage = authority.engine.stage
+        canonical_text = canonical_stage.GetRootLayer().ExportToString()
+        before_definition = owner.definition()
+        canonical_owner_text = owner.usda()
         owner.stage = assigned_stage
+        assigned_prim = assigned_stage.GetPrimAtPath("/World/joints/joint")
+        assigned_stage.SetMetadata("comment", "assigned through owner adapter")
         self.assertIs(owner.stage, assigned_stage)
-        self.assertIs(authority.engine.stage, assigned_stage)
+        self.assertEqual(owner.usda(), canonical_owner_text)
+        self.assertNotIn("assigned through owner adapter", owner.usda())
+        self.assertEqual(owner.definition(), before_definition)
+        self.assertIs(authority.engine.stage, canonical_stage)
+        self.assertEqual(authority.engine.stage.GetRootLayer().ExportToString(), canonical_text)
 
-        projection = owner.author_usd()
-        self.assertIsNot(projection, assigned_stage)
-        self.assertTrue(projection.GetPrimAtPath("/World/joints/joint").IsValid())
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "assigned.usda"
+            owner.export_usd(output)
+            self.assertEqual(output.read_text(), canonical_owner_text)
+
+        owner.set_q("joint", 15)
         self.assertIs(owner.stage, assigned_stage)
-        self.assertEqual(
-            owner.stage.GetMetadata("comment"), "assigned through owner adapter"
-        )
+        self.assertIsNot(authority.engine.stage, assigned_stage)
+        canonical_stage = authority.engine.stage
+        self.assertAlmostEqual(float(owner_api.UsdPhysics.DriveAPI(
+            assigned_prim, "angular"
+        ).GetTargetPositionAttr().Get()), 15.0)
+        self.assertNotIn("assigned through owner adapter", owner.usda())
+        self.assertNotIn("ArticulationRootAPI", canonical_stage.GetRootLayer().ExportToString())
+
+        source = kernel.Assembly("typed scope")
+        source.add_component("root", body, grounded=True)
+        source.add_component("link", body)
+        source.as_built("joint", "revolute", "root", "link", kernel.frame((2, 0, 0)))
+        authority.import_scope("forest", source.definition(), source.bodies)
+        typed = authority.adapter("forest")
+        typed.set_coordinates("joint", angle=22)
+        self.assertIs(owner.stage, assigned_stage)
+        self.assertAlmostEqual(owner.joints["joint"].target, 15.0)
+        self.assertNotIn("ArticulationRootAPI", authority.engine.stage.GetRootLayer().ExportToString())
+
+        owner_text = owner.usda()
+        owner_state = owner.snapshot()
+        typed_state = typed.snapshot()
+        engine_stage = authority.engine.stage
+        engine_text = authority.engine.stage.GetRootLayer().ExportToString()
+        original = owner._replace_engine_candidate
+
+        def fail_after_commit(candidate):
+            original(candidate)
+            raise owner_api.JointError("late assigned-stage rollback")
+
+        owner._replace_engine_candidate = fail_after_commit
+        try:
+            with self.assertRaisesRegex(owner_api.JointError, "late assigned-stage rollback"):
+                owner.set_q("joint", 30)
+        finally:
+            del owner._replace_engine_candidate
+        self.assertEqual(owner.snapshot(), owner_state)
+        self.assertEqual(typed.snapshot(), typed_state)
+        self.assertIs(owner.stage, assigned_stage)
+        self.assertEqual(owner.usda(), owner_text)
+        self.assertIs(authority.engine.stage, engine_stage)
+        self.assertEqual(authority.engine.stage.GetRootLayer().ExportToString(), engine_text)
+        self.assertAlmostEqual(float(owner_api.UsdPhysics.DriveAPI(
+            assigned_prim, "angular"
+        ).GetTargetPositionAttr().Get()), 15.0)
+
+        owner.stage = None
+        lazy_stage = owner.stage
+        self.assertIsNotNone(lazy_stage)
+        self.assertIsNot(lazy_stage, assigned_stage)
+        self.assertIsNot(lazy_stage, authority.engine.stage)
+        self.assertEqual(owner.usda(), lazy_stage.GetRootLayer().ExportToString())
 
     def test_bound_owner_can_be_imported_and_rebound_for_staging(self):
         body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)

@@ -14,7 +14,7 @@ import importlib.util
 import math
 import os
 import sys
-import tempfile
+import weakref
 from functools import wraps
 from pathlib import Path
 from typing import Any, Sequence
@@ -48,6 +48,122 @@ FUSION_NAME = {
     "pin_slot": "Pin-Slot",
     "planar": "Planar",
 }
+
+_OWNER_STAGE_VIEW_ATTRIBUTE = "_owner_assembly_stage_view"
+_OWNER_STAGE_KEEPALIVE_ATTRIBUTE = "_owner_assembly_stage_keepalive"
+_STAGE_PRIM_RESULT_METHODS = (
+    "GetPrimAtPath",
+    "GetDefaultPrim",
+    "GetPseudoRoot",
+    "DefinePrim",
+    "OverridePrim",
+    "CreateClassPrim",
+    "GetPrototypes",
+    "Traverse",
+    "TraverseAll",
+)
+_PRIM_NAVIGATION_METHODS = (
+    "GetParent",
+    "GetChild",
+    "GetChildren",
+    "GetAllChildren",
+    "GetFilteredChildren",
+    "GetNextSibling",
+    "GetFilteredNextSibling",
+    "GetPrototype",
+    "GetPrimInPrototype",
+    "GetInstances",
+    "GetPrim",
+)
+_STAGE_WRAPPER_ATTRIBUTE = "_owner_assembly_stage_wrapper"
+_PRIM_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_wrapper"
+_PRIM_RANGE_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_range_wrapper"
+_PRIM_ITERATOR_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_iterator_wrapper"
+
+
+def _attach_owner_stage(value, stage):
+    if isinstance(value, Usd.Prim):
+        if value:
+            value._owner_assembly_stage_keepalive = stage
+    elif isinstance(value, Usd.PrimRange):
+        value._owner_assembly_stage_keepalive = stage
+    elif isinstance(value, (list, tuple)):
+        for prim in value:
+            _attach_owner_stage(prim, stage)
+    return value
+
+
+def _wrap_stage_prim_result(original):
+    @wraps(original)
+    def wrapped(stage, *args, **kwargs):
+        result = original(stage, *args, **kwargs)
+        if getattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, False):
+            return _attach_owner_stage(result, stage)
+        return result
+
+    setattr(wrapped, _STAGE_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _wrap_prim_navigation_result(original):
+    @wraps(original)
+    def wrapped(prim, *args, **kwargs):
+        result = original(prim, *args, **kwargs)
+        stage = getattr(prim, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            return _attach_owner_stage(result, stage)
+        return result
+
+    setattr(wrapped, _PRIM_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _wrap_prim_iterator(iterator_type):
+    original = iterator_type.__next__
+    if getattr(original, _PRIM_ITERATOR_WRAPPER_ATTRIBUTE, False):
+        return
+
+    @wraps(original)
+    def next_prim(iterator):
+        prim = original(iterator)
+        stage = getattr(iterator, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            _attach_owner_stage(prim, stage)
+        return prim
+
+    setattr(next_prim, _PRIM_ITERATOR_WRAPPER_ATTRIBUTE, True)
+    iterator_type.__next__ = next_prim
+
+
+def _install_stage_prim_result_wrappers():
+    for method_name in _STAGE_PRIM_RESULT_METHODS:
+        original = getattr(Usd.Stage, method_name, None)
+        if original is not None and not getattr(original, _STAGE_WRAPPER_ATTRIBUTE, False):
+            setattr(Usd.Stage, method_name, _wrap_stage_prim_result(original))
+
+    for method_name in _PRIM_NAVIGATION_METHODS:
+        original = getattr(Usd.Prim, method_name, None)
+        if original is not None and not getattr(original, _PRIM_WRAPPER_ATTRIBUTE, False):
+            setattr(Usd.Prim, method_name, _wrap_prim_navigation_result(original))
+
+    original_iter = Usd.PrimRange.__iter__
+    if getattr(original_iter, _PRIM_RANGE_WRAPPER_ATTRIBUTE, False):
+        return
+
+    @wraps(original_iter)
+    def iter_prims(prim_range):
+        iterator = original_iter(prim_range)
+        stage = getattr(prim_range, _OWNER_STAGE_KEEPALIVE_ATTRIBUTE, None)
+        if stage is not None:
+            _wrap_prim_iterator(type(iterator))
+            iterator._owner_assembly_stage_keepalive = stage
+        return iterator
+
+    setattr(iter_prims, _PRIM_RANGE_WRAPPER_ATTRIBUTE, True)
+    Usd.PrimRange.__iter__ = iter_prims
+
+
+_install_stage_prim_result_wrappers()
 
 
 class JointError(RuntimeError):
@@ -291,19 +407,18 @@ class _OwnerAssemblyProjection:
             )
         return engine._candidate()
 
-    def author_usd(self) -> Usd.Stage:
-        engine = self._usd_projection_engine()
-        stage = engine.author_usd(owner_contract=True)
-        layer = Sdf.Layer.CreateAnonymous("owner-projection.usda")
-        if not layer.ImportFromString(stage.GetRootLayer().ExportToString()):
-            raise JointError("USD projection could not be opened")
-        return Usd.Stage.Open(layer)
-
-    def usda(self) -> str:
+    def _canonical_owner_usda(self) -> str:
         return self._usd_projection_engine().usda(owner_contract=True)
 
+    def author_usd(self) -> Usd.Stage:
+        return self.stage
+
+    def usda(self) -> str:
+        return self._canonical_owner_usda()
+
     def export_usd(self, path: str | Path) -> dict:
-        return self._usd_projection_engine().export_usd(path, owner_contract=True)
+        engine = self._usd_projection_engine()
+        return engine.export_usd(path, owner_contract=True)
 
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
@@ -530,7 +645,9 @@ class Assembly:
         self._joint_origin_markers = {}
         self._neutral_joint_frames = None
         self._neutral_signature = None
-        self._stage_assigned = False
+        self._stage_view_ref = None
+        self._stage_view_refs = []
+        self._stage_signature = None
         self.backend = "pinocchio"
         self.last_drive_stopped = None
         self._mutation_depth = 0
@@ -548,6 +665,7 @@ class Assembly:
         if scope not in authority._scopes:
             authority.import_owner_scope(scope, self)
         self._engine = authority.adapter(scope)
+        self._invalidate_usd()
         self._neutral_joint_frames = None
         self._neutral_signature = None
         return self
@@ -650,14 +768,83 @@ class Assembly:
         return result
     @property
     def stage(self):
-        if self._stage_assigned:
-            return self._engine.stage
-        return self.author_usd()
+        signature = self._owner_stage_signature()
+        if self._stage_signature != signature:
+            self._refresh_owner_stage_views(signature)
+        stage = self._stage_view_ref() if self._stage_view_ref is not None else None
+        if stage is None:
+            stage = self._author_owner_stage_view()
+        return stage
 
     @stage.setter
     def stage(self, value):
-        self._engine.stage = value
-        self._stage_assigned = True
+        if value is None:
+            self._stage_view_ref = None
+            self._stage_signature = self._owner_stage_signature()
+            return
+        engine = getattr(self._engine, "canonical_engine", self._engine)
+        if value is engine.stage:
+            layer = Sdf.Layer.CreateAnonymous("owner-assigned-stage.usda")
+            if not layer.ImportFromString(self._canonical_owner_usda()):
+                raise JointError("USD projection could not be opened")
+            value = Usd.Stage.Open(layer)
+        self._register_owner_stage_view(value)
+
+    def _author_owner_stage_view(self):
+        engine = self._usd_projection_engine()
+        stage = engine.author_usd(owner_contract=True)
+        return self._register_owner_stage_view(stage)
+
+    def _register_owner_stage_view(self, stage):
+        if not isinstance(stage, Usd.Stage):
+            raise JointError("owner USD view must be a Usd.Stage")
+        setattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, True)
+        reference = next(
+            (existing for existing in self._stage_view_refs if existing() is stage),
+            None,
+        )
+        if reference is None:
+            reference = weakref.ref(stage)
+            self._stage_view_refs.append(reference)
+        self._stage_view_ref = reference
+        self._stage_signature = self._owner_stage_signature()
+        return stage
+
+    def _live_owner_stage_views(self):
+        live_refs = []
+        live_stages = []
+        seen = set()
+        for reference in self._stage_view_refs:
+            stage = reference()
+            if stage is None:
+                continue
+            live_refs.append(reference)
+            if id(stage) not in seen:
+                live_stages.append(stage)
+                seen.add(id(stage))
+        self._stage_view_refs = live_refs
+        return live_stages
+
+    def _owner_stage_signature(self):
+        return (
+            hashlib.sha256(repr(self._engine.definition()).encode("utf-8")).hexdigest(),
+            tuple((cid, id(body)) for cid, body in sorted(self._engine.bodies.items())),
+        )
+
+    def _refresh_owner_stage_views(self, signature=None):
+        views = self._live_owner_stage_views()
+        if views:
+            text = self._canonical_owner_usda()
+            for stage in views:
+                layer = stage.GetRootLayer()
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("owner USD view could not be refreshed")
+        self._stage_signature = signature or self._owner_stage_signature()
+        return views
+
+    def _invalidate_usd(self):
+        self._stage_view_ref = None
+        self._stage_signature = None
 
     def _engine_signature(self):
         engine = getattr(self._engine, "canonical_engine", self._engine)
@@ -689,10 +876,11 @@ class Assembly:
         return np.asarray(candidate.components[pid]["pose"], dtype=float)
 
 
-    def _commit(self, candidate, preserve_stage=False):
+    def _commit(self, candidate):
         self._replace_engine_candidate(candidate)
         self._neutral_joint_frames = None
         self._neutral_signature = None
+        self._refresh_owner_stage_views()
 
     def _replace_engine_candidate(self, candidate):
         commit = getattr(self._engine, "commit_candidate", None)
@@ -704,16 +892,30 @@ class Assembly:
     def _copy_for_engine(self, engine):
         result = copy.copy(self)
         result._engine = engine
+        result._stage_view_ref = None
+        result._stage_view_refs = []
+        result._stage_signature = None
         return result
 
     def _capture_mutation_state(self):
         engine = getattr(self._engine, "canonical_engine", self._engine)
         engine_stage = engine.stage
         adapter_capture = getattr(self._engine, "capture_state", None)
+        stage_view_texts = []
+        for reference in self._stage_view_refs:
+            stage = reference()
+            if stage is not None:
+                stage_view_texts.append(
+                    (reference, stage.GetRootLayer().ExportToString())
+                )
         return {
             "engine_dict": None if adapter_capture else self._engine.__dict__.copy(),
             "adapter_state": adapter_capture() if adapter_capture else None,
             "engine_stage_text": engine_stage.GetRootLayer().ExportToString() if engine_stage else None,
+            "stage_view_ref": self._stage_view_ref,
+            "stage_view_refs": list(self._stage_view_refs),
+            "stage_view_texts": stage_view_texts,
+            "stage_signature": self._stage_signature,
             "neutral_joint_frames": copy.deepcopy(self._neutral_joint_frames),
             "neutral_signature": self._neutral_signature,
             "last_drive_stopped": copy.deepcopy(self.last_drive_stopped),
@@ -730,6 +932,14 @@ class Assembly:
         if engine.stage is not None and state["engine_stage_text"] is not None:
             if not engine.stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
                 raise JointError("could not restore forest USD after failed owner mutation")
+        self._stage_view_ref = state["stage_view_ref"]
+        self._stage_view_refs = state["stage_view_refs"]
+        self._stage_signature = state["stage_signature"]
+        for reference, text in state["stage_view_texts"]:
+            stage = reference()
+            if stage is not None and stage.GetRootLayer().ExportToString() != text:
+                if not stage.GetRootLayer().ImportFromString(text):
+                    raise JointError("could not restore caller-owned owner USD view")
         self._neutral_joint_frames = state["neutral_joint_frames"]
         self._neutral_signature = state["neutral_signature"]
         self.last_drive_stopped = copy.deepcopy(state["last_drive_stopped"])
@@ -868,7 +1078,7 @@ class Assembly:
             else:
                 raw["owner_limits"] = [new_lower, new_upper]
             candidate._rebuild()
-            self._commit(candidate, preserve_stage=True)
+            self._commit(candidate)
             return self.snapshot()
         old_lower, old_upper = self._limit(jid)
         new_lower = old_lower if lower is None else _finite_number(lower, "joint lower limit")
@@ -978,7 +1188,7 @@ class Assembly:
                     coordinates[key] = _finite_number(raw, f"joint {key} target")
         candidate = self._engine._candidate()
         self._apply_coordinates(candidate, jid, coordinates, apply_links)
-        self._commit(candidate, preserve_stage=True)
+        self._commit(candidate)
         return self.snapshot()
 
     def add_motion_link(self, driver, driven, ratio=1.0, *, offset=0.0):
@@ -1177,6 +1387,7 @@ class Assembly:
     _creates_cycle = _OwnerAssemblyProjection._creates_cycle
     _children = _OwnerAssemblyProjection._children
     _usd_projection_engine = _OwnerAssemblyProjection._usd_projection_engine
+    _canonical_owner_usda = _OwnerAssemblyProjection._canonical_owner_usda
     author_usd = _OwnerAssemblyProjection.author_usd
     usda = _OwnerAssemblyProjection.usda
     export_usd = _OwnerAssemblyProjection.export_usd

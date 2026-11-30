@@ -1058,6 +1058,23 @@ class F7AssemblySessionTests(unittest.TestCase):
         before_engine_usd = before_engine_stage.GetRootLayer().ExportToString()
         before_stage_usd = before_stage.GetRootLayer().ExportToString()
         before_usd = assembly.usda()
+        before_prim = next(
+            prim for prim in before_stage.Traverse()
+            if prim.GetTypeName() == "PhysicsRevoluteJoint"
+        )
+        before_prim_drive = float(joints.UsdPhysics.DriveAPI(
+            before_prim, "angular"
+        ).GetTargetPositionAttr().Get())
+
+        def assert_held_prim():
+            self.assertTrue(before_prim)
+            self.assertAlmostEqual(
+                float(joints.UsdPhysics.DriveAPI(
+                    before_prim, "angular"
+                ).GetTargetPositionAttr().Get()),
+                before_prim_drive,
+            )
+
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "existing.usda"
             original = b"existing USD destination"
@@ -1072,11 +1089,12 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(
                 assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
             )
-            self.assertIsNot(assembly.stage, before_stage)
+            self.assertIs(assembly.stage, before_stage)
             self.assertEqual(
                 assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
             )
             self.assertEqual(assembly.usda(), before_usd)
+            assert_held_prim()
             with patch.object(joints.os, "replace", side_effect=OSError("injected write failure")):
                 with self.assertRaises(OSError):
                     assembly.export_usd(destination)
@@ -1087,11 +1105,12 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(
                 assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
             )
-            self.assertIsNot(assembly.stage, before_stage)
+            self.assertIs(assembly.stage, before_stage)
             self.assertEqual(
                 assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
             )
             self.assertEqual(assembly.usda(), before_usd)
+            assert_held_prim()
 
 
 if __name__ == "__main__":
