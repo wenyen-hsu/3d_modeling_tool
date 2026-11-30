@@ -7,6 +7,38 @@ this work does not promise PhysX behavior, contact, collision response, or FEA.
 It does not change document version, topology, or v1 migration/checksum and
 explicit-save backup behavior.
 
+## USD compatibility-view ownership
+
+The owner facade has one canonical writer for assembly state, USD saves, and
+exports. A Stage assigned to `Assembly.stage` is tracked as a caller-owned
+compatibility view; retaining that Stage preserves its identity while owner
+mutations refresh the view in place. Native Prim handles obtained through the
+assembly API retain their marked view Stage.
+
+For marked owner views, `GetRootLayer()` returns the same native layer through
+`Sdf.Layer.FindOrOpen`. A caller-held owning root-layer handle can outlive its
+Stage; the Assembly tracks those Layer handles weakly and refreshes live ones
+from canonical USD during mutation and rollback. The Layer remains a
+compatibility view, not an authority for model state, saves, or exports.
+
+There is a narrow ownership exception for a Prim obtained from an external,
+unmarked Stage **before** assigning that Stage to `Assembly.stage`: assignment
+does not retrofit a Stage lease onto the already-returned native Prim. Callers
+must keep the external Stage alive for as long as they use that Prim, including
+across owner mutations and rollback. The focused probe verified the Prim
+remains usable in those operations while the caller retains the Stage; after
+the caller releases it, the Stage is collected and that pre-assignment Prim
+expires.
+
+This differs from d737, whose setter held an assigned Stage strongly for the
+Assembly's lifetime. The isolated d737 probe observed a pre-assignment Prim
+remaining valid while that Assembly retained the Stage, then expiring when the
+Assembly was released. No original documentation or assertion was found for
+the exact external pre-assignment-Prim sequence, so this replacement does not
+claim full backward compatibility for it. Retaining a Stage supplied to the
+setter, and using handles returned through the assembly API, are not covered by
+this exception.
+
 ## Coordinate and frame conventions
 
 The UI exposes the physical coordinates shown below. Angles are degrees and

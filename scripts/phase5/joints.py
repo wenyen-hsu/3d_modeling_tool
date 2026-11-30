@@ -51,6 +51,7 @@ FUSION_NAME = {
 
 _OWNER_STAGE_VIEW_ATTRIBUTE = "_owner_assembly_stage_view"
 _OWNER_STAGE_KEEPALIVE_ATTRIBUTE = "_owner_assembly_stage_keepalive"
+_OWNER_STAGE_OWNER_REFS_ATTRIBUTE = "_owner_assembly_owner_refs"
 _STAGE_PRIM_RESULT_METHODS = (
     "GetPrimAtPath",
     "GetDefaultPrim",
@@ -76,6 +77,7 @@ _PRIM_NAVIGATION_METHODS = (
     "GetPrim",
 )
 _STAGE_WRAPPER_ATTRIBUTE = "_owner_assembly_stage_wrapper"
+_STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE = "_owner_assembly_root_layer_wrapper"
 _PRIM_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_wrapper"
 _PRIM_RANGE_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_range_wrapper"
 _PRIM_ITERATOR_WRAPPER_ATTRIBUTE = "_owner_assembly_prim_iterator_wrapper"
@@ -103,6 +105,37 @@ def _wrap_stage_prim_result(original):
 
     setattr(wrapped, _STAGE_WRAPPER_ATTRIBUTE, True)
     return wrapped
+
+
+def _wrap_stage_root_layer_result(original):
+    @wraps(original)
+    def wrapped(stage, *args, **kwargs):
+        layer = original(stage, *args, **kwargs)
+        if not getattr(stage, _OWNER_STAGE_VIEW_ATTRIBUTE, False):
+            return layer
+        # FindOrOpen owns the same native layer without leasing its Stage.
+        owning_layer = _find_owner_root_layer(layer)
+        if not isinstance(owning_layer, Sdf.Layer) or owning_layer != layer:
+            raise JointError("owner USD view root layer could not be acquired as the same native layer")
+        owner_refs = []
+        seen_owners = set()
+        for reference in getattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, ()):
+            owner = reference()
+            if owner is None:
+                continue
+            owner_refs.append(reference)
+            if id(owner) not in seen_owners:
+                owner._register_owner_stage_layer(owning_layer)
+                seen_owners.add(id(owner))
+        setattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, owner_refs)
+        return owning_layer
+
+    setattr(wrapped, _STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE, True)
+    return wrapped
+
+
+def _find_owner_root_layer(layer):
+    return Sdf.Layer.FindOrOpen(layer.identifier)
 
 
 def _wrap_prim_navigation_result(original):
@@ -136,6 +169,10 @@ def _wrap_prim_iterator(iterator_type):
 
 
 def _install_stage_prim_result_wrappers():
+    original_root_layer = Usd.Stage.GetRootLayer
+    if not getattr(original_root_layer, _STAGE_ROOT_LAYER_WRAPPER_ATTRIBUTE, False):
+        Usd.Stage.GetRootLayer = _wrap_stage_root_layer_result(original_root_layer)
+
     for method_name in _STAGE_PRIM_RESULT_METHODS:
         original = getattr(Usd.Stage, method_name, None)
         if original is not None and not getattr(original, _STAGE_WRAPPER_ATTRIBUTE, False):
@@ -647,6 +684,7 @@ class Assembly:
         self._neutral_signature = None
         self._stage_view_ref = None
         self._stage_view_refs = []
+        self._stage_layer_refs = []
         self._stage_signature = None
         self.backend = "pinocchio"
         self.last_drive_stopped = None
@@ -806,9 +844,28 @@ class Assembly:
         if reference is None:
             reference = weakref.ref(stage)
             self._stage_view_refs.append(reference)
+        owner_refs = [
+            existing for existing in getattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, ())
+            if existing() is not None
+        ]
+        if not any(existing() is self for existing in owner_refs):
+            owner_refs.append(weakref.ref(self))
+        setattr(stage, _OWNER_STAGE_OWNER_REFS_ATTRIBUTE, owner_refs)
         self._stage_view_ref = reference
         self._stage_signature = self._owner_stage_signature()
+        stage.GetRootLayer()
         return stage
+
+    def _register_owner_stage_layer(self, layer):
+        if not isinstance(layer, Sdf.Layer):
+            raise JointError("owner USD view layer must be an Sdf.Layer")
+        reference = next(
+            (existing for existing in self._stage_layer_refs if existing() is layer),
+            None,
+        )
+        if reference is None:
+            self._stage_layer_refs.append(weakref.ref(layer))
+        return layer
 
     def _live_owner_stage_views(self):
         live_refs = []
@@ -825,6 +882,21 @@ class Assembly:
         self._stage_view_refs = live_refs
         return live_stages
 
+    def _live_owner_stage_layers(self):
+        live_refs = []
+        live_layers = []
+        seen = set()
+        for reference in self._stage_layer_refs:
+            layer = reference()
+            if layer is None:
+                continue
+            live_refs.append(reference)
+            if id(layer) not in seen:
+                live_layers.append(layer)
+                seen.add(id(layer))
+        self._stage_layer_refs = live_refs
+        return live_layers
+
     def _owner_stage_signature(self):
         return (
             hashlib.sha256(repr(self._engine.definition()).encode("utf-8")).hexdigest(),
@@ -833,10 +905,21 @@ class Assembly:
 
     def _refresh_owner_stage_views(self, signature=None):
         views = self._live_owner_stage_views()
-        if views:
+        layers = self._live_owner_stage_layers()
+        if views or layers:
             text = self._canonical_owner_usda()
+            refreshed = set()
             for stage in views:
                 layer = stage.GetRootLayer()
+                if id(layer) in refreshed:
+                    continue
+                refreshed.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("owner USD view could not be refreshed")
+            for layer in layers:
+                if id(layer) in refreshed:
+                    continue
+                refreshed.add(id(layer))
                 if layer.ExportToString() != text and not layer.ImportFromString(text):
                     raise JointError("owner USD view could not be refreshed")
         self._stage_signature = signature or self._owner_stage_signature()
@@ -894,6 +977,7 @@ class Assembly:
         result._engine = engine
         result._stage_view_ref = None
         result._stage_view_refs = []
+        result._stage_layer_refs = []
         result._stage_signature = None
         return result
 
@@ -902,12 +986,18 @@ class Assembly:
         engine_stage = engine.stage
         adapter_capture = getattr(self._engine, "capture_state", None)
         stage_view_texts = []
+        seen_layers = set()
         for reference in self._stage_view_refs:
             stage = reference()
             if stage is not None:
-                stage_view_texts.append(
-                    (reference, stage.GetRootLayer().ExportToString())
-                )
+                layer = stage.GetRootLayer()
+                stage_view_texts.append((reference, layer.ExportToString()))
+                seen_layers.add(id(layer))
+        layer_view_texts = []
+        for layer in self._live_owner_stage_layers():
+            if id(layer) not in seen_layers:
+                layer_view_texts.append((weakref.ref(layer), layer.ExportToString()))
+                seen_layers.add(id(layer))
         return {
             "engine_dict": None if adapter_capture else self._engine.__dict__.copy(),
             "adapter_state": adapter_capture() if adapter_capture else None,
@@ -915,6 +1005,8 @@ class Assembly:
             "stage_view_ref": self._stage_view_ref,
             "stage_view_refs": list(self._stage_view_refs),
             "stage_view_texts": stage_view_texts,
+            "stage_layer_refs": list(self._stage_layer_refs),
+            "layer_view_texts": layer_view_texts,
             "stage_signature": self._stage_signature,
             "neutral_joint_frames": copy.deepcopy(self._neutral_joint_frames),
             "neutral_signature": self._neutral_signature,
@@ -934,11 +1026,23 @@ class Assembly:
                 raise JointError("could not restore forest USD after failed owner mutation")
         self._stage_view_ref = state["stage_view_ref"]
         self._stage_view_refs = state["stage_view_refs"]
+        self._stage_layer_refs = state["stage_layer_refs"]
         self._stage_signature = state["stage_signature"]
+        restored_layers = set()
         for reference, text in state["stage_view_texts"]:
             stage = reference()
-            if stage is not None and stage.GetRootLayer().ExportToString() != text:
-                if not stage.GetRootLayer().ImportFromString(text):
+            if stage is not None:
+                layer = stage.GetRootLayer()
+                if id(layer) in restored_layers:
+                    continue
+                restored_layers.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
+                    raise JointError("could not restore caller-owned owner USD view")
+        for reference, text in state["layer_view_texts"]:
+            layer = reference()
+            if layer is not None and id(layer) not in restored_layers:
+                restored_layers.add(id(layer))
+                if layer.ExportToString() != text and not layer.ImportFromString(text):
                     raise JointError("could not restore caller-owned owner USD view")
         self._neutral_joint_frames = state["neutral_joint_frames"]
         self._neutral_signature = state["neutral_signature"]

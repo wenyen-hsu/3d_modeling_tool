@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from pxr import Usd, UsdGeom
+from pxr import Sdf, Usd, UsdGeom
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
@@ -285,6 +285,127 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assertIsNone(stage_ref())
         self.assertFalse(any(reference() is not None for reference in self.assembly._stage_view_refs))
 
+    def test_caller_held_root_layer_refreshes_after_stage_release_and_collects(self):
+        stage = self.assembly.stage
+        stage_ref = weakref.ref(stage)
+        layer = stage.GetRootLayer()
+        layer_ref = weakref.ref(layer)
+        self.assertIsInstance(layer, Sdf.Layer)
+        self.assertIs(stage.GetRootLayer(), layer)
+        self.assertFalse(hasattr(layer, "_owner_assembly_stage_keepalive"))
+        self.assertTrue(all(
+            isinstance(reference, weakref.ReferenceType)
+            for reference in stage._owner_assembly_owner_refs
+        ))
+        self.assertTrue(all(
+            isinstance(reference, weakref.ReferenceType)
+            for reference in self.assembly._stage_layer_refs
+        ))
+        self.assertEqual(sum(reference() is layer for reference in self.assembly._stage_layer_refs), 1)
+        original_text = layer.ExportToString()
+        self.assertEqual(original_text, self.assembly.usda())
+
+        del stage
+        gc.collect()
+        self.assertIsNone(stage_ref())
+
+        self.assembly.set_q("driver", 28.0)
+        driven_text = layer.ExportToString()
+        self.assertNotEqual(driven_text, original_text)
+        self.assertEqual(driven_text, self.assembly.usda())
+        self.assertIsNone(stage_ref())
+
+        original_refresh = self.assembly._refresh_owner_stage_views
+
+        def fail_after_view_refresh(*args, **kwargs):
+            original_refresh(*args, **kwargs)
+            raise JOINTS.JointError("injected late layer rollback")
+
+        with patch.object(self.assembly, "_refresh_owner_stage_views", side_effect=fail_after_view_refresh):
+            with self.assertRaisesRegex(JOINTS.JointError, "late layer rollback"):
+                self.assembly.set_q("driver", 35.0)
+        self.assertEqual(layer.ExportToString(), driven_text)
+        self.assertEqual(self.assembly.usda(), driven_text)
+        self.assertIsNone(stage_ref())
+
+        del layer
+        gc.collect()
+        self.assertIsNone(layer_ref())
+        self.assertEqual(self.assembly._live_owner_stage_layers(), [])
+
+    def test_shared_root_layer_handles_are_deduplicated(self):
+        stage = self.assembly.stage
+        layer = stage.GetRootLayer()
+        second_stage = Usd.Stage.Open(layer)
+        self.assertIsNotNone(second_stage)
+        self.assembly.stage = second_stage
+        second_layer = second_stage.GetRootLayer()
+        self.assertIsInstance(second_layer, Sdf.Layer)
+        self.assertIs(second_layer, layer)
+        self.assertEqual(sum(
+            reference() is layer for reference in self.assembly._stage_layer_refs
+        ), 1)
+
+        self.assembly.set_q("driver", 12.0)
+        self.assertEqual(layer.ExportToString(), self.assembly.usda())
+
+    def test_root_layer_resolution_rejects_missing_or_different_native_layer(self):
+        stage = self.assembly.stage
+        different_layer = Sdf.Layer.CreateAnonymous("different-owner-layer.usda")
+        for resolution in (None, different_layer):
+            with self.subTest(resolution=resolution):
+                with patch.object(JOINTS, "_find_owner_root_layer", return_value=resolution):
+                    with self.assertRaisesRegex(JOINTS.JointError, "same native layer"):
+                        stage.GetRootLayer()
+
+    def test_preassignment_external_prim_requires_caller_stage_across_mutation_and_rollback(self):
+        external_stage = Usd.Stage.CreateInMemory()
+        external_stage.DefinePrim("/World")
+        external_stage.DefinePrim("/World/joints/driver")
+        prim = external_stage.GetPrimAtPath("/World/joints/driver")
+        stage_ref = weakref.ref(external_stage)
+        self.assertIsInstance(prim, Usd.Prim)
+        self.assertFalse(hasattr(prim, "_owner_assembly_stage_keepalive"))
+
+        self.assembly.stage = external_stage
+        self.assertIs(self.assembly.stage, external_stage)
+        self.assertIs(self.assembly._stage_view_ref(), external_stage)
+        self.assertFalse(hasattr(self.assembly, "_stage_projection"))
+
+        self.assembly.set_q("driver", 28.0)
+        self.assertIs(self.assembly.stage, external_stage)
+        self.assertIs(stage_ref(), external_stage)
+        self.assertTrue(prim)
+        self.assertAlmostEqual(
+            float(JOINTS.UsdPhysics.DriveAPI(prim, "angular").GetTargetPositionAttr().Get()),
+            28.0,
+        )
+        before_rollback = external_stage.GetRootLayer().ExportToString()
+
+        original_refresh = self.assembly._refresh_owner_stage_views
+
+        def fail_after_view_refresh(*args, **kwargs):
+            original_refresh(*args, **kwargs)
+            raise JOINTS.JointError("injected external-view rollback failure")
+
+        with patch.object(self.assembly, "_refresh_owner_stage_views", side_effect=fail_after_view_refresh):
+            with self.assertRaisesRegex(JOINTS.JointError, "external-view rollback failure"):
+                self.assembly.set_q("driver", 35.0)
+
+        self.assertIs(self.assembly.stage, external_stage)
+        self.assertIs(stage_ref(), external_stage)
+        self.assertTrue(prim)
+        self.assertEqual(external_stage.GetRootLayer().ExportToString(), before_rollback)
+        self.assertAlmostEqual(
+            float(JOINTS.UsdPhysics.DriveAPI(prim, "angular").GetTargetPositionAttr().Get()),
+            28.0,
+        )
+
+        del external_stage
+        gc.collect()
+        self.assertIsNone(stage_ref())
+        self.assertFalse(prim)
+
     def test_stage_prim_returning_methods_preserve_native_handles(self):
         pseudo_root = self.assembly.stage.GetPseudoRoot()
         stage_ref = self.assembly._stage_view_ref
@@ -453,11 +574,16 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         stage = Usd.Stage.CreateInMemory()
         stage.DefinePrim("/World")
         stage.DefinePrim("/World/Child")
+        root_layer = stage.GetRootLayer()
         prim = stage.GetPrimAtPath("/World/Child")
         parent = prim.GetParent()
         stage_ref = weakref.ref(stage)
         self.assertIsInstance(prim, Usd.Prim)
         self.assertIsInstance(parent, Usd.Prim)
+        self.assertIsInstance(root_layer, Sdf.Layer)
+        self.assertIs(stage.GetRootLayer(), root_layer)
+        self.assertFalse(hasattr(stage, "_owner_assembly_stage_view"))
+        self.assertFalse(hasattr(root_layer, "_owner_assembly_stage_keepalive"))
         self.assertFalse(hasattr(prim, "_owner_assembly_stage_keepalive"))
         self.assertFalse(hasattr(parent, "_owner_assembly_stage_keepalive"))
 
