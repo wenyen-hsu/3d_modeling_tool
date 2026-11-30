@@ -280,6 +280,8 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertEqual(owner.q.tolist(), owner_q)
         self.assertEqual(typed.q.tolist(), forest.q.tolist())
         self.assertLess(len(typed.q), len(canonical.q))
+        self.assertFalse(hasattr(owner, "_stage_projection"))
+        self.assertEqual(typed.usda(), isolated_forest.usda())
 
         canonical_model, canonical_data, canonical_stage = canonical.model, canonical.data, canonical.stage
         canonical_usd = canonical_stage.GetRootLayer().ExportToString()
@@ -302,7 +304,7 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertIs(canonical.data, canonical_data)
         self.assertIs(canonical.stage, canonical_stage)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_usd)
-        self.assertIs(owner.stage, owner_stage)
+        self.assertIsNot(owner.stage, owner_stage)
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_usd)
 
         owner_result = owner.set_q("joint", 25)
@@ -335,6 +337,7 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
             ])
         self.assertEqual(owner.snapshot(), owner_before)
         self.assertEqual(typed.snapshot(), forest_before)
+        self.assertIsNot(owner.stage, owner_stage)
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_stage_text)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_stage_text)
 

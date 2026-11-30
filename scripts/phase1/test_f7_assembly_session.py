@@ -1027,16 +1027,16 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(assembly.last_drive_stopped, before[3])
             self.assertEqual(assembly.usda(), before[4])
 
-        original_write = assembly._write_drive_target
+        original_replace = assembly._replace_engine_candidate
 
-        def fail_tip(joint):
-            if joint.id == "j3" and joint.target > 0:
+        def fail_tip(candidate):
+            original_replace(candidate)
+            if candidate.joints["j3"]["coordinates"]["angle"] > 0:
                 raise joints.JointError("injected linked drive failure")
-            return original_write(joint)
 
         for operation in (lambda: assembly.set_q("j1", 20.0), lambda: assembly.drive("j1", 0.0, 30.0, steps=1)):
             before = state()
-            with patch.object(assembly, "_write_drive_target", side_effect=fail_tip):
+            with patch.object(assembly, "_replace_engine_candidate", side_effect=fail_tip):
                 with self.assertRaises(joints.JointError):
                     operation()
             assert_state(before)

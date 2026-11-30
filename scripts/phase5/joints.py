@@ -279,292 +279,28 @@ class _OwnerAssemblyProjection:
             definition["motion_links"] = copy.deepcopy(self.motion_links)
         return definition
 
+    def _usd_projection_engine(self):
+        engine = self._engine
+        if hasattr(engine, "canonical_engine"):
+            return engine._candidate()
+        return engine
+
     def author_usd(self) -> Usd.Stage:
-        stage = Usd.Stage.CreateInMemory()
-        stage.SetMetadata(
-            "comment",
-            "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X.",
-        )
-        world = UsdGeom.Xform.Define(stage, "/World")
-        UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
-        rest_part_frames = self._rest_part_frames()
-        for pid, part in self.parts.items():
-            xf = UsdGeom.Xform.Define(stage, f"/World/{pid}")
-            UsdPhysics.RigidBodyAPI.Apply(xf.GetPrim())
-            self._set_prim_xform(xf, part.xform)
-        UsdGeom.Xform.Define(stage, "/World/joints")
-        for joint in self.joints.values():
-            path = f"/World/joints/{joint.id}"
-            if joint.kind == "fixed":
-                prim_j = UsdPhysics.FixedJoint.Define(stage, path)
-            elif joint.kind == "revolute":
-                prim_j = UsdPhysics.RevoluteJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                if joint.lower is not None:
-                    prim_j.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    prim_j.CreateUpperLimitAttr(float(joint.upper))
-                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular")
-                drive.CreateTargetPositionAttr(float(joint.target))
-            elif joint.kind == "prismatic":
-                prim_j = UsdPhysics.PrismaticJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                if joint.lower is not None:
-                    prim_j.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    prim_j.CreateUpperLimitAttr(float(joint.upper))
-                drive = UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "linear")
-                drive.CreateTargetPositionAttr(float(joint.target))
-            elif joint.kind == "cylindrical":
-                # File truth: coaxial revolute + prismatic, not a PhysX D6.
-                rev = UsdPhysics.RevoluteJoint.Define(stage, path + "_rev")
-                rev.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                self._mark_kinematic_compound(rev, joint)
-                if joint.lower is not None:
-                    rev.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    rev.CreateUpperLimitAttr(float(joint.upper))
-                rev.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                rev.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(rev, joint, rest_part_frames)
-                UsdPhysics.DriveAPI.Apply(rev.GetPrim(), "angular").CreateTargetPositionAttr(float(joint.target))
-                sl = UsdPhysics.PrismaticJoint.Define(stage, path + "_slide")
-                sl.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                self._mark_kinematic_compound(sl, joint)
-                sl.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                sl.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(sl, joint, rest_part_frames)
-                UsdPhysics.DriveAPI.Apply(sl.GetPrim(), "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-                continue
-            elif joint.kind == "pin_slot":
-                # Rotate Z + slide X (perpendicular). Not coaxial Cylindrical.
-                rev = UsdPhysics.RevoluteJoint.Define(stage, path + "_rev")
-                rev.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                self._mark_kinematic_compound(rev, joint)
-                if joint.lower is not None:
-                    rev.CreateLowerLimitAttr(float(joint.lower))
-                if joint.upper is not None:
-                    rev.CreateUpperLimitAttr(float(joint.upper))
-                rev.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                rev.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(rev, joint, rest_part_frames)
-                UsdPhysics.DriveAPI.Apply(rev.GetPrim(), "angular").CreateTargetPositionAttr(
-                    float(joint.target)
-                )
-                sl = UsdPhysics.PrismaticJoint.Define(stage, path + "_slide")
-                sl.CreateAxisAttr().Set(UsdGeom.Tokens.x)
-                self._mark_kinematic_compound(sl, joint)
-                sl.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                sl.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                self._set_joint_locals(sl, joint, rest_part_frames)
-                UsdPhysics.DriveAPI.Apply(sl.GetPrim(), "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-                continue
-            elif joint.kind == "planar":
-                # No PhysicsPlanarJoint — author a D6 PhysicsJoint; FK is Planar.
-                prim_j = UsdPhysics.Joint.Define(stage, path)
-                self._mark_kinematic_compound(prim_j, joint)
-                prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-                prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-                prim_j.CreateCollisionEnabledAttr(False)
-                self._set_joint_locals(prim_j, joint, rest_part_frames)
-                for name, target in (
-                    ("rotZ", float(joint.target)),
-                    ("transX", float(joint.slide_target)),
-                    ("transY", float(joint.slide_y_target)),
-                ):
-                    UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), name).CreateTargetPositionAttr(target)
-                if joint.lower is not None or joint.upper is not None:
-                    limit = UsdPhysics.LimitAPI.Apply(prim_j.GetPrim(), "rotZ")
-                    if joint.lower is not None:
-                        limit.CreateLowAttr(float(joint.lower))
-                    if joint.upper is not None:
-                        limit.CreateHighAttr(float(joint.upper))
-                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "angular").CreateTargetPositionAttr(
-                    float(joint.target)
-                )
-                UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-                continue
-            else:
-                prim_j = UsdPhysics.SphericalJoint.Define(stage, path)
-                prim_j.CreateAxisAttr().Set(UsdGeom.Tokens.z)
-                targets = (
-                    joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
-                )
-                for name, val in zip(("rotX", "rotY", "rotZ"), targets):
-                    UsdPhysics.DriveAPI.Apply(prim_j.GetPrim(), name).CreateTargetPositionAttr(
-                        float(val)
-                    )
-            prim_j.CreateBody0Rel().SetTargets([Sdf.Path(f"/World/{joint.parent}")])
-            prim_j.CreateBody1Rel().SetTargets([Sdf.Path(f"/World/{joint.child}")])
-            prim_j.CreateCollisionEnabledAttr(False)
-            self._set_joint_locals(prim_j, joint, rest_part_frames)
-        self.stage = stage
-        return stage
+        engine = self._usd_projection_engine()
+        stage = engine.author_usd()
+        if engine is self._engine:
+            return stage
+        layer = Sdf.Layer.CreateAnonymous("owner-projection.usda")
+        if not layer.ImportFromString(stage.GetRootLayer().ExportToString()):
+            raise JointError("USD projection could not be opened")
+        return Usd.Stage.Open(layer)
 
-    def _rest_part_frames(self) -> dict[str, pin.SE3]:
-        if self.root is None:
-            raise JointError("assembly has no grounded root")
-        frames = {self.root: pin.SE3.Identity()}
-        for joint in self.joints.values():
-            frames[joint.child] = axis_frame(joint.origin, joint.axis) * self.parts[
-                joint.child
-            ].local_from_joint
-        return frames
-
-    def _set_joint_locals(
-        self, prim_j, joint: Joint, rest_part_frames: dict[str, pin.SE3]
-    ) -> None:
-        world_joint = axis_frame(joint.origin, joint.axis)
-        parent_local = rest_part_frames[joint.parent].inverse() * world_joint
-        child_local = rest_part_frames[joint.child].inverse() * world_joint
-        prim_j.CreateLocalPos0Attr().Set(Gf.Vec3f(*map(float, parent_local.translation)))
-        prim_j.CreateLocalPos1Attr().Set(Gf.Vec3f(*map(float, child_local.translation)))
-        prim_j.CreateLocalRot0Attr().Set(_gf_quaternion(parent_local.rotation))
-        prim_j.CreateLocalRot1Attr().Set(_gf_quaternion(child_local.rotation))
-
-    def _mark_kinematic_compound(self, prim_j, joint: Joint) -> None:
-        prim = prim_j.GetPrim()
-        prim.SetCustomDataByKey("kinematicOnly", True)
-        prim.SetCustomDataByKey("kinematicKind", joint.kind)
-        if joint.kind == "pin_slot":
-            prim.SetCustomDataByKey(
-                "coordinateConvention", "RZ then PX; slide follows rotated local X"
-            )
-
-    def _set_prim_xform(self, xf: UsdGeom.Xform, pose: pin.SE3) -> None:
-        xf.ClearXformOpOrder()
-        mat = Gf.Matrix4d()
-        t = np.eye(4)
-        t[:3, :3] = pose.rotation.T
-        t[3, :3] = pose.translation
-        mat.SetRow(0, Gf.Vec4d(*t[0]))
-        mat.SetRow(1, Gf.Vec4d(*t[1]))
-        mat.SetRow(2, Gf.Vec4d(*t[2]))
-        mat.SetRow(3, Gf.Vec4d(*t[3]))
-        xf.AddTransformOp().Set(mat)
-
-    def _write_xforms(self) -> None:
-        if self.stage is None:
-            return
-        for pid, part in self.parts.items():
-            prim = self.stage.GetPrimAtPath(f"/World/{pid}")
-            if prim:
-                self._set_prim_xform(UsdGeom.Xform(prim), part.xform)
-
-    def _write_drive_target(self, joint: Joint) -> None:
-        if self.stage is None:
-            return
-        path = f"/World/joints/{joint.id}"
-        if joint.kind in ("cylindrical", "pin_slot"):
-            path = path + "_rev"
-        prim = self.stage.GetPrimAtPath(path)
-        if joint.kind == "spherical":
-            if not prim:
-                return
-            targets = (
-                joint.target if isinstance(joint.target, list) else [0.0, 0.0, float(joint.target)]
-            )
-            for name, val in zip(("rotX", "rotY", "rotZ"), targets):
-                if not prim.HasAPI(UsdPhysics.DriveAPI, name):
-                    UsdPhysics.DriveAPI.Apply(prim, name)
-                UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(val))
-            return
-        if joint.kind == "cylindrical":
-            if prim and prim.HasAPI(UsdPhysics.DriveAPI, "angular"):
-                UsdPhysics.DriveAPI(prim, "angular").CreateTargetPositionAttr(float(joint.target))
-            slide_prim = self.stage.GetPrimAtPath(f"/World/joints/{joint.id}_slide")
-            if slide_prim and slide_prim.HasAPI(UsdPhysics.DriveAPI, "linear"):
-                UsdPhysics.DriveAPI(slide_prim, "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
-            return
-        if joint.kind == "planar":
-            if not prim:
-                return
-            for name, target in (
-                ("rotZ", joint.target),
-                ("transX", joint.slide_target),
-                ("transY", joint.slide_y_target),
-                ("angular", joint.target),
-                ("linear", joint.slide_target),
-            ):
-                if prim.HasAPI(UsdPhysics.DriveAPI, name):
-                    UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(target))
-            return
-        if not prim:
-            return
-        name = (
-            "angular"
-            if joint.kind in ("revolute", "pin_slot")
-            else "linear"
-        )
-        if prim.HasAPI(UsdPhysics.DriveAPI, name):
-            UsdPhysics.DriveAPI(prim, name).CreateTargetPositionAttr(float(joint.target))
-        if joint.kind == "pin_slot":
-            slide_prim = self.stage.GetPrimAtPath(f"/World/joints/{joint.id}_slide")
-            if slide_prim and slide_prim.HasAPI(UsdPhysics.DriveAPI, "linear"):
-                UsdPhysics.DriveAPI(slide_prim, "linear").CreateTargetPositionAttr(
-                    float(joint.slide_target)
-                )
 
     def usda(self) -> str:
-        if self.stage is None:
-            self.author_usd()
-        return self.stage.GetRootLayer().ExportToString()
+        return self._usd_projection_engine().usda()
 
     def export_usd(self, path: str | Path) -> dict:
-        """Write the UsdPhysics joint stage to a .usda / .usd file (usdview-openable)."""
-        dest = Path(path)
-        previous_stage = self.stage
-        previous_text = previous_stage.GetRootLayer().ExportToString() if previous_stage is not None else None
-        temporary = None
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if self.stage is None:
-                self.author_usd()
-            descriptor, name = tempfile.mkstemp(
-                prefix=f".{dest.name}.", suffix=dest.suffix, dir=dest.parent
-            )
-            os.close(descriptor)
-            temporary = Path(name)
-            if not self.stage.GetRootLayer().Export(str(temporary)):
-                raise JointError(f"USD Export failed: {dest}")
-            if not temporary.is_file() or temporary.stat().st_size <= 0:
-                raise JointError(f"USD file missing/empty: {dest}")
-            _validate_exported_usd(temporary)
-            text = temporary.read_text(encoding="utf-8", errors="ignore")
-            size = temporary.stat().st_size
-            os.replace(temporary, dest)
-            temporary = None
-        except Exception:
-            self.stage = previous_stage
-            if previous_stage is not None and previous_text is not None:
-                previous_stage.GetRootLayer().ImportFromString(previous_text)
-            raise
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-        return {
-            "path": str(dest),
-            "format": "usd",
-            "bytes": size,
-            "has_physics_joint": any(
-                token in text
-                for token in (
-                    "PhysicsRevoluteJoint",
-                    "PhysicsPrismaticJoint",
-                    "PhysicsFixedJoint",
-                    "PhysicsSphericalJoint",
-                    "PhysicsJoint",
-                )
-            ),
-        }
+        return self._usd_projection_engine().export_usd(path)
 
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
@@ -791,8 +527,6 @@ class Assembly:
         self._joint_origin_markers = {}
         self._neutral_joint_frames = None
         self._neutral_signature = None
-        self._stage_projection = None
-        self._stage_signature = None
         self.backend = "pinocchio"
         self.last_drive_stopped = None
         self._mutation_depth = 0
@@ -810,7 +544,6 @@ class Assembly:
         if scope not in authority._scopes:
             authority.import_owner_scope(scope, self)
         self._engine = authority.adapter(scope)
-        self._invalidate_usd()
         self._neutral_joint_frames = None
         self._neutral_signature = None
         return self
@@ -849,7 +582,6 @@ class Assembly:
             component["grounded"] = cid == ident
         candidate._rebuild()
         self._replace_engine_candidate(candidate)
-        self._stage_projection = None
         self._neutral_joint_frames = None
 
     @property
@@ -914,16 +646,11 @@ class Assembly:
         return result
     @property
     def stage(self):
-        signature = self._engine_signature()
-        if self._stage_projection is not None and self._stage_signature != signature:
-            self._stage_projection = None
-        if self._stage_projection is None and self._engine.components:
-            return self.author_usd()
-        return self._stage_projection
+        return self.author_usd()
+
     @stage.setter
     def stage(self, value):
-        self._stage_projection = value
-        self._stage_signature = self._engine_signature() if value is not None else None
+        self._usd_projection_engine().stage = value
 
     def _engine_signature(self):
         engine = getattr(self._engine, "canonical_engine", self._engine)
@@ -954,21 +681,11 @@ class Assembly:
         candidate._rebuild()
         return np.asarray(candidate.components[pid]["pose"], dtype=float)
 
-    def _invalidate_usd(self):
-        self._stage_projection = None
-        self._stage_signature = None
 
     def _commit(self, candidate, preserve_stage=False):
-        stage = self._stage_projection
         self._replace_engine_candidate(candidate)
-        if preserve_stage and stage is not None:
-            self._stage_projection = stage
-            self._stage_signature = self._engine_signature()
-            self._write_xforms()
-            for joint in self.joints.values():
-                self._write_drive_target(joint)
-        else:
-            self._invalidate_usd()
+        self._neutral_joint_frames = None
+        self._neutral_signature = None
 
     def _replace_engine_candidate(self, candidate):
         commit = getattr(self._engine, "commit_candidate", None)
@@ -980,22 +697,16 @@ class Assembly:
     def _copy_for_engine(self, engine):
         result = copy.copy(self)
         result._engine = engine
-        result._stage_projection = None
-        result._stage_signature = None
         return result
 
     def _capture_mutation_state(self):
         engine = getattr(self._engine, "canonical_engine", self._engine)
         engine_stage = engine.stage
-        owner_stage = self._stage_projection
         adapter_capture = getattr(self._engine, "capture_state", None)
         return {
             "engine_dict": None if adapter_capture else self._engine.__dict__.copy(),
             "adapter_state": adapter_capture() if adapter_capture else None,
             "engine_stage_text": engine_stage.GetRootLayer().ExportToString() if engine_stage else None,
-            "stage": owner_stage,
-            "stage_text": owner_stage.GetRootLayer().ExportToString() if owner_stage else None,
-            "stage_signature": self._stage_signature,
             "neutral_joint_frames": copy.deepcopy(self._neutral_joint_frames),
             "neutral_signature": self._neutral_signature,
             "last_drive_stopped": copy.deepcopy(self.last_drive_stopped),
@@ -1012,13 +723,8 @@ class Assembly:
         if engine.stage is not None and state["engine_stage_text"] is not None:
             if not engine.stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
                 raise JointError("could not restore forest USD after failed owner mutation")
-        self._stage_projection = state["stage"]
-        self._stage_signature = state["stage_signature"]
         self._neutral_joint_frames = state["neutral_joint_frames"]
         self._neutral_signature = state["neutral_signature"]
-        if self._stage_projection is not None and state["stage_text"] is not None:
-            if not self._stage_projection.GetRootLayer().ImportFromString(state["stage_text"]):
-                raise JointError("could not restore owner USD after failed owner mutation")
         self.last_drive_stopped = copy.deepcopy(state["last_drive_stopped"])
 
     def add_part(self, pid: str, body=None, mesh: dict | None = None, local_from_joint=None):
@@ -1034,7 +740,6 @@ class Assembly:
         self._pending_local_frames[pid] = local
         if self.root == pid:
             self._root_local_frames[pid] = local
-        self._invalidate_usd()
         return self.parts[pid]
 
     def add_joint_origin(self, ident: str, xyz) -> None:
@@ -1123,14 +828,12 @@ class Assembly:
     def build(self):
         self.validate()
         self._engine._rebuild()
-        self._invalidate_usd()
 
     def fk(self):
         if getattr(self._engine, "commit_candidate", None) is not None:
             self._engine._candidate()._rebuild()
         else:
             self._engine._rebuild()
-            self._invalidate_usd()
 
     def _limit(self, jid):
         joint = self._engine.joints[jid]
@@ -1463,15 +1166,10 @@ class Assembly:
             chunk = self.drive(jid, start, end, n, axis=axis, slide=slide, slide_y=slide_y)
             frames.extend(chunk if collect else chunk[-1:])
         return frames
-    _rest_part_frames = _OwnerAssemblyProjection._rest_part_frames
-    _set_joint_locals = _OwnerAssemblyProjection._set_joint_locals
-    _mark_kinematic_compound = _OwnerAssemblyProjection._mark_kinematic_compound
-    _set_prim_xform = _OwnerAssemblyProjection._set_prim_xform
-    _write_xforms = _OwnerAssemblyProjection._write_xforms
-    _write_drive_target = _OwnerAssemblyProjection._write_drive_target
     _parent_of = _OwnerAssemblyProjection._parent_of
     _creates_cycle = _OwnerAssemblyProjection._creates_cycle
     _children = _OwnerAssemblyProjection._children
+    _usd_projection_engine = _OwnerAssemblyProjection._usd_projection_engine
     author_usd = _OwnerAssemblyProjection.author_usd
     usda = _OwnerAssemblyProjection.usda
     export_usd = _OwnerAssemblyProjection.export_usd

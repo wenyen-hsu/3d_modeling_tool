@@ -12,7 +12,9 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
+import tempfile
 from functools import wraps
 from pathlib import Path
 
@@ -1175,6 +1177,11 @@ class Assembly:
     def _author_usd(self):
         stage = Usd.Stage.CreateInMemory()
         world = UsdGeom.Xform.Define(stage, "/World")
+        UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
+        stage.SetMetadata(
+            "comment",
+            "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X.",
+        )
         world.GetPrim().SetCustomDataByKey("kinematicOnly", True)
         world.GetPrim().SetCustomDataByKey("relationships", json.dumps({
             key: getattr(self, key) for key in ("origins", "groups", "links", "constraints", "contacts")
@@ -1212,6 +1219,8 @@ class Assembly:
                 getattr(prim_joint, f"CreateLocalRot{side}Attr")().Set(legacy._gf_quaternion(local[:3, :3]))
             if joint["kind"] in ("revolute", "prismatic"):
                 prim_joint.CreateAxisAttr("Z")
+            if joint.get("owner_axis") is not None:
+                prim_joint.CreateCollisionEnabledAttr(False)
             for coordinate, value in joint["coordinates"].items():
                 angular = coordinate in ("angle", "rx", "ry", "rz")
                 name = {"angle": "angular", "distance": "linear", "rx": "rotX", "ry": "rotY",
@@ -1227,7 +1236,88 @@ class Assembly:
                     if hi is not None:
                         limit.CreateHighAttr(hi)
                 prim.SetCustomDataByKey("units_" + coordinate, "deg" if angular else "mm")
+            if joint.get("owner_axis") is not None and joint["kind"] == "planar":
+                for name, coordinate in (("rotZ", "angle"), ("linear", "slide_x")):
+                    UsdPhysics.DriveAPI.Apply(prim, name).CreateTargetPositionAttr(
+                        float(joint["coordinates"][coordinate])
+                    )
+            if joint.get("owner_axis") is not None and joint["kind"] in ("cylindrical", "pin_slot"):
+                axis = "z" if joint["kind"] == "cylindrical" else "x"
+                for suffix, schema, coordinate, drive_name in (
+                    ("rev", UsdPhysics.RevoluteJoint, "angle", "angular"),
+                    ("slide", UsdPhysics.PrismaticJoint, "slide", "linear"),
+                ):
+                    compat = schema.Define(stage, f"/World/joints/{jid}_{suffix}")
+                    compat.CreateAxisAttr().Set(getattr(UsdGeom.Tokens, axis))
+                    compat.GetPrim().SetCustomDataByKey("kinematicOnly", True)
+                    compat.GetPrim().SetCustomDataByKey("kinematicKind", joint["kind"])
+                    if joint["kind"] == "pin_slot":
+                        compat.GetPrim().SetCustomDataByKey(
+                            "coordinateConvention", "RZ then PX; slide follows rotated local X"
+                        )
+                    compat.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
+                    compat.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
+                    for side in (0, 1):
+                        getattr(compat, f"CreateLocalPos{side}Attr")().Set(
+                            getattr(prim_joint, f"GetLocalPos{side}Attr")().Get()
+                        )
+                        getattr(compat, f"CreateLocalRot{side}Attr")().Set(
+                            getattr(prim_joint, f"GetLocalRot{side}Attr")().Get()
+                        )
+                    target = float(joint["coordinates"].get(coordinate, 0.0))
+                    UsdPhysics.DriveAPI.Apply(compat.GetPrim(), drive_name).CreateTargetPositionAttr(target)
+                    if suffix == "rev" and coordinate in joint["limits"]:
+                        lower, upper = joint["limits"][coordinate]
+                        if lower is not None:
+                            compat.CreateLowerLimitAttr(lower)
+                        if upper is not None:
+                            compat.CreateUpperLimitAttr(upper)
         self.stage = stage
+
+    def author_usd(self):
+        if self.stage is None:
+            self._author_usd()
+        return self.stage
+
+    def usda(self) -> str:
+        return self.author_usd().GetRootLayer().ExportToString()
+
+    def export_usd(self, path: str | Path) -> dict:
+        dest = Path(path)
+        stage = self.author_usd()
+        temporary = None
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=dest.suffix, dir=dest.parent)
+            os.close(descriptor)
+            temporary = Path(name)
+            if not stage.GetRootLayer().Export(str(temporary)):
+                raise JointError(f"USD Export failed: {dest}")
+            if not temporary.is_file() or temporary.stat().st_size <= 0:
+                raise JointError(f"USD file missing/empty: {dest}")
+            legacy._validate_exported_usd(temporary)
+            text = temporary.read_text(encoding="utf-8", errors="ignore")
+            size = temporary.stat().st_size
+            os.replace(temporary, dest)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return {
+            "path": str(dest),
+            "format": "usd",
+            "bytes": size,
+            "has_physics_joint": any(
+                token in text
+                for token in (
+                    "PhysicsRevoluteJoint",
+                    "PhysicsPrismaticJoint",
+                    "PhysicsFixedJoint",
+                    "PhysicsSphericalJoint",
+                    "PhysicsJoint",
+                )
+            ),
+        }
 
 
 class ScopedAssemblyAuthority:

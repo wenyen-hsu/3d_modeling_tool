@@ -127,6 +127,18 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assertEqual(len(assembly.q), 15)
         self.assertEqual(assembly.q[0], 0.0)
         self.assertEqual(assembly.snapshot()["q"], assembly.q.tolist())
+        assembly.set_q("revolute", 13.0)
+        stage = assembly.author_usd()
+        self.assertIs(stage, assembly.engine.stage)
+        self.assertTrue(stage.GetPrimAtPath("/World").HasAPI(JOINTS.UsdPhysics.ArticulationRootAPI))
+        self.assertEqual(stage.GetPrimAtPath("/World/joints/revolute").GetTypeName(), "PhysicsRevoluteJoint")
+        self.assertEqual(stage.GetPrimAtPath("/World/joints/cylindrical_rev").GetTypeName(), "PhysicsRevoluteJoint")
+        self.assertEqual(stage.GetPrimAtPath("/World/joints/cylindrical_slide").GetTypeName(), "PhysicsPrismaticJoint")
+        self.assertEqual(stage.GetPrimAtPath("/World/joints/pin_slot_rev").GetTypeName(), "PhysicsRevoluteJoint")
+        self.assertEqual(stage.GetPrimAtPath("/World/joints/pin_slot_slide").GetTypeName(), "PhysicsPrismaticJoint")
+        transform = stage.GetPrimAtPath("/World/part_revolute").GetAttribute("xformOp:transform").Get()
+        expected_transform = np.asarray(assembly.engine.components["part_revolute"]["pose"], dtype=float)
+        np.testing.assert_allclose(np.asarray(transform), expected_transform.T, atol=1e-9)
         with self.assertRaises(ValueError):
             assembly.q[0] = 2.0
         with tempfile.TemporaryDirectory() as directory:
@@ -139,99 +151,84 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
             expected_q = assembly.q[joint.q_index:joint.q_index + joint.nq].tolist()
             self.assertEqual(row["configuration"], expected_q)
 
-    def test_late_mutation_failures_restore_both_usd_projections(self):
+    def test_late_mutation_failures_restore_the_canonical_usd_stage(self):
+        engine = self.assembly.engine
+        engine_stage = engine.stage
         owner_stage = self.assembly.author_usd()
-        engine_stage = self.assembly.engine.stage
-        owner_text = owner_stage.GetRootLayer().ExportToString()
-        engine_text = engine_stage.GetRootLayer().ExportToString()
-        engine_model, engine_data, engine_q = (
-            self.assembly.engine.model, self.assembly.engine.data, self.assembly.engine.q
-        )
-        engine_state = self.assembly.engine.__dict__.copy()
-        before = copy.deepcopy((self.assembly.engine.components, self.assembly.engine.joints,
-                                self.assembly.engine.origins, self.assembly.engine.links,
-                                self.assembly.engine.q))
+        self.assertIs(owner_stage, engine_stage)
+        usd_text = engine_stage.GetRootLayer().ExportToString()
+        engine_model, engine_data, engine_q = engine.model, engine.data, engine.q
+        engine_state = engine.__dict__.copy()
+        before = copy.deepcopy((engine.components, engine.joints, engine.origins, engine.links, engine.q))
 
         with self.assertRaises(JOINTS.JointError):
             self.assembly.drive_sequence([
                 {"joint": "driver", "start": 0.0, "end": 20.0, "steps": 2},
                 {"joint": "follower", "start": 0.0, "end": 10.0, "steps": 2, "axis": "unsupported"},
             ])
-        self.assertIs(self.assembly.stage, owner_stage)
-        self.assertIs(self.assembly.engine.stage, engine_stage)
-        self.assertIs(self.assembly.engine.model, engine_model)
-        self.assertIs(self.assembly.engine.data, engine_data)
-        self.assertIs(self.assembly.engine.q, engine_q)
-        for key, value in engine_state.items():
-            self.assertIs(self.assembly.engine.__dict__[key], value)
-        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), owner_text)
-        self.assertEqual(engine_stage.GetRootLayer().ExportToString(), engine_text)
-        self.assertEqual((self.assembly.engine.components, self.assembly.engine.joints,
-                          self.assembly.engine.origins, self.assembly.engine.links), before[:4])
-        self.assertEqual(self.assembly.engine.q.tolist(), before[4].tolist())
+        self.assertIs(engine.stage, engine_stage)
+        self.assertEqual(engine.stage.GetRootLayer().ExportToString(), usd_text)
 
-        original = self.assembly._write_drive_target
-        def fail_after_write(joint):
-            original(joint)
-            if joint.id == "follower":
-                raise JOINTS.JointError("late drive-target write failure")
-        self.assembly._write_drive_target = fail_after_write
+        original = self.assembly._replace_engine_candidate
+        def fail_after_commit(candidate):
+            original(candidate)
+            raise JOINTS.JointError("late canonical USD commit failure")
+        self.assembly._replace_engine_candidate = fail_after_commit
         try:
             with self.assertRaises(JOINTS.JointError):
                 self.assembly.set_q("driver", 15.0)
         finally:
-            del self.assembly._write_drive_target
-        self.assertIs(self.assembly.stage, owner_stage)
-        self.assertIs(self.assembly.engine.stage, engine_stage)
-        self.assertIs(self.assembly.engine.model, engine_model)
-        self.assertIs(self.assembly.engine.data, engine_data)
-        self.assertIs(self.assembly.engine.q, engine_q)
+            del self.assembly._replace_engine_candidate
+        self.assertIs(engine.stage, engine_stage)
+        self.assertIs(engine.model, engine_model)
+        self.assertIs(engine.data, engine_data)
+        self.assertIs(engine.q, engine_q)
         for key, value in engine_state.items():
-            self.assertIs(self.assembly.engine.__dict__[key], value)
-        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), owner_text)
-        self.assertEqual(engine_stage.GetRootLayer().ExportToString(), engine_text)
-        self.assertEqual(self.assembly.engine.q.tolist(), before[4].tolist())
+            self.assertIs(engine.__dict__[key], value)
+        self.assertEqual(engine.stage.GetRootLayer().ExportToString(), usd_text)
+        self.assertEqual((engine.components, engine.joints, engine.origins, engine.links), before[:4])
+        self.assertEqual(engine.q.tolist(), before[4].tolist())
 
     def test_direct_engine_changes_refresh_owner_stage_and_neutral_cache(self):
         owner_stage = self.assembly.author_usd()
+        self.assertIs(owner_stage, self.assembly.engine.stage)
         self.assembly._joint_world_frame("driver")
         neutral_cache = self.assembly._neutral_joint_frames
         old_text = owner_stage.GetRootLayer().ExportToString()
         self.assembly.engine.set_coordinates("driver", angle=12.0)
         refreshed = self.assembly.stage
         self.assembly._joint_world_frame("driver")
+        self.assertIs(refreshed, self.assembly.engine.stage)
         self.assertIsNot(refreshed, owner_stage)
         self.assertNotEqual(refreshed.GetRootLayer().ExportToString(), old_text)
         self.assertIsNot(self.assembly._neutral_joint_frames, neutral_cache)
 
-    def test_spherical_set_limits_rolls_back_late_stage_write_failure(self):
+    def test_spherical_set_limits_rolls_back_late_canonical_usd_failure(self):
         assembly = JOINTS.Assembly("limits rollback")
         body = JOINTS._safe.box((0.0, 0.0, 0.0), 2.0, 2.0, 2.0)
         assembly.add_part("root", body=body)
         assembly.add_part("ball", body=body)
         assembly.add_joint("ball_joint", "spherical", "root", "ball")
-        owner_stage = assembly.author_usd()
         engine_stage = assembly.engine.stage
-        owner_text = owner_stage.GetRootLayer().ExportToString()
-        engine_text = engine_stage.GetRootLayer().ExportToString()
+        owner_stage = assembly.author_usd()
+        self.assertIs(owner_stage, engine_stage)
+        usd_text = engine_stage.GetRootLayer().ExportToString()
         engine_state = assembly.engine.__dict__.copy()
-        original = assembly._write_drive_target
+        original = assembly._replace_engine_candidate
 
-        def fail_after_write(joint):
-            original(joint)
-            raise JOINTS.JointError("late set_limits stage-write failure")
+        def fail_after_commit(candidate):
+            original(candidate)
+            raise JOINTS.JointError("late set_limits USD commit failure")
 
-        assembly._write_drive_target = fail_after_write
+        assembly._replace_engine_candidate = fail_after_commit
         try:
             with self.assertRaises(JOINTS.JointError):
                 assembly.set_limits("ball_joint", lower=-5.0, upper=5.0)
         finally:
-            del assembly._write_drive_target
+            del assembly._replace_engine_candidate
 
-        self.assertIs(assembly.stage, owner_stage)
         self.assertIs(assembly.engine.stage, engine_stage)
-        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), owner_text)
-        self.assertEqual(engine_stage.GetRootLayer().ExportToString(), engine_text)
+        self.assertEqual(assembly.engine.stage.GetRootLayer().ExportToString(), usd_text)
         for key, value in engine_state.items():
             self.assertIs(assembly.engine.__dict__[key], value)
         self.assertEqual((assembly.joints["ball_joint"].lower, assembly.joints["ball_joint"].upper), (None, None))
