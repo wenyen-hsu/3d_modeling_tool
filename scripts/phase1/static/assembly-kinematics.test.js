@@ -60,6 +60,14 @@ test("kinematics completion status remains completed after locale changes", asyn
   }
 });
 
+test("captured identifier validation errors localize and relocalize", async () => {
+  const h = harness({ ok: false, error: "expected a 1–64 character identifier" });
+  await h.panel.execute({ action: "kin_add_component" });
+  assert.equal(h.get("kin-error").textContent, api.messages.en.invalid_identifier);
+  h.ui.setLocale("zh-TW"); h.panel.translate();
+  assert.equal(h.get("kin-error").textContent, api.messages["zh-TW"].invalid_identifier);
+});
+
 test("every kinematics operation is reachable through labeled typed forms and POST", async () => {
   const h = harness();
   for (const action of Object.keys(api.schemas)) {
@@ -249,4 +257,14 @@ test("viewport integration prioritizes kinematics and keeps animation preview in
   assert.match(source, /let box = kinematicBox \|\|/);
   const preview = source.slice(source.indexOf("function previewKinematics("), source.indexOf("function show(mesh)"));
   assert.match(preview, /addKinematicParts\(state\)/); assert.doesNotMatch(preview, /current\s*=|fit\(/);
+});
+
+test("compact kinematics labels preserve both operation choices", () => {
+  const source = fs.readFileSync(__dirname + "/assembly-kinematics.js", "utf8");
+  assert.match(source, /add_joint: "Joint existing components"/);
+  assert.match(source, /move_component: "Free comp\. · contact stop"/);
+  assert.match(source, /add_joint: "為既有元件建立關節"/);
+  assert.match(source, /move_component: "自由元件・接觸即停"/);
+  assert.match(source, /add_joint: \[f\(/);
+  assert.match(source, /move_component: \[cid\(\)/);
 });

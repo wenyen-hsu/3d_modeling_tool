@@ -68,15 +68,23 @@
         symmetric_half: "Symmetric · half length", profile: "Profile plane", offset: "Offset", object: "Object",
         distance: "Distance", all: "Through all (target body)", new_body: "New Body", new_component: "New Component",
         union: "Join", difference: "Cut", intersection: "Intersect",
-        addEdge: "Add selected edge", edgeContinuity: "Selected edge continuity" },
+        addEdge: "Add selected edge", edgeContinuity: "Selected edge continuity",
+        face: "Face", body: "Body", outside: "Outside", inside: "Inside", edge: "Edge",
+        g0: "G0 · Position", g1: "G1 · Tangent", g2: "G2 · Curvature",
+        numberOutsideRange: "Number outside range" },
       "zh-TW": { title: "原生 B-rep", operation: "運算", apply: "套用", selection: "使用目前選取",
         loading: "載入原生特徵…", failed: "原生特徵失敗：{reason}", done: "已套用特徵",
         one: "單側", two: "雙側", symmetric_whole: "對稱・整體長度", symmetric_half: "對稱・半長度",
         profile: "輪廓平面", offset: "偏移", object: "物件", distance: "距離", all: "貫穿全部（目標本體）",
         new_body: "新本體", new_component: "新元件", union: "接合", difference: "切除", intersection: "交集",
-        addEdge: "加入選取邊", edgeContinuity: "選取邊連續性" },
+        addEdge: "加入選取邊", edgeContinuity: "選取邊連續性",
+        face: "面", body: "本體", outside: "外側", inside: "內側", edge: "邊",
+        g0: "G0 · 位置", g1: "G1 · 切線", g2: "G2 · 曲率",
+        numberOutsideRange: "數值超出範圍" },
     });
     const t = (key, args) => ui.t(`nativeBrep.${key}`, args);
+    const failureReason = (error) => error.message === "Number outside range"
+      ? { $message: "nativeBrep.numberOutsideRange" } : error.message;
     const element = (tag, text) => {
       const node = doc.createElement(tag);
       if (text !== undefined) node.textContent = text;
@@ -206,7 +214,7 @@
                 if (spec.reference === "body" && face && state.selection?.kind === "face") {
                   face.input.value = String(state.selection.id);
                 }
-              } catch (error) { setStatus("failed", { reason: error.message }); }
+              } catch (error) { setStatus("failed", { reason: failureReason(error) }); }
               finally { pick.disabled = false; }
             });
           }
@@ -227,12 +235,12 @@
           setStatus("done");
         } catch (error) {
           const message = ui.modelingFailureMessage?.(error.payload);
-          setStatus("failed", { reason: message ? { $message: message.key, params: message.params } : error.message });
+          setStatus("failed", { reason: message ? { $message: message.key, params: message.params } : failureReason(error) });
         }
         finally { busy = false; apply.disabled = picker.disabled = false; }
       });
       renderFields();
-    } catch (error) { setStatus("failed", { reason: error.message }); }
+    } catch (error) { setStatus("failed", { reason: failureReason(error) }); }
   }
 
   return Object.freeze({ parseValue, selectionValue, mount });

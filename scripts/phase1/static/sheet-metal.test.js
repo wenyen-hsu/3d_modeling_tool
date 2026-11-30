@@ -192,6 +192,8 @@ test("browser registers complete English and Traditional Chinese catalogs", () =
   assert.equal(translated, true);
   assert.doesNotMatch(html, /<(?!span)[a-z][^>]*data-i18n="sheetmetal\./);
   assert.deepEqual(Object.keys(captured.messages.en).sort(), Object.keys(captured.messages["zh-TW"]).sort());
+  assert.equal(captured.messages.en.positive_field, "{name}: must be positive");
+  assert.equal(captured.messages["zh-TW"].positive_field, "{name}: 必須為正值");
   assert.match(captured.messages["zh-TW"].three, /三折彎/);
   for (const match of html.matchAll(/data-i18n(?:-option)?="sheetmetal\.([^"]+)"/g)) {
     for (const locale of ["en", "zh-TW"]) assert.equal(typeof captured.messages[locale][match[1]], "string", locale + "." + match[1]);

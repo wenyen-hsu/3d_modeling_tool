@@ -10,6 +10,7 @@ import { arcDefinition } from "./static/sketch-arc-controls.js";
 
 const require = createRequire(import.meta.url);
 const BodyCombine = require("./static/body-combine.js");
+const SheetMetal = require("./static/sheet-metal.js");
 
 const moduleSource = readFileSync(
   fileURLToPath(new URL("./static/ui-i18n.js", import.meta.url)),
@@ -17,6 +18,14 @@ const moduleSource = readFileSync(
 );
 const indexSource = readFileSync(
   fileURLToPath(new URL("./static/index.html", import.meta.url)),
+  "utf8"
+);
+const analysisSource = readFileSync(
+  fileURLToPath(new URL("./static/brep-analysis.js", import.meta.url)),
+  "utf8"
+);
+const formSource = readFileSync(
+  fileURLToPath(new URL("./static/form.js", import.meta.url)),
   "utf8"
 );
 
@@ -77,7 +86,7 @@ test("independent-body dimensions stack above usable inputs and sidebar checkbox
   const css = indexSource.match(/<style>([\s\S]*?)<\/style>/)[1];
   assert.match(css, /\.workbench-panel \.body-fields\s*\{\s*grid-template-columns: repeat\(auto-fit, minmax\(60px, 1fr\)\)/);
   assert.match(css, /\.body-fields label\s*\{\s*display: grid; grid-template-columns: minmax\(0, 1fr\); gap: 3px/);
-  assert.match(css, /\.workbench-panel input, \.workbench-panel select\s*\{\s*box-sizing: border-box/);
+  assert.match(css, /\.workbench-panel input, \.workbench-panel select, \.workbench-panel textarea\s*\{\s*box-sizing: border-box/);
   assert.match(css, /\.workbench-panel input\[type=checkbox\]\s*\{\s*width: auto; justify-self: start/);
   for (const id of ["box-body-fields", "cylinder-body-fields"]) {
     assert.match(indexSource, new RegExp(`id="${id}" class="field-row body-fields"`));
@@ -116,32 +125,79 @@ test("Form checkboxes cancel native margins and catalog identifiers wrap inside 
   }
 });
 
-test("catalog snapshots, broken links and active links render distinctly in both locales", () => {
-  const { ui } = loadWorkbench();
+test("catalog snapshots, broken links and active links retranslate without rebuilding rows", () => {
+  const workbench = loadWorkbench();
+  const { ui } = workbench;
   const fields = new Map();
+  const createElement = (tagName) => {
+    const node = element(tagName);
+    node.children = [];
+    node.appendChild = (child) => node.children.push(child);
+    node.append = (...children) => node.children.push(...children);
+    node.replaceChildren = (...children) => { node.children = children; };
+    workbench.elements.push(node);
+    return node;
+  };
   const field = (id) => {
-    if (!fields.has(id)) fields.set(id, { selectedOptions: [], value: "", textContent: "", replaceChildren(...children) { this.children = children; } });
+    if (!fields.has(id)) {
+      const node = createElement("DIV");
+      node.selectedOptions = [];
+      fields.set(id, node);
+    }
     return fields.get(id);
   };
   const context = vm.createContext({ field, workbenchUI: ui, decimal: (value) => value,
-    document: { createElement: () => ({ textContent: "" }) }, Option: function (text) { this.textContent = text; } });
-  vm.runInContext(declaration(indexSource, "function renderLinkAndStackPanels(mesh) {"), context);
+    showPanelResult: (id, message) => { field(id).textContent = message; },
+    document: { createElement }, Option: function (text, value, _defaultSelected, selected) {
+      this.textContent = text;
+      this.value = value;
+      this.selected = selected;
+    } });
+  vm.runInContext([declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function renderLinkAndStackPanels(mesh) {")].join("\n"), context);
   const parts = [
     { id: "CAT", external: { catalog: {}, linked: false, source_id: "a".repeat(64), body_id: "n42", revision: "rev" } },
     { id: "BROKEN", external: { linked: false, source_id: "source", body_id: "n1", revision: "rev" } },
     { id: "LIVE", external: { linked: true, source_id: "source", body_id: "n2", revision: "rev" } },
   ];
-  for (const locale of ["en", "zh-TW"]) {
+  const list = field("link-components");
+  const assertStatusLocale = (rows, locale) => {
+    const keys = ["catalog_snapshot", "broken_link", "active_link"];
+    assert.deepEqual(rows.map((row) => row.children[1].textContent), keys.map((key) => {
+      ui.setLocale(locale);
+      return ui.t(`workbench.${key}`);
+    }));
+  };
+  ui.setLocale("en");
+  context.renderLinkAndStackPanels({ document: { components: parts } });
+  const rows = [...list.children];
+  assertStatusLocale(rows, "en");
+  assert.equal(rows[0].children[0].textContent, "CAT: ");
+  assert.match(rows[0].children[2].textContent, /a{64} \/ n42 · rev/);
+  const selected = { value: "LIVE" };
+  field("stack-bolt").selectedOptions = [selected];
+  field("stack-bolt").value = "LIVE";
+  field("link-parent").value = "parent-draft";
+  for (const locale of ["zh-TW", "en"]) {
     ui.setLocale(locale);
-    context.renderLinkAndStackPanels({ document: { components: parts } });
-    const rows = field("link-components").children.map((row) => row.textContent);
-    assert.ok(rows[0].includes(ui.t("workbench.catalog_snapshot")));
-    assert.ok(rows[0].includes("a".repeat(64)));
-    assert.ok(rows[1].includes(ui.t("workbench.broken_link")));
-    assert.ok(rows[2].includes(ui.t("workbench.active_link")));
+    assertStatusLocale(rows, locale);
+    rows.forEach((row, index) => assert.equal(list.children[index], row));
+    assert.equal(field("stack-bolt").selectedOptions[0], selected);
+    assert.equal(field("stack-bolt").value, "LIVE");
+    assert.equal(field("link-parent").value, "parent-draft");
   }
+  ui.setLocale("zh-TW");
+  context.renderLinkAndStackPanels({ document: { components: parts } });
+  const chineseRows = [...list.children];
+  assertStatusLocale(chineseRows, "zh-TW");
+  ui.setLocale("en");
+  assertStatusLocale(chineseRows, "en");
+  chineseRows.forEach((row, index) => assert.equal(list.children[index], row));
+  assert.equal(field("stack-bolt").selectedOptions[0], selected);
+  assert.equal(field("stack-bolt").value, "LIVE");
+  assert.equal(field("link-parent").value, "parent-draft");
   context.renderLinkAndStackPanels({});
-  assert.equal(field("link-components").children.length, 0);
+  assert.equal(list.children.length, 0);
 });
 
 test("native and Optimized rejection codes localize reasons, preserve entity ids and safely handle unknown metadata", () => {
@@ -1254,6 +1310,46 @@ test("document failure status retranslates truncation and integrity errors", () 
   assert.equal(statusElement.innerHTML, "");
 });
 
+test("Form Pipe positive-diameter failures use the existing localized field label", () => {
+  const state = loadWorkbench({ language: "en" });
+  if (!state.ui.getMessageKeys("form", "en").length) {
+    state.ui.registerMessages("form", {
+      en: {
+        failed: "{command} failed: {error}",
+        form_pipe: "Pipe",
+        diameters: "Segment diameters [mm]",
+      },
+      "zh-TW": {
+        failed: "{command} 失敗：{error}",
+        form_pipe: "管體",
+        diameters: "各路徑區段直徑 [mm]",
+      },
+    });
+  }
+  const failure = state.ui.documentFailureStatus({ error: "diameters: must be positive" });
+  assert.equal(JSON.stringify(failure.params.message), JSON.stringify({
+    $message: "workbench.parameter_error_positive",
+    params: { kind: { $message: "form.diameters" } },
+  }));
+  const formFailure = () => state.ui.t("form.failed", {
+    command: { $message: "form.form_pipe" }, error: failure.params.message,
+  });
+  assert.equal(formFailure(), "Pipe failed: Segment diameters [mm] must be positive.");
+  state.ui.setLocale("zh-TW");
+  assert.equal(formFailure(), "管體 失敗：各路徑區段直徑 [mm]必須為正值。");
+  assert.match(formSource, /diameters: \["Segment diameters \[mm\]", "各路徑區段直徑 \[mm\]"\]/);
+  assert.match(formSource, /ui\.documentFailureStatus\(error\.payload,\s*error\.message\)/);
+});
+
+test("captured Sweep undefined-parameter errors localize without rewriting the invalid name", () => {
+  const { ui } = loadWorkbench();
+  const status = ui.documentFailureStatus({ error: "undefined sketch parameter 'undefined'" }, "");
+  ui.setLocale("en");
+  assert.equal(ui.t(status.key, status.params), "Error: Undefined sketch parameter 'undefined'.");
+  ui.setLocale("zh-TW");
+  assert.equal(ui.t(status.key, status.params), "錯誤：未定義的草圖參數「undefined」。");
+});
+
 function parameterControls(workbench, { empty = false, stepError = null } = {}) {
   const byId = new Map();
   class Control {
@@ -1687,4 +1783,120 @@ test("history lists and nested arrays use JSON instead of three numeric vector f
     }
     assert.equal(context.collectParams({ querySelector: () => ({ value: "[invalid" }) }, node), null);
   }
+});
+
+test("absent optional timeline fields render blank and replay omits only the absent value", () => {
+  const context = vm.createContext({ historyParameterDefaults: {} });
+  vm.runInContext([
+    declaration(indexSource, "function fieldValue(node, key) {"),
+    declaration(indexSource, "function collectParams(li, node) {"),
+  ].join("\n"), context);
+  const node = { op: "sweep", params: {}, editable: ["radius"] };
+  const input = { value: "" };
+  const li = { querySelector: () => input };
+  assert.deepEqual(JSON.parse(JSON.stringify(context.collectParams(li, node))), {});
+  input.value = "2";
+  assert.deepEqual(JSON.parse(JSON.stringify(context.collectParams(li, node))), { radius: 2 });
+  input.value = "undefined";
+  assert.deepEqual(JSON.parse(JSON.stringify(context.collectParams(li, node))), { radius: "undefined" });
+  input.value = "";
+  const explicitNull = { op: "sweep", params: { radius: null }, editable: ["radius"] };
+  assert.equal(context.fieldValue(explicitNull, "radius"), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.collectParams(li, explicitNull))), { radius: null });
+  assert.match(indexSource, /input\.value = value \?\? ""/);
+});
+
+test("narrow sidebar and vector controls retain readable localized content", () => {
+  const guideSource = readFileSync(fileURLToPath(new URL("./static/guide.js", import.meta.url)), "utf8");
+  assert.match(indexSource, /\.tree-head \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(guideSource, /copy-button\{flex:0 1 auto;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere\}/);
+  assert.match(indexSource, /#construction-plane-fields \.plane-two-edge-vector \.field-row input\[type=number\] \{ min-width: 5em; \}/);
+  assert.match(indexSource, /key\.startsWith\("edge_a_"\).*plane-two-edge-vector/);
+  assert.match(indexSource, /<textarea id="sk3d-points" rows="3"/);
+  assert.match(indexSource, /field\.type === "points" \? "textarea"/);
+  const { ui } = loadWorkbench();
+  ui.setLocale("zh-TW");
+  assert.equal(ui.t("workbench.sketch_dimension_value_placeholder"), "10 或 width/2");
+  assert.equal(ui.t("workbench.choose_link_source"), "請選擇已儲存的來源模型。");
+  const sourceError = ui.documentFailureStatus({ error: "Choose a saved source model." }, "");
+  assert.equal(ui.t(sourceError.key, sourceError.params), "錯誤：請選擇已儲存的來源模型。");
+});
+
+test("missing external source guidance remains deferred across locale changes", () => {
+  const workbench = loadWorkbench();
+  const result = element("SPAN");
+  workbench.elements.push(result);
+  const context = vm.createContext({
+    field: (id) => id === "link-result" ? result : null,
+    document: workbench.document,
+    workbenchUI: workbench.ui,
+  });
+  vm.runInContext([
+    declaration(indexSource, "function localized(key, params = {}) {"),
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function showPanelResult(id, message) {"),
+    declaration(indexSource, "function linkSourceRequiredError() {"),
+  ].join("\n"), context);
+  assert.match(indexSource, /throw linkSourceRequiredError\(\)/);
+  assert.match(indexSource, /showPanelResult\("link-result", err\.messageDescriptor \|\| err\.message\)/);
+  const failure = context.linkSourceRequiredError();
+  assert.deepEqual(JSON.parse(JSON.stringify(failure.messageDescriptor)), {
+    $message: "workbench.choose_link_source",
+    params: {},
+  });
+  context.showPanelResult("link-result", failure.messageDescriptor);
+  assert.equal(result.textContent, "Choose a saved source model.");
+  workbench.ui.setLocale("zh-TW");
+  assert.equal(result.textContent, "請選擇已儲存的來源模型。");
+  context.showPanelResult("link-result", context.linkSourceRequiredError().messageDescriptor);
+  assert.equal(result.textContent, "請選擇已儲存的來源模型。");
+  workbench.ui.setLocale("en");
+  assert.equal(result.textContent, "Choose a saved source model.");
+  assert.match(indexSource, /showPanelResult\("link-result", localized\("workbench\.link_updated"\)\)/);
+  assert.match(indexSource, /showPanelResult\("link-result", ""\)/);
+  context.showPanelResult("link-result", context.localized("workbench.link_updated"));
+  assert.equal(result.textContent, "External reference updated.");
+  workbench.ui.setLocale("zh-TW");
+  assert.equal(result.textContent, "已更新外部參照。");
+  context.showPanelResult("link-result", "");
+  assert.equal(result.textContent, "");
+  workbench.ui.setLocale("en");
+  assert.equal(result.textContent, "");
+});
+
+test("sheet-metal positive validation uses a deferred localized field label", () => {
+  const { ui, elements } = loadWorkbench();
+  ui.registerMessages("sheetmetal", SheetMetal.messages);
+  const error = element("P"), statuses = [];
+  elements.push(error);
+  const context = vm.createContext({
+    workbenchUI: ui,
+    document: { getElementById: () => error },
+    setStatus: (key, params) => statuses.push({ key, params }),
+  });
+  vm.runInContext([
+    declaration(indexSource, "function localized(key, params = {}) {"),
+    declaration(indexSource, "function setText(element, key, params = {}) {"),
+    declaration(indexSource, "function smFailure(error) {"),
+  ].join("\n"), context);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.localized("sheetmetal.thickness"))),
+    { $message: "sheetmetal.thickness", params: {} });
+  context.smFailure("thickness: must be positive");
+  assert.deepEqual(JSON.parse(JSON.stringify(statuses[0].params.error)), {
+    $message: "sheetmetal.positive_field",
+    params: { name: { $message: "sheetmetal.thickness", params: {} } },
+  });
+  assert.equal(error.textContent, "Rejected command: Thickness (mm): must be positive");
+  ui.setLocale("en");
+  assert.equal(ui.t(statuses[0].key, statuses[0].params), "Rejected command: Thickness (mm): must be positive");
+  ui.setLocale("zh-TW");
+  assert.equal(error.textContent, "指令遭拒：厚度 (mm): 必須為正值");
+  assert.equal(ui.t(statuses[0].key, statuses[0].params), "指令遭拒：厚度 (mm): 必須為正值");
+});
+
+test("analysis section-normal rejection uses the localized structured reason", () => {
+  const context = vm.createContext({});
+  vm.runInContext(declaration(analysisSource, "function failureReason(error) {"), context);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.failureReason(new Error("section normal must be nonzero")))),
+    { $message: "nativeAnalysis.section_normal_nonzero" });
 });

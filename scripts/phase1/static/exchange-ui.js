@@ -18,7 +18,7 @@
     };
   }
 
-  function mount({ document, window, THREE, scene, post, show, translate, isBusy, setBusy }) {
+  function mount({ document, window, THREE, scene, post, show, translate, isBusy, setBusy, setStatus: setMainStatus = () => {} }) {
     const get = (id) => document.getElementById(id);
     const statuses = new Map();
     let current = null;
@@ -31,6 +31,12 @@
       statuses.set(id, { key, params, error });
       get(id).textContent = text(key, params);
       get(id).classList.toggle("error", error);
+    }
+
+    function catalogRequiredError() {
+      const error = new Error(text("exchange_catalog_required"));
+      error.messageDescriptor = { $message: "workbench.exchange_catalog_required", params: {} };
+      return error;
     }
 
     function number(id, optional = false) {
@@ -90,7 +96,10 @@
       try {
         await operation();
       } catch (error) {
-        status(id, "exchange_error", { code: error.payload && error.payload.code || "invalid_input", message: error.message }, true);
+        status(id, "exchange_error", {
+          code: error.payload && error.payload.code || "invalid_input",
+          message: error.messageDescriptor || error.message,
+        }, true);
       } finally {
         setBusy(false);
         busy(false);
@@ -170,11 +179,11 @@
       const host_component = get("catalog-host").value.trim();
       const hole_id = get("catalog-hole").value.trim();
       if (!catalogs[entry_id] || !id || (entry_id === "ISO-4017-M6x20" && (!host_component || !hole_id))) {
-        throw new Error(text("exchange_catalog_required"));
+        throw catalogRequiredError();
       }
       const origin = ["link-x", "link-y", "link-z"].map((name) => {
         const value = get(name).value.trim();
-        if (!value || !Number.isFinite(Number(value))) throw new Error(text("exchange_catalog_required"));
+        if (!value || !Number.isFinite(Number(value))) throw catalogRequiredError();
         return Number(value);
       });
       const data = await post("/api/assembly", {
@@ -193,14 +202,19 @@
         ...(format === "step" ? { scope: get("export-step-scope").value } : {}),
       });
       status("export-result", "exchange_export_done", data);
+      if (format === "stl" || format === "usd") {
+        setMainStatus("workbench.status_exchange_exported", {
+          format: format.toUpperCase(), path: data.export?.path || data.path || "",
+        });
+      }
     }));
     get("export-stl").addEventListener("click", () => {
       get("export-format").value = "stl";
-      get("export-submit").click();
+      return get("export-submit").click();
     });
     get("export-usd").addEventListener("click", () => {
       get("export-format").value = "usd";
-      get("export-submit").click();
+      return get("export-submit").click();
     });
     get("insert-submit").addEventListener("click", () => run("insert-result", async () => {
       const selected = await file("insert-file", 4);

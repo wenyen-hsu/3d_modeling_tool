@@ -121,19 +121,40 @@
       ? documentErrorKeys[data.code]
       : null;
     const modeling = modelingFailureMessage(data);
-    const detail = data && data.parameter_error;
+    const formFieldLabel = (name) => {
+      const labels = messages.form && messages.form.en;
+      return labels && [`param_${name}`, name].find((key) => own(labels, key));
+    };
+    const positiveField = data && typeof data.error === "string"
+      ? /^([A-Za-z][A-Za-z0-9_]*): must be positive$/.exec(data.error)
+      : null;
+    const fieldLabel = positiveField && formFieldLabel(positiveField[1]);
+    const inferredDetail = fieldLabel
+      ? { code: "positive", params: { kind: positiveField[1] } }
+      : null;
+    const detail = data && data.parameter_error || inferredDetail;
     const detailKey = detail && `parameter_error_${detail.code}`;
+    const sourceGuidance = data && data.error === "Choose a saved source model."
+      ? { $message: "workbench.choose_link_source" } : null;
+    const undefinedSketchParameter = data && typeof data.error === "string"
+      ? /^undefined sketch parameter '(.+)'$/.exec(data.error)
+      : null;
     const detailParams = { ...(detail && detail.params) };
     if (detail && detail.code === "units" && detailParams.unit === "") {
       detailParams.unit = { $message: "workbench.parameter_unitless" };
     }
     if (detail && detail.code === "positive" && ["distance", "radius", "diameter"].includes(detailParams.kind)) {
       detailParams.kind = { $message: `workbench.parameter_${detailParams.kind}` };
+    } else if (detail && detail.code === "positive" && typeof detailParams.kind === "string") {
+      const label = formFieldLabel(detailParams.kind);
+      if (label) detailParams.kind = { $message: `form.${label}` };
     }
     const message = detailKey && own(messages.workbench.en, detailKey)
       ? { $message: `workbench.${detailKey}`, params: detailParams }
       : modeling ? { $message: modeling.key, params: modeling.params } : errorKey
       ? { $message: errorKey, params: {} }
+      : sourceGuidance ? sourceGuidance
+      : undefinedSketchParameter ? { $message: "workbench.undefined_sketch_parameter", params: { name: undefinedSketchParameter[1] } }
       : String((data && data.error) || fallback || "Replay failed");
     return { key: "workbench.status_error", params: { message } };
   }
@@ -505,6 +526,7 @@
       step_error_scope: "Choose Active body or All model bodies for STEP export.",
       status_step_opened: "Opened STEP; replaced the entire document with {bodies} imported solid bodies.",
       status_step_exported: "Exported STEP: {scope}. Assembly components and poses were excluded.",
+      status_exchange_exported: "Exported {format} → {path}",
       recover_document: "Recover last saved",
       document_backup_scope: "Only the latest explicit Save is kept on this device; Open does not overwrite it.",
       document_backup_available: "Last saved backup: {name} · {features} features · SHA-256 {checksum}",
@@ -889,6 +911,7 @@
       catalog_snapshot: "Unlinked catalog snapshot",
       link_file_error: "The source file exceeds 16 MiB.",
       choose_link_source: "Choose a saved source model.",
+      undefined_sketch_parameter: "Undefined sketch parameter '{name}'.",
       link_updated: "External reference updated.",
       fastener_stack: "Fastener Stack Analysis",
       fastener_shank: "Fastener shank component",
@@ -1047,7 +1070,7 @@
       sketch_entity_point: "Point", sketch_entity_line: "Line", sketch_entity_circle: "Circle", sketch_entity_spline: "Spline",
       sketch_entities: "Entity IDs", sketch_ids_placeholder: "p1, l1, k1", sketch_constraint_id: "Constraint ID (edit)",
       sketch_other_endpoint: "Target line / spline endpoint", sketch_constraint_kind: "Constraint / dimension",
-      sketch_value: "Value / expression", sketch_axis_line: "Symmetry axis line ID", sketch_tangent_mode: "Circle tangency", sketch_driven: "Driven (reference) dimension",
+      sketch_value: "Value / expression", sketch_dimension_value_placeholder: "10 or width/2", sketch_axis_line: "Symmetry axis line ID", sketch_tangent_mode: "Circle tangency", sketch_driven: "Driven (reference) dimension",
       sketch_line_side: "Line side", automatic: "Nearest side", left: "Left", right: "Right",
       sketch_endpoint: "Spline endpoint", sketch_apply: "Apply / edit constraint", sketch_fix_origin: "Fix point at origin",
       sketch_new: "New / cancel edit",
@@ -1274,6 +1297,7 @@
       step_error_scope: "請選擇「作用中實體」或「所有模型實體」作為 STEP 匯出範圍。",
       status_step_opened: "已開啟 STEP；整份文件已替換為 {bodies} 個匯入實體。",
       status_step_exported: "已匯出 STEP：{scope}。組立元件與姿態未包含。",
+      status_exchange_exported: "已匯出 {format} → {path}",
       document_backup_available: "最近儲存的備份：{name} · {features} 個特徵 · SHA-256 {checksum}",
       document_backup_none: "此裝置沒有可用的最近儲存備份。",
       document_status_saved: "本機備份已儲存（v3）：{name} · {features} 個特徵 · SHA-256 {checksum}",
@@ -1649,6 +1673,7 @@
       catalog_snapshot: "未連結的目錄快照",
       link_file_error: "來源檔超過 16 MiB。",
       choose_link_source: "請選擇已儲存的來源模型。",
+      undefined_sketch_parameter: "未定義的草圖參數「{name}」。",
       link_updated: "已更新外部參照。",
       fastener_stack: "扣件堆疊分析",
       fastener_shank: "扣件桿部元件",
@@ -1805,7 +1830,7 @@
       sketch_entity_point: "點", sketch_entity_line: "直線", sketch_entity_circle: "圓", sketch_entity_spline: "樣條曲線",
       sketch_entities: "圖元 ID", sketch_ids_placeholder: "p1, l1, k1", sketch_constraint_id: "約束 ID（編輯）",
       sketch_other_endpoint: "目標直線／樣條端點", sketch_constraint_kind: "約束／尺寸",
-      sketch_value: "數值／運算式", sketch_axis_line: "對稱軸線 ID", sketch_tangent_mode: "圓相切模式", sketch_driven: "從動（參考）尺寸",
+      sketch_value: "數值／運算式", sketch_dimension_value_placeholder: "10 或 width/2", sketch_axis_line: "對稱軸線 ID", sketch_tangent_mode: "圓相切模式", sketch_driven: "從動（參考）尺寸",
       sketch_line_side: "直線側", automatic: "最近側", left: "左側", right: "右側",
       sketch_endpoint: "樣條端點", sketch_apply: "套用／編輯約束", sketch_fix_origin: "固定點於原點",
       sketch_new: "新增／取消編輯",

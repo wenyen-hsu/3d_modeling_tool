@@ -53,11 +53,7 @@ JOINTS_PATH = HERE.parent / "phase5" / "joints.py"
 KINEMATICS_PATH = HERE.parent / "phase5" / "kinematics.py"
 STATIC = HERE / "static"
 SESSIONS_DIR = HERE / "sessions"
-DEFAULT_SESSION_PATH = SESSIONS_DIR / "session.json"
 EXPORTS_DIR = HERE / "exports"
-DEFAULT_STEP_PATH = EXPORTS_DIR / "part.step"
-DEFAULT_STL_PATH = EXPORTS_DIR / "part.stl"
-DEFAULT_USD_PATH = EXPORTS_DIR / "assembly.usda"
 
 
 def _load_module(name: str, path: Path):
@@ -342,6 +338,20 @@ def _preferences_path(
 
 
 PREFERENCES_PATH = _preferences_path()
+
+
+def _packaged_user_data_dir() -> Path | None:
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        return PREFERENCES_PATH.parent
+    return None
+
+
+_packaged_data_dir = _packaged_user_data_dir()
+DEFAULT_EXPORTS_DIR = _packaged_data_dir / "exports" if _packaged_data_dir else EXPORTS_DIR
+DEFAULT_SESSION_PATH = _packaged_data_dir / "sessions" / "session.json" if _packaged_data_dir else SESSIONS_DIR / "session.json"
+DEFAULT_STEP_PATH = DEFAULT_EXPORTS_DIR / "part.step"
+DEFAULT_STL_PATH = DEFAULT_EXPORTS_DIR / "part.stl"
+DEFAULT_USD_PATH = DEFAULT_EXPORTS_DIR / "assembly.usda"
 
 
 class DocumentError(ValueError):
@@ -7444,12 +7454,13 @@ class Handler(BaseHTTPRequestHandler):
                     path = {"step": DEFAULT_STEP_PATH, "stp": DEFAULT_STEP_PATH,
                             "stl": DEFAULT_STL_PATH, "usd": DEFAULT_USD_PATH,
                             "usda": DEFAULT_USD_PATH, "usdc": DEFAULT_USD_PATH}.get(
-                                format, EXPORTS_DIR / f"part.{format}")
+                                format, DEFAULT_EXPORTS_DIR / f"part.{format}")
                 elif not isinstance(path, str) or not path.strip() or len(path) > 4096:
                     raise ValueError("destination file path must be a non-empty string")
                 path = Path(path).expanduser()
                 if not path.is_absolute():
-                    path = EXPORTS_DIR / path
+                    relative_export_root = DEFAULT_EXPORTS_DIR if _packaged_data_dir else EXPORTS_DIR
+                    path = relative_export_root / path
                 path = path.absolute()
                 if format in ("usd", "usda", "usdc") and path.suffix.lower() not in (".usd", ".usda", ".usdc"):
                     path = path.with_suffix(".usda")
@@ -7467,15 +7478,21 @@ class Handler(BaseHTTPRequestHandler):
                     temporary = path.with_name(f".{path.stem}.{uuid.uuid4().hex}{suffix}")
                     try:
                         result = assembly.export_usd(temporary)
-                        os.replace(temporary, path)
-                        result["path"] = str(path)
+                        result["size"] = temporary.stat().st_size
+                        digest = hashlib.sha256()
+                        with temporary.open("rb") as exported:
+                            for chunk in iter(lambda: exported.read(1024 * 1024), b""):
+                                digest.update(chunk)
+                        result["sha256"] = digest.hexdigest()
                         if roundtrip:
                             from pxr import Usd
-                            stage = Usd.Stage.Open(str(path))
+                            stage = Usd.Stage.Open(str(temporary))
                             if stage is None:
-                                raise ValueError(f"USD stage failed to reopen: {path}")
+                                raise ValueError(f"USD stage failed to reopen: {temporary}")
                             result["reopened"] = True
                             result["prim_count"] = sum(1 for _ in stage.Traverse())
+                        os.replace(temporary, path)
+                        result["path"] = str(path)
                     finally:
                         temporary.unlink(missing_ok=True)
                 elif format == "dxf":

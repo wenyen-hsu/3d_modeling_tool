@@ -4,10 +4,14 @@
     const host = document.getElementById("native-analysis-panel");
     const ui = window.WorkbenchUI;
     ui.registerMessages("nativeAnalysis", {
-      en: { title: "Inspect & measure (read-only)", run: "Analyze", clear: "Clear overlays", selection: "Use selection", ready: "No document changes", failed: "Analysis failed: {reason}", environment: "Environment", isocurve: "Isocurves", zebra: "Zebra", comb: "Curvature comb", map: "Curvature map", draft: "Draft angles", accessibility: "Accessibility", minimum_radius: "Minimum radius" },
-      "zh-TW": { title: "檢查與量測（唯讀）", run: "分析", clear: "清除疊圖", selection: "使用選取", ready: "不變更文件", failed: "分析失敗：{reason}", environment: "環境反射", isocurve: "等參線", zebra: "斑馬紋", comb: "曲率梳", map: "曲率圖", draft: "拔模角度", accessibility: "可達性", minimum_radius: "最小半徑" },
+      en: { title: "Inspect & measure (read-only)", run: "Analyze", clear: "Clear overlays", selection: "Use selection", ready: "No document changes", failed: "Analysis failed: {reason}", section_normal_nonzero: "Section normal must be nonzero", environment: "Environment", isocurve: "Isocurves", zebra: "Zebra", comb: "Curvature comb", map: "Curvature map", draft: "Draft angles", accessibility: "Accessibility", minimum_radius: "Minimum radius" },
+      "zh-TW": { title: "檢查與量測（唯讀）", run: "分析", clear: "清除疊圖", selection: "使用選取", ready: "不變更文件", failed: "分析失敗：{reason}", section_normal_nonzero: "剖面法向量不得為零", environment: "環境反射", isocurve: "等參線", zebra: "斑馬紋", comb: "曲率梳", map: "曲率圖", draft: "拔模角度", accessibility: "可達性", minimum_radius: "最小半徑" },
     });
     const t = (key, args) => ui.t(`nativeAnalysis.${key}`, args);
+    function failureReason(error) {
+      return error.message === "section normal must be nonzero"
+        ? { $message: "nativeAnalysis.section_normal_nonzero" } : error.message;
+    }
     const element = (tag) => document.createElement(tag);
     const title = element("h2"), picker = element("select"), form = element("form");
     const fields = element("div"), run = element("button"), clear = element("button");
@@ -63,7 +67,7 @@
               const previous = window.NativeBrep.parseValue(spec, input);
               const value = window.NativeBrep.selectionValue(spec, state, previous);
               input.value = typeof value === "object" ? JSON.stringify(value) : String(value);
-            } catch (error) { setStatus("failed", { reason: error.message }); }
+            } catch (error) { setStatus("failed", { reason: failureReason(error) }); }
           });
         }
       }
@@ -94,7 +98,7 @@
         const { scalar_maps, samples, polylines, loops, ...summary } = result;
         results.textContent = JSON.stringify({ ...summary, ...(scalar_maps && { scalar_maps: scalar_maps.map(({ vertex_indices, values, rgb, ...rest }) => ({ ...rest, vertices: vertex_indices.length, minimum: Math.min(...values), maximum: Math.max(...values) })) }), ...(samples && { samples }), ...(polylines && { isocurve_count: polylines.length }), ...(loops && { section_loops: loops.length }) }, null, 2);
         setStatus("ready"); render();
-      } catch (error) { setStatus("failed", { reason: error.message }); }
+      } catch (error) { setStatus("failed", { reason: failureReason(error) }); }
       finally { run.disabled = false; }
     });
     try {
@@ -111,6 +115,6 @@
         }
       }
       ui.registerMessages("analysisSchema", tables); buildFields();
-    } catch (error) { setStatus("failed", { reason: error.message }); }
+    } catch (error) { setStatus("failed", { reason: failureReason(error) }); }
   });
 })();

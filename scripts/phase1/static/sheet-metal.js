@@ -606,6 +606,7 @@
     load: ["Load node", "載入節點"], edit: ["Save edit", "儲存編輯"], readouts: ["Measured sheets & flat patterns", "鈑金與展開圖量測"],
     empty: ["No sheet metal yet.", "尚無鈑金。"], rejected: ["Rejected command: {error}", "指令遭拒：{error}"],
     success: ["Sheet-metal command completed.", "鈑金指令已完成。"],
+    positive_field: ["{name}: must be positive", "{name}: 必須為正值"],
     three: ["3-bend corner relief", "三折彎轉角止裂"],
     no_replacement: ["No replacement", "不取代"], intersection: ["Intersection", "交集"],
     full_round: ["Full round", "全圓"], round_with_radius: ["Round with radius", "指定半徑圓形"],

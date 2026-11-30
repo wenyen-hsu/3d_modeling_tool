@@ -16,8 +16,8 @@
       components_fixture: "F7 components fixture", create_internal_component: "Internal Component", name: "Component name", local_point: "Local position X, Y, Z (mm)", local_transform: "Local transform", root_transform: "Root-space transform", volume: "Source volume (mm³)", external_link: "External document link", none: "None",
       operation: "Operation", apply: "Apply", ready: "Ready", running: "Working / playing frames…", done: "Completed", empty: "No kinematic components. Capture a modeled body or load the F7 fixture.",
       add_component: "Capture modeled body", ground: "Ground component", unground: "Unground component", delete_component: "Delete unused component",
-      add_origin: "Create Joint Origin", delete_origin: "Delete unused Joint Origin", add_joint: "Joint between existing components", as_built: "As-Built joint (keep poses)",
-      constrain_components: "Constrain Components", rigid_group: "Create / merge Rigid Group", move_group: "Move Rigid Group", move_component: "Move free component (contact-aware)",
+      add_origin: "Create Joint Origin", delete_origin: "Delete unused Joint Origin", add_joint: "Joint existing components", as_built: "As-Built joint (keep poses)",
+      constrain_components: "Constrain Components", rigid_group: "Create / merge Rigid Group", move_group: "Move Rigid Group", move_component: "Free comp. · contact stop",
       set_coordinates: "Set joint coordinate", drive: "Drive joint (contact-aware)", animate: "Animate and restore", edit_joint: "Edit coordinate limits",
       lock_joint: "Lock joint", unlock: "Unlock joint", suppress_joint: "Suppress joint", unsuppress: "Unsuppress joint", add_motion_link: "Create Motion Link", add_contact_set: "Add Contact Set pair", measure_dof: "Measure relative DOF",
       cid: "Component", new_cid: "New component ID", body_id: "Modeled source body", grounded: "Grounded", oid: "Origin", new_oid: "New origin ID", jid: "Joint", new_jid: "New joint ID", kind: "Joint type",
@@ -27,7 +27,7 @@
       lid: "New motion link ID", source: "Source joint", target: "Target joint", ratio: "Ratio", offset: "Offset", source_coordinate: "Source coordinate", target_coordinate: "Target coordinate",
       left: "Contact component A", right: "Contact component B", rid: "New constraint ID", relations: "Plane / axis relations", add_relation: "Add relation", remove: "Remove relation", relation_kind: "Relation type", plane: "Plane coincidence / distance", axis: "Axis alignment", relation_distance: "Plane distance (mm)", parent_point: "Parent plane/axis point", child_point: "Child plane/axis point", parent_z: "Parent normal / direction", child_z: "Child normal / direction",
       rigid: "Rigid", revolute: "Revolute", slider: "Slider", cylindrical: "Cylindrical", pin_slot: "Pin-Slot", planar: "Planar", ball: "Ball",
-      matrix: "Component world matrices", state: "Joints / groups / links / contact pairs", dof: "Numerical relative DOF measurement", total: "Assembly DOF summary", fixed: "grounded", free: "ungrounded", invalid_vector: "Enter three finite numbers separated by commas.", invalid_number: "Enter a finite number.", invalid_frame: "Origin axes must be nonzero and not parallel.", select: "Select…", members_required: "Select at least two group members.",
+      matrix: "Component world matrices", state: "Joints / groups / links / contact pairs", dof: "Numerical relative DOF measurement", total: "Assembly DOF summary", fixed: "grounded", free: "ungrounded", invalid_vector: "Enter three finite numbers separated by commas.", invalid_number: "Enter a finite number.", invalid_identifier: "Identifier must be 1–64 characters long.", invalid_frame: "Origin axes must be nonzero and not parallel.", select: "Select…", members_required: "Select at least two group members.",
     },
     "zh-TW": {
       title: "組立運動學", hint: "毫米／度 · 原生幾何接觸停止，非動力學。原點座標架相對於元件。接觸集合會自動阻止移動與驅動穿透。",
@@ -35,8 +35,8 @@
       components_fixture: "F7 元件治具", create_internal_component: "Internal 元件", name: "元件名稱", local_point: "區域位置 X、Y、Z（毫米）", local_transform: "區域轉換矩陣", root_transform: "根座標轉換矩陣", volume: "來源體積（立方毫米）", external_link: "外部文件連結", none: "無",
       operation: "操作", apply: "套用", ready: "就緒", running: "處理中／播放動畫影格…", done: "已完成", empty: "尚無運動學元件。請擷取建模本體或載入 F7 治具。",
       add_component: "擷取建模本體", ground: "固定元件至世界", unground: "解除元件固定", delete_component: "刪除未使用元件",
-      add_origin: "建立關節原點", delete_origin: "刪除未使用關節原點", add_joint: "在既有元件間建立關節", as_built: "依現況建立關節（保留位姿）",
-      constrain_components: "約束元件", rigid_group: "建立／合併剛性群組", move_group: "移動剛性群組", move_component: "移動自由元件（接觸停止）",
+      add_origin: "建立關節原點", delete_origin: "刪除未使用關節原點", add_joint: "為既有元件建立關節", as_built: "依現況建立關節（保留位姿）",
+      constrain_components: "約束元件", rigid_group: "建立／合併剛性群組", move_group: "移動剛性群組", move_component: "自由元件・接觸即停",
       set_coordinates: "設定關節座標", drive: "驅動關節（接觸停止）", animate: "播放動畫並還原", edit_joint: "編輯座標限位",
       lock_joint: "鎖定關節", unlock: "解除關節鎖定", suppress_joint: "抑制關節", unsuppress: "解除關節抑制", add_motion_link: "建立運動連結", add_contact_set: "新增接觸集合配對", measure_dof: "量測相對自由度",
       cid: "元件", new_cid: "新元件識別碼", body_id: "建模來源本體", grounded: "固定至世界", oid: "原點", new_oid: "新原點識別碼", jid: "關節", new_jid: "新關節識別碼", kind: "關節類型",
@@ -46,7 +46,7 @@
       lid: "新運動連結識別碼", source: "來源關節", target: "目標關節", ratio: "比例", offset: "偏移量", source_coordinate: "來源座標", target_coordinate: "目標座標",
       left: "接觸元件 A", right: "接觸元件 B", rid: "新約束識別碼", relations: "平面／軸線約束", add_relation: "新增約束", remove: "移除此約束", relation_kind: "約束類型", plane: "平面重合／距離", axis: "軸線對齊", relation_distance: "平面距離（毫米）", parent_point: "父平面／軸線上的點", child_point: "子平面／軸線上的點", parent_z: "父法向量／方向", child_z: "子法向量／方向",
       rigid: "剛性", revolute: "轉動", slider: "滑動", cylindrical: "圓柱", pin_slot: "銷槽", planar: "平面", ball: "球形",
-      matrix: "元件世界轉換矩陣", state: "關節／群組／運動連結／接觸配對", dof: "相對自由度數值量測", total: "組立自由度摘要", fixed: "已固定", free: "未固定", invalid_vector: "請輸入以逗號分隔的三個有限數值。", invalid_number: "請輸入有限數值。", invalid_frame: "原點方向軸不得為零向量或互相平行。", select: "請選取…", members_required: "請至少選取兩個群組成員。",
+      matrix: "元件世界轉換矩陣", state: "關節／群組／運動連結／接觸配對", dof: "相對自由度數值量測", total: "組立自由度摘要", fixed: "已固定", free: "未固定", invalid_vector: "請輸入以逗號分隔的三個有限數值。", invalid_number: "請輸入有限數值。", invalid_identifier: "識別碼長度必須為 1 至 64 個字元。", invalid_frame: "原點方向軸不得為零向量或互相平行。", select: "請選取…", members_required: "請至少選取兩個群組成員。",
     },
   };
 
@@ -258,9 +258,21 @@
       if (action.value === "rigid_group") renderForm();
       renderState();
     }
+    function showError(failure) {
+      const message = failure.payload?.error || failure.message;
+      const key = message === "expected a 1–64 character identifier" ? "invalid_identifier"
+        : messages.en[message] ? message : null;
+      if (key) {
+        error.dataset.kinLabel = key;
+        error.textContent = t(key);
+      } else {
+        delete error.dataset.kinLabel;
+        error.textContent = message;
+      }
+    }
     async function execute(body, animate = false, frameMs = 350) {
       if (isBusy()) return;
-      setBusy(true); error.textContent = ""; setStatus("running");
+      setBusy(true); error.textContent = ""; delete error.dataset.kinLabel; setStatus("running");
       let result;
       try {
         result = await post("/api/assembly", body);
@@ -272,7 +284,7 @@
         setStatus("done");
         return result;
       } catch (failure) {
-        error.textContent = failure.payload?.error || (messages.en[failure.message] ? t(failure.message) : failure.message);
+        showError(failure);
         setStatus("ready");
         if (result && animate) { show(result); update(result); }
       } finally { setBusy(false); }
@@ -292,7 +304,7 @@
         const body = buildRequest(action.value, values, payload?.kinematics);
         const ms = action.value === "animate" ? Math.min(5000, Math.max(50, number(values.frame_ms))) : 350;
         await execute(body, action.value === "animate", ms);
-      } catch (failure) { error.textContent = messages.en[failure.message] ? t(failure.message) : failure.message; }
+      } catch (failure) { showError(failure); }
     });
     fixture.addEventListener("click", async () => { if (!isBusy() && confirm(t("fixture_confirm"))) await execute({ action: "kin_fixture" }); });
     componentsFixture.addEventListener("click", async () => {

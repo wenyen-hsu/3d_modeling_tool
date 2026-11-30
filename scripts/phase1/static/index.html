@@ -233,7 +233,7 @@
     .workbench-panel [data-sk3d-field][hidden] { display: none; }
     #sk3d-list li { font-size: 11px; word-break: break-word; }
     #sk3d-status.error { color: #c62828; border-color: #c62828; }
-    .workbench-panel input, .workbench-panel select {
+    .workbench-panel input, .workbench-panel select, .workbench-panel textarea {
       box-sizing: border-box; min-width: 0; width: 100%; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 4px 5px; font: 10px inherit;
     }
@@ -353,6 +353,9 @@
     #status strong { color: var(--text); font-weight: 650; }
     #err { color: var(--warn); }
     #history { list-style: none; margin: 0; padding: 0; }
+    .tree-head { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+    .tree-head h1 { grid-column: 1 / -1; min-width: 0; }
+    .tree-head button { min-width: 0; white-space: normal; }
     #history li {
       position: relative;
       padding: 6px 8px 7px 24px;
@@ -384,6 +387,9 @@
       width: 56px; background: #1f2328; border: 1px solid var(--hair);
       color: var(--text); border-radius: 2px; padding: 3px 5px; font: 11px inherit;
     }
+    #construction-plane-fields .plane-two-edge-vector { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+    #construction-plane-fields .plane-two-edge-vector .field-row input[type=number] { min-width: 5em; }
+    #sk3d-points { min-height: 4.5em; resize: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
     #history .replay-one {
       appearance: none; border: 1px solid var(--accent-dim); background: #20364c;
       color: var(--text); border-radius: 3px; padding: 3px 7px; font-size: 10px; cursor: pointer;
@@ -730,7 +736,7 @@
           <option value="diameter" data-i18n-option="workbench.diameter">Diameter</option>
           <option value="angle" data-i18n-option="workbench.angle_dimension">Directed angle</option>
         </select></label>
-        <label data-sketch-field="dimension" hidden><span data-i18n="workbench.sketch_value">Value / expression</span><input id="sketch-dimension-value" type="text" inputmode="decimal" autocomplete="off" placeholder="10 or width/2" /></label>
+        <label data-sketch-field="dimension" hidden><span data-i18n="workbench.sketch_value">Value / expression</span><input id="sketch-dimension-value" type="text" inputmode="decimal" autocomplete="off" data-i18n-placeholder="workbench.sketch_dimension_value_placeholder" placeholder="10 or width/2" /></label>
         <label data-sketch-field="dimension" hidden><input id="sketch-dimension-driven" type="checkbox" /><span data-i18n="workbench.sketch_driven">Driven (reference) dimension</span></label>
         <label data-sketch-field="symmetry-axis" hidden><span data-i18n="workbench.sketch_axis_line">Symmetry axis line ID</span><input id="sketch-axis-line" autocomplete="off" /></label>
         <label data-sketch-field="tangent-mode" hidden><span data-i18n="workbench.sketch_tangent_mode">Circle tangency</span><select id="sketch-tangent-mode"><option value="external" data-i18n-option="workbench.external">External</option><option value="internal" data-i18n-option="workbench.internal">Internal</option></select></label>
@@ -1093,7 +1099,7 @@
         <label data-sk3d-field="origin" hidden><span data-i18n="workbench.sk3d_field_origin">origin</span><input id="sk3d-origin" autocomplete="off" value="0, 0, 0" /></label>
         <label data-sk3d-field="u" hidden><span data-i18n="workbench.sk3d_field_u">u</span><input id="sk3d-u" autocomplete="off" value="10, 0, 5" /></label>
         <label data-sk3d-field="v" hidden><span data-i18n="workbench.sk3d_field_v">v</span><input id="sk3d-v" autocomplete="off" value="0, 10, 0" /></label>
-        <label data-sk3d-field="points" hidden><span data-i18n="workbench.sk3d_field_points">points</span><input id="sk3d-points" autocomplete="off" value="0, 0, 0; 5, 0, 5; 10, 5, 10" /></label>
+        <label data-sk3d-field="points" hidden><span data-i18n="workbench.sk3d_field_points">points</span><textarea id="sk3d-points" rows="3" autocomplete="off">0, 0, 0; 5, 0, 5; 10, 5, 10</textarea></label>
         <label data-sk3d-field="shoulder" hidden><span data-i18n="workbench.sk3d_field_shoulder">shoulder</span><input id="sk3d-shoulder" autocomplete="off" value="10, 5, 0" /></label>
         <label data-sk3d-field="rho" hidden><span data-i18n="workbench.sk3d_field_rho">rho</span><input id="sk3d-rho" autocomplete="off" value="0.5" /></label>
         <label data-sk3d-field="text" hidden><span data-i18n="workbench.sk3d_field_text">text</span><input id="sk3d-text" autocomplete="off" value="3D" /></label>
@@ -2452,7 +2458,7 @@
     const exchangeUI = window.WorkbenchExchange.mount({
       document, window, THREE, scene, post, show,
       translate: (key, params) => workbenchUI.t(key, params),
-      isBusy: () => workbenchBusy, setBusy: setWorkbenchBusy,
+      isBusy: () => workbenchBusy, setBusy: setWorkbenchBusy, setStatus,
     });
 
     const formUI = window.FormTools.mount({ THREE, scene, post, show,
@@ -2958,7 +2964,7 @@
         setText(title, `workbench.mesh_param_${field.name}`);
         label.appendChild(title);
         const picker = ["choice", "tools", "group", "groups", "loop"].includes(field.type);
-        const input = document.createElement(picker ? "select" : "input");
+        const input = document.createElement(picker ? "select" : field.type === "points" ? "textarea" : "input");
         input.id = `mesh-param-${field.name}`;
         input.dataset.meshParam = field.name;
         input.multiple = field.type === "tools" || field.type === "groups";
@@ -2980,8 +2986,13 @@
             input.appendChild(option);
           });
         } else {
-          input.type = field.type === "checkbox" ? "checkbox" : ["number", "integer"].includes(field.type) ? "number" : "text";
-          if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
+          if (field.type === "points") {
+            input.rows = 3;
+            input.className = "mesh-point-list";
+          } else {
+            input.type = field.type === "checkbox" ? "checkbox" : ["number", "integer"].includes(field.type) ? "number" : "text";
+            if (input.type === "number") input.step = field.type === "integer" ? "1" : "any";
+          }
         }
         input.required = !field.optional && field.type !== "checkbox";
         const value = Object.prototype.hasOwnProperty.call(previous, field.name) ? previous[field.name] : field.value;
@@ -4143,6 +4154,10 @@
           params[key] = li.querySelector(`[data-field="${key}"]`).value;
         } else {
           const raw = li.querySelector(`[data-field="${key}"]`).value.trim();
+          if (!raw && value == null) {
+            if (value === null && Object.prototype.hasOwnProperty.call(node.params || {}, key)) params[key] = null;
+            return;
+          }
           params[key] = raw && Number.isFinite(Number(raw)) ? Number(raw) : raw;
         }
       });
@@ -4425,7 +4440,7 @@
               if (typeof value === "boolean") input.checked = value;
               else {
                 input.step = "0.1";
-                input.value = value;
+                input.value = value ?? "";
               }
             }
             input.dataset.field = key;
@@ -5612,6 +5627,7 @@
 
     function addConstructionPlaneVector(root, key, labelKey, value, condition) {
       const label = document.createElement("label");
+      if (key.startsWith("edge_a_") || key.startsWith("edge_b_")) label.classList.add("plane-two-edge-vector");
       if (condition) label.dataset.planeCondition = condition;
       const title = document.createElement("span");
       setText(title, `workbench.${labelKey}`);
@@ -6681,7 +6697,13 @@
         const pose = mesh.assembly?.parts?.find((row) => row.id === part.id);
         const bbox = pose?.bbox;
         const span = bbox ? ` · X: ${decimal(bbox.min[0])}…${decimal(bbox.max[0])} mm` : "";
-        item.textContent = `${part.id}: ${workbenchUI.t("workbench." + (ref.catalog && !ref.linked ? "catalog_snapshot" : ref.linked ? "active_link" : "broken_link"))}${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
+        const identity = document.createElement("span");
+        identity.textContent = `${part.id}: `;
+        const status = document.createElement("span");
+        setText(status, "workbench." + (ref.catalog && !ref.linked ? "catalog_snapshot" : ref.linked ? "active_link" : "broken_link"));
+        const details = document.createElement("span");
+        details.textContent = `${span}\n${ref.source_id} / ${ref.body_id} · ${ref.revision.slice(0, 12)}`;
+        item.append(identity, status, details);
         return item;
       }));
       for (const id of ["stack-bolt", "stack-layers"]) {
@@ -6690,12 +6712,25 @@
         select.replaceChildren(...components.map((part) => new Option(part.id, part.id, false, selected.has(part.id))));
       }
       field("stack-result").textContent = "";
-      field("link-result").textContent = "";
+      showPanelResult("link-result", "");
       field("texture-result").textContent = "";
     }
 
     function showPanelResult(id, message) {
-      field(id).textContent = message;
+      const result = field(id);
+      if (message && typeof message === "object" && typeof message.$message === "string") {
+        setText(result, message.$message, message.params || {});
+        return;
+      }
+      result.removeAttribute("data-i18n");
+      result.removeAttribute("data-i18n-params");
+      result.textContent = message;
+    }
+
+    function linkSourceRequiredError() {
+      const error = new Error();
+      error.messageDescriptor = localized("workbench.choose_link_source");
+      return error;
     }
 
     async function readLinkSource() {
@@ -6728,16 +6763,16 @@
         try {
           const source = ["publish_link_source", "break_link"].includes(action) ? null : await readLinkSource();
           if (!source && !["publish_link_source", "break_link"].includes(action)) {
-            throw new Error(workbenchUI.t("workbench.choose_link_source"));
+            throw linkSourceRequiredError();
           }
           show(await post("/api/assembly", {
             action, source, id: field("link-component").value,
             body_id: field("link-body").value || null, parent: field("link-parent").value,
             origin: ["link-x", "link-y", "link-z"].map(fieldNumber),
           }));
-          showPanelResult("link-result", workbenchUI.t("workbench.link_updated"));
+          showPanelResult("link-result", localized("workbench.link_updated"));
         } catch (err) {
-          showPanelResult("link-result", err.message);
+          showPanelResult("link-result", err.messageDescriptor || err.message);
         } finally {
           setWorkbenchBusy(false);
         }
@@ -7088,8 +7123,13 @@
     function smText(key) { return workbenchUI.t("sheetmetal." + key); }
 
     function smFailure(error) {
-      setText(document.getElementById("sm-error"), "sheetmetal.rejected", { error });
-      setStatus("sheetmetal.rejected", { error });
+      const positiveField = typeof error === "string" && /^([A-Za-z][A-Za-z0-9_]*): must be positive$/.exec(error);
+      const name = positiveField && positiveField[1] === "thickness"
+        ? localized("sheetmetal.thickness")
+        : positiveField && positiveField[1];
+      const message = positiveField ? localized("sheetmetal.positive_field", { name }) : error;
+      setText(document.getElementById("sm-error"), "sheetmetal.rejected", { error: message });
+      setStatus("sheetmetal.rejected", { error: message });
     }
 
     function smChooseCommand() {

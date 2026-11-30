@@ -402,7 +402,15 @@
         if (modify) params.command = executing;
         await run({ action: "apply", op: modify ? "form_modify" : executing, params });
         say("completed", { command: { $message: `form.${executing}` } });
-      } catch (error) { say("failed", { command: { $message: `form.${executing}` }, error: error.message }); }
+      } catch (error) {
+        const failure = error.payload && typeof ui.documentFailureStatus === "function"
+          ? ui.documentFailureStatus(error.payload, error.message)
+          : null;
+        say("failed", {
+          command: { $message: `form.${executing}` },
+          error: failure ? failure.params.message : error.message,
+        });
+      }
     }
     apply.addEventListener("click", () => void execute());
     active.addEventListener("change", async () => {

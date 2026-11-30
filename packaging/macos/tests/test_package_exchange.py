@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import importlib.util
 import io
 import json
 import os
@@ -8,7 +10,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -46,6 +50,128 @@ class PackageExchangeTests(unittest.TestCase):
         self.assertIn("numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl#sha256=b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4", requirements)
         for notice in ("OpenBLAS", "GPL-3.0-or-later WITH GCC-exception-3.1", "GCC RUNTIME LIBRARY EXCEPTION", "Version 3.1, 31 March 2009"):
             self.assertIn(notice, (PACKAGE / "licenses/NumPy/LICENSE.txt").read_text())
+
+    def test_packaged_path_initialization_and_owner_sessions_use_application_support(self):
+        self.assertEqual(self.viewer.DEFAULT_EXPORTS_DIR, self.viewer.EXPORTS_DIR)
+        self.assertEqual(self.viewer.DEFAULT_SESSION_PATH, self.viewer.SESSIONS_DIR / "session.json")
+        with tempfile.TemporaryDirectory() as home_dir:
+            home = Path(home_dir).resolve()
+            viewer_path = (ROOT / "scripts" / "phase1" / "viewer.py").resolve()
+            module_name = "packaged_path_probe_viewer"
+            previous_module = sys.modules.get(module_name)
+            had_previous_module = module_name in sys.modules
+            viewer_parent = str(viewer_path.parent)
+            sys.path.insert(0, viewer_parent)
+            try:
+                with mock.patch.object(sys, "platform", "darwin"), \
+                     mock.patch.object(sys, "frozen", True, create=True), \
+                     mock.patch.object(Path, "home", return_value=home):
+                    spec = importlib.util.spec_from_file_location(module_name, viewer_path)
+                    packaged_viewer = importlib.util.module_from_spec(spec)
+                    sys.modules[module_name] = packaged_viewer
+                    spec.loader.exec_module(packaged_viewer)
+
+                app_support = (home / "Library" / "Application Support" / "3D Modeling Tool").resolve()
+                self.assertEqual(packaged_viewer.PREFERENCES_PATH.resolve(), (app_support / "preferences.json").resolve())
+                self.assertEqual(packaged_viewer.DEFAULT_EXPORTS_DIR.resolve(), (app_support / "exports").resolve())
+                self.assertEqual(packaged_viewer.DEFAULT_STEP_PATH.resolve(), (app_support / "exports/part.step").resolve())
+                self.assertEqual(packaged_viewer.DEFAULT_STL_PATH.resolve(), (app_support / "exports/part.stl").resolve())
+                self.assertEqual(packaged_viewer.DEFAULT_USD_PATH.resolve(), (app_support / "exports/assembly.usda").resolve())
+                self.assertEqual(packaged_viewer.DEFAULT_SESSION_PATH.resolve(), (app_support / "sessions/session.json").resolve())
+
+                session = packaged_viewer.Session()
+                self.assertEqual(session.document_backup_path.resolve(), (app_support / "last-saved-document.cadworkbench.json").resolve())
+                packaged_viewer.SESSION = session
+                server = ThreadingHTTPServer(("127.0.0.1", 0), packaged_viewer.Handler)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+
+                def post(route, payload):
+                    connection = http.client.HTTPConnection(*server.server_address, timeout=10)
+                    try:
+                        connection.request("POST", route, body=json.dumps(payload), headers={"Content-Type": "application/json"})
+                        response = connection.getresponse()
+                        return response.status, json.loads(response.read())
+                    finally:
+                        connection.close()
+
+                try:
+                    status, saved = post("/api/session/save", {})
+                    self.assertEqual(status, 200, saved)
+                    session_path = (app_support / "sessions/session.json").resolve()
+                    self.assertEqual(Path(saved["session_path"]).resolve(), session_path)
+                    self.assertTrue(session_path.is_file())
+                    status, opened = post("/api/session/open", {})
+                    self.assertEqual(status, 200, opened)
+                    self.assertTrue(opened["session_opened"])
+
+                    def write_file(path, format):
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(format.encode("ascii"))
+                        return {"format": format}
+
+                    class ExportAssembly:
+                        def export_usd(self, destination):
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            destination.write_bytes(b"#usda 1.0\n")
+                            return {"format": "usd", "bytes": destination.stat().st_size}
+
+                    with mock.patch.object(packaged_viewer._exchange, "export_step",
+                                           side_effect=lambda _session, path, _scope: write_file(path, "step")), \
+                         mock.patch.object(packaged_viewer._exchange, "export_body",
+                                           side_effect=lambda _session, path, format, **_kwargs: write_file(path, format)), \
+                         mock.patch.object(packaged_viewer._exchange, "export_design_dxf",
+                                           side_effect=lambda _session, path: write_file(path, "dxf")), \
+                         mock.patch.object(packaged_viewer._exchange, "export_design_dwg",
+                                           side_effect=lambda _session, path: write_file(path, "dwg")), \
+                         mock.patch.object(packaged_viewer._exchange, "export_sketch_dxf",
+                                           side_effect=lambda _session, path, _sketch: write_file(path, "sketch-dxf")), \
+                         mock.patch.object(packaged_viewer._joints, "demo_revolute", return_value=ExportAssembly()):
+                        for format, name, extra in (
+                            ("step", "part.step", {}), ("stl", "part.stl", {}),
+                            ("usd", "assembly.usda", {}), ("obj", "part.obj", {}),
+                            ("dxf", "part.dxf", {}), ("dwg", "part.dwg", {}),
+                            ("sketch-dxf", "part.sketch-dxf", {"sketch": "sketch-1"}),
+                        ):
+                            with self.subTest(format=format):
+                                status, result = post("/api/export", {"format": format, "roundtrip": False, **extra})
+                                destination = (app_support / "exports" / name).resolve()
+                                self.assertEqual(status, 200, result)
+                                self.assertEqual(Path(result["path"]).resolve(), destination)
+                                self.assertTrue(destination.is_file())
+
+                        relative_stl = f"relative-{home.name}.stl"
+                        relative_usd = f"relative-{home.name}.usda"
+                        absolute_stl = (home / f"absolute-{home.name}.stl").resolve()
+                        absolute_usd = (home / f"absolute-{home.name}.usda").resolve()
+                        for format, requested_path, destination in (
+                            ("stl", relative_stl, (app_support / "exports" / relative_stl).resolve()),
+                            ("usd", relative_usd, (app_support / "exports" / relative_usd).resolve()),
+                            ("stl", str(absolute_stl), absolute_stl),
+                            ("usd", str(absolute_usd), absolute_usd),
+                        ):
+                            with self.subTest(format=format, path=requested_path):
+                                status, result = post("/api/export", {
+                                    "format": format, "path": requested_path, "roundtrip": False,
+                                })
+                                self.assertEqual(status, 200, result)
+                                self.assertEqual(Path(result["path"]).resolve(), destination)
+                                self.assertTrue(destination.is_file())
+                        self.assertFalse((packaged_viewer.EXPORTS_DIR / relative_stl).exists())
+                        self.assertFalse((packaged_viewer.EXPORTS_DIR / relative_usd).exists())
+                finally:
+                    server.shutdown()
+                    thread.join()
+                    server.server_close()
+            finally:
+                if sys.path and sys.path[0] == viewer_parent:
+                    del sys.path[0]
+                elif viewer_parent in sys.path:
+                    sys.path.remove(viewer_parent)
+                if had_previous_module:
+                    sys.modules[module_name] = previous_module
+                else:
+                    sys.modules.pop(module_name, None)
 
     def test_real_importers_json_provenance_3mf_png_and_mesh_rejection(self):
         result = backend._check_exchange(self.viewer, ROOT)

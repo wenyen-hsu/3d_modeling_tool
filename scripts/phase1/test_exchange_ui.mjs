@@ -18,7 +18,7 @@ const payload = {
   bodies: [{ id: "body-1", mesh: { face_frames: [{ id: 0 }] } }], canvases: [],
 };
 
-function load() {
+function load(translateOverride = null) {
   class Element {
     constructor() { this.value = ""; this.files = []; this.children = []; this.listeners = {}; this.textContent = ""; this.classes = new Set(); }
     classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
@@ -61,17 +61,23 @@ function load() {
   const context = vm.createContext({ window, console });
   vm.runInContext(source, context);
   const requests = [], shown = [], scene = new Group();
-  let busy = false, error = null, locale = "en";
+  let busy = false, error = null, locale = "en", mainStatus = null;
+  const translate = (key, params = {}) => translateOverride
+    ? translateOverride(locale, key, params)
+    : locale + ":" + key + ":" + JSON.stringify(params);
   const api = window.WorkbenchExchange.mount({
     document, window, THREE, scene,
-    post: async (path, data) => { requests.push({ path, data: clone(data) }); if (error) throw error; return path === "/api/export" ? { path: "/saved.stl", size: 684, sha256: "hash" } : clone(payload); },
+    post: async (path, data) => { requests.push({ path, data: clone(data) }); if (error) throw error; return path === "/api/export" ? { path: data.format === "usd" ? "/saved.usda" : "/saved.stl", size: 684, sha256: "hash" } : clone(payload); },
     show: (data) => { shown.push(data); api.update(data); },
-    translate: (key, params = {}) => locale + ":" + key + ":" + JSON.stringify(params),
+    translate,
     isBusy: () => busy, setBusy: (value) => { busy = value; },
+    setStatus: (key, params = {}) => { mainStatus = { key, params: clone(params) }; },
   });
   const get = document.getElementById.bind(document);
   api.update(clone(payload));
   return { api, get, requests, shown, scene, textures, window, listeners,
+    mainStatus: () => mainStatus,
+    mainStatusText: () => mainStatus ? translate(mainStatus.key, mainStatus.params) : "",
     setBusy: (value) => { busy = value; }, setError: (value) => { error = value; },
     setLocale: (value) => { locale = value; listeners.get("workbench:languagechange")(); } };
 }
@@ -81,6 +87,7 @@ test("exchange controls are wired with stable ids and bilingual message keys", (
   for (const id of referenced) assert.ok(index.includes('id="' + id + '"'), id);
   assert.match(index, /src="\/static\/exchange-ui.js"/);
   assert.match(index, /exchangeUI.update\(mesh\)/);
+  assert.match(index, /WorkbenchExchange\.mount\(\{[\s\S]*?setStatus,\s*\}\);/);
   assert.match(index, /showSketch\(mesh.sketch\)/);
   assert.match(index, /canvasQuad\(canvas\)/);
   assert.match(index, /const referencePoints = \[\.\.\.xyz, \.\.\.canvasPoints\]/);
@@ -88,6 +95,9 @@ test("exchange controls are wired with stable ids and bilingual message keys", (
   assert.match(index, /Math.max\(value, \.\.\.referencePoints.map/);
   const keys = new Set([...source.matchAll(/"(exchange_[a-z_]+)"/g)].map((match) => match[1]));
   for (const key of keys) assert.equal([...i18n.matchAll(new RegExp("\\b" + key + ":", "g"))].length, 2, key);
+  assert.equal([...i18n.matchAll(/\bstatus_exchange_exported:/g)].length, 2);
+  assert.match(i18n, /status_exchange_exported: "Exported \{format\} → \{path\}"/);
+  assert.match(i18n, /status_exchange_exported: "已匯出 \{format\} → \{path\}"/);
 });
 
 test("exports send the chosen format/path/sketch and show metadata or visible errors", async () => {
@@ -101,6 +111,57 @@ test("exports send the chosen format/path/sketch and show metadata or visible er
   await get("export-submit").click();
   assert.ok(get("export-result").classes.has("error"));
   assert.match(get("export-result").textContent, /export_failed.*Permission denied/);
+});
+
+test("successful STL/USD toolbar exports localize main path feedback and retain export details", async () => {
+  const h = load();
+  for (const [button, format, path] of [
+    ["export-stl", "STL", "/saved.stl"],
+    ["export-usd", "USD", "/saved.usda"],
+  ]) {
+    await h.get(button).click();
+    assert.deepEqual(h.requests.at(-1), { path: "/api/export", data: { format: format.toLowerCase(), sketch: "" } });
+    const expected = { key: "workbench.status_exchange_exported", params: { format, path } };
+    assert.deepEqual(h.mainStatus(), expected);
+    assert.equal(h.mainStatusText(), "en:workbench.status_exchange_exported:" + JSON.stringify(expected.params));
+    assert.ok(h.get("export-result").textContent.includes(path));
+    assert.match(h.get("export-result").textContent, /684.*hash/);
+    h.setLocale("zh-TW");
+    assert.equal(h.mainStatusText(), "zh-TW:workbench.status_exchange_exported:" + JSON.stringify(expected.params));
+    assert.match(h.get("export-result").textContent, /zh-TW:workbench.exchange_export_done/);
+    h.setLocale("en");
+  }
+});
+
+test("catalog validation errors retain deferred localization across locale changes", async () => {
+  const required = {
+    en: "Select a local catalog entry, enter a Component ID and finite XYZ placement; fasteners also require a host component and hole feature ID.",
+    "zh-TW": "請選擇本機目錄品項、輸入元件 ID 與有限的 XYZ 位置；緊固件另需宿主元件與孔特徵 ID。",
+  };
+  const translate = (locale, key, params = {}) => {
+    if (key === "workbench.exchange_catalog_required") return required[locale];
+    if (key === "workbench.exchange_error") {
+      const message = params.message && typeof params.message === "object" && params.message.$message
+        ? translate(locale, params.message.$message, params.message.params)
+        : params.message;
+      return locale === "zh-TW"
+        ? "錯誤（" + params.code + "）：" + message
+        : "Error (" + params.code + "): " + message;
+    }
+    return locale + ":" + key + ":" + JSON.stringify(params);
+  };
+  const h = load(translate);
+  h.get("catalog-entry").value = "ISO-4017-M6x20";
+  await h.get("catalog-insert").click();
+  const english = "Error (invalid_input): " + required.en;
+  const chinese = "錯誤（invalid_input）：" + required["zh-TW"];
+  assert.equal(h.get("catalog-result").textContent, english);
+  h.setLocale("zh-TW");
+  assert.equal(h.get("catalog-result").textContent, chinese);
+  await h.get("catalog-insert").click();
+  assert.equal(h.get("catalog-result").textContent, chinese);
+  h.setLocale("en");
+  assert.equal(h.get("catalog-result").textContent, english);
 });
 
 test("SVG/DXF file insertion, optional scale, canvas target, and calibration send payloads", async () => {

@@ -150,6 +150,28 @@ test("structured backend rejection stays localizable in the native panel", async
   }
 });
 
+test("patch continuity grade options localize in both supported languages", async () => {
+  const { root, host, listeners, setLocale } = mockWorkbench();
+  root.fetch = async () => ({ ok: true, json: async () => ({ native_brep: {
+    surface_continuity_patch: { label: { en: "Patch continuity", "zh-TW": "曲面連續性" }, params: {
+      continuity: { type: "string", default: "g0", enum: ["g0", "g1", "g2"],
+        label: { en: "Continuity", "zh-TW": "連續性" } },
+    } },
+  } }) });
+  await panel.mount(root);
+  const grades = host.children[2].children[0].children[0].children[1];
+  assert.deepEqual(grades.options.map((option) => option.textContent), [
+    "G0 · Position", "G1 · Tangent", "G2 · Curvature",
+  ]);
+  grades.value = "g2";
+  setLocale("zh-TW");
+  listeners["workbench:languagechange"]();
+  assert.deepEqual(grades.options.map((option) => option.textContent), [
+    "G0 · 位置", "G1 · 切線", "G2 · 曲率",
+  ]);
+  assert.equal(grades.value, "g2");
+});
+
 test("native schema load failure is visible and relocalizes; index connects Apply to the existing transaction path", async () => {
   const { root, host, listeners, setLocale } = mockWorkbench();
   root.fetch = async () => { throw new Error("offline"); };
@@ -188,4 +210,16 @@ test("schema-owned enum labels support new sweep/loft modes without hard-coded U
   setLocale("en"); listeners["workbench:languagechange"]();
   assert.equal(selection.textContent, "Use selection");
   assert.equal(input.value, "surface");
+});
+
+test("Native B-rep enum and range-error messages cover both locales", () => {
+  const source = readFileSync(new URL("./static/brep-features.js", import.meta.url), "utf8");
+  for (const [english, chinese] of [
+    ['face: "Face"', 'face: "面"'], ['body: "Body"', 'body: "本體"'],
+    ['outside: "Outside"', 'outside: "外側"'], ['inside: "Inside"', 'inside: "內側"'],
+    ['edge: "Edge"', 'edge: "邊"'], ['numberOutsideRange: "Number outside range"', 'numberOutsideRange: "數值超出範圍"'],
+  ]) {
+    assert.ok(source.includes(english), english);
+    assert.ok(source.includes(chinese), chinese);
+  }
 });
