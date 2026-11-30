@@ -7434,6 +7434,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
     def _exchange_request(self, route: str) -> None:
+        step_temporary = None
         try:
             limit = self._exchange_body_limit(route)
             length = int(self.headers.get("Content-Length") or 0)
@@ -7469,7 +7470,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("roundtrip must be a boolean")
                 scope = data.get("scope", "active")
                 if format in ("step", "stp"):
-                    result = _exchange.export_step(SESSION, path, scope)
+                    export_path = path
+                    if roundtrip:
+                        if path.exists() and not os.access(path, os.W_OK):
+                            raise PermissionError(f"destination file is not writable: {path}")
+                        step_temporary = path.with_name(
+                            f".{path.stem}.{uuid.uuid4().hex}{path.suffix or '.step'}"
+                        )
+                        export_path = step_temporary
+                    result = _exchange.export_step(SESSION, export_path, scope)
                 elif format == "stl":
                     result = _exchange.export_body(SESSION, path, "stl")
                 elif format in ("usd", "usda", "usdc"):
@@ -7515,12 +7524,15 @@ class Handler(BaseHTTPRequestHandler):
                     source_bodies = list(SESSION.dag.bodies.values()) if format in ("step", "stp") and scope == "all" else [SESSION.dag.body]
                     source_volume = sum(float(body.volume()) for body in source_bodies)
                     reader = SESSION.dag.safe.import_stl if format == "stl" else SESSION.dag.safe.import_step
-                    imported = reader(path)
+                    imported = reader(step_temporary if step_temporary is not None else path)
                     imported_volume = float(imported.volume())
                     delta = abs(imported_volume - source_volume)
                     tolerance = max(0.5, 0.01 * abs(source_volume)) if format == "stl" else max(1e-3, 0.001 * abs(source_volume))
                     result.update({"volume_src": source_volume, "volume_back": imported_volume,
                                    "volume_delta": delta, "roundtrip_ok": delta <= tolerance})
+                if step_temporary is not None:
+                    os.replace(step_temporary, path)
+                    result["path"] = str(path)
                 result_payload = copy.deepcopy(result)
                 result.update({"export": result_payload})
             elif route in {"/api/insert/svg", "/api/insert/dxf", "/api/insert/canvas"}:
@@ -7544,6 +7556,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, result)
         except Exception as exc:
             self._exchange_error(route, exc)
+        finally:
+            if step_temporary is not None:
+                step_temporary.unlink(missing_ok=True)
 
     def _exchange_error(self, route: str, exc: Exception) -> None:
         code = "export_failed" if route == "/api/export" else "calibration_failed" if route == "/api/canvas/calibrate" else "insert_failed"

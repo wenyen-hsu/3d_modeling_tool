@@ -103,6 +103,40 @@ class F7FormatExchangeTests(unittest.TestCase):
         self.assertEqual(export.call_args.args[2], "active")
         self.assertEqual(export.call_args.args[1], viewer.DEFAULT_STEP_PATH)
 
+    def test_server_step_export_preserves_destination_when_roundtrip_validation_rejects(self):
+        safe = viewer.SESSION.dag.safe
+        status, raw = self.request("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 10, "width": 10, "height": 10,
+        }})
+        self.assertEqual(status, 200, raw)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "existing.step"
+            existing.write_bytes(b"prior destination bytes")
+            absent = root / "absent.step"
+            with patch.object(safe, "import_step", side_effect=ValueError("controlled validator rejection")) as validator:
+                for target in (existing, absent):
+                    with self.subTest(target=target.name):
+                        status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
+                        self.assertEqual(status, 400, raw)
+                        self.assertEqual(json.loads(raw)["code"], "export_failed")
+                        self.assertIn("controlled validator rejection", json.loads(raw)["error"])
+                        self.assertEqual(len(validator.call_args_list), 1 if target == existing else 2)
+                        self.assertNotEqual(Path(validator.call_args.args[0]), target)
+                        self.assertEqual(Path(validator.call_args.args[0]).parent, root)
+                        self.assertEqual(existing.read_bytes(), b"prior destination bytes")
+                        self.assertFalse(absent.exists())
+                        self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+
+            valid = root / "valid.step"
+            status, raw = self.request("/api/export", {"format": "step", "path": str(valid)})
+            self.assertEqual(status, 200, raw)
+            result = json.loads(raw)
+            self.assertTrue(valid.is_file())
+            self.assertTrue(result["roundtrip_ok"], result)
+            self.assertEqual(result["path"], str(valid))
+            self.assertEqual(result["export"]["path"], str(valid))
+
     def test_safe_owner_export_adapters_preserve_destinations_on_write_and_validation_failure(self):
         safe = viewer.SESSION.dag.safe
         body = safe.box((0.0, 0.0, 0.0), 10.0, 10.0, 10.0)
