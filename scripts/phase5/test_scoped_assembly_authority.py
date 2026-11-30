@@ -439,6 +439,31 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
             self.assertIs(engine.bodies[cid], body)
         self.assertEqual(self.authority._scopes["owner"]["aliases"], aliases)
 
+    def test_replace_from_self_is_a_noop(self):
+        self.authority.import_scope("owner", self.first_definition, self.first_bodies,
+                                    metadata={"tag": "owner"})
+        self.authority.import_scope("forest", self.second_definition, self.second_bodies,
+                                    metadata={"tag": "forest"})
+        engine = self.authority.engine
+        model, data, stage = engine.model, engine.data, engine.stage
+        definitions = {scope: self.authority.project_scope(scope)
+                       for scope in ("owner", "forest")}
+        snapshot = engine.snapshot()
+        usd = stage.GetRootLayer().ExportToString()
+        scopes = copy.deepcopy(self.authority._scopes)
+
+        self.authority.replace_from(self.authority)
+
+        self.assertIs(self.authority.engine, engine)
+        self.assertIs(engine.model, model)
+        self.assertIs(engine.data, data)
+        self.assertIs(engine.stage, stage)
+        self.assertEqual(engine.snapshot(), snapshot)
+        self.assertEqual(stage.GetRootLayer().ExportToString(), usd)
+        self.assertEqual(self.authority._scopes, scopes)
+        for scope in ("owner", "forest"):
+            self.assertEqual(self.authority.project_scope(scope), definitions[scope])
+
     def test_rejected_combined_candidate_does_not_commit_replacement(self):
         self.authority.import_scope("owner", self.first_definition, self.first_bodies,
                                     metadata={"revision": 1})

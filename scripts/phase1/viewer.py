@@ -608,6 +608,51 @@ def _session_locked(method):
     return wrapped
 
 
+def _authority_transaction(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        if getattr(self, "_authority_transaction_depth", 0):
+            return method(self, *args, **kwargs)
+        if method.__name__ == "assembly_action":
+            action = args[0] if args else kwargs.get("action")
+            if action in {"check_static_interference", "fastener_stack", "check_interference"}:
+                return method(self, *args, **kwargs)
+        authority = self.assembly_authority
+        authority_state = authority.capture_state()
+        previous = self.__dict__.copy()
+        transactional_fields = {}
+        for name in (
+            "components", "_legacy_component_histories", "_compatibility_component_state",
+            "_legacy_assembly_state", "compatibility_extension", "kinematic_components",
+            "material", "undo_stack", "redo_stack",
+        ):
+            if name in previous:
+                transactional_fields[name] = copy.deepcopy(getattr(self, name))
+        for name in ("component_bodies", "_measurement_cache"):
+            if name in previous:
+                transactional_fields[name] = dict(getattr(self, name))
+        owner = self.assembly
+        owner_engine = owner._engine if owner is not None else None
+        owner_state = owner._capture_mutation_state() if owner is not None else None
+        self._authority_transaction_depth = 1
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            authority.restore_state(authority_state)
+            if owner is not None and owner_state is not None:
+                owner._restore_mutation_state(owner_state)
+                owner._engine = owner_engine
+            self.__dict__.clear()
+            self.__dict__.update(previous)
+            for name, value in transactional_fields.items():
+                setattr(self, name, value)
+            raise
+        finally:
+            self._authority_transaction_depth = 0
+
+    return wrapped
+
+
 def _identifier(value, label: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value):
         raise ValueError(f"{label} must be a 1–64 character identifier")
@@ -969,6 +1014,9 @@ def _mesh_measurement_payload(body: dict) -> dict:
 
 
 class Session:
+    _OWNER_SCOPE = "owner"
+    _KINEMATICS_SCOPE = "kinematics"
+
     def __init__(self, document_backup_path: Path | None = None):
         self.lock = threading.RLock()
         self.dag = HistoryDAG()
@@ -976,6 +1024,9 @@ class Session:
         self.redo_stack: list[list[dict]] = []
         self._modeling_command_depth = 0
         self.dag.reset()
+        self.assembly_authority = _kinematics.ScopedAssemblyAuthority(
+            _kinematics.Assembly("Session")
+        )
         self.assembly = None
         self.kinematics = None
         self.kinematic_components: dict[str, dict] = {}
@@ -1014,13 +1065,15 @@ class Session:
             raise TimeoutError("geometry verification did not finish")
         return self.geometry_verification_status()
 
-    def _start_geometry_verification(self, previous):
+    def _start_geometry_verification(self, previous, authority_state):
         revision = self._geometry_verification["revision"]
         started = time.monotonic()
         try:
             future = _geometry_verification.submit(_history_definitions(self.dag), _hist._replay_cache._state_for(self.dag), self.dag.active_body_id if self._persist_active_body_selection else None)
         except Exception as exc:
-            self._finish_geometry_verification(revision, previous, started, {"ok": False, "error": str(exc)})
+            self._finish_geometry_verification(
+                revision, previous, authority_state, started, {"ok": False, "error": str(exc)}
+            )
             return
 
         def complete():
@@ -1028,11 +1081,11 @@ class Session:
                 result = future.result()
             except Exception as exc:
                 result = {"ok": False, "error": str(exc)}
-            self._finish_geometry_verification(revision, previous, started, result)
+            self._finish_geometry_verification(revision, previous, authority_state, started, result)
 
         threading.Thread(target=complete, daemon=True).start()
 
-    def _finish_geometry_verification(self, revision, previous, started, result):
+    def _finish_geometry_verification(self, revision, previous, authority_state, started, result):
         with self.lock:
             if self._geometry_verification.get("revision") != revision:
                 return
@@ -1059,6 +1112,7 @@ class Session:
                 }
                 _hist._replay_cache.store_measurements(self.dag, result["measurements"])
             except Exception as exc:
+                previous["assembly_authority"].restore_state(authority_state)
                 for name, value in previous.items():
                     setattr(self, name, value)
                 self._geometry_verification = {
@@ -1150,6 +1204,7 @@ class Session:
             "surface_measurement": self._surface_measurement,
             "measurement_cache": dict(self._measurement_cache),
             "assembly": self.assembly,
+            "assembly_authority_state": self.assembly_authority.capture_state(),
             "document_integrity_state": copy.deepcopy(self._document_integrity_state),
             "validated_document_digest": self._validated_document_digest,
             "persist_active_body_selection": self._persist_active_body_selection,
@@ -1233,6 +1288,7 @@ class Session:
 
     def _restore_modeling_command(self, snapshot: dict) -> None:
         self.dag._restore(snapshot["dag"])
+        self.assembly_authority.restore_state(snapshot["assembly_authority_state"])
         self.undo_stack = snapshot["undo"]
         self.redo_stack = snapshot["redo"]
         self._surface_measurement = snapshot["surface_measurement"]
@@ -1848,6 +1904,9 @@ class Session:
         self._persist_active_body_selection = False
         self.assembly = None
         self.kinematics = None
+        self.assembly_authority.replace_from(
+            _kinematics.ScopedAssemblyAuthority(_kinematics.Assembly("Session"))
+        )
         self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
@@ -1890,6 +1949,7 @@ class Session:
         return self._travel_history(self.redo_stack, self.undo_stack)
 
     @_session_locked
+    @_authority_transaction
     def assembly_action(self, action: str, data: dict | None = None) -> dict:
         data = dict(data or {})
         if action.startswith("kin_"):
@@ -1901,7 +1961,7 @@ class Session:
         if action == "assemble_components":
             return self.assemble_components(data)
         if action in _joints.ALL_DEMOS:
-            self.assembly = _joints.demo(action)
+            self.assembly = self._bind_owner_assembly(_joints.demo(action))
             self._set_demo_components(action)
             self._mark_document_modified()
             return self.payload()
@@ -1929,7 +1989,7 @@ class Session:
             candidate = self.assembly if self.assembly is not None and self.assembly.name == "arm" else _joints.demo_arm()
             steps = data.get("steps") or _joints.motion_study(name)
             candidate.drive_sequence(steps)
-            self.assembly = candidate
+            self.assembly = self._bind_owner_assembly(candidate)
             self._mark_document_modified()
             payload = self.payload()
             payload["motion_study"] = name
@@ -2056,7 +2116,7 @@ class Session:
         ]
         return state
 
-    def _build_kinematics(self, raw):
+    def _build_kinematics(self, raw, authority=None):
         if raw is None:
             return None, {}
         if type(raw) is not dict or set(raw) != {"sources", "assembly"}:
@@ -2082,7 +2142,14 @@ class Session:
                 components[cid]["body_id"] = source["body_id"]
             bodies[cid] = part.body
         assembly = _kinematics.Assembly.from_definition(raw["assembly"], bodies)
-        return assembly, components
+        authority = authority or self.assembly_authority
+        exists = self._KINEMATICS_SCOPE in authority._scopes
+        metadata = authority.scope_metadata(self._KINEMATICS_SCOPE) if exists else {}
+        authority.import_scope(
+            self._KINEMATICS_SCOPE, assembly.definition(), dict(assembly.bodies),
+            metadata=metadata, replace=exists,
+        )
+        return authority.adapter(self._KINEMATICS_SCOPE), components
 
     def _kinematics_action(self, action: str, data: dict) -> dict:
         """The kin_ namespace coexists with legacy demos/capture/drive."""
@@ -2192,7 +2259,15 @@ class Session:
         proposed._validated_document_digest = document["integrity"]["digest"]
         payload = proposed.payload()
         payload["frames" if action in {"drive", "animate"} else "result"] = result
-        self.kinematics = proposed.kinematics
+        scope = self._KINEMATICS_SCOPE
+        if scope in self.assembly_authority._scopes:
+            self.assembly_authority.adapter(scope).commit_candidate(proposed.kinematics)
+        else:
+            self.assembly_authority.import_scope(
+                scope, proposed.kinematics.definition(), dict(proposed.kinematics.bodies),
+                metadata={},
+            )
+        self.kinematics = self.assembly_authority.adapter(scope)
         self.kinematic_components = proposed.kinematic_components
         self._document_integrity_state = proposed._document_integrity_state
         self._validated_document_digest = proposed._validated_document_digest
@@ -2547,7 +2622,20 @@ class Session:
             raise ValueError("local_from_joint rotation must be right-handed")
         return _joints.pin.SE3(rotation, matrix[:3, 3])
 
-    def _build_assembly(self, definition: dict, components: dict, bodies: dict):
+    def _bind_owner_assembly(self, assembly, authority=None):
+        authority = self.assembly_authority if authority is None else authority
+        engine = assembly.engine
+        if (getattr(engine, "canonical_engine", None) is authority.engine
+                and getattr(engine, "_scope", None) == self._OWNER_SCOPE):
+            return assembly
+        exists = self._OWNER_SCOPE in authority._scopes
+        metadata = authority.scope_metadata(self._OWNER_SCOPE) if exists else {}
+        authority.import_owner_scope(
+            self._OWNER_SCOPE, assembly, metadata=metadata, replace=exists,
+        )
+        return assembly.bind_scoped_authority(authority, self._OWNER_SCOPE)
+
+    def _build_assembly(self, definition: dict, components: dict, bodies: dict, authority=None):
         if not isinstance(definition, dict):
             raise ValueError("assembly must be an object")
         if set(definition) - {"joint_origins", "name", "root", "parts", "joints", "motion_links"}:
@@ -2648,7 +2736,7 @@ class Session:
             if type(link) is not dict or set(link) != {"driver", "driven", "ratio", "offset"}:
                 raise ValueError("assembly motion link has an invalid shape")
             assembly.add_motion_link(link["driver"], link["driven"], ratio=link["ratio"], offset=link["offset"])
-        return assembly
+        return self._bind_owner_assembly(assembly, authority)
 
     def _body_component(self, body_id):
         return self.dag.body_component(body_id)
@@ -2679,6 +2767,7 @@ class Session:
         if len(components) > MAX_COMPONENTS:
             raise ValueError("too many components")
         if not components:
+            self.assembly_authority.remove_scope(self._OWNER_SCOPE)
             self.components, self.component_bodies, self.assembly = {}, {}, None
             return
         identity = _joints.se3_to_list(_joints.pin.SE3.Identity())
@@ -2701,6 +2790,7 @@ class Session:
         self.components, self.component_bodies, self.assembly = components, bodies, assembly
 
     @_session_locked
+    @_authority_transaction
     def capture_component(self, data: dict) -> dict:
         if len(self.components) >= MAX_COMPONENTS:
             raise ValueError(f"an assembly may contain at most {MAX_COMPONENTS} parts")
@@ -2859,6 +2949,7 @@ class Session:
         return result
 
     @_session_locked
+    @_authority_transaction
     def external_component_action(self, action: str, data: dict, *, catalog: dict | None = None) -> dict:
         if action == "publish_link_source":
             if not self.dag.bodies:
@@ -2978,17 +3069,55 @@ class Session:
                 "target": 0.0, "slide": 0.0, "slide_y": 0.0,
             })
         bodies = {**self.component_bodies, pid: body}
-        assembly = self._build_assembly(definition, proposed, bodies)
-        self.components, self.component_bodies, self.assembly = proposed, bodies, assembly
-        self._measurement_cache = {}
-        self._mark_document_modified()
-        return self.payload()
+        candidate_authority = _kinematics.ScopedAssemblyAuthority(
+            _kinematics.Assembly(self.assembly_authority.engine.name)
+        )
+        candidate_authority.replace_from(self.assembly_authority)
+        assembly = self._build_assembly(definition, proposed, bodies, authority=candidate_authority)
+        candidate = copy.copy(self)
+        candidate.assembly_authority = candidate_authority
+        candidate.assembly = assembly
+        candidate.components = proposed
+        candidate.component_bodies = bodies
+        candidate.kinematics = (
+            candidate_authority.adapter(self._KINEMATICS_SCOPE)
+            if self._KINEMATICS_SCOPE in candidate_authority._scopes else None
+        )
+        candidate._measurement_cache = {}
+        candidate._mark_document_modified()
+        payload = candidate.payload()
+
+        authority_state = self.assembly_authority.capture_state()
+        previous = dict(self.__dict__)
+        try:
+            self.assembly_authority.replace_from(candidate_authority)
+            assembly.bind_scoped_authority(self.assembly_authority, self._OWNER_SCOPE)
+            self.components = proposed
+            self.component_bodies = bodies
+            self.assembly = assembly
+            self.kinematics = (
+                self.assembly_authority.adapter(self._KINEMATICS_SCOPE)
+                if self._KINEMATICS_SCOPE in self.assembly_authority._scopes else None
+            )
+            self._measurement_cache = {}
+            self._document_integrity_state = candidate._document_integrity_state
+            self._validated_document_digest = candidate._validated_document_digest
+        except Exception:
+            self.assembly_authority.restore_state(authority_state)
+            self.__dict__.clear()
+            self.__dict__.update(previous)
+            raise
+        return payload
 
     @_session_locked
+    @_authority_transaction
     def clear_assembly(self) -> dict:
         self.assembly = None
         self._legacy_assembly_state = None
         self.kinematics = None
+        self.assembly_authority.replace_from(
+            _kinematics.ScopedAssemblyAuthority(_kinematics.Assembly("Session"))
+        )
         self.kinematic_components = {}
         self.components = {}
         self.component_bodies = {}
@@ -2998,6 +3127,7 @@ class Session:
         return self.payload()
 
     @_session_locked
+    @_authority_transaction
     def commit_component(self, name: str | None = None) -> dict:
         name = str(name or self.active_component or "Part1").strip()
         if not name or len(name) > 100:
@@ -3048,6 +3178,7 @@ class Session:
         return self.payload()
 
     @_session_locked
+    @_authority_transaction
     def new_component(self, name: str | None = None) -> dict:
         current_name = str(self.active_component or "Part1")
         next_name = str(name).strip() if name is not None else None
@@ -3070,6 +3201,7 @@ class Session:
         return self.payload()
 
     @_session_locked
+    @_authority_transaction
     def assemble_components(self, data: dict) -> dict:
         if type(data) is not dict or set(data) - {"action", "name", "root", "joints", "motion_links", "active_name"}:
             raise ValueError("assemble_components contains unsupported fields")
@@ -3112,6 +3244,7 @@ class Session:
             specs, joints, name=str(data.get("name") or "components"), root=root,
             motion_links=data.get("motion_links"),
         )
+        assembly = self._bind_owner_assembly(assembly)
         self.components, self.component_bodies, self.assembly = components, bodies, assembly
         self._legacy_component_histories, self.active_component = histories, active or self.active_component
         self._legacy_assembly_state = None
@@ -3222,6 +3355,9 @@ class Session:
                         "next_id": part._next_id,
                         "selection": copy.deepcopy(part.selection),
                     }
+        candidate_authority = _kinematics.ScopedAssemblyAuthority(
+            _kinematics.Assembly("Session")
+        )
         assembly_state = data.get("assembly")
         assembly = None
         use_core_components = False
@@ -3237,7 +3373,10 @@ class Session:
                 if type(version) is not int or version != 1 or type(assembly_state.get("definition")) is not dict:
                     raise DocumentError("invalid_session", "assembly definition has an unsupported version or shape")
                 try:
-                    assembly = self._build_assembly(assembly_state["definition"], core_components, core_bodies)
+                    assembly = self._build_assembly(
+                        assembly_state["definition"], core_components, core_bodies,
+                        authority=candidate_authority,
+                    )
                     definition_links = assembly_state["definition"].get("motion_links")
                     if definition_links is not None and definition_links != assembly_state["motion_links"]:
                         raise ValueError("motion links disagree with the assembly definition")
@@ -3291,18 +3430,32 @@ class Session:
                                              ratio=link.get("ratio", 1.0), offset=link.get("offset", 0.0))
                 if not core_components:
                     core_components, core_bodies = self._demo_components(demo)
-        self.dag, self.assembly = candidate, assembly
-        self.components = core_components
-        self.component_bodies = core_bodies
-        self._legacy_component_histories, self.active_component = components, active
-        self._compatibility_component_state = component_state
-        self._legacy_assembly_state = copy.deepcopy(assembly_state)
-        self.kinematics, self.kinematic_components = None, {}
-        self.undo_stack, self.redo_stack = [], []
-        self._surface_measurement, self._measurement_cache = None, {}
-        self.compatibility_extension = {"version": 3 if component_state else 2}
-        self._mark_document_modified()
-        return self.payload()
+        if assembly is not None:
+            assembly = self._bind_owner_assembly(assembly, candidate_authority)
+        authority = self.assembly_authority
+        authority_state = authority.capture_state()
+        previous = dict(self.__dict__)
+        try:
+            authority.replace_from(candidate_authority)
+            if assembly is not None:
+                assembly.bind_scoped_authority(authority, self._OWNER_SCOPE)
+            self.dag, self.assembly = candidate, assembly
+            self.components = core_components
+            self.component_bodies = core_bodies
+            self._legacy_component_histories, self.active_component = components, active
+            self._compatibility_component_state = component_state
+            self._legacy_assembly_state = copy.deepcopy(assembly_state)
+            self.kinematics, self.kinematic_components = None, {}
+            self.undo_stack, self.redo_stack = [], []
+            self._surface_measurement, self._measurement_cache = None, {}
+            self.compatibility_extension = {"version": 3 if component_state else 2}
+            self._mark_document_modified()
+            return self.payload()
+        except Exception:
+            authority.restore_state(authority_state)
+            self.__dict__.clear()
+            self.__dict__.update(previous)
+            raise
 
     @_session_locked
     def save_session(self, path: str | Path | None = None) -> dict:
@@ -3629,15 +3782,19 @@ class Session:
                     raise ValueError("a document cannot link to itself")
             candidate_components[pid] = component
             candidate_bodies[pid] = part_dag.body
+        candidate_authority = _kinematics.ScopedAssemblyAuthority(
+            _kinematics.Assembly("Session")
+        )
         raw_assembly = document.get("assembly")
         if raw_assembly is None:
             candidate_assembly = None
         else:
             candidate_assembly = self._build_assembly(
-                raw_assembly, candidate_components, candidate_bodies
+                raw_assembly, candidate_components, candidate_bodies,
+                authority=candidate_authority,
             )
         candidate_kinematics, candidate_kinematic_components = self._build_kinematics(
-            document.get("kinematics")
+            document.get("kinematics"), authority=candidate_authority
         )
 
         compatibility_metadata = None
@@ -3784,6 +3941,7 @@ class Session:
         proposed.components = candidate_components
         proposed.component_bodies = candidate_bodies
         proposed.assembly = candidate_assembly
+        proposed.assembly_authority = candidate_authority
         proposed.compatibility_extension = (
             {"version": 3 if component_metadata else 2} if compatibility_metadata is not None else None
         )
@@ -3821,10 +3979,27 @@ class Session:
             _hist._replay_cache.store_measurements(candidate_dag, {
                 bid: proposed._measurement_cache.get(id(body)) for bid, body in candidate_dag.bodies.items()
             })
-        self.__dict__.update(proposed.__dict__)
-        self._verification_event.clear() if unverified else self._verification_event.set()
-        if unverified:
-            self._start_geometry_verification(previous)
+        authority = self.assembly_authority
+        authority_state = authority.capture_state()
+        try:
+            authority.replace_from(candidate_authority)
+            if candidate_assembly is not None:
+                candidate_assembly.bind_scoped_authority(authority, self._OWNER_SCOPE)
+            proposed.assembly_authority = authority
+            proposed.assembly = candidate_assembly
+            proposed.kinematics = (
+                authority.adapter(self._KINEMATICS_SCOPE)
+                if candidate_kinematics is not None else None
+            )
+            self.__dict__.update(proposed.__dict__)
+            self._verification_event.clear() if unverified else self._verification_event.set()
+            if unverified:
+                self._start_geometry_verification(previous, authority_state)
+        except Exception:
+            authority.restore_state(authority_state)
+            self.__dict__.clear()
+            self.__dict__.update(previous)
+            raise
         return payload
 
     def _measure_part(self, body, material: dict) -> dict:

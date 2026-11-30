@@ -1662,6 +1662,55 @@ class ScopedAssemblyAuthority:
             raise KeyError(scope)
         return copy.deepcopy(self._scopes[scope]["metadata"])
 
+    def capture_state(self):
+        stage = self.engine.stage
+        return {
+            "engine_dict": self.engine.__dict__.copy(),
+            "engine_stage": stage,
+            "engine_stage_text": stage.GetRootLayer().ExportToString() if stage else None,
+            "scopes": self._scopes.copy(),
+        }
+
+    def restore_state(self, state):
+        self.engine.__dict__.clear()
+        self.engine.__dict__.update(state["engine_dict"])
+        self._scopes.clear()
+        self._scopes.update(state["scopes"])
+        stage = state["engine_stage"]
+        if stage is not None and state["engine_stage_text"] is not None:
+            if not stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
+                raise JointError("could not restore canonical USD after failed scoped mutation")
+
+    def replace_from(self, staged):
+        if not isinstance(staged, ScopedAssemblyAuthority):
+            raise TypeError("staged state must be a ScopedAssemblyAuthority")
+        if staged is self:
+            return
+        state = self.capture_state()
+        try:
+            self.engine.__dict__.clear()
+            self.engine.__dict__.update(staged.engine.__dict__)
+            self._scopes.clear()
+            self._scopes.update(copy.deepcopy(staged._scopes))
+        except Exception:
+            self.restore_state(state)
+            raise
+
+    def remove_scope(self, scope):
+        if scope not in self._scopes:
+            return False
+        staged = ScopedAssemblyAuthority(Assembly(self.engine.name))
+        for existing, record in self._scopes.items():
+            if existing == scope:
+                continue
+            definition, bodies = self.project_scope(existing)
+            staged._import_scope(
+                existing, definition, bodies, metadata=record["metadata"],
+                replace=False, owner_fields=record["owner_fields"],
+            )
+        self.replace_from(staged)
+        return True
+
     def adapter(self, scope):
         return ScopedAssemblyAdapter(self, scope)
 
@@ -1683,6 +1732,18 @@ class ScopedAssemblyAdapter:
     def canonical_engine(self):
         return self._authority.engine
 
+    @property
+    def model(self):
+        return self._authority.engine.model
+
+    @property
+    def data(self):
+        return self._authority.engine.data
+
+    @property
+    def stage(self):
+        return self._authority.engine.stage
+
     def _candidate(self):
         definition, bodies = self._authority.project_scope(self._scope)
         record = self._authority._scopes[self._scope]
@@ -1700,25 +1761,10 @@ class ScopedAssemblyAdapter:
         )
 
     def capture_state(self):
-        engine = self._authority.engine
-        stage = engine.stage
-        return {
-            "engine_dict": engine.__dict__.copy(),
-            "engine_stage": stage,
-            "engine_stage_text": stage.GetRootLayer().ExportToString() if stage else None,
-            "scopes": self._authority._scopes.copy(),
-        }
+        return self._authority.capture_state()
 
     def restore_state(self, state):
-        engine = self._authority.engine
-        engine.__dict__.clear()
-        engine.__dict__.update(state["engine_dict"])
-        self._authority._scopes.clear()
-        self._authority._scopes.update(state["scopes"])
-        stage = state["engine_stage"]
-        if stage is not None and state["engine_stage_text"] is not None:
-            if not stage.GetRootLayer().ImportFromString(state["engine_stage_text"]):
-                raise JointError("could not restore canonical USD after failed scoped mutation")
+        self._authority.restore_state(state)
 
     def _should_commit(self, name, method, args, kwargs):
         if name in {"drive", "animate"}:
