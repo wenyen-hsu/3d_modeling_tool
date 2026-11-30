@@ -8,6 +8,7 @@ adapter can call its public operations without participating in transactions.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import math
@@ -923,8 +924,15 @@ class Assembly:
     @classmethod
     def from_definition(cls, definition, bodies):
         """Validate persisted declarative state and rebuild FK on a new kernel."""
-        def shape(value, keys, label):
-            if type(value) is not dict or set(value) != set(keys.split()):
+        return cls._from_scoped_definition(definition, bodies)
+
+    @classmethod
+    def _from_scoped_definition(cls, definition, bodies, *, owner_fields=False,
+                                optional_geometry=False, enforce_caps=True):
+        def shape(value, keys, label, optional=()):
+            required = set(keys.split())
+            if (type(value) is not dict or not required <= set(value)
+                    or set(value) - required - set(optional)):
                 raise JointError(f"invalid {label} fields")
 
         shape(definition, "name components origins joints groups links constraints contacts", "assembly")
@@ -934,7 +942,8 @@ class Assembly:
         caps = {"components": 100, "origins": 600, "joints": 200,
                 "groups": 100, "links": 200, "constraints": 100}
         for key, cap in caps.items():
-            if type(definition[key]) is not dict or len(definition[key]) > cap:
+            if (type(definition[key]) is not dict
+                    or (enforce_caps and len(definition[key]) > cap)):
                 raise JointError(f"invalid {key} collection")
             for ident in definition[key]:
                 if key == "origins":
@@ -952,7 +961,11 @@ class Assembly:
             shape(part, keys, "component")
             if type(part["grounded"]) is not bool:
                 raise JointError("invalid grounding flag")
-            legacy._safe.validate_native_solid(bodies[cid])
+            if bodies[cid] is None:
+                if not optional_geometry:
+                    raise JointError("component requires native geometry")
+            else:
+                legacy._safe.validate_native_solid(bodies[cid])
             candidate.components[cid] = copy.deepcopy(part)
             candidate.components[cid]["pose"] = matrix(part["pose"]).tolist()
         candidate.bodies = dict(bodies)
@@ -984,10 +997,42 @@ class Assembly:
             "cylindrical": ("angle", "slide"), "pin_slot": ("angle", "slide"),
             "planar": ("slide_x", "slide_y", "angle"), "spherical": ("rx", "ry", "rz"),
         }
+        owner_clamped_coordinates = {}
+        if owner_fields:
+            for link in definition["links"].values():
+                if type(link) is dict and link.get("owner_compatible_clamp") is True:
+                    owner_clamped_coordinates.setdefault(link.get("target"), set()).add(
+                        link.get("target_coordinate")
+                    )
         for jid, joint in definition["joints"].items():
-            shape(joint, "kind parent child parent_origin child_origin coordinates limits locked suppressed", "joint")
+            shape(joint, "kind parent child parent_origin child_origin coordinates limits locked suppressed",
+                  "joint", {"owner_axis", "owner_drive", "owner_limits"} if owner_fields else ())
             if not isinstance(joint["kind"], str) or joint["kind"] not in coordinate_sets:
                 raise JointError("invalid joint type")
+            if owner_fields:
+                if "owner_axis" in joint:
+                    axis = joint["owner_axis"]
+                    if type(axis) not in (tuple, list) or len(axis) != 3:
+                        raise JointError("invalid owner joint axis")
+                    axis_values = [number(value, "owner joint axis") for value in axis]
+                    if sum(value * value for value in axis_values) <= 1e-20:
+                        raise JointError("invalid owner joint axis")
+                if "owner_drive" in joint:
+                    expected_drive = {"fixed": "linear", "prismatic": "linear",
+                                      "spherical": "angular3"}.get(
+                        joint["kind"], "angular"
+                    )
+                    if joint["owner_drive"] != expected_drive:
+                        raise JointError("invalid owner joint drive")
+                if "owner_limits" in joint:
+                    owner_limits = joint["owner_limits"]
+                    if (joint["kind"] not in ("fixed", "spherical")
+                            or type(owner_limits) not in (list, tuple) or len(owner_limits) != 2):
+                        raise JointError("invalid owner joint limits")
+                    lower, upper = [None if value is None else number(value, "owner limit")
+                                    for value in owner_limits]
+                    if lower is not None and upper is not None and lower > upper:
+                        raise JointError("reversed owner joint limits")
             if joint["parent"] == joint["child"]:
                 raise JointError("self joint")
             candidate._origin(joint["parent_origin"], joint["parent"])
@@ -998,15 +1043,22 @@ class Assembly:
             if type(joint["limits"]) is not dict or set(joint["limits"]) - set(joint["coordinates"]):
                 raise JointError("invalid coordinate limits")
             for key, bounds in joint["limits"].items():
-                if type(bounds) is not list or len(bounds) != 2:
+                if type(bounds) not in ((list, tuple) if owner_fields else (list,)) or len(bounds) != 2:
                     raise JointError("invalid interval")
-                lo, hi = [number(value, "limit") for value in bounds]
-                if lo > hi:
+                lo, hi = [None if owner_fields and value is None else number(value, "limit")
+                          for value in bounds]
+                if lo is not None and hi is not None and lo > hi:
                     raise JointError("reversed limits")
             for value in joint["coordinates"].values():
                 number(value, "coordinate")
             if joint["coordinates"]:
-                candidate._validate_coordinates(joint, joint["coordinates"])
+                validation_joint = joint
+                clamped = owner_clamped_coordinates.get(jid, set())
+                if clamped:
+                    validation_joint = copy.deepcopy(joint)
+                    for coordinate in clamped:
+                        validation_joint["limits"].pop(coordinate, None)
+                candidate._validate_coordinates(validation_joint, joint["coordinates"])
             candidate.joints[jid] = copy.deepcopy(joint)
         active_children = [j["child"] for j in candidate.joints.values() if not j["suppressed"]]
         if len(active_children) != len(set(active_children)):
@@ -1067,26 +1119,31 @@ class Assembly:
         while remaining:
             progressed = False
             for lid, link in list(remaining.items()):
-                shape(link, "source target ratio offset source_coordinate target_coordinate", "motion link")
+                shape(link, "source target ratio offset source_coordinate target_coordinate", "motion link",
+                      {"owner_compatible_clamp"} if owner_fields else ())
+                if ("owner_compatible_clamp" in link
+                        and type(link["owner_compatible_clamp"]) is not bool):
+                    raise JointError("invalid owner motion-link clamp flag")
                 a, b = candidate._joint(link["source"], True), candidate._joint(link["target"], True)
                 for key, j in (("source_coordinate", a), ("target_coordinate", b)):
                     if not isinstance(link[key], str) or link[key] not in j["coordinates"]:
                         raise JointError("invalid linked coordinate")
                 ratio, offset = number(link["ratio"]), number(link["offset"])
                 expected = a["coordinates"][link["source_coordinate"]] * ratio + offset
-                if abs(b["coordinates"][link["target_coordinate"]] - expected) > 1e-9:
+                if (abs(b["coordinates"][link["target_coordinate"]] - expected) > 1e-9
+                        and not link.get("owner_compatible_clamp")):
                     raise JointError("stored motion link targets conflict")
                 if any(other["target"] == link["source"] for other in remaining.values()):
                     continue
                 if any(other["target"] == link["target"] for other in candidate.links.values()):
                     raise JointError("multiple motion link sources")
-                candidate.links[lid] = link
+                candidate.links[lid] = copy.deepcopy(link)
                 del remaining[lid]
                 progressed = True
             if not progressed:
                 raise JointError("cyclic motion links")
         pairs = definition["contacts"]
-        if type(pairs) is not list or len(pairs) > 1000:
+        if type(pairs) is not list or (enforce_caps and len(pairs) > 1000):
             raise JointError("invalid contact pairs")
         for pair in pairs:
             if type(pair) is not list or len(pair) != 2 or pair[0] == pair[1]:
@@ -1171,3 +1228,428 @@ class Assembly:
                         limit.CreateHighAttr(hi)
                 prim.SetCustomDataByKey("units_" + coordinate, "deg" if angular else "mm")
         self.stage = stage
+
+
+class ScopedAssemblyAuthority:
+    """One forest engine with source-scoped IDs and legacy projections."""
+
+    _KINDS = ("components", "origins", "joints", "groups", "links", "constraints")
+
+    def __init__(self, engine=None):
+        self.engine = engine if engine is not None else Assembly()
+        if not isinstance(self.engine, Assembly):
+            raise TypeError("authority requires a kinematics Assembly")
+        self._scopes = {}
+
+    @staticmethod
+    def _empty_aliases():
+        return {kind: {} for kind in ScopedAssemblyAuthority._KINDS}
+
+    @staticmethod
+    def _component_paths(components):
+        def path(cid, visited=()):
+            if cid == "ROOT":
+                return "ROOT"
+            if cid in visited:
+                raise JointError("cyclic component hierarchy")
+            part = components[cid]
+            if part.get("kind") != "internal":
+                return "ROOT/" + cid
+            return path(part["parent"], (*visited, cid)) + "/" + part["name"]
+
+        for cid, part in components.items():
+            if part.get("kind") == "internal":
+                part["path"] = path(cid)
+
+    @classmethod
+    def _map_definition(cls, definition, aliases):
+        mapped = copy.deepcopy(definition)
+        components = {}
+        internal_names = {}
+        for old, part in mapped["components"].items():
+            part = copy.deepcopy(part)
+            if part.get("kind") == "internal" and part["parent"] != "ROOT":
+                part["parent"] = aliases["components"][part["parent"]]
+            if part.get("kind") == "internal":
+                internal_names[old] = part["name"]
+                part["name"] = "scoped_" + aliases["components"][old]
+            components[aliases["components"][old]] = part
+        cls._component_paths(components)
+
+        origins = {}
+        for old, row in mapped["origins"].items():
+            row = copy.deepcopy(row)
+            row["component"] = aliases["components"][row["component"]]
+            origins[aliases["origins"][old]] = row
+
+        joints = {}
+        for old, row in mapped["joints"].items():
+            row = copy.deepcopy(row)
+            row["parent"] = aliases["components"][row["parent"]]
+            row["child"] = aliases["components"][row["child"]]
+            row["parent_origin"] = aliases["origins"][row["parent_origin"]]
+            row["child_origin"] = aliases["origins"][row["child_origin"]]
+            joints[aliases["joints"][old]] = row
+
+        groups = {}
+        for old, row in mapped["groups"].items():
+            row = copy.deepcopy(row)
+            row["members"] = [aliases["components"][cid] for cid in row["members"]]
+            row["leader"] = aliases["components"][row["leader"]]
+            row["joints"] = [aliases["joints"][jid] for jid in row["joints"]]
+            groups[aliases["groups"][old]] = row
+
+        links = {}
+        for old, row in mapped["links"].items():
+            row = copy.deepcopy(row)
+            row["source"] = aliases["joints"][row["source"]]
+            row["target"] = aliases["joints"][row["target"]]
+            links[aliases["links"][old]] = row
+
+        constraints = {}
+        for old, row in mapped["constraints"].items():
+            row = copy.deepcopy(row)
+            row["parent"] = aliases["components"][row["parent"]]
+            row["child"] = aliases["components"][row["child"]]
+            constraints[aliases["constraints"][old]] = row
+
+        mapped.update(components=components, origins=origins, joints=joints,
+                      groups=groups, links=links, constraints=constraints,
+                      contacts=[sorted(aliases["components"][cid] for cid in pair)
+                                for pair in mapped["contacts"]])
+        return mapped, internal_names
+
+    @classmethod
+    def _unmap_definition(cls, definition, aliases, name, orders, internal_names):
+        reverse = {kind: {internal: old for old, internal in aliases[kind].items()}
+                   for kind in cls._KINDS}
+        projected = {"name": name}
+        components = {}
+        for old in orders["components"]:
+            internal = aliases["components"][old]
+            row = copy.deepcopy(definition["components"][internal])
+            if row.get("kind") == "internal" and row["parent"] != "ROOT":
+                row["parent"] = reverse["components"][row["parent"]]
+            if row.get("kind") == "internal":
+                row["name"] = internal_names[old]
+            components[old] = row
+        cls._component_paths(components)
+
+        origins = {}
+        for old in orders["origins"]:
+            internal = aliases["origins"][old]
+            row = copy.deepcopy(definition["origins"][internal])
+            row["component"] = reverse["components"][row["component"]]
+            origins[old] = row
+
+        joints = {}
+        for old in orders["joints"]:
+            internal = aliases["joints"][old]
+            row = copy.deepcopy(definition["joints"][internal])
+            row["parent"] = reverse["components"][row["parent"]]
+            row["child"] = reverse["components"][row["child"]]
+            row["parent_origin"] = reverse["origins"][row["parent_origin"]]
+            row["child_origin"] = reverse["origins"][row["child_origin"]]
+            joints[old] = row
+
+        groups = {}
+        for old in orders["groups"]:
+            internal = aliases["groups"][old]
+            row = copy.deepcopy(definition["groups"][internal])
+            row["members"] = [reverse["components"][cid] for cid in row["members"]]
+            row["leader"] = reverse["components"][row["leader"]]
+            row["joints"] = [reverse["joints"][jid] for jid in row["joints"]]
+            groups[old] = row
+
+        links = {}
+        for old in orders["links"]:
+            internal = aliases["links"][old]
+            row = copy.deepcopy(definition["links"][internal])
+            row["source"] = reverse["joints"][row["source"]]
+            row["target"] = reverse["joints"][row["target"]]
+            links[old] = row
+
+        constraints = {}
+        for old in orders["constraints"]:
+            internal = aliases["constraints"][old]
+            row = copy.deepcopy(definition["constraints"][internal])
+            row["parent"] = reverse["components"][row["parent"]]
+            row["child"] = reverse["components"][row["child"]]
+            constraints[old] = row
+
+        selected = set(aliases["components"].values())
+        actual_contacts = {tuple(pair) for pair in definition["contacts"] if set(pair) <= selected}
+        contacts = [copy.deepcopy(pair) for pair in orders["contacts"]
+                    if tuple(sorted(aliases["components"][cid] for cid in pair)) in actual_contacts]
+        projected.update(components=components, origins=origins, joints=joints,
+                         groups=groups, links=links, constraints=constraints,
+                         contacts=contacts)
+        return projected
+
+    def _allocate_aliases(self, scope, definition, excluded):
+        token = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:12]
+        occupied = {ident for kind in self._KINDS
+                    for ident in getattr(self.engine, kind)} - set(excluded)
+        aliases = self._empty_aliases()
+        counters = {kind: 0 for kind in self._KINDS}
+        prefixes = {"components": "c", "origins": "o", "joints": "j",
+                    "groups": "g", "links": "l", "constraints": "r"}
+
+        def allocate(kind, old, forced=None):
+            if forced is not None:
+                internal = identifier(forced)
+                if internal in occupied:
+                    raise JointError("internal source-scoped identifier collision")
+            else:
+                base = f"scope_{token}_{prefixes[kind]}_{counters[kind]}"
+                internal, suffix = base, 0
+                while internal in occupied:
+                    suffix += 1
+                    internal = f"{base}_{suffix}"
+                identifier(internal)
+            aliases[kind][old] = internal
+            occupied.add(internal)
+            counters[kind] += 1
+
+        for old in sorted(definition["constraints"]):
+            allocate("constraints", old)
+        for old, relation in definition["constraints"].items():
+            if relation["rank"] == 6:
+                joint_id = old + "_rigid"
+                origin_ids = (joint_id + "_p", joint_id + "_c")
+                scoped_joint = aliases["constraints"][old] + "_rigid"
+                allocate("joints", joint_id, scoped_joint)
+                for origin_id, side in zip(origin_ids, ("_p", "_c")):
+                    allocate("origins", origin_id, scoped_joint + side)
+
+        for kind in self._KINDS:
+            if kind == "constraints":
+                continue
+            for old in sorted(definition[kind]):
+                if old not in aliases[kind]:
+                    allocate(kind, old)
+        return aliases
+
+    def import_scope(self, scope, definition, bodies, *, metadata=None, replace=False):
+        return self._import_scope(scope, definition, bodies, metadata=metadata, replace=replace,
+                                  owner_fields=False)
+
+    def import_owner_scope(self, scope, owner, *, metadata=None, replace=False):
+        owner_engine = getattr(owner, "engine", None)
+        if not isinstance(owner_engine, Assembly) or not hasattr(owner, "_mesh_overrides"):
+            raise TypeError("owner scope requires a joints.Assembly facade")
+        return self._import_scope(scope, owner_engine.definition(), owner_engine.bodies,
+                                  metadata=metadata, replace=replace, owner_fields=True)
+
+    def _import_scope(self, scope, definition, bodies, *, metadata, replace, owner_fields):
+        identifier(scope)
+        if scope in self._scopes and not replace:
+            raise ValueError(f"scope {scope!r} already exists")
+        if type(replace) is not bool:
+            raise ValueError("replace must be a boolean")
+        if metadata is not None and type(metadata) is not dict:
+            raise ValueError("scope metadata must be an object")
+
+        source = Assembly._from_scoped_definition(
+            definition, bodies, owner_fields=owner_fields,
+            optional_geometry=owner_fields, enforce_caps=True,
+        )
+        original = source.definition()
+        orders = {kind: list(definition[kind]) for kind in self._KINDS}
+        orders["contacts"] = copy.deepcopy(definition["contacts"])
+        old_record = self._scopes.get(scope)
+        excluded = set()
+        base = self.engine.definition()
+        merged_bodies = dict(self.engine.bodies)
+        if old_record is not None:
+            old_aliases = old_record["aliases"]
+            for kind in self._KINDS:
+                for internal in old_aliases[kind].values():
+                    base[kind].pop(internal, None)
+                    excluded.add(internal)
+            old_components = set(old_aliases["components"].values())
+            base["contacts"] = [pair for pair in base["contacts"]
+                                if not old_components.intersection(pair)]
+            for internal in old_components:
+                merged_bodies.pop(internal, None)
+
+        aliases = self._allocate_aliases(scope, original, excluded)
+        mapped, internal_names = self._map_definition(original, aliases)
+        for kind in self._KINDS:
+            overlap = set(base[kind]).intersection(mapped[kind])
+            if overlap:
+                raise JointError(f"internal {kind} identifier collision")
+            base[kind].update(mapped[kind])
+        base["contacts"].extend(mapped["contacts"])
+        merged_bodies.update({aliases["components"][cid]: body for cid, body in source.bodies.items()})
+
+        candidate_definition = copy.deepcopy(base)
+        candidate_definition["name"] = self.engine.name
+        candidate_owner_fields = owner_fields or any(
+            existing != scope and record["owner_fields"]
+            for existing, record in self._scopes.items()
+        )
+        candidate = Assembly._from_scoped_definition(
+            candidate_definition, merged_bodies,
+            owner_fields=candidate_owner_fields,
+            optional_geometry=any(body is None for body in merged_bodies.values()),
+            enforce_caps=False,
+        )
+        record = {
+            "aliases": aliases,
+            "name": original["name"],
+            "metadata": copy.deepcopy(metadata or {}),
+            "orders": orders,
+            "internal_names": internal_names,
+            "owner_fields": owner_fields,
+        }
+        self.engine.__dict__.update(candidate.__dict__)
+        self._scopes[scope] = record
+        return copy.deepcopy(aliases)
+
+    def project_scope(self, scope):
+        if scope not in self._scopes:
+            raise KeyError(scope)
+        record = self._scopes[scope]
+        definition = self._unmap_definition(
+            self.engine.definition(), record["aliases"], record["name"],
+            record["orders"], record["internal_names"],
+        )
+        bodies = {old: self.engine.bodies[record["aliases"]["components"][old]]
+                  for old in record["orders"]["components"]}
+        return definition, bodies
+
+    def project_snapshot(self, scope):
+        definition, bodies = self.project_scope(scope)
+        record = self._scopes[scope]
+        return Assembly._from_scoped_definition(
+            definition, bodies, owner_fields=record["owner_fields"],
+            optional_geometry=True, enforce_caps=False,
+        ).snapshot()
+
+    def project_result(self, scope, result, kind=None):
+        if scope not in self._scopes:
+            raise KeyError(scope)
+        aliases = self._scopes[scope]["aliases"]
+        reverse = {category: {internal: old for old, internal in aliases[category].items()}
+                   for category in self._KINDS}
+        if kind is not None:
+            if kind not in self._KINDS:
+                raise ValueError("unknown result identifier kind")
+            def map_known(value):
+                if isinstance(value, str):
+                    return reverse[kind].get(value, value)
+                if isinstance(value, list):
+                    return [map_known(item) for item in value]
+                if isinstance(value, dict):
+                    return {reverse[kind].get(key, key): map_known(item)
+                            for key, item in value.items()}
+                return copy.deepcopy(value)
+            if (isinstance(result, dict)
+                    and set(result).intersection(getattr(self.engine, kind))):
+                if kind == "components":
+                    record = self._scopes[scope]
+                    return self._unmap_result(
+                        {"components": result}, reverse, record["orders"],
+                        record["internal_names"], record["name"],
+                    )["components"]
+                result = {
+                    old: map_known(result[internal])
+                    for old in self._scopes[scope]["orders"][kind]
+                    for internal in (aliases[kind][old],)
+                    if internal in result
+                }
+                return result
+            return map_known(result)
+        record = self._scopes[scope]
+        return self._unmap_result(result, reverse, record["orders"],
+                                  record["internal_names"], record["name"],
+                                  snapshot_projector=lambda snapshot: self._project_captured_snapshot(
+                                      scope, snapshot, reverse, record
+                                  ))
+
+    def _project_captured_snapshot(self, scope, snapshot, reverse, record):
+        projected = self._unmap_result(
+            snapshot, reverse, record["orders"], record["internal_names"], record["name"]
+        )
+        definition = {key: projected[key] for key in (
+            "name", "components", "origins", "joints", "groups", "links",
+            "constraints", "contacts",
+        )}
+        aliases = record["aliases"]
+        bodies = {old: self.engine.bodies[aliases["components"][old]]
+                  for old in record["orders"]["components"]}
+        isolated = Assembly._from_scoped_definition(
+            definition, bodies, owner_fields=record["owner_fields"],
+            optional_geometry=True, enforce_caps=False,
+        ).snapshot()
+        isolated.update({key: value for key, value in projected.items() if key not in isolated})
+        return isolated
+
+    @staticmethod
+    def _unmap_result(value, reverse, orders, internal_names, scope_name,
+                      snapshot_projector=None):
+        if isinstance(value, list):
+            return [ScopedAssemblyAuthority._unmap_result(
+                item, reverse, orders, internal_names, scope_name, snapshot_projector
+            ) for item in value]
+        if not isinstance(value, dict):
+            return copy.deepcopy(value)
+        if (snapshot_projector is not None
+                and {"components", "geometry", "q", "usd"} <= set(value)):
+            return snapshot_projector(value)
+        projected = {}
+        collection_kinds = {"components": "components", "geometry": "components",
+                            "origins": "origins", "joints": "joints", "groups": "groups",
+                            "links": "links", "constraints": "constraints"}
+        for key, item in value.items():
+            if key in collection_kinds and isinstance(item, dict):
+                kind = collection_kinds[key]
+                table = reverse[kind]
+                source_to_internal = {old: internal for internal, old in table.items()}
+                rows = {}
+                for old in orders[kind]:
+                    internal = source_to_internal[old]
+                    if internal not in item:
+                        continue
+                    row = ScopedAssemblyAuthority._unmap_result(
+                        item[internal], reverse, orders, internal_names, scope_name,
+                        snapshot_projector,
+                    )
+                    if (kind == "components" and isinstance(row, dict)
+                            and row.get("kind") == "internal"):
+                        row["name"] = internal_names[old]
+                    rows[old] = row
+                projected[key] = rows
+            elif key in {"component", "parent", "child", "leader"} and isinstance(item, str):
+                projected[key] = reverse["components"].get(item, item)
+            elif key in {"parent_origin", "child_origin"} and isinstance(item, str):
+                projected[key] = reverse["origins"].get(item, item)
+            elif key in {"source", "target"} and isinstance(item, str):
+                projected[key] = reverse["joints"].get(item, item)
+            elif key == "members" and isinstance(item, list):
+                projected[key] = [reverse["components"].get(ident, ident) for ident in item]
+            elif key == "joints" and isinstance(item, list):
+                projected[key] = [reverse["joints"].get(ident, ident) for ident in item]
+            elif key == "contacts" and isinstance(item, list):
+                available = {
+                    tuple(sorted(reverse["components"][ident] for ident in pair))
+                    for pair in item if all(ident in reverse["components"] for ident in pair)
+                }
+                projected[key] = [copy.deepcopy(pair) for pair in orders["contacts"]
+                                  if tuple(sorted(pair)) in available]
+            else:
+                projected[key] = ScopedAssemblyAuthority._unmap_result(
+                    item, reverse, orders, internal_names, scope_name,
+                    snapshot_projector,
+                )
+        if isinstance(projected.get("components"), dict):
+            ScopedAssemblyAuthority._component_paths(projected["components"])
+        if {"components", "geometry", "q", "usd"} <= set(value):
+            projected["name"] = scope_name
+        return projected
+
+    def scope_metadata(self, scope):
+        if scope not in self._scopes:
+            raise KeyError(scope)
+        return copy.deepcopy(self._scopes[scope]["metadata"])
