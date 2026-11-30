@@ -352,10 +352,15 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
     def test_root_layer_resolution_rejects_missing_or_different_native_layer(self):
         stage = self.assembly.stage
         different_layer = Sdf.Layer.CreateAnonymous("different-owner-layer.usda")
+        wrapper_globals = Usd.Stage.GetRootLayer.__globals__
+        joint_error = wrapper_globals["JointError"]
         for resolution in (None, different_layer):
             with self.subTest(resolution=resolution):
-                with patch.object(JOINTS, "_find_owner_root_layer", return_value=resolution):
-                    with self.assertRaisesRegex(JOINTS.JointError, "same native layer"):
+                with patch.dict(
+                    wrapper_globals,
+                    {"_find_owner_root_layer": lambda _layer: resolution},
+                ):
+                    with self.assertRaisesRegex(joint_error, "same native layer"):
                         stage.GetRootLayer()
 
     def test_preassignment_external_prim_requires_caller_stage_across_mutation_and_rollback(self):
