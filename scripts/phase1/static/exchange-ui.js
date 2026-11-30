@@ -25,6 +25,8 @@
     let canvasGroup = null;
     let canvasSignature = null;
     let localBusy = false;
+    const exportPaths = new Map();
+    let selectedExportFormat = get("export-format").value;
     const text = (key, params) => translate("workbench." + key, params);
 
     function status(id, key, params = {}, error = false) {
@@ -193,9 +195,7 @@
       show(data);
       status("catalog-result", "exchange_insert_done", { name: entry_id });
     }));
-    get("export-submit").addEventListener("click", () => run("export-result", async () => {
-      const format = get("export-format").value;
-      const path = get("export-path").value.trim();
+    async function exportFormat(format, path = "") {
       const data = await post("/api/export", {
         format, ...(path ? { path } : {}),
         sketch: format === "sketch-dxf" ? get("export-sketch").value : "",
@@ -207,15 +207,17 @@
           format: format.toUpperCase(), path: data.export?.path || data.path || "",
         });
       }
-    }));
-    get("export-stl").addEventListener("click", () => {
-      get("export-format").value = "stl";
-      return get("export-submit").click();
+    }
+
+    get("export-submit").addEventListener("click", () => {
+      const format = get("export-format").value;
+      const path = get("export-path").value;
+      selectedExportFormat = format;
+      exportPaths.set(format, path);
+      return run("export-result", () => exportFormat(format, path.trim()));
     });
-    get("export-usd").addEventListener("click", () => {
-      get("export-format").value = "usd";
-      return get("export-submit").click();
-    });
+    get("export-stl").addEventListener("click", () => run("export-result", () => exportFormat("stl")));
+    get("export-usd").addEventListener("click", () => run("export-result", () => exportFormat("usd")));
     get("insert-submit").addEventListener("click", () => run("insert-result", async () => {
       const selected = await file("insert-file", 4);
       const extension = selected.name.split(".").pop().toLowerCase();
@@ -243,7 +245,13 @@
       show(data);
       status("calibrate-result", "exchange_calibrate_done");
     }));
-    get("export-format").addEventListener("change", () => busy(localBusy || isBusy()));
+    get("export-format").addEventListener("change", () => {
+      const format = get("export-format").value;
+      exportPaths.set(selectedExportFormat, get("export-path").value);
+      selectedExportFormat = format;
+      get("export-path").value = exportPaths.get(format) || "";
+      busy(localBusy || isBusy());
+    });
     window.addEventListener("workbench:languagechange", () => {
       if (current) update(current);
       statuses.forEach(({ key, params, error }, id) => status(id, key, params, error));

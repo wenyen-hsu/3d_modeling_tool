@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import Form from "./static/form.js";
+import { expectedFormFailureMessage } from "./test_form_status_oracle.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const ROWS = [
@@ -226,7 +227,13 @@ async function main() {
       const requestStart = requests.length;
       const response = await clickResponse("/api/form", () => page.locator(command === "form_finish" ? "#form-finish" : "#form-apply").click());
       const status = await page.locator("#form-status").innerText();
-      const expected = expectedError ? `${Form.NAMES[command][0]} failed: ${expectedError}` : `Completed: ${Form.NAMES[command][0]}`;
+      const expected = expectedError
+        ? await page.evaluate(({ command, error }) => {
+          return window.WorkbenchUI.t("form.failed", {
+            command: { $message: `form.${command}` }, error,
+          });
+        }, { command, error: expectedFormFailureMessage(await page.evaluate(() => window.WorkbenchUI.getLocale()), expectedError) })
+        : `Completed: ${Form.NAMES[command][0]}`;
       assert.equal(status, expected);
       assert.equal(response.http_status, expectedError ? 400 : 200);
       if (expectedError) assert.equal(response.payload.error, expectedError);

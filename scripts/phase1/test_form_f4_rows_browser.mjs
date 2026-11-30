@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import test, { before, after } from "node:test";
 import Form from "./static/form.js";
 import View from "./static/view-display.js";
+import { expectedFormFailureMessage } from "./test_form_status_oracle.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PYTHON = process.env.FORM_PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -510,9 +511,13 @@ async function viaPanel(row, request, rejected) {
   await waitFor(`document.querySelector('#form-status').textContent && !document.querySelector('#form-apply').disabled`);
   await click("#form-status");
   const visible = (await snapshot("#form-status")).text;
-  const expected = await cdp.evaluate(`window.WorkbenchUI.t(${q(rejected ? "form.failed" : request.action === "select" ? "form.selected" : "form.completed")}, ${q(rejected
-    ? { command: { $message: `form.${command}` }, error: result.payload.error }
-    : request.action === "select" ? { id: result.payload.active_form_id } : { command: { $message: `form.${command}` } })})`);
+  const expectedKey = rejected ? "form.failed" : request.action === "select" ? "form.selected" : "form.completed";
+  const expectedParams = rejected
+    ? { command: { $message: `form.${command}` }, error: expectedFormFailureMessage(
+      await cdp.evaluate("window.WorkbenchUI.getLocale()"), result.payload.error,
+    ) }
+    : request.action === "select" ? { id: result.payload.active_form_id } : { command: { $message: `form.${command}` } };
+  const expected = await cdp.evaluate(`window.WorkbenchUI.t(${q(expectedKey)}, ${q(expectedParams)})`);
   assert.equal(visible, expected, "Visible Form status");
   if (rejected) {
     assert.equal(result.status, 400);

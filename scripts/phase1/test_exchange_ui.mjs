@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 
@@ -18,7 +19,7 @@ const payload = {
   bodies: [{ id: "body-1", mesh: { face_frames: [{ id: 0 }] } }], canvases: [],
 };
 
-function load(translateOverride = null) {
+function load(translateOverride = null, postOverride = null) {
   class Element {
     constructor() { this.value = ""; this.files = []; this.children = []; this.listeners = {}; this.textContent = ""; this.classes = new Set(); }
     classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
@@ -53,6 +54,7 @@ function load(translateOverride = null) {
     createElement() { return new Element(); },
     querySelectorAll() { return [...elements.values()]; },
   };
+  document.getElementById("export-format").value = "step";
   const listeners = new Map();
   const window = {
     addEventListener(type, fn) { listeners.set(type, fn); },
@@ -67,7 +69,12 @@ function load(translateOverride = null) {
     : locale + ":" + key + ":" + JSON.stringify(params);
   const api = window.WorkbenchExchange.mount({
     document, window, THREE, scene,
-    post: async (path, data) => { requests.push({ path, data: clone(data) }); if (error) throw error; return path === "/api/export" ? { path: data.format === "usd" ? "/saved.usda" : "/saved.stl", size: 684, sha256: "hash" } : clone(payload); },
+    post: async (path, data) => {
+      requests.push({ path, data: clone(data) });
+      if (error) throw error;
+      if (postOverride) return postOverride(path, data);
+      return path === "/api/export" ? { path: data.format === "usd" ? "/saved.usda" : "/saved.stl", size: 684, sha256: "hash" } : clone(payload);
+    },
     show: (data) => { shown.push(data); api.update(data); },
     translate,
     isBusy: () => busy, setBusy: (value) => { busy = value; },
@@ -131,6 +138,84 @@ test("successful STL/USD toolbar exports localize main path feedback and retain 
     assert.match(h.get("export-result").textContent, /zh-TW:workbench.exchange_export_done/);
     h.setLocale("en");
   }
+});
+
+test("toolbar exports use format defaults and preserve both cross-format panel destinations", async () => {
+  const files = new Map();
+  const defaults = {
+    stl: "/Application Support/exports/part.stl",
+    usd: "/Application Support/exports/assembly.usda",
+  };
+  const post = async (route, data) => {
+    if (route !== "/api/export") return clone(payload);
+    const requestedPath = data.path || defaults[data.format];
+    const destination = data.format === "usd" && !/\.(?:usd|usda|usdc)$/i.test(requestedPath)
+      ? requestedPath.replace(/(?:\.[^/.]+)?$/, ".usda")
+      : requestedPath;
+    const bytes = Buffer.from(data.format === "usd" ? "#usda 1.0\n" : "solid stl\nendsolid stl\n");
+    files.set(destination, bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    return { path: destination, size: bytes.length, sha256, export: { path: destination, size: bytes.length, sha256 } };
+  };
+  const h = load(null, post);
+  const format = h.get("export-format");
+  const path = h.get("export-path");
+  const usdPath = "/tmp/cross-format/nested/sweep-relative.usda";
+  const stlPath = "/tmp/cross-format/nested/foo.stl";
+  const usdSiblingPath = "/tmp/cross-format/nested/foo.usda";
+  const originalUsdSibling = Buffer.from("pre-existing sibling USDA");
+  files.set(usdSiblingPath, originalUsdSibling);
+
+  format.value = "usd";
+  await format.listeners.change();
+  path.value = usdPath;
+  await h.get("export-submit").click();
+  const originalUsd = Buffer.from(files.get(usdPath));
+  assert.deepEqual(h.requests.at(-1).data, { format: "usd", path: usdPath, sketch: "" });
+
+  await h.get("export-stl").click();
+  assert.deepEqual(h.requests.at(-1).data, { format: "stl", sketch: "" });
+  assert.ok(files.get(usdPath).equals(originalUsd));
+  assert.ok(files.has(defaults.stl));
+  assert.deepEqual(h.mainStatus(), {
+    key: "workbench.status_exchange_exported", params: { format: "STL", path: defaults.stl },
+  });
+  assert.ok(h.get("export-result").textContent.includes(defaults.stl));
+  assert.ok(h.get("export-result").textContent.includes(String(files.get(defaults.stl).length)));
+  assert.ok(h.get("export-result").textContent.includes(createHash("sha256").update(files.get(defaults.stl)).digest("hex")));
+  assert.equal(format.value, "usd");
+  assert.equal(path.value, usdPath);
+
+  format.value = "stl";
+  await format.listeners.change();
+  assert.equal(path.value, "");
+  path.value = stlPath;
+  await h.get("export-submit").click();
+  const originalStl = Buffer.from(files.get(stlPath));
+  const siblingBeforeToolbarUsd = Buffer.from(files.get(usdSiblingPath));
+  assert.deepEqual(h.requests.at(-1).data, { format: "stl", path: stlPath, sketch: "" });
+  assert.ok(originalUsdSibling.equals(siblingBeforeToolbarUsd));
+
+  await h.get("export-usd").click();
+  assert.deepEqual(h.requests.at(-1).data, { format: "usd", sketch: "" });
+  assert.ok(files.get(stlPath).equals(originalStl));
+  assert.ok(files.get(usdSiblingPath).equals(siblingBeforeToolbarUsd));
+  assert.ok(files.has(defaults.usd));
+  assert.deepEqual(h.mainStatus(), {
+    key: "workbench.status_exchange_exported", params: { format: "USD", path: defaults.usd },
+  });
+  assert.ok(h.get("export-result").textContent.includes(defaults.usd));
+  assert.ok(h.get("export-result").textContent.includes(String(files.get(defaults.usd).length)));
+  assert.ok(h.get("export-result").textContent.includes(createHash("sha256").update(files.get(defaults.usd)).digest("hex")));
+  assert.equal(format.value, "stl");
+  assert.equal(path.value, stlPath);
+
+  format.value = "usd";
+  await format.listeners.change();
+  assert.equal(path.value, usdPath);
+  format.value = "stl";
+  await format.listeners.change();
+  assert.equal(path.value, stlPath);
 });
 
 test("catalog validation errors retain deferred localization across locale changes", async () => {

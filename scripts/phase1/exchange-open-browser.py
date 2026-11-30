@@ -133,6 +133,9 @@ def main():
                   f"visible rejection, unchanged document/session/backup; {screenshot.name}", flush=True)
             browser.close()
         (output / "chrome-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        if len(evidence["rows"]) != len(FORMATS) + 1:
+            raise AssertionError(f"Expected {len(FORMATS) + 1} browser cases, captured {len(evidence['rows'])}")
+        print(f"BROWSER_CASES passed={len(evidence['rows'])} failed=0 unsupported=0", flush=True)
     finally:
         server.shutdown()
         worker.join()
