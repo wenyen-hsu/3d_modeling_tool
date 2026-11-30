@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
@@ -102,6 +103,75 @@ class F7FormatExchangeTests(unittest.TestCase):
         self.assertEqual(result["path"], str(viewer.DEFAULT_STEP_PATH))
         self.assertEqual(export.call_args.args[2], "active")
         self.assertEqual(export.call_args.args[1], viewer.DEFAULT_STEP_PATH)
+
+    def test_server_step_export_preserves_destination_when_roundtrip_validation_rejects(self):
+        safe = viewer.SESSION.dag.safe
+        status, raw = self.request("/api/session/apply", {"op": "box", "args": {
+            "origin": [0, 0, 0], "length": 10, "width": 10, "height": 10,
+        }})
+        self.assertEqual(status, 200, raw)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "existing.step"
+            existing.write_bytes(b"prior destination bytes")
+            absent = root / "absent.step"
+            response_boundaries = []
+            original_json = viewer.Handler._json
+
+            def capture_response_boundary(handler, status, payload):
+                if status == 400 and payload.get("code") == "export_failed":
+                    response_boundaries.append(sorted(path.name for path in root.iterdir()))
+                return original_json(handler, status, payload)
+
+            with patch.object(viewer.Handler, "_json", capture_response_boundary):
+                with patch.object(safe, "import_step", side_effect=ValueError("controlled validator rejection")) as validator:
+                    for target in (existing, absent):
+                        with self.subTest(target=target.name):
+                            status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
+                            self.assertEqual(status, 400, raw)
+                            self.assertEqual(json.loads(raw)["code"], "export_failed")
+                            self.assertIn("controlled validator rejection", json.loads(raw)["error"])
+                            self.assertEqual(len(validator.call_args_list), 1 if target == existing else 2)
+                            self.assertNotEqual(Path(validator.call_args.args[0]), target)
+                            self.assertEqual(Path(validator.call_args.args[0]).parent, root)
+                            self.assertEqual(existing.read_bytes(), b"prior destination bytes")
+                            self.assertFalse(absent.exists())
+                            self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+                self.assertEqual(response_boundaries, [["existing.step"]] * 2)
+
+                response_boundaries.clear()
+                mismatch = SimpleNamespace(volume=lambda: 0.0)
+                with patch.object(safe, "import_step", return_value=mismatch) as validator:
+                    for target in (existing, absent):
+                        with self.subTest(mismatch_target=target.name):
+                            status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
+                            self.assertEqual(status, 400, raw)
+                            error = json.loads(raw)
+                            self.assertEqual(error["code"], "export_failed")
+                            self.assertIn("STEP round-trip validation failed", error["error"])
+                            self.assertNotEqual(Path(validator.call_args.args[0]), target)
+                            self.assertEqual(existing.read_bytes(), b"prior destination bytes")
+                            self.assertFalse(absent.exists())
+                            self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+                self.assertEqual(response_boundaries, [["existing.step"]] * 2)
+
+            valid = root / "valid.step"
+            status, raw = self.request("/api/export", {"format": "step", "path": str(valid)})
+            self.assertEqual(status, 200, raw)
+            result = json.loads(raw)
+            self.assertTrue(valid.is_file())
+            self.assertTrue(result["roundtrip_ok"], result)
+            self.assertEqual(result["path"], str(valid))
+            self.assertEqual(result["export"]["path"], str(valid))
+
+            overwrite = root / "overwrite.step"
+            overwrite.write_bytes(b"replace on valid round-trip")
+            status, raw = self.request("/api/export", {"format": "step", "path": str(overwrite)})
+            self.assertEqual(status, 200, raw)
+            result = json.loads(raw)
+            self.assertTrue(result["roundtrip_ok"], result)
+            self.assertNotEqual(overwrite.read_bytes(), b"replace on valid round-trip")
+            self.assertEqual(result["path"], str(overwrite))
 
     def test_safe_owner_export_adapters_preserve_destinations_on_write_and_validation_failure(self):
         safe = viewer.SESSION.dag.safe
