@@ -7560,6 +7560,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(result.get("error") or "exchange operation failed")
             self._json(200, result)
         except Exception as exc:
+            if step_temporary is not None:
+                step_temporary.unlink(missing_ok=True)
+                step_temporary = None
             self._exchange_error(route, exc)
         finally:
             if step_temporary is not None:
