@@ -7528,8 +7528,13 @@ class Handler(BaseHTTPRequestHandler):
                     imported_volume = float(imported.volume())
                     delta = abs(imported_volume - source_volume)
                     tolerance = max(0.5, 0.01 * abs(source_volume)) if format == "stl" else max(1e-3, 0.001 * abs(source_volume))
+                    roundtrip_ok = delta <= tolerance
                     result.update({"volume_src": source_volume, "volume_back": imported_volume,
-                                   "volume_delta": delta, "roundtrip_ok": delta <= tolerance})
+                                   "volume_delta": delta, "roundtrip_ok": roundtrip_ok})
+                    if format in ("step", "stp") and not roundtrip_ok:
+                        raise ValueError(
+                            f"STEP round-trip validation failed: volume delta {delta:g} exceeds tolerance {tolerance:g}"
+                        )
                 if step_temporary is not None:
                     os.replace(step_temporary, path)
                     result["path"] = str(path)
