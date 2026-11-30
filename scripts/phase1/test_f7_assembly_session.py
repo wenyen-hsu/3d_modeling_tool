@@ -1054,6 +1054,9 @@ class F7AssemblySessionTests(unittest.TestCase):
         assembly = joints.demo_revolute()
         before_definition, before_snapshot = assembly.definition(), assembly.snapshot()
         before_stage = assembly.stage
+        before_engine_stage = assembly.engine.stage
+        before_engine_usd = before_engine_stage.GetRootLayer().ExportToString()
+        before_stage_usd = before_stage.GetRootLayer().ExportToString()
         before_usd = assembly.usda()
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "existing.usda"
@@ -1065,7 +1068,14 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), original)
             self.assertEqual(assembly.definition(), before_definition)
             self.assertEqual(assembly.snapshot(), before_snapshot)
-            self.assertIs(assembly.stage, before_stage)
+            self.assertIs(assembly.engine.stage, before_engine_stage)
+            self.assertEqual(
+                assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
+            )
+            self.assertIsNot(assembly.stage, before_stage)
+            self.assertEqual(
+                assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
+            )
             self.assertEqual(assembly.usda(), before_usd)
             with patch.object(joints.os, "replace", side_effect=OSError("injected write failure")):
                 with self.assertRaises(OSError):
@@ -1073,7 +1083,14 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), original)
             self.assertEqual(assembly.definition(), before_definition)
             self.assertEqual(assembly.snapshot(), before_snapshot)
-            self.assertIs(assembly.stage, before_stage)
+            self.assertIs(assembly.engine.stage, before_engine_stage)
+            self.assertEqual(
+                assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
+            )
+            self.assertIsNot(assembly.stage, before_stage)
+            self.assertEqual(
+                assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
+            )
             self.assertEqual(assembly.usda(), before_usd)
 
 

@@ -282,25 +282,28 @@ class _OwnerAssemblyProjection:
     def _usd_projection_engine(self):
         engine = self._engine
         if hasattr(engine, "canonical_engine"):
-            return engine._candidate()
-        return engine
+            authority = engine._authority
+            definition, bodies = authority.project_scope(engine._scope)
+            record = authority._scopes[engine._scope]
+            return type(engine.canonical_engine)._from_scoped_definition(
+                definition, bodies, owner_fields=record["owner_fields"],
+                optional_geometry=True, enforce_caps=False,
+            )
+        return engine._candidate()
 
     def author_usd(self) -> Usd.Stage:
         engine = self._usd_projection_engine()
-        stage = engine.author_usd()
-        if engine is self._engine:
-            return stage
+        stage = engine.author_usd(owner_contract=True)
         layer = Sdf.Layer.CreateAnonymous("owner-projection.usda")
         if not layer.ImportFromString(stage.GetRootLayer().ExportToString()):
             raise JointError("USD projection could not be opened")
         return Usd.Stage.Open(layer)
 
-
     def usda(self) -> str:
-        return self._usd_projection_engine().usda()
+        return self._usd_projection_engine().usda(owner_contract=True)
 
     def export_usd(self, path: str | Path) -> dict:
-        return self._usd_projection_engine().export_usd(path)
+        return self._usd_projection_engine().export_usd(path, owner_contract=True)
 
     def world_mesh(self, pid: str) -> dict:
         part = self.parts[pid]
@@ -527,6 +530,7 @@ class Assembly:
         self._joint_origin_markers = {}
         self._neutral_joint_frames = None
         self._neutral_signature = None
+        self._stage_assigned = False
         self.backend = "pinocchio"
         self.last_drive_stopped = None
         self._mutation_depth = 0
@@ -646,11 +650,14 @@ class Assembly:
         return result
     @property
     def stage(self):
+        if self._stage_assigned:
+            return self._engine.stage
         return self.author_usd()
 
     @stage.setter
     def stage(self, value):
-        self._usd_projection_engine().stage = value
+        self._engine.stage = value
+        self._stage_assigned = True
 
     def _engine_signature(self):
         engine = getattr(self._engine, "canonical_engine", self._engine)

@@ -341,6 +341,30 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_stage_text)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_stage_text)
 
+    def test_bound_owner_stage_assignment_preserves_shared_stage_identity(self):
+        body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)
+        owner = owner_api.Assembly("owner stage setter")
+        owner.add_part("root", body=body)
+        owner.add_part("link", body=body)
+        owner.add_joint("joint", "revolute", "root", "link")
+        authority = kernel.ScopedAssemblyAuthority(kernel.Assembly("canonical"))
+        authority.import_owner_scope("owner", owner)
+        owner.bind_scoped_authority(authority, "owner")
+
+        assigned_stage = owner_api.Usd.Stage.CreateInMemory()
+        assigned_stage.SetMetadata("comment", "assigned through owner adapter")
+        owner.stage = assigned_stage
+        self.assertIs(owner.stage, assigned_stage)
+        self.assertIs(authority.engine.stage, assigned_stage)
+
+        projection = owner.author_usd()
+        self.assertIsNot(projection, assigned_stage)
+        self.assertTrue(projection.GetPrimAtPath("/World/joints/joint").IsValid())
+        self.assertIs(owner.stage, assigned_stage)
+        self.assertEqual(
+            owner.stage.GetMetadata("comment"), "assigned through owner adapter"
+        )
+
     def test_bound_owner_can_be_imported_and_rebound_for_staging(self):
         body = kernel.legacy._safe.box((0, 0, 0), 4, 3, 2)
         owner = owner_api.Assembly("owner")

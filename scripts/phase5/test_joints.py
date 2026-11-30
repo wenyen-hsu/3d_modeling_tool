@@ -283,6 +283,9 @@ class JointKinematicsTests(unittest.TestCase):
 
         self.assembly.set_q("cylindrical", 21.0, slide=3.75)
         self.assembly.set_q("planar", 12.0, slide=4.5, slide_y=-2.25)
+        stage = self.assembly.stage
+        cyl_slide = stage.GetPrimAtPath("/World/joints/cylindrical_slide")
+        planar = stage.GetPrimAtPath("/World/joints/planar")
         self.assertAlmostEqual(
             float(usd_drive_target(cyl_slide, "linear")), 3.75, places=6
         )
@@ -319,7 +322,8 @@ class JointKinematicsTests(unittest.TestCase):
         assembly.add_joint("parent_turn", "revolute", "root", "middle", origin=(4.0, 1.0, 7.0), axis=(0.0, 3.0, 4.0))
         assembly.add_joint("child_turn", "revolute", "middle", "leaf", origin=(13.0, -6.0, 5.0), axis=(0.0, 0.0, 1.0))
         assembly.build()
-        initial_frame_prim = assembly.stage.GetPrimAtPath("/World/joints/child_turn")
+        initial_stage = assembly.stage
+        initial_frame_prim = initial_stage.GetPrimAtPath("/World/joints/child_turn")
         zero_local0 = usd_local_matrix(initial_frame_prim, 0)
         zero_local1 = usd_local_matrix(initial_frame_prim, 1)
         local_middle_matrix = transform(local_middle_rotation, (2.0, -1.0, 3.0))
@@ -349,7 +353,7 @@ class JointKinematicsTests(unittest.TestCase):
         for pid, part in assembly.parts.items():
             np.testing.assert_array_equal(actual_matrix(part.xform), poses_before_authoring[pid])
 
-        frame_prim = assembly.stage.GetPrimAtPath("/World/joints/child_turn")
+        frame_prim = stage.GetPrimAtPath("/World/joints/child_turn")
         parent_rest = f0 @ local_middle_matrix
         child_rest = f1 @ local_leaf_matrix
         expected_joint_frame = f1

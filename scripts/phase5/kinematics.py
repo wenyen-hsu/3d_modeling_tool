@@ -1174,33 +1174,143 @@ class Assembly:
         candidate._author_usd()
         return candidate
 
-    def _author_usd(self):
+    def _author_usd(self, *, owner_contract=False):
         stage = Usd.Stage.CreateInMemory()
         world = UsdGeom.Xform.Define(stage, "/World")
-        UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
-        stage.SetMetadata(
-            "comment",
-            "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X.",
-        )
-        world.GetPrim().SetCustomDataByKey("kinematicOnly", True)
-        world.GetPrim().SetCustomDataByKey("relationships", json.dumps({
-            key: getattr(self, key) for key in ("origins", "groups", "links", "constraints", "contacts")
-        }, sort_keys=True, allow_nan=False))
+        if owner_contract:
+            stage.SetMetadata(
+                "comment",
+                "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X.",
+            )
+            UsdPhysics.ArticulationRootAPI.Apply(world.GetPrim())
+        else:
+            world.GetPrim().SetCustomDataByKey("kinematicOnly", True)
+            world.GetPrim().SetCustomDataByKey("relationships", json.dumps({
+                key: getattr(self, key) for key in ("origins", "groups", "links", "constraints", "contacts")
+            }, sort_keys=True, allow_nan=False))
         for cid, part in self.components.items():
             xf = UsdGeom.Xform.Define(stage, "/World/" + cid)
             UsdPhysics.RigidBodyAPI.Apply(xf.GetPrim())
-            UsdPhysics.RigidBodyAPI(xf.GetPrim()).CreateKinematicEnabledAttr(True)
+            if not owner_contract:
+                UsdPhysics.RigidBodyAPI(xf.GetPrim()).CreateKinematicEnabledAttr(True)
             transform = Gf.Matrix4d(*matrix(part["pose"]).T.flatten().tolist())
             xf.AddTransformOp().Set(transform)
-            xf.GetPrim().SetCustomDataByKey("grounded", part["grounded"])
-            if part.get("kind") == "internal":
-                xf.GetPrim().SetCustomDataByKey("internalComponent", json.dumps({
-                    key: part[key] for key in ("kind", "external_link", "parent", "path", "local_transform", "source_body_id", "volume_mm3")
-                }, sort_keys=True, allow_nan=False))
+            if not owner_contract:
+                xf.GetPrim().SetCustomDataByKey("grounded", part["grounded"])
+                if part.get("kind") == "internal":
+                    xf.GetPrim().SetCustomDataByKey("internalComponent", json.dumps({
+                        key: part[key] for key in ("kind", "external_link", "parent", "path", "local_transform", "source_body_id", "volume_mm3")
+                    }, sort_keys=True, allow_nan=False))
         UsdGeom.Xform.Define(stage, "/World/joints")
-        types = {"fixed": UsdPhysics.FixedJoint, "revolute": UsdPhysics.RevoluteJoint,
-                 "prismatic": UsdPhysics.PrismaticJoint, "spherical": UsdPhysics.SphericalJoint}
+
+        def set_joint_locals(prim_joint, joint):
+            for side, cid, oid in ((0, joint["parent"], joint["parent_origin"]),
+                                    (1, joint["child"], joint["child_origin"])):
+                local = self._origin(oid, cid)
+                getattr(prim_joint, f"CreateLocalPos{side}Attr")().Set(Gf.Vec3f(*local[:3, 3]))
+                getattr(prim_joint, f"CreateLocalRot{side}Attr")().Set(
+                    legacy._gf_quaternion(local[:3, :3])
+                )
+
         for jid, joint in self.joints.items():
+            if owner_contract:
+                path = f"/World/joints/{jid}"
+                kind = joint["kind"]
+                if kind in ("cylindrical", "pin_slot"):
+                    for suffix, schema, coordinate, drive_name in (
+                        ("rev", UsdPhysics.RevoluteJoint, "angle", "angular"),
+                        ("slide", UsdPhysics.PrismaticJoint, "slide", "linear"),
+                    ):
+                        prim_joint = schema.Define(stage, path + "_" + suffix)
+                        axis = "z" if suffix == "rev" or kind == "cylindrical" else "x"
+                        prim_joint.CreateAxisAttr().Set(getattr(UsdGeom.Tokens, axis))
+                        prim = prim_joint.GetPrim()
+                        prim.SetCustomDataByKey("kinematicOnly", True)
+                        prim.SetCustomDataByKey("kinematicKind", kind)
+                        if kind == "pin_slot":
+                            prim.SetCustomDataByKey(
+                                "coordinateConvention", "RZ then PX; slide follows rotated local X"
+                            )
+                        prim_joint.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
+                        prim_joint.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
+                        set_joint_locals(prim_joint, joint)
+                        target = float(joint["coordinates"].get(coordinate, 0.0))
+                        UsdPhysics.DriveAPI.Apply(prim, drive_name).CreateTargetPositionAttr(target)
+                        if suffix == "rev":
+                            lower, upper = joint["limits"].get("angle", (None, None))
+                            if lower is not None:
+                                prim_joint.CreateLowerLimitAttr(float(lower))
+                            if upper is not None:
+                                prim_joint.CreateUpperLimitAttr(float(upper))
+                    continue
+
+                if kind == "fixed":
+                    prim_joint = UsdPhysics.FixedJoint.Define(stage, path)
+                elif kind == "revolute":
+                    prim_joint = UsdPhysics.RevoluteJoint.Define(stage, path)
+                    prim_joint.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                    lower, upper = joint["limits"].get("angle", (None, None))
+                    if lower is not None:
+                        prim_joint.CreateLowerLimitAttr(float(lower))
+                    if upper is not None:
+                        prim_joint.CreateUpperLimitAttr(float(upper))
+                    UsdPhysics.DriveAPI.Apply(prim_joint.GetPrim(), "angular").CreateTargetPositionAttr(
+                        float(joint["coordinates"]["angle"])
+                    )
+                elif kind == "prismatic":
+                    prim_joint = UsdPhysics.PrismaticJoint.Define(stage, path)
+                    prim_joint.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                    lower, upper = joint["limits"].get("distance", (None, None))
+                    if lower is not None:
+                        prim_joint.CreateLowerLimitAttr(float(lower))
+                    if upper is not None:
+                        prim_joint.CreateUpperLimitAttr(float(upper))
+                    UsdPhysics.DriveAPI.Apply(prim_joint.GetPrim(), "linear").CreateTargetPositionAttr(
+                        float(joint["coordinates"]["distance"])
+                    )
+                elif kind == "planar":
+                    prim_joint = UsdPhysics.Joint.Define(stage, path)
+                    prim = prim_joint.GetPrim()
+                    prim.SetCustomDataByKey("kinematicOnly", True)
+                    prim.SetCustomDataByKey("kinematicKind", kind)
+                    prim_joint.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
+                    prim_joint.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
+                    prim_joint.CreateCollisionEnabledAttr(False)
+                    set_joint_locals(prim_joint, joint)
+                    for name, coordinate in (("rotZ", "angle"), ("transX", "slide_x"),
+                                              ("transY", "slide_y")):
+                        UsdPhysics.DriveAPI.Apply(prim, name).CreateTargetPositionAttr(
+                            float(joint["coordinates"][coordinate])
+                        )
+                    lower, upper = joint["limits"].get("angle", (None, None))
+                    if lower is not None or upper is not None:
+                        limit = UsdPhysics.LimitAPI.Apply(prim, "rotZ")
+                        if lower is not None:
+                            limit.CreateLowAttr(float(lower))
+                        if upper is not None:
+                            limit.CreateHighAttr(float(upper))
+                    UsdPhysics.DriveAPI.Apply(prim, "angular").CreateTargetPositionAttr(
+                        float(joint["coordinates"]["angle"])
+                    )
+                    UsdPhysics.DriveAPI.Apply(prim, "linear").CreateTargetPositionAttr(
+                        float(joint["coordinates"]["slide_x"])
+                    )
+                    continue
+                else:
+                    prim_joint = UsdPhysics.SphericalJoint.Define(stage, path)
+                    prim_joint.CreateAxisAttr().Set(UsdGeom.Tokens.z)
+                    for name, coordinate in (("rotX", "rx"), ("rotY", "ry"), ("rotZ", "rz")):
+                        UsdPhysics.DriveAPI.Apply(prim_joint.GetPrim(), name).CreateTargetPositionAttr(
+                            float(joint["coordinates"][coordinate])
+                        )
+                prim_joint.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
+                prim_joint.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
+                prim_joint.CreateCollisionEnabledAttr(False)
+                set_joint_locals(prim_joint, joint)
+                continue
+
+            types = {"fixed": UsdPhysics.FixedJoint, "revolute": UsdPhysics.RevoluteJoint,
+                     "prismatic": UsdPhysics.PrismaticJoint, "spherical": UsdPhysics.SphericalJoint}
             schema = types.get(joint["kind"], UsdPhysics.Joint)
             prim_joint = schema.Define(stage, "/World/joints/" + jid)
             prim = prim_joint.GetPrim()
@@ -1212,15 +1322,9 @@ class Assembly:
             prim_joint.CreateJointEnabledAttr(not joint["suppressed"])
             prim_joint.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
             prim_joint.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
-            for side, cid, oid in ((0, joint["parent"], joint["parent_origin"]),
-                                    (1, joint["child"], joint["child_origin"])):
-                local = self._origin(oid, cid)
-                getattr(prim_joint, f"CreateLocalPos{side}Attr")().Set(Gf.Vec3f(*local[:3, 3]))
-                getattr(prim_joint, f"CreateLocalRot{side}Attr")().Set(legacy._gf_quaternion(local[:3, :3]))
+            set_joint_locals(prim_joint, joint)
             if joint["kind"] in ("revolute", "prismatic"):
                 prim_joint.CreateAxisAttr("Z")
-            if joint.get("owner_axis") is not None:
-                prim_joint.CreateCollisionEnabledAttr(False)
             for coordinate, value in joint["coordinates"].items():
                 angular = coordinate in ("angle", "rx", "ry", "rz")
                 name = {"angle": "angular", "distance": "linear", "rx": "rotX", "ry": "rotY",
@@ -1236,58 +1340,27 @@ class Assembly:
                     if hi is not None:
                         limit.CreateHighAttr(hi)
                 prim.SetCustomDataByKey("units_" + coordinate, "deg" if angular else "mm")
-            if joint.get("owner_axis") is not None and joint["kind"] == "planar":
-                for name, coordinate in (("rotZ", "angle"), ("linear", "slide_x")):
-                    UsdPhysics.DriveAPI.Apply(prim, name).CreateTargetPositionAttr(
-                        float(joint["coordinates"][coordinate])
-                    )
-            if joint.get("owner_axis") is not None and joint["kind"] in ("cylindrical", "pin_slot"):
-                axis = "z" if joint["kind"] == "cylindrical" else "x"
-                for suffix, schema, coordinate, drive_name in (
-                    ("rev", UsdPhysics.RevoluteJoint, "angle", "angular"),
-                    ("slide", UsdPhysics.PrismaticJoint, "slide", "linear"),
-                ):
-                    compat = schema.Define(stage, f"/World/joints/{jid}_{suffix}")
-                    compat.CreateAxisAttr().Set(getattr(UsdGeom.Tokens, axis))
-                    compat.GetPrim().SetCustomDataByKey("kinematicOnly", True)
-                    compat.GetPrim().SetCustomDataByKey("kinematicKind", joint["kind"])
-                    if joint["kind"] == "pin_slot":
-                        compat.GetPrim().SetCustomDataByKey(
-                            "coordinateConvention", "RZ then PX; slide follows rotated local X"
-                        )
-                    compat.CreateBody0Rel().SetTargets([Sdf.Path("/World/" + joint["parent"])])
-                    compat.CreateBody1Rel().SetTargets([Sdf.Path("/World/" + joint["child"])])
-                    for side in (0, 1):
-                        getattr(compat, f"CreateLocalPos{side}Attr")().Set(
-                            getattr(prim_joint, f"GetLocalPos{side}Attr")().Get()
-                        )
-                        getattr(compat, f"CreateLocalRot{side}Attr")().Set(
-                            getattr(prim_joint, f"GetLocalRot{side}Attr")().Get()
-                        )
-                    target = float(joint["coordinates"].get(coordinate, 0.0))
-                    UsdPhysics.DriveAPI.Apply(compat.GetPrim(), drive_name).CreateTargetPositionAttr(target)
-                    if suffix == "rev" and coordinate in joint["limits"]:
-                        lower, upper = joint["limits"][coordinate]
-                        if lower is not None:
-                            compat.CreateLowerLimitAttr(lower)
-                        if upper is not None:
-                            compat.CreateUpperLimitAttr(upper)
         self.stage = stage
 
-    def author_usd(self):
+    def author_usd(self, *, owner_contract=False):
+        if owner_contract:
+            self._author_usd(owner_contract=True)
+            return self.stage
         if self.stage is None:
             self._author_usd()
         return self.stage
 
-    def usda(self) -> str:
-        return self.author_usd().GetRootLayer().ExportToString()
+    def usda(self, *, owner_contract=False) -> str:
+        return self.author_usd(owner_contract=owner_contract).GetRootLayer().ExportToString()
 
-    def export_usd(self, path: str | Path) -> dict:
+    def export_usd(self, path: str | Path, *, owner_contract=False) -> dict:
         dest = Path(path)
-        stage = self.author_usd()
+        previous_stage = self.stage
+        previous_text = previous_stage.GetRootLayer().ExportToString() if previous_stage is not None else None
         temporary = None
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
+            stage = self.author_usd(owner_contract=owner_contract)
             descriptor, name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=dest.suffix, dir=dest.parent)
             os.close(descriptor)
             temporary = Path(name)
@@ -1300,6 +1373,12 @@ class Assembly:
             size = temporary.stat().st_size
             os.replace(temporary, dest)
             temporary = None
+        except Exception:
+            self.stage = previous_stage
+            if previous_stage is not None and previous_text is not None:
+                if previous_stage.GetRootLayer().ExportToString() != previous_text:
+                    previous_stage.GetRootLayer().ImportFromString(previous_text)
+            raise
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -1834,6 +1913,10 @@ class ScopedAssemblyAdapter:
     def stage(self):
         return self._authority.engine.stage
 
+    @stage.setter
+    def stage(self, value):
+        self._authority.engine.stage = value
+
     def _candidate(self):
         definition, bodies = self._authority.project_scope(self._scope)
         record = self._authority._scopes[self._scope]
@@ -1894,6 +1977,9 @@ class ScopedAssemblyAdapter:
     def __setattr__(self, name, value):
         if name in {"_authority", "_scope"}:
             object.__setattr__(self, name, value)
+            return
+        if name == "stage":
+            self._authority.engine.stage = value
             return
         proposed = self._candidate()
         setattr(proposed, name, value)

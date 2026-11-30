@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import copy
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+from pxr import Usd, UsdGeom
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
@@ -16,6 +19,58 @@ import viewer
 
 JOINTS = viewer._joints
 KINEMATICS = viewer._kinematics
+
+
+def _usd_plain(value):
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, dict):
+        return {str(key): _usd_plain(item) for key, item in value.items()}
+    if hasattr(value, "GetReal") and hasattr(value, "GetImaginary"):
+        return [_usd_plain(value.GetReal()), _usd_plain(value.GetImaginary())]
+    value_type = type(value).__name__
+    if value_type.startswith("Matrix"):
+        return [[_usd_plain(value[row][column]) for column in range(len(value))]
+                for row in range(len(value))]
+    if value_type.startswith("Vec"):
+        return [_usd_plain(value[index]) for index in range(len(value))]
+    if hasattr(value, "__iter__"):
+        try:
+            return [_usd_plain(item) for item in value]
+        except TypeError:
+            pass
+    return str(value)
+
+
+def _usd_contract(stage):
+    prims = []
+    for prim in stage.Traverse():
+        attributes = {
+            attribute.GetName(): _usd_plain(attribute.Get())
+            for attribute in prim.GetAttributes()
+            if attribute.HasAuthoredValueOpinion()
+        }
+        relationships = {
+            relationship.GetName(): [str(target) for target in relationship.GetTargets()]
+            for relationship in prim.GetRelationships()
+            if relationship.HasAuthoredTargets()
+        }
+        row = {
+            "path": str(prim.GetPath()),
+            "type": prim.GetTypeName(),
+            "schemas": sorted(prim.GetAppliedSchemas()),
+            "custom_data": _usd_plain(prim.GetCustomData()),
+            "attributes": attributes,
+            "relationships": relationships,
+        }
+        if prim.IsA(UsdGeom.Xformable):
+            row["local_to_world"] = _usd_plain(
+                UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+            )
+        prims.append(row)
+    return {"stage_comment": stage.GetMetadata("comment"), "prims": prims}
 
 
 class OwnerAssemblyFacadeTests(unittest.TestCase):
@@ -35,6 +90,59 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assembly.add_joint(
             "compound", "cylindrical", "root", "compound_part", lower=-45.0, upper=45.0
         )
+
+    def test_owner_and_typed_usd_match_immutable_d737_contracts_for_all_joint_kinds(self):
+        fixture = json.loads((Path(__file__).with_name("usd_contracts_d737.json")).read_text())
+        self.assertEqual(fixture["baseline_sha"], "d737a5f5029ca2a4a64876e6cbb25dbb4bc582ad")
+        kinds = {
+            "fixed": (JOINTS.demo_rigid, "weld"),
+            "revolute": (JOINTS.demo_revolute, "hinge"),
+            "prismatic": (JOINTS.demo_slider, "rail"),
+            "cylindrical": (JOINTS.demo_cylindrical, "cyl"),
+            "pin_slot": (JOINTS.demo_pin_slot, "pinslot"),
+            "planar": (JOINTS.demo_planar, "plane"),
+            "spherical": (JOINTS.demo_spherical, "ball"),
+        }
+        coordinates = {
+            "revolute": (37.0, {}),
+            "prismatic": (4.25, {}),
+            "cylindrical": (37.0, {"slide": 2.5}),
+            "pin_slot": (37.0, {"slide": 2.5}),
+            "planar": (37.0, {"slide": 2.5, "slide_y": -1.5}),
+            "spherical": (None, {"rx": 7.0, "ry": -11.0, "rz": 17.0}),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for kind, (builder, joint_id) in kinds.items():
+                with self.subTest(kind=kind):
+                    owner = builder()
+                    if kind != "fixed":
+                        owner.set_limits(joint_id, lower=-35.0, upper=53.0)
+                    if kind in coordinates:
+                        value, values = coordinates[kind]
+                        owner.set_q(joint_id, value, **values)
+                    owner_stage = owner.author_usd()
+                    owner_expected = fixture["surfaces"][f"owner:{kind}"]
+                    self.assertEqual(_usd_contract(owner_stage), owner_expected)
+                    self.assertEqual(owner.usda(), owner_stage.GetRootLayer().ExportToString())
+
+                    typed_definition = copy.deepcopy(owner.engine.definition())
+                    for joint in typed_definition["joints"].values():
+                        for key in ("owner_axis", "owner_drive", "owner_limits"):
+                            joint.pop(key, None)
+                    typed = KINEMATICS.Assembly.from_definition(
+                        typed_definition, dict(owner.engine.bodies)
+                    )
+                    typed_stage = typed.author_usd()
+                    typed_expected = fixture["surfaces"][f"typed:{kind}"]
+                    self.assertEqual(_usd_contract(typed_stage), typed_expected)
+                    self.assertEqual(typed.usda(), typed_stage.GetRootLayer().ExportToString())
+
+                    owner_path = Path(directory) / f"owner-{kind}.usda"
+                    typed_path = Path(directory) / f"typed-{kind}.usda"
+                    owner.export_usd(owner_path)
+                    typed.export_usd(typed_path)
+                    self.assertEqual(_usd_contract(Usd.Stage.Open(str(owner_path))), owner_expected)
+                    self.assertEqual(_usd_contract(Usd.Stage.Open(str(typed_path))), typed_expected)
 
     def test_owner_mutations_update_the_forest_engine_and_legacy_workflows(self):
         engine = self.assembly.engine
@@ -129,7 +237,9 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assertEqual(assembly.snapshot()["q"], assembly.q.tolist())
         assembly.set_q("revolute", 13.0)
         stage = assembly.author_usd()
-        self.assertIs(stage, assembly.engine.stage)
+        self.assertIsNot(stage, assembly.engine.stage)
+        self.assertIsNot(assembly.stage, stage)
+        self.assertEqual(_usd_contract(assembly.stage), _usd_contract(stage))
         self.assertTrue(stage.GetPrimAtPath("/World").HasAPI(JOINTS.UsdPhysics.ArticulationRootAPI))
         self.assertEqual(stage.GetPrimAtPath("/World/joints/revolute").GetTypeName(), "PhysicsRevoluteJoint")
         self.assertEqual(stage.GetPrimAtPath("/World/joints/cylindrical_rev").GetTypeName(), "PhysicsRevoluteJoint")
@@ -155,7 +265,7 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         engine = self.assembly.engine
         engine_stage = engine.stage
         owner_stage = self.assembly.author_usd()
-        self.assertIs(owner_stage, engine_stage)
+        self.assertIsNot(owner_stage, engine_stage)
         usd_text = engine_stage.GetRootLayer().ExportToString()
         engine_model, engine_data, engine_q = engine.model, engine.data, engine.q
         engine_state = engine.__dict__.copy()
@@ -191,14 +301,14 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
 
     def test_direct_engine_changes_refresh_owner_stage_and_neutral_cache(self):
         owner_stage = self.assembly.author_usd()
-        self.assertIs(owner_stage, self.assembly.engine.stage)
+        canonical_stage = self.assembly.engine.stage
+        self.assertIsNot(owner_stage, canonical_stage)
         self.assembly._joint_world_frame("driver")
         neutral_cache = self.assembly._neutral_joint_frames
-        old_text = owner_stage.GetRootLayer().ExportToString()
+        old_text = canonical_stage.GetRootLayer().ExportToString()
         self.assembly.engine.set_coordinates("driver", angle=12.0)
         refreshed = self.assembly.stage
         self.assembly._joint_world_frame("driver")
-        self.assertIs(refreshed, self.assembly.engine.stage)
         self.assertIsNot(refreshed, owner_stage)
         self.assertNotEqual(refreshed.GetRootLayer().ExportToString(), old_text)
         self.assertIsNot(self.assembly._neutral_joint_frames, neutral_cache)
@@ -211,7 +321,7 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         assembly.add_joint("ball_joint", "spherical", "root", "ball")
         engine_stage = assembly.engine.stage
         owner_stage = assembly.author_usd()
-        self.assertIs(owner_stage, engine_stage)
+        self.assertIsNot(owner_stage, engine_stage)
         usd_text = engine_stage.GetRootLayer().ExportToString()
         engine_state = assembly.engine.__dict__.copy()
         original = assembly._replace_engine_candidate
@@ -232,6 +342,33 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         for key, value in engine_state.items():
             self.assertIs(assembly.engine.__dict__[key], value)
         self.assertEqual((assembly.joints["ball_joint"].lower, assembly.joints["ball_joint"].upper), (None, None))
+
+    def test_typed_export_rejection_restores_lazy_and_existing_stage_state(self):
+        for lazy in (True, False):
+            with self.subTest(lazy=lazy), tempfile.TemporaryDirectory() as directory:
+                engine = KINEMATICS.Assembly("export rejection")
+                if lazy:
+                    engine.stage = None
+                previous_stage = engine.stage
+                previous_text = (
+                    previous_stage.GetRootLayer().ExportToString()
+                    if previous_stage is not None else None
+                )
+                destination = Path(directory) / "assembly.usda"
+                destination.write_bytes(b"preserved")
+                with patch.object(
+                    KINEMATICS.legacy, "_validate_exported_usd",
+                    side_effect=JOINTS.JointError("rejected export"),
+                ):
+                    with self.assertRaises(JOINTS.JointError):
+                        engine.export_usd(destination)
+                self.assertIs(engine.stage, previous_stage)
+                if previous_stage is not None:
+                    self.assertEqual(
+                        engine.stage.GetRootLayer().ExportToString(), previous_text
+                    )
+                self.assertEqual(destination.read_bytes(), b"preserved")
+                self.assertEqual(list(Path(directory).iterdir()), [destination])
 
     def test_mesh_only_part_does_not_create_native_placeholder(self):
         assembly = JOINTS.Assembly("mesh only")

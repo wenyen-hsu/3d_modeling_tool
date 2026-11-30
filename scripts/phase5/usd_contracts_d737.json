@@ -1,0 +1,3906 @@
+{
+  "baseline_sha": "d737a5f5029ca2a4a64876e6cbb25dbb4bc582ad",
+  "surfaces": {
+    "owner:cylindrical": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                10.601815023,
+                4.20136449,
+                2.5,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              10.601815023,
+              4.20136449,
+              2.5,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "physics:axis": "Z",
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:lowerLimit": -35.0,
+            "physics:upperLimit": 53.0
+          },
+          "custom_data": {
+            "kinematicKind": "cylindrical",
+            "kinematicOnly": true,
+            "userDocBrief": "Predefined revolute joint type (rotation along revolute joint\n    axis is permitted.)."
+          },
+          "path": "/World/joints/cyl_rev",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular"
+          ],
+          "type": "PhysicsRevoluteJoint"
+        },
+        {
+          "attributes": {
+            "drive:linear:physics:targetPosition": 2.5,
+            "physics:axis": "Z",
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "cylindrical",
+            "kinematicOnly": true,
+            "userDocBrief": "Predefined prismatic joint type (translation along prismatic \n    joint axis is permitted.)."
+          },
+          "path": "/World/joints/cyl_slide",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:linear"
+          ],
+          "type": "PhysicsPrismaticJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:fixed": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.0,
+                3.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.0,
+              3.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/cap",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:collisionEnabled": false,
+            "physics:localPos0": [
+              12.0,
+              3.0,
+              0.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Predefined fixed joint type (All degrees of freedom are \n    removed.)."
+          },
+          "path": "/World/joints/weld",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/cap"
+            ]
+          },
+          "schemas": [],
+          "type": "PhysicsFixedJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:pin_slot": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.598403798,
+                5.705902048,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.598403798,
+              5.705902048,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "physics:axis": "Z",
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:lowerLimit": -35.0,
+            "physics:upperLimit": 53.0
+          },
+          "custom_data": {
+            "coordinateConvention": "RZ then PX; slide follows rotated local X",
+            "kinematicKind": "pin_slot",
+            "kinematicOnly": true,
+            "userDocBrief": "Predefined revolute joint type (rotation along revolute joint\n    axis is permitted.)."
+          },
+          "path": "/World/joints/pinslot_rev",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular"
+          ],
+          "type": "PhysicsRevoluteJoint"
+        },
+        {
+          "attributes": {
+            "drive:linear:physics:targetPosition": 2.5,
+            "physics:axis": "X",
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "coordinateConvention": "RZ then PX; slide follows rotated local X",
+            "kinematicKind": "pin_slot",
+            "kinematicOnly": true,
+            "userDocBrief": "Predefined prismatic joint type (translation along prismatic \n    joint axis is permitted.)."
+          },
+          "path": "/World/joints/pinslot_slide",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:linear"
+          ],
+          "type": "PhysicsPrismaticJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:planar": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.5,
+                3.5,
+                2.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.5,
+              3.5,
+              2.0,
+              1.0
+            ]
+          ],
+          "path": "/World/plate",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "drive:linear:physics:targetPosition": 2.5,
+            "drive:rotZ:physics:targetPosition": 37.0,
+            "drive:transX:physics:targetPosition": 2.5,
+            "drive:transY:physics:targetPosition": -1.5,
+            "limit:rotZ:physics:high": 53.0,
+            "limit:rotZ:physics:low": -35.0,
+            "physics:collisionEnabled": false,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              2.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "planar",
+            "kinematicOnly": true,
+            "userDocBrief": "A joint constrains the movement of rigid bodies."
+          },
+          "path": "/World/joints/plane",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/plate"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular",
+            "PhysicsDriveAPI:linear",
+            "PhysicsDriveAPI:rotZ",
+            "PhysicsDriveAPI:transX",
+            "PhysicsDriveAPI:transY",
+            "PhysicsLimitAPI:rotZ"
+          ],
+          "type": "PhysicsJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:prismatic": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                13.25,
+                5.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              13.25,
+              5.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/slide",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:linear:physics:targetPosition": 4.25,
+            "physics:axis": "Z",
+            "physics:collisionEnabled": false,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              0.5,
+              [
+                0.5,
+                0.5,
+                0.5
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:lowerLimit": -35.0,
+            "physics:upperLimit": 53.0
+          },
+          "custom_data": {
+            "userDocBrief": "Predefined prismatic joint type (translation along prismatic \n    joint axis is permitted.)."
+          },
+          "path": "/World/joints/rail",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/slide"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:linear"
+          ],
+          "type": "PhysicsPrismaticJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:revolute": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                10.601815023,
+                4.20136449,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              10.601815023,
+              4.20136449,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "physics:axis": "Z",
+            "physics:collisionEnabled": false,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:lowerLimit": -35.0,
+            "physics:upperLimit": 53.0
+          },
+          "custom_data": {
+            "userDocBrief": "Predefined revolute joint type (rotation along revolute joint\n    axis is permitted.)."
+          },
+          "path": "/World/joints/hinge",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular"
+          ],
+          "type": "PhysicsRevoluteJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "owner:spherical": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [
+            "PhysicsArticulationRootAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "xformOp:transform": [
+              [
+                0.938734744,
+                0.287000013,
+                0.190808995,
+                0.0
+              ],
+              [
+                -0.312430098,
+                0.942377862,
+                0.11963026,
+                0.0
+              ],
+              [
+                -0.145480287,
+                -0.171915555,
+                0.974310283,
+                0.0
+              ],
+              [
+                10.457910385,
+                4.229537693,
+                -0.093940544,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.938734744,
+              0.287000013,
+              0.190808995,
+              0.0
+            ],
+            [
+              -0.312430098,
+              0.942377862,
+              0.11963026,
+              0.0
+            ],
+            [
+              -0.145480287,
+              -0.171915555,
+              0.974310283,
+              0.0
+            ],
+            [
+              10.457910385,
+              4.229537693,
+              -0.093940544,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:rotX:physics:targetPosition": 7.0,
+            "drive:rotY:physics:targetPosition": -11.0,
+            "drive:rotZ:physics:targetPosition": 17.0,
+            "physics:axis": "Z",
+            "physics:collisionEnabled": false,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "userDocBrief": "Predefined spherical joint type (Removes linear degrees of \n    freedom, cone limit may restrict the motion in a given range.) It allows\n    two limit values, which when equal create a circular, else an elliptic \n    cone limit around the limit axis."
+          },
+          "path": "/World/joints/ball",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:rotX",
+            "PhysicsDriveAPI:rotY",
+            "PhysicsDriveAPI:rotZ"
+          ],
+          "type": "PhysicsSphericalJoint"
+        }
+      ],
+      "stage_comment": "UsdPhysics joint metadata for kinematic authoring; compound prims are not solver-equivalent constraints. Pin-Slot uses RZ then PX, with slide along rotated local X."
+    },
+    "typed:cylindrical": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_187573b79208fd2e2908\": {\"component\": \"arm\", \"frame\": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_ad9379cb31c4bfcba533\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 5.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                10.601815023,
+                4.20136449,
+                2.5,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              10.601815023,
+              4.20136449,
+              2.5,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "drive:transZ:physics:targetPosition": 2.5,
+            "limit:rotZ:physics:high": 53.0,
+            "limit:rotZ:physics:low": -35.0,
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "cylindrical",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_angle": "deg",
+            "units_slide": "mm",
+            "userDocBrief": "A joint constrains the movement of rigid bodies."
+          },
+          "path": "/World/joints/cyl",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular",
+            "PhysicsDriveAPI:transZ",
+            "PhysicsLimitAPI:rotZ"
+          ],
+          "type": "PhysicsJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:fixed": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_a1aee0810dbf96607067\": {\"component\": \"cap\", \"frame\": [[1.0, 0.0, 0.0, -0.0], [0.0, 1.0, 0.0, -0.0], [0.0, 0.0, 1.0, -0.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_e76299e0c1ed82a4a9bf\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 12.0], [0.0, 1.0, 0.0, 3.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.0,
+                3.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.0,
+              3.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/cap",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              12.0,
+              3.0,
+              0.0
+            ],
+            "physics:localPos1": [
+              -0.0,
+              -0.0,
+              -0.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "fixed",
+            "kinematicOnly": true,
+            "locked": false,
+            "userDocBrief": "Predefined fixed joint type (All degrees of freedom are \n    removed.)."
+          },
+          "path": "/World/joints/weld",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/cap"
+            ]
+          },
+          "schemas": [],
+          "type": "PhysicsFixedJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:pin_slot": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_509abd33a659c0f540f2\": {\"component\": \"arm\", \"frame\": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_6c25600be688f34f0ba8\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 5.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.598403798,
+                5.705902048,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.598403798,
+              5.705902048,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "drive:transX:physics:targetPosition": 2.5,
+            "limit:rotZ:physics:high": 53.0,
+            "limit:rotZ:physics:low": -35.0,
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "coordinateConvention": "RZ then PX; slide follows rotated local X",
+            "kinematicKind": "pin_slot",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_angle": "deg",
+            "units_slide": "mm",
+            "userDocBrief": "A joint constrains the movement of rigid bodies."
+          },
+          "path": "/World/joints/pinslot",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular",
+            "PhysicsDriveAPI:transX",
+            "PhysicsLimitAPI:rotZ"
+          ],
+          "type": "PhysicsJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:planar": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_0ede8e51512ab54902cb\": {\"component\": \"plate\", \"frame\": [[1.0, 0.0, 0.0, -0.0], [0.0, 1.0, 0.0, -0.0], [0.0, 0.0, 1.0, -0.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_b8a7821f0fe8f4b0943b\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 5.0], [0.0, 0.0, 1.0, 2.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                12.5,
+                3.5,
+                2.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              12.5,
+              3.5,
+              2.0,
+              1.0
+            ]
+          ],
+          "path": "/World/plate",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "drive:transX:physics:targetPosition": 2.5,
+            "drive:transY:physics:targetPosition": -1.5,
+            "limit:rotZ:physics:high": 53.0,
+            "limit:rotZ:physics:low": -35.0,
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              2.0
+            ],
+            "physics:localPos1": [
+              -0.0,
+              -0.0,
+              -0.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "planar",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_angle": "deg",
+            "units_slide_x": "mm",
+            "units_slide_y": "mm",
+            "userDocBrief": "A joint constrains the movement of rigid bodies."
+          },
+          "path": "/World/joints/plane",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/plate"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular",
+            "PhysicsDriveAPI:transX",
+            "PhysicsDriveAPI:transY",
+            "PhysicsLimitAPI:rotZ"
+          ],
+          "type": "PhysicsJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:prismatic": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_a76ece8dec32ad9da52d\": {\"component\": \"slide\", \"frame\": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_fe3150be21d884c17721\": {\"component\": \"base\", \"frame\": [[0.0, 0.0, 1.0, 10.0], [1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                13.25,
+                5.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              13.25,
+              5.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/slide",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:linear:physics:targetPosition": 4.25,
+            "limit:transZ:physics:high": 53.0,
+            "limit:transZ:physics:low": -35.0,
+            "physics:axis": "Z",
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              0.5,
+              [
+                0.5,
+                0.5,
+                0.5
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "prismatic",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_distance": "mm",
+            "userDocBrief": "Predefined prismatic joint type (translation along prismatic \n    joint axis is permitted.)."
+          },
+          "path": "/World/joints/rail",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/slide"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:linear",
+            "PhysicsLimitAPI:transZ"
+          ],
+          "type": "PhysicsPrismaticJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:revolute": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_95ac5a7ffba9c072154c\": {\"component\": \"arm\", \"frame\": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_39b78f72d682c69c78c0\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 5.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.79863551,
+                0.601815023,
+                0.0,
+                0.0
+              ],
+              [
+                -0.601815023,
+                0.79863551,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                10.601815023,
+                4.20136449,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.79863551,
+              0.601815023,
+              0.0,
+              0.0
+            ],
+            [
+              -0.601815023,
+              0.79863551,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              10.601815023,
+              4.20136449,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:angular:physics:targetPosition": 37.0,
+            "limit:rotZ:physics:high": 53.0,
+            "limit:rotZ:physics:low": -35.0,
+            "physics:axis": "Z",
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "revolute",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_angle": "deg",
+            "userDocBrief": "Predefined revolute joint type (rotation along revolute joint\n    axis is permitted.)."
+          },
+          "path": "/World/joints/hinge",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:angular",
+            "PhysicsLimitAPI:rotZ"
+          ],
+          "type": "PhysicsRevoluteJoint"
+        }
+      ],
+      "stage_comment": ""
+    },
+    "typed:spherical": {
+      "prims": [
+        {
+          "attributes": {},
+          "custom_data": {
+            "kinematicOnly": true,
+            "relationships": "{\"constraints\": {}, \"contacts\": [], \"groups\": {}, \"links\": {}, \"origins\": {\"__owner_joint_c_1b7513589d53af04ad2f\": {\"component\": \"arm\", \"frame\": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}, \"__owner_joint_p_647a8cd2d3a5c89f12d8\": {\"component\": \"base\", \"frame\": [[1.0, 0.0, 0.0, 10.0], [0.0, 1.0, 0.0, 5.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]]}}}",
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                1.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0,
+                0.0
+              ],
+              [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": true,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/base",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "physics:kinematicEnabled": true,
+            "xformOp:transform": [
+              [
+                0.938734744,
+                0.287000013,
+                0.190808995,
+                0.0
+              ],
+              [
+                -0.312430098,
+                0.942377862,
+                0.11963026,
+                0.0
+              ],
+              [
+                -0.145480287,
+                -0.171915555,
+                0.974310283,
+                0.0
+              ],
+              [
+                10.457910385,
+                4.229537693,
+                -0.093940544,
+                1.0
+              ]
+            ],
+            "xformOpOrder": [
+              "xformOp:transform"
+            ]
+          },
+          "custom_data": {
+            "grounded": false,
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              0.938734744,
+              0.287000013,
+              0.190808995,
+              0.0
+            ],
+            [
+              -0.312430098,
+              0.942377862,
+              0.11963026,
+              0.0
+            ],
+            [
+              -0.145480287,
+              -0.171915555,
+              0.974310283,
+              0.0
+            ],
+            [
+              10.457910385,
+              4.229537693,
+              -0.093940544,
+              1.0
+            ]
+          ],
+          "path": "/World/arm",
+          "relationships": {},
+          "schemas": [
+            "PhysicsRigidBodyAPI"
+          ],
+          "type": "Xform"
+        },
+        {
+          "attributes": {},
+          "custom_data": {
+            "userDocBrief": "Concrete prim schema for a transform, which implements Xformable."
+          },
+          "local_to_world": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "path": "/World/joints",
+          "relationships": {},
+          "schemas": [],
+          "type": "Xform"
+        },
+        {
+          "attributes": {
+            "drive:rotX:physics:targetPosition": 7.0,
+            "drive:rotY:physics:targetPosition": -11.0,
+            "drive:rotZ:physics:targetPosition": 17.0,
+            "physics:jointEnabled": true,
+            "physics:localPos0": [
+              10.0,
+              5.0,
+              1.0
+            ],
+            "physics:localPos1": [
+              0.0,
+              1.0,
+              1.0
+            ],
+            "physics:localRot0": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ],
+            "physics:localRot1": [
+              1.0,
+              [
+                0.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "custom_data": {
+            "kinematicKind": "spherical",
+            "kinematicOnly": true,
+            "locked": false,
+            "units_rx": "deg",
+            "units_ry": "deg",
+            "units_rz": "deg",
+            "userDocBrief": "Predefined spherical joint type (Removes linear degrees of \n    freedom, cone limit may restrict the motion in a given range.) It allows\n    two limit values, which when equal create a circular, else an elliptic \n    cone limit around the limit axis."
+          },
+          "path": "/World/joints/ball",
+          "relationships": {
+            "physics:body0": [
+              "/World/base"
+            ],
+            "physics:body1": [
+              "/World/arm"
+            ]
+          },
+          "schemas": [
+            "PhysicsDriveAPI:rotX",
+            "PhysicsDriveAPI:rotY",
+            "PhysicsDriveAPI:rotZ"
+          ],
+          "type": "PhysicsSphericalJoint"
+        }
+      ],
+      "stage_comment": ""
+    }
+  }
+}
