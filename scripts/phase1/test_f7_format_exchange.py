@@ -115,33 +115,45 @@ class F7FormatExchangeTests(unittest.TestCase):
             existing = root / "existing.step"
             existing.write_bytes(b"prior destination bytes")
             absent = root / "absent.step"
-            with patch.object(safe, "import_step", side_effect=ValueError("controlled validator rejection")) as validator:
-                for target in (existing, absent):
-                    with self.subTest(target=target.name):
-                        status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
-                        self.assertEqual(status, 400, raw)
-                        self.assertEqual(json.loads(raw)["code"], "export_failed")
-                        self.assertIn("controlled validator rejection", json.loads(raw)["error"])
-                        self.assertEqual(len(validator.call_args_list), 1 if target == existing else 2)
-                        self.assertNotEqual(Path(validator.call_args.args[0]), target)
-                        self.assertEqual(Path(validator.call_args.args[0]).parent, root)
-                        self.assertEqual(existing.read_bytes(), b"prior destination bytes")
-                        self.assertFalse(absent.exists())
-                        self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+            response_boundaries = []
+            original_json = viewer.Handler._json
 
-            mismatch = SimpleNamespace(volume=lambda: 0.0)
-            with patch.object(safe, "import_step", return_value=mismatch) as validator:
-                for target in (existing, absent):
-                    with self.subTest(mismatch_target=target.name):
-                        status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
-                        self.assertEqual(status, 400, raw)
-                        error = json.loads(raw)
-                        self.assertEqual(error["code"], "export_failed")
-                        self.assertIn("STEP round-trip validation failed", error["error"])
-                        self.assertNotEqual(Path(validator.call_args.args[0]), target)
-                        self.assertEqual(existing.read_bytes(), b"prior destination bytes")
-                        self.assertFalse(absent.exists())
-                        self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+            def capture_response_boundary(handler, status, payload):
+                if status == 400 and payload.get("code") == "export_failed":
+                    response_boundaries.append(sorted(path.name for path in root.iterdir()))
+                return original_json(handler, status, payload)
+
+            with patch.object(viewer.Handler, "_json", capture_response_boundary):
+                with patch.object(safe, "import_step", side_effect=ValueError("controlled validator rejection")) as validator:
+                    for target in (existing, absent):
+                        with self.subTest(target=target.name):
+                            status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
+                            self.assertEqual(status, 400, raw)
+                            self.assertEqual(json.loads(raw)["code"], "export_failed")
+                            self.assertIn("controlled validator rejection", json.loads(raw)["error"])
+                            self.assertEqual(len(validator.call_args_list), 1 if target == existing else 2)
+                            self.assertNotEqual(Path(validator.call_args.args[0]), target)
+                            self.assertEqual(Path(validator.call_args.args[0]).parent, root)
+                            self.assertEqual(existing.read_bytes(), b"prior destination bytes")
+                            self.assertFalse(absent.exists())
+                            self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+                self.assertEqual(response_boundaries, [["existing.step"]] * 2)
+
+                response_boundaries.clear()
+                mismatch = SimpleNamespace(volume=lambda: 0.0)
+                with patch.object(safe, "import_step", return_value=mismatch) as validator:
+                    for target in (existing, absent):
+                        with self.subTest(mismatch_target=target.name):
+                            status, raw = self.request("/api/export", {"format": "step", "path": str(target)})
+                            self.assertEqual(status, 400, raw)
+                            error = json.loads(raw)
+                            self.assertEqual(error["code"], "export_failed")
+                            self.assertIn("STEP round-trip validation failed", error["error"])
+                            self.assertNotEqual(Path(validator.call_args.args[0]), target)
+                            self.assertEqual(existing.read_bytes(), b"prior destination bytes")
+                            self.assertFalse(absent.exists())
+                            self.assertEqual(sorted(path.name for path in root.iterdir()), ["existing.step"])
+                self.assertEqual(response_boundaries, [["existing.step"]] * 2)
 
             valid = root / "valid.step"
             status, raw = self.request("/api/export", {"format": "step", "path": str(valid)})
