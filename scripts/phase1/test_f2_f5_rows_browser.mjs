@@ -182,7 +182,8 @@ async function dom(selector) {
   return cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});return e ? {
     text:e.textContent, value:e.value, checked:e.checked, disabled:e.disabled, hidden:e.hidden,
     valid:e.validity?.valid, validationMessage:e.validationMessage,
-    options:e.options ? Array.from(e.options,o=>({value:o.value,text:o.textContent,selected:o.selected})) : null,
+    options:e.options ? Array.from(e.options,o=>({value:o.value,text:o.textContent,selected:o.selected,
+      navigable:!o.hidden&&!o.closest("optgroup")?.hidden&&!o.matches(":disabled")})) : null,
     classes:e.className, visible:!!e.getClientRects().length} : null})()`);
 }
 async function clickAt(x, y, modifiers = 0) {
@@ -220,8 +221,8 @@ async function type(selector, value) {
 }
 async function choose(selector, value) {
   const control = await dom(selector);
-  const index = control.options.findIndex((option) => option.value === value);
-  assert.ok(index >= 0, `Missing real option ${selector}: ${value}`);
+  const index = control.options.filter((option) => option.navigable).findIndex((option) => option.value === value);
+  assert.ok(index >= 0, `Missing keyboard-selectable option ${selector}: ${value}`);
   await click(selector);
   await key("Home");
   for (let i = 0; i < index; i++) await key("ArrowDown");
