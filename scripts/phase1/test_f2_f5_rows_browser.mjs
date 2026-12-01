@@ -212,7 +212,10 @@ async function key(key, code = key, modifiers = 0) {
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, modifiers, windowsVirtualKeyCode });
 }
 async function type(selector, value) {
-  await click(selector);
+  await until(async () => {
+    await click(selector);
+    return cdp.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`);
+  }, `keyboard focus on ${selector}`);
   await key("a", "KeyA", 2);
   await key("Backspace");
   await cdp.send("Input.insertText", { text: String(value) });
