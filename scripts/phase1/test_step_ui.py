@@ -48,6 +48,20 @@ class StepUiTests(unittest.TestCase):
         self.assertRegex(self.messages, r"step_replace_confirm:.*取代整份目前文件")
         self.assertRegex(self.messages, r"(?i)status_step_exported:.*assembly components and poses were excluded")
 
+    def test_step_export_status_reports_browser_handoff_not_save_completion(self) -> None:
+        self.assertIn(
+            'status_step_exported: "STEP download handed to the browser: {scope}. '
+            'Final saving is unconfirmed; assembly components and poses were excluded."',
+            self.messages,
+        )
+        self.assertIn(
+            'status_step_exported: "已將 STEP 下載交給瀏覽器：{scope}。'
+            '尚未確認檔案是否儲存；組立元件與姿態未包含。"',
+            self.messages,
+        )
+        self.assertNotIn('status_step_exported: "Exported STEP:', self.messages)
+        self.assertNotIn('status_step_exported: "已匯出 STEP:', self.messages)
+
     def test_open_limitations_panel_is_bounded_and_wraps_outside_docbar_flow(self) -> None:
         self.assertIn("#docbar .step-info { flex: 0 0 auto; }", self.html)
         self.assertRegex(

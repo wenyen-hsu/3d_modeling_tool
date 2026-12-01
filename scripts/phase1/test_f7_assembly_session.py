@@ -557,7 +557,8 @@ class F7AssemblySessionTests(unittest.TestCase):
         original = kernel.Assembly._author_usd
 
         def fail_after_update(assembly):
-            if assembly.joints["joint"]["coordinates"]["angle"] == 10:
+            joint = assembly.joints.get("joint")
+            if joint is not None and joint["coordinates"]["angle"] == 10:
                 raise RuntimeError("injected USD author failure")
             return original(assembly)
 
@@ -566,7 +567,8 @@ class F7AssemblySessionTests(unittest.TestCase):
         original_snapshot = kernel.Assembly.snapshot
 
         def fail_snapshot(assembly):
-            if assembly.joints["joint"]["coordinates"]["angle"] == 10:
+            joint = assembly.joints.get("joint")
+            if joint is not None and joint["coordinates"]["angle"] == 10:
                 raise RuntimeError("injected payload failure")
             return original_snapshot(assembly)
 
@@ -582,8 +584,30 @@ class F7AssemblySessionTests(unittest.TestCase):
         self.kin("add_component", cid="BASE", grounded=True)
         self.kin("add_component", cid="LINK", pose=pose(15))
         self.kin("add_contact_set", pairs=[["BASE", "LINK"]])
-        with patch.object(kernel.legacy._safe, "transform_native_solid", side_effect=RuntimeError("injected native failure")):
-            self.reject("move_component", cid="LINK", pose=pose(10))
+        self.request("/api/document/save", {})
+        saved_sha = hashlib.sha256(self.backup.read_bytes()).hexdigest()
+        before = self.session.document_signature()
+        dag, assembly = self.session.dag, self.session.kinematics
+        model, stage = assembly.model, assembly.stage
+        original_transform = kernel.legacy._safe.transform_native_solid
+
+        def fail_at_target(body, transform):
+            if np.allclose(np.asarray(transform)[:3, 3], [10, 0, 0]):
+                raise RuntimeError("injected native failure")
+            return original_transform(body, transform)
+
+        with patch.object(kernel.legacy._safe, "transform_native_solid", fail_at_target):
+            response = self.request("/api/assembly", {
+                "action": "kin_move_component", "cid": "LINK", "pose": pose(10),
+            }, status=400)
+        self.assertFalse(response["ok"])
+        self.assertEqual(self.session.document_signature(), before)
+        self.assertEqual(before["backup_bytes_sha256"], saved_sha)
+        self.assertEqual(hashlib.sha256(self.backup.read_bytes()).hexdigest(), saved_sha)
+        self.assertIs(self.session.dag, dag)
+        self.assertIs(self.session.kinematics, assembly)
+        self.assertIs(assembly.model, model)
+        self.assertIs(assembly.stage, stage)
 
     def test_empty_unknown_inputs_and_free_flyer_grounding(self):
         self.assertEqual(self.request("/api/session")["kinematics"]["dof"]["total"], 6)
@@ -625,6 +649,291 @@ class F7AssemblySessionTests(unittest.TestCase):
         self.request("/api/assembly", {"action": "drive", "joint": "hinge", "start": 0, "end": 15, "steps": 2})
         self.assertAlmostEqual(self.session.assembly.joints["hinge"].target, 15)
         self.assertIsNone(self.session.kinematics)
+
+    def test_owner_and_typed_actions_share_one_scoped_authority(self):
+        self.kin("as_built", jid="joint", kind="revolute", parent="BASE", child="LINK",
+                 world_origin=viewer._kinematics.frame((7, 0, 0)))
+        self.session.capture_component({"id": "BASE", "name": "Owner base"})
+        self.session.capture_component({"id": "LINK", "name": "Owner link", "parent": "BASE",
+                                        "joint_id": "joint", "kind": "revolute", "upper": 60})
+        authority = self.session.assembly_authority
+        owner_alias = authority._scopes["owner"]["aliases"]["joints"]["joint"]
+        typed_alias = authority._scopes["kinematics"]["aliases"]["joints"]["joint"]
+        self.assertNotEqual(owner_alias, typed_alias)
+        self.assertIs(self.session.assembly.engine.canonical_engine, authority.engine)
+        self.assertIs(self.session.kinematics.canonical_engine, authority.engine)
+
+        self.session.assembly_action("set_q", {"joint": "joint", "value": 20})
+        self.kin("set_coordinates", jid="joint", coordinates={"angle": 35})
+        self.assertEqual(authority.engine.joints[owner_alias]["coordinates"]["angle"], 20)
+        self.assertEqual(authority.engine.joints[typed_alias]["coordinates"]["angle"], 35)
+        self.assertEqual(self.session.assembly.joints["joint"].target, 20)
+        authority.engine.set_coordinates(typed_alias, angle=45)
+        self.assertEqual(self.session.kinematics.snapshot()["joints"]["joint"]["coordinates"]["angle"], 45)
+        authority.engine.set_coordinates(owner_alias, angle=30)
+        self.assertEqual(self.session.assembly.joints["joint"].target, 30)
+
+        typed_before = self.session.kinematics.snapshot()
+        owner_before = self.session.assembly.snapshot()
+        owner_stage_text = self.session.assembly.stage.GetRootLayer().ExportToString()
+        canonical = authority.engine
+        model, data, stage = canonical.model, canonical.data, canonical.stage
+        canonical_usd = stage.GetRootLayer().ExportToString()
+        with self.assertRaises(viewer.JointError):
+            self.session.assembly_action("set_q", {"joint": "missing", "value": 61})
+        self.assertEqual(self.session.assembly.snapshot(), owner_before)
+        self.assertEqual(self.session.kinematics.snapshot(), typed_before)
+        self.assertIs(canonical.model, model)
+        self.assertIs(canonical.data, data)
+        self.assertIs(canonical.stage, stage)
+        self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_usd)
+        self.assertEqual(self.session.assembly.stage.GetRootLayer().ExportToString(), owner_stage_text)
+
+    def test_dual_namespace_lifecycle_roundtrip_preserves_authority_and_metadata(self):
+        self.kin("as_built", jid="joint", kind="planar", parent="BASE", child="LINK",
+                 world_origin=kernel.frame((7, 0, 0)))
+        self.kin("set_coordinates", jid="joint", coordinates={
+            "angle": 15, "slide_x": 4, "slide_y": 2,
+        })
+        self.kin("add_component", cid="FREE", pose=pose(45))
+        self.session.capture_component({"id": "BASE", "name": "Owner base"})
+        self.session.capture_component({"id": "LINK", "name": "Owner link", "parent": "BASE",
+                                        "joint_id": "joint", "kind": "planar"})
+        self.session.assembly_action("set_q", {
+            "joint": "joint", "value": 15, "slide": 4, "slide_y": 2,
+        })
+        authority = self.session.assembly_authority
+        engine = authority.engine
+        owner_definition = self.session.assembly.definition()
+        typed_definition = self.session.kinematics.definition()
+        typed_metadata = copy.deepcopy(self.session.kinematic_components)
+        dof = self.session.kinematics.dof_summary()
+        self.assertEqual(dof["joints"]["joint"], 3)
+        self.assertEqual(dof["total"], 9)
+        self.assertIn("FREE", typed_definition["components"])
+
+        saved = self.request("/api/document/save", {})
+        self.request("/api/document/open", {"document": saved})
+        self.assertIs(self.session.assembly_authority, authority)
+        self.assertIs(authority.engine, engine)
+        self.assertEqual(self.session.assembly.definition(), owner_definition)
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+        self.assertEqual(self.session.kinematic_components, typed_metadata)
+
+        moved = self.session.apply("translate", {"offset": [1, 0, 0]})
+        self.assertTrue(moved["ok"], moved.get("error"))
+        self.session.undo()
+        self.assertEqual(self.session.assembly.definition(), owner_definition)
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+        self.session.redo()
+        self.assertEqual(self.session.assembly.definition(), owner_definition)
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+
+        self.kin("set_coordinates", jid="joint", coordinates={"angle": 25})
+        self.session.recover_document()
+        self.assertIs(self.session.assembly_authority, authority)
+        self.assertIs(authority.engine, engine)
+        self.assertEqual(self.session.assembly.definition(), owner_definition)
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+        self.assertEqual(self.session.kinematic_components, typed_metadata)
+
+        absent = copy.deepcopy(saved)
+        absent.pop("kinematics")
+        absent, _ = viewer._encode_document(absent)
+        self.session.load_document(absent)
+        self.assertIsNone(self.session.kinematics)
+        self.assertNotIn("kinematics", authority._scopes)
+        self.assertIs(authority.engine, engine)
+        null_value = copy.deepcopy(saved)
+        null_value["kinematics"] = None
+        null_value, _ = viewer._encode_document(null_value)
+        with self.assertRaises(viewer.DocumentError):
+            self.session.load_document(null_value)
+        self.assertIsNone(self.session.kinematics)
+        self.assertIs(authority.engine, engine)
+        self.session.recover_document()
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+        self.assertIs(authority.engine, engine)
+
+    def test_async_geometry_rejection_restores_dual_namespace_authority_and_backup(self):
+        self.kin("as_built", jid="joint", kind="planar", parent="BASE", child="LINK",
+                 world_origin=kernel.frame((7, 0, 0)))
+        self.kin("set_coordinates", jid="joint", coordinates={
+            "angle": 15, "slide_x": 4, "slide_y": 2,
+        })
+        self.kin("add_component", cid="FREE", pose=pose(45))
+        self.session.capture_component({"id": "BASE", "name": "Owner base"})
+        self.session.capture_component({"id": "LINK", "name": "Owner link", "parent": "BASE",
+                                        "joint_id": "joint", "kind": "planar"})
+        self.session.assembly_action("set_q", {
+            "joint": "joint", "value": 15, "slide": 4, "slide_y": 2,
+        })
+        baseline_document = self.session.save_document()
+        self.session.save_document_to_backup()
+        baseline_backup = self.backup.read_bytes()
+
+        self.kin("set_coordinates", jid="joint", coordinates={
+            "angle": 35, "slide_x": 7, "slide_y": 5,
+        })
+        self.kin("move_component", cid="FREE", pose=pose(90))
+        self.session.assembly_action("set_q", {
+            "joint": "joint", "value": 40, "slide": 8, "slide_y": 6,
+        })
+        candidate_document = self.session.save_document()
+        self.session.load_document(baseline_document)
+
+        authority = self.session.assembly_authority
+        engine = authority.engine
+        owner_view, typed_view = self.session.assembly, self.session.kinematics
+        dag = self.session.dag
+        model, data, stage = engine.model, engine.data, engine.stage
+        owner_definition = owner_view.definition()
+        typed_definition = typed_view.definition()
+        owner_snapshot = owner_view.snapshot()
+        typed_snapshot = typed_view.snapshot()
+        usd = stage.GetRootLayer().ExportToString()
+
+        class DeferredVerification:
+            def __init__(self):
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def result(self):
+                self.started.set()
+                if not self.release.wait(5):
+                    return {"ok": False, "error": "verification test timed out"}
+                return {"ok": False, "error": "controlled asynchronous rejection"}
+
+        future = DeferredVerification()
+        original_fresh_dag = viewer._fresh_dag
+        fresh_dag_calls = 0
+
+        def mark_embedded(definitions, body_id=None, *, replay_artifact=None):
+            nonlocal fresh_dag_calls
+            candidate = original_fresh_dag(definitions, body_id, replay_artifact=replay_artifact)
+            fresh_dag_calls += 1
+            if fresh_dag_calls == 1:
+                candidate._restored_from_embed = True
+            return candidate
+
+        try:
+            with patch.object(viewer, "_fresh_dag", side_effect=mark_embedded), patch.object(
+                viewer._geometry_verification, "submit", return_value=future
+            ):
+                self.session.load_document(candidate_document)
+                self.assertTrue(future.started.wait(5), "asynchronous verifier did not start")
+                self.assertEqual(self.session.geometry_verification_status()["status"], "unverified")
+        finally:
+            future.release.set()
+
+        status = self.session.wait_for_geometry_verification(timeout=5)
+        self.assertEqual(status["status"], "rejected")
+        self.assertIn("controlled asynchronous rejection", status["error"])
+        self.assertIs(self.session.assembly_authority, authority)
+        self.assertIs(authority.engine, engine)
+        self.assertIs(self.session.assembly, owner_view)
+        self.assertIs(self.session.kinematics, typed_view)
+        self.assertIs(self.session.dag, dag)
+        self.assertEqual(owner_view.definition(), owner_definition)
+        self.assertEqual(typed_view.definition(), typed_definition)
+        self.assertEqual(owner_view.snapshot(), owner_snapshot)
+        self.assertEqual(typed_view.snapshot(), typed_snapshot)
+        self.assertIs(engine.model, model)
+        self.assertIs(engine.data, data)
+        self.assertIs(engine.stage, stage)
+        self.assertEqual(stage.GetRootLayer().ExportToString(), usd)
+        self.assertEqual(self.backup.read_bytes(), baseline_backup)
+
+    def test_owner_scope_removal_and_late_modeling_failure_preserve_typed_scope(self):
+        self.kin("as_built", jid="joint", kind="revolute", parent="BASE", child="LINK",
+                 world_origin=kernel.frame((7, 0, 0)))
+        self.session.capture_component({"id": "BASE", "name": "Owner base"})
+        self.session.capture_component({"id": "LINK", "name": "Owner link", "parent": "BASE",
+                                        "joint_id": "joint", "kind": "revolute"})
+        authority = self.session.assembly_authority
+        engine = authority.engine
+        typed_definition = self.session.kinematics.definition()
+        typed_snapshot = self.session.kinematics.snapshot()
+        owner_snapshot = self.session.assembly.snapshot()
+        model, data, stage = engine.model, engine.data, engine.stage
+        usd = stage.GetRootLayer().ExportToString()
+        with patch.object(self.session.dag, "rebuild", side_effect=RuntimeError("late rebuild failure")):
+            with self.assertRaisesRegex(RuntimeError, "late rebuild failure"):
+                self.session.replay()
+        self.assertIs(self.session.assembly_authority, authority)
+        self.assertIs(authority.engine, engine)
+        self.assertEqual(self.session.assembly.snapshot(), owner_snapshot)
+        self.assertEqual(self.session.kinematics.snapshot(), typed_snapshot)
+        self.assertIs(engine.model, model)
+        self.assertIs(engine.data, data)
+        self.assertIs(engine.stage, stage)
+        self.assertEqual(stage.GetRootLayer().ExportToString(), usd)
+
+        self.session.components = {"managed": {"history": [{
+            "id": "managed", "op": "native_extrude", "params": {"output_mode": "new_component"},
+        }]}}
+        self.session.component_bodies = {"managed": self.session.dag.body}
+        self.session._sync_native_components()
+        self.assertIsNone(self.session.assembly)
+        self.assertNotIn("owner", authority._scopes)
+        self.assertIn("kinematics", authority._scopes)
+        self.assertEqual(self.session.kinematics.definition(), typed_definition)
+        self.session.clear_assembly()
+        self.assertIs(self.session.assembly_authority, authority)
+        self.assertIs(authority.engine, engine)
+        self.assertEqual(authority._scopes, {})
+
+    def test_late_owner_payload_failures_restore_both_scopes_and_backup(self):
+        self.kin("as_built", jid="joint", kind="revolute", parent="BASE", child="LINK",
+                 world_origin=kernel.frame((7, 0, 0)))
+        self.session.capture_component({"id": "BASE", "name": "Owner base"})
+        self.session.capture_component({"id": "LINK", "name": "Owner link", "parent": "BASE",
+                                        "joint_id": "joint", "kind": "revolute"})
+        self.session.assembly_action("set_q", {"joint": "joint", "value": 15})
+        self.session.save_document_to_backup()
+
+        authority = self.session.assembly_authority
+        engine = authority.engine
+        owner_view, typed_view = self.session.assembly, self.session.kinematics
+        owner_definition = owner_view.definition()
+        typed_definition = typed_view.definition()
+        owner_snapshot = owner_view.snapshot()
+        typed_snapshot = typed_view.snapshot()
+        model, data, stage = engine.model, engine.data, engine.stage
+        usd = stage.GetRootLayer().ExportToString()
+        backup = self.backup.read_bytes()
+
+        def assert_preserved():
+            self.assertIs(self.session.assembly_authority, authority)
+            self.assertIs(authority.engine, engine)
+            self.assertIs(self.session.assembly, owner_view)
+            self.assertIs(self.session.kinematics, typed_view)
+            self.assertEqual(owner_view.definition(), owner_definition)
+            self.assertEqual(typed_view.definition(), typed_definition)
+            self.assertEqual(owner_view.snapshot(), owner_snapshot)
+            self.assertEqual(typed_view.snapshot(), typed_snapshot)
+            self.assertIs(engine.model, model)
+            self.assertIs(engine.data, data)
+            self.assertIs(engine.stage, stage)
+            self.assertEqual(stage.GetRootLayer().ExportToString(), usd)
+            self.assertEqual(self.backup.read_bytes(), backup)
+
+        late_failures = (
+            lambda: self.session.capture_component({
+                "id": "EXTRA", "name": "Extra", "parent": "BASE",
+                "joint_id": "extra_joint", "kind": "fixed",
+            }),
+            lambda: self.session.assembly_action("revolute", {}),
+            lambda: self.session.assembly_action("clear", {}),
+            lambda: self.session.assembly_action("set_q", {"joint": "joint", "value": 25}),
+        )
+        for operation in late_failures:
+            with self.subTest(operation=operation), patch.object(
+                self.session, "payload", side_effect=RuntimeError("late payload rejection")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "late payload rejection"):
+                    operation()
+            assert_preserved()
 
     def test_f7_fixture_replaces_only_kinematics_and_is_transactional(self):
         self.request("/api/assembly", {"action": "revolute"})
@@ -718,16 +1027,16 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(assembly.last_drive_stopped, before[3])
             self.assertEqual(assembly.usda(), before[4])
 
-        original_write = assembly._write_drive_target
+        original_replace = assembly._replace_engine_candidate
 
-        def fail_tip(joint):
-            if joint.id == "j3" and joint.target > 0:
+        def fail_tip(candidate):
+            original_replace(candidate)
+            if candidate.joints["j3"]["coordinates"]["angle"] > 0:
                 raise joints.JointError("injected linked drive failure")
-            return original_write(joint)
 
         for operation in (lambda: assembly.set_q("j1", 20.0), lambda: assembly.drive("j1", 0.0, 30.0, steps=1)):
             before = state()
-            with patch.object(assembly, "_write_drive_target", side_effect=fail_tip):
+            with patch.object(assembly, "_replace_engine_candidate", side_effect=fail_tip):
                 with self.assertRaises(joints.JointError):
                     operation()
             assert_state(before)
@@ -745,7 +1054,27 @@ class F7AssemblySessionTests(unittest.TestCase):
         assembly = joints.demo_revolute()
         before_definition, before_snapshot = assembly.definition(), assembly.snapshot()
         before_stage = assembly.stage
+        before_engine_stage = assembly.engine.stage
+        before_engine_usd = before_engine_stage.GetRootLayer().ExportToString()
+        before_stage_usd = before_stage.GetRootLayer().ExportToString()
         before_usd = assembly.usda()
+        before_prim = next(
+            prim for prim in before_stage.Traverse()
+            if prim.GetTypeName() == "PhysicsRevoluteJoint"
+        )
+        before_prim_drive = float(joints.UsdPhysics.DriveAPI(
+            before_prim, "angular"
+        ).GetTargetPositionAttr().Get())
+
+        def assert_held_prim():
+            self.assertTrue(before_prim)
+            self.assertAlmostEqual(
+                float(joints.UsdPhysics.DriveAPI(
+                    before_prim, "angular"
+                ).GetTargetPositionAttr().Get()),
+                before_prim_drive,
+            )
+
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "existing.usda"
             original = b"existing USD destination"
@@ -756,16 +1085,32 @@ class F7AssemblySessionTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), original)
             self.assertEqual(assembly.definition(), before_definition)
             self.assertEqual(assembly.snapshot(), before_snapshot)
+            self.assertIs(assembly.engine.stage, before_engine_stage)
+            self.assertEqual(
+                assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
+            )
             self.assertIs(assembly.stage, before_stage)
+            self.assertEqual(
+                assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
+            )
             self.assertEqual(assembly.usda(), before_usd)
+            assert_held_prim()
             with patch.object(joints.os, "replace", side_effect=OSError("injected write failure")):
                 with self.assertRaises(OSError):
                     assembly.export_usd(destination)
             self.assertEqual(destination.read_bytes(), original)
             self.assertEqual(assembly.definition(), before_definition)
             self.assertEqual(assembly.snapshot(), before_snapshot)
+            self.assertIs(assembly.engine.stage, before_engine_stage)
+            self.assertEqual(
+                assembly.engine.stage.GetRootLayer().ExportToString(), before_engine_usd
+            )
             self.assertIs(assembly.stage, before_stage)
+            self.assertEqual(
+                assembly.stage.GetRootLayer().ExportToString(), before_stage_usd
+            )
             self.assertEqual(assembly.usda(), before_usd)
+            assert_held_prim()
 
 
 if __name__ == "__main__":
