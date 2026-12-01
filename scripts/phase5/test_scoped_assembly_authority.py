@@ -71,6 +71,37 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.first_bodies = dict(self.first_bodies)
         self.second_bodies = dict(self.second_bodies)
 
+    def test_scope_adapter_reads_do_not_rebuild_and_are_detached(self):
+        owner_aliases = self.authority.import_scope("owner", self.first_definition, self.first_bodies)
+        forest_aliases = self.authority.import_scope("forest", self.second_definition, self.second_bodies)
+        self.assertNotEqual(owner_aliases["components"]["BASE"], forest_aliases["components"]["BASE"])
+        self.assertNotEqual(owner_aliases["joints"]["joint"], forest_aliases["joints"]["joint"])
+
+        adapters = {
+            "owner": self.authority.adapter("owner"),
+            "forest": self.authority.adapter("forest"),
+        }
+        expected = {scope: self.authority.project_scope(scope) for scope in adapters}
+        fields = (
+            "components", "origins", "joints", "groups", "links",
+            "constraints", "bodies", "contacts",
+        )
+        with patch.object(self.authority, "project_scope", side_effect=AssertionError("full scope projection")):
+            with patch.object(type(adapters["owner"]), "_candidate", side_effect=AssertionError("candidate rebuild")):
+                views = {
+                    scope: {name: getattr(adapter, name) for name in fields}
+                    for scope, adapter in adapters.items()
+                }
+        for scope in adapters:
+            definition, bodies = expected[scope]
+            for name in fields:
+                self.assertEqual(views[scope][name], bodies if name == "bodies" else definition[name])
+            views[scope]["components"]["BASE"]["grounded"] = not definition["components"]["BASE"]["grounded"]
+            self.assertEqual(
+                self.authority.project_scope(scope)[0]["components"]["BASE"]["grounded"],
+                definition["components"]["BASE"]["grounded"],
+            )
+
     def test_overlapping_scopes_roundtrip_all_graph_references_and_metadata(self):
         first_metadata = {"sources": [{"id": "BASE", "material": "steel"}], "tag": "owner"}
         second_metadata = {"sources": [{"id": "BASE", "material": "aluminum"}], "tag": "forest"}
@@ -277,8 +308,9 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         canonical = authority.engine
         owner_q = owner.q.tolist()
         owner.bind_scoped_authority(authority, "owner")
+        owner_adapter = owner.engine
         typed = authority.adapter("forest")
-        self.assertIs(owner.engine.canonical_engine, canonical)
+        self.assertIs(owner_adapter.canonical_engine, canonical)
         self.assertIs(typed.canonical_engine, canonical)
         self.assertEqual(owner.q.tolist(), owner_q)
         self.assertEqual(typed.q.tolist(), forest.q.tolist())
@@ -317,6 +349,8 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertEqual(owner_result["q"], owner.q.tolist())
         self.assertEqual(canonical.joints[owner_aliases["joints"]["joint"]]["coordinates"]["angle"], 25)
         self.assertEqual(typed.snapshot()["joints"]["joint"]["coordinates"]["angle"], 5)
+        self.assertEqual(owner_adapter.joints["joint"]["coordinates"]["angle"], 25)
+        self.assertEqual(typed.joints["joint"]["coordinates"]["angle"], 5)
 
         self.assertIsNone(typed.set_coordinates("joint", angle=40))
         typed_result = typed.snapshot()
@@ -324,11 +358,17 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         self.assertEqual(len(typed_result["q"]), len(forest.q))
         self.assertEqual(canonical.joints[forest_aliases["joints"]["joint"]]["coordinates"]["angle"], 40)
         self.assertEqual(owner.joints["joint"].target, 25)
+        self.assertEqual(typed.joints["joint"]["coordinates"]["angle"], 40)
+        self.assertEqual(owner_adapter.joints["joint"]["coordinates"]["angle"], 25)
 
         canonical.set_coordinates(forest_aliases["joints"]["joint"], angle=55)
         self.assertEqual(typed.snapshot()["joints"]["joint"]["coordinates"]["angle"], 55)
+        self.assertEqual(typed.joints["joint"]["coordinates"]["angle"], 55)
+        self.assertEqual(typed.components, authority.project_scope("forest")[0]["components"])
         canonical.set_coordinates(owner_aliases["joints"]["joint"], angle=32)
         self.assertEqual(owner.joints["joint"].target, 32)
+        self.assertEqual(owner_adapter.joints["joint"]["coordinates"]["angle"], 32)
+        self.assertEqual(owner_adapter.components, authority.project_scope("owner")[0]["components"])
 
         owner_stage = owner.author_usd()
         canonical_stage = canonical.stage
@@ -336,6 +376,10 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
         canonical_stage_text = canonical_stage.GetRootLayer().ExportToString()
         owner_before = owner.snapshot()
         forest_before = typed.snapshot()
+        owner_components_before = owner_adapter.components
+        owner_joints_before = owner_adapter.joints
+        forest_components_before = typed.components
+        forest_joints_before = typed.joints
         with self.assertRaises(owner_api.JointError):
             owner.drive_sequence([
                 {"joint": "joint", "start": 0, "end": 20, "steps": 1},
@@ -343,6 +387,10 @@ class ScopedAssemblyAuthorityTests(unittest.TestCase):
             ])
         self.assertEqual(owner.snapshot(), owner_before)
         self.assertEqual(typed.snapshot(), forest_before)
+        self.assertEqual(owner_adapter.components, owner_components_before)
+        self.assertEqual(owner_adapter.joints, owner_joints_before)
+        self.assertEqual(typed.components, forest_components_before)
+        self.assertEqual(typed.joints, forest_joints_before)
         self.assertIs(owner.stage, owner_stage)
         self.assertEqual(owner.stage.GetRootLayer().ExportToString(), owner_stage_text)
         self.assertEqual(canonical.stage.GetRootLayer().ExportToString(), canonical_stage_text)

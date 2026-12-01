@@ -37,13 +37,15 @@ test("mesh import reasons translate recursively and preserve unknown diagnostics
   vm.runInContext([declaration(indexSource, "function localized(key, params = {}) {"),
     declaration(indexSource, "function meshImportReason(message) {"),
     declaration(indexSource, "function setText(element, key, params = {}) {")].join("\n"), context);
-  context.setText(status,"workbench.mesh_import_failed",{
-    reason:context.meshImportReason("supported mesh formats are STL, OBJ, and 3MF"),
-  });
-  for (const locale of ["en","zh-TW","en"]) {
-    ui.setLocale(locale);
-    assert.equal(status.textContent,ui.t("workbench.mesh_import_failed",{reason:{$message:"workbench.mesh_supported_formats"}}));
-    if (locale === "zh-TW") assert.doesNotMatch(status.textContent,/supported mesh formats/);
+  for (const [diagnostic, en, zh] of [
+    ["supported mesh formats are STL, OBJ, and 3MF", "Supported mesh formats are STL, OBJ, and 3MF.", "支援的網格格式為 STL、OBJ 與 3MF。"],
+    ["select mm, cm, m, in, ft, or file units for a 3MF", "Choose mm, cm, m, in, or ft. Only 3MF files support file units.", "請選擇 mm、cm、m、in 或 ft。只有 3MF 檔案支援使用檔案單位。"],
+  ]) {
+    context.setText(status,"workbench.mesh_import_failed",{reason:context.meshImportReason(diagnostic)});
+    for (const locale of ["en","zh-TW","en"]) {
+      ui.setLocale(locale);
+      assert.equal(status.textContent, locale==="en" ? "Mesh import failed: "+en : "網格匯入失敗："+zh);
+    }
   }
   for (const reason of ["", "Unexpected facet 42", undefined]) assert.equal(context.meshImportReason(reason),reason);
 });

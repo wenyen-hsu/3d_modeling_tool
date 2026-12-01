@@ -210,6 +210,138 @@ class OwnerAssemblyFacadeTests(unittest.TestCase):
         self.assertEqual(self.assembly.engine.links, before["links"])
         self.assertEqual(self.assembly.q.tolist(), before["q"].tolist())
 
+    def test_joint_bound_properties_clear_set_validate_and_roll_back(self):
+        joint = self.assembly.joints["follower"]
+        owner_stage = self.assembly.author_usd()
+
+        self.assembly.set_limits("follower", lower=None)
+        self.assertEqual((joint.lower, joint.upper), (-10.0, 45.0))
+        self.assembly.set_limits("follower", upper=None)
+        self.assertEqual((joint.lower, joint.upper), (-10.0, 45.0))
+
+        joint.lower = None
+        self.assertEqual((joint.lower, joint.upper), (None, 45.0))
+        self.assertEqual(self.assembly.engine.joints["follower"]["limits"]["angle"], [None, 45.0])
+        self.assertIs(self.assembly.stage, owner_stage)
+        joint.lower = -20.0
+        joint.upper = None
+        self.assertEqual((joint.lower, joint.upper), (-20.0, None))
+        joint.upper = 45.0
+        self.assertEqual((joint.lower, joint.upper), (-20.0, 45.0))
+
+        for side, value in (("lower", float("nan")), ("upper", float("inf")),
+                            ("lower", 50.0), ("upper", -21.0)):
+            before = (joint.lower, joint.upper)
+            with self.subTest(side=side, value=value), self.assertRaises(JOINTS.JointError):
+                setattr(joint, side, value)
+            self.assertEqual((joint.lower, joint.upper), before)
+
+        before_limits = (joint.lower, joint.upper)
+        engine_stage = self.assembly.engine.stage
+        engine_state = self.assembly.engine.__dict__.copy()
+        engine_text = engine_stage.GetRootLayer().ExportToString()
+        owner_text = owner_stage.GetRootLayer().ExportToString()
+        original = self.assembly._replace_engine_candidate
+
+        def fail_after_commit(candidate):
+            original(candidate)
+            raise JOINTS.JointError("late property limit commit failure")
+
+        self.assembly._replace_engine_candidate = fail_after_commit
+        try:
+            with self.assertRaises(JOINTS.JointError):
+                joint.lower = None
+        finally:
+            del self.assembly._replace_engine_candidate
+
+        self.assertEqual((joint.lower, joint.upper), before_limits)
+        self.assertIs(self.assembly.engine.stage, engine_stage)
+        self.assertEqual(engine_stage.GetRootLayer().ExportToString(), engine_text)
+        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), owner_text)
+        self.assertIs(self.assembly.stage, owner_stage)
+        for key, value in engine_state.items():
+            self.assertIs(self.assembly.engine.__dict__[key], value)
+
+    def test_motion_link_property_assignment_replaces_and_rolls_back(self):
+        self.assembly.add_motion_link("driver", "follower", 2.0, offset=3.0)
+        assigned = copy.deepcopy(self.assembly.motion_links)
+        owner_stage = self.assembly.stage
+
+        self.assembly.motion_links = []
+        self.assertEqual(self.assembly.motion_links, [])
+        self.assertEqual(self.assembly.engine.links, {})
+        self.assertIs(self.assembly.stage, owner_stage)
+
+        self.assembly.motion_links = assigned
+        self.assertEqual(self.assembly.motion_links, assigned)
+        before_text = owner_stage.GetRootLayer().ExportToString()
+        before_links = copy.deepcopy(self.assembly.engine.links)
+        with self.assertRaises(JOINTS.JointError):
+            self.assembly.motion_links = [{"driver": "driver", "driven": "driver"}]
+        self.assertEqual(self.assembly.motion_links, assigned)
+        self.assertEqual(self.assembly.engine.links, before_links)
+        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), before_text)
+
+    def test_motion_link_replacement_preserves_typed_scope_and_rolls_back_late(self):
+        self.assembly.add_motion_link("driver", "follower", 1.5, offset=2.0)
+        body = JOINTS._safe.box((0.0, 0.0, 0.0), 1.0, 1.0, 1.0)
+        typed_source = KINEMATICS.Assembly("typed link scope")
+        typed_source.add_component("root", body, grounded=True)
+        typed_source.add_component("driver_part", body)
+        typed_source.add_component("target_part", body)
+        typed_source.as_built(
+            "typed_driver", "revolute", "root", "driver_part", KINEMATICS.frame((1, 0, 0))
+        )
+        typed_source.as_built(
+            "typed_target", "revolute", "root", "target_part", KINEMATICS.frame((2, 0, 0))
+        )
+        typed_source.add_motion_link("typed_motion", "typed_driver", "typed_target", -2.0, offset=1.0)
+
+        authority = KINEMATICS.ScopedAssemblyAuthority(KINEMATICS.Assembly("mixed links"))
+        authority.import_owner_scope("owner", self.assembly)
+        authority.import_scope("typed", typed_source.definition(), dict(typed_source.bodies))
+        self.assembly.bind_scoped_authority(authority, "owner")
+        typed = authority.adapter("typed")
+        typed_links = copy.deepcopy(typed.definition()["links"])
+        self.assertIn("typed_motion", typed_links)
+
+        replacement = [{"driver": "driver", "driven": "compound", "ratio": 1.25, "offset": -1.0}]
+        self.assembly.motion_links = replacement
+        self.assertEqual(self.assembly.motion_links, replacement)
+        self.assertEqual(typed.definition()["links"], typed_links)
+
+        self.assembly.motion_links = []
+        self.assertEqual(self.assembly.motion_links, [])
+        self.assertEqual(typed.definition()["links"], typed_links)
+        self.assembly.motion_links = replacement
+
+        owner_stage = self.assembly.author_usd()
+        owner_text = owner_stage.GetRootLayer().ExportToString()
+        canonical_stage = authority.engine.stage
+        canonical_text = canonical_stage.GetRootLayer().ExportToString()
+        owner_links = copy.deepcopy(self.assembly.motion_links)
+        typed_snapshot = typed.snapshot()
+        original = self.assembly._replace_engine_candidate
+
+        def fail_after_commit(candidate):
+            original(candidate)
+            raise JOINTS.JointError("late motion-link replacement failure")
+
+        self.assembly._replace_engine_candidate = fail_after_commit
+        try:
+            with self.assertRaises(JOINTS.JointError):
+                self.assembly.motion_links = []
+        finally:
+            del self.assembly._replace_engine_candidate
+
+        self.assertEqual(self.assembly.motion_links, owner_links)
+        self.assertEqual(typed.definition()["links"], typed_links)
+        self.assertEqual(typed.snapshot(), typed_snapshot)
+        self.assertIs(self.assembly.stage, owner_stage)
+        self.assertEqual(owner_stage.GetRootLayer().ExportToString(), owner_text)
+        self.assertIs(authority.engine.stage, canonical_stage)
+        self.assertEqual(authority.engine.stage.GetRootLayer().ExportToString(), canonical_text)
+
     def test_owner_q_layout_preserves_fixed_slots_compound_indices_and_planar_y(self):
         assembly = JOINTS.Assembly("owner q layout")
         body = JOINTS._safe.box((0.0, 0.0, 0.0), 1.0, 1.0, 1.0)

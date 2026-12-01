@@ -886,7 +886,7 @@
         <div id="mesh-body-list" class="body-list mesh-body-list" aria-live="polite"></div>
         <button id="insert-mesh" type="button" data-command-ids="CMD-SU-SURFACE-FORM-MESH-MESH-INSERT CMD-AS-CMDP-AS-ASSEMBLIES-INSPECTION-EXCHANGE-INSERT-TOOLS-SUPPLIER-CONTENT-INSERT-MESH"><span data-i18n="workbench.insert_mesh">Insert Mesh</span></button>
         <input id="mesh-file-input" type="file" accept=".stl,.obj,.3mf,model/stl,model/obj,model/3mf" hidden />
-        <label><span data-i18n="workbench.mesh_units">Units</span><select id="mesh-units"><option value="mm">mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option><option value="file" data-i18n-option="workbench.mesh_file_units">Use 3MF file units</option></select></label>
+        <label><span data-i18n="workbench.mesh_units">Units</span><select id="mesh-units"><option value="" disabled hidden data-i18n-option="workbench.mesh_choose_units">Choose units</option><option value="mm" selected>mm</option><option value="cm">cm</option><option value="m">m</option><option value="in">in</option><option value="ft">ft</option><option id="mesh-use-file-units" value="file" data-i18n-option="workbench.mesh_file_units">Use 3MF file units</option></select></label>
         <label><span data-i18n="workbench.mesh_scale">Scale</span><input id="mesh-scale" type="number" min="0.000001" max="1000000" step="any" value="1" /></label>
         <span id="mesh-import-file"></span>
         <button id="mesh-import-apply" type="button" disabled><span data-i18n="workbench.mesh_import_apply">Import selected mesh</span></button>
@@ -1804,8 +1804,9 @@
     }
 
     function meshImportReason(message) {
-      return message === "supported mesh formats are STL, OBJ, and 3MF"
-        ? localized("workbench.mesh_supported_formats") : message;
+      if (message === "supported mesh formats are STL, OBJ, and 3MF") return localized("workbench.mesh_supported_formats");
+      if (message === "select mm, cm, m, in, ft, or file units for a 3MF") return localized("workbench.mesh_invalid_units");
+      return message;
     }
 
     function renderInterferenceResult() {
@@ -6352,6 +6353,7 @@
     async function insertMeshFile(file) {
       if (!file || workbenchBusy) return;
       const units = document.getElementById("mesh-units").value;
+      if (!units) return;
       const scale = document.getElementById("mesh-scale").value;
       setMeshImportStatus("workbench.mesh_uploading");
       setWorkbenchBusy(true);
@@ -6380,6 +6382,7 @@
         setWorkbenchBusy(false);
         document.getElementById("mesh-file-input").value = "";
         document.getElementById("mesh-import-file").textContent = "";
+        document.getElementById("mesh-use-file-units").disabled = false;
         document.getElementById("mesh-import-apply").disabled = true;
       }
     }
@@ -6387,11 +6390,17 @@
     document.getElementById("insert-mesh").addEventListener("click", () => {
       document.getElementById("mesh-file-input").click();
     });
-    document.getElementById("mesh-file-input").addEventListener("change", (event) => {
-      const file = event.target.files && event.target.files[0];
+    function updateMeshImportSelection() {
+      const file = document.getElementById("mesh-file-input").files?.[0];
+      const units = document.getElementById("mesh-units");
+      const fileUnits = document.getElementById("mesh-use-file-units");
+      fileUnits.disabled = !!file && !/\.3mf$/i.test(file.name);
+      if (fileUnits.disabled && units.value === "file") units.value = "";
       document.getElementById("mesh-import-file").textContent = file ? file.name : "";
-      document.getElementById("mesh-import-apply").disabled = !file;
-    });
+      document.getElementById("mesh-import-apply").disabled = workbenchBusy || !file || !units.value;
+    }
+    document.getElementById("mesh-file-input").addEventListener("change", updateMeshImportSelection);
+    document.getElementById("mesh-units").addEventListener("change", updateMeshImportSelection);
     document.getElementById("mesh-import-apply").addEventListener("click", () => {
       const input = document.getElementById("mesh-file-input");
       return insertMeshFile(input.files && input.files[0]);

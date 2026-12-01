@@ -596,7 +596,7 @@ class _JointProjection:
         key = "distance" if self.kind == "prismatic" else "angle"
         return self._raw()["limits"].get(key, [None, None])[0]
     @lower.setter
-    def lower(self, value): self._assembly.set_limits(self.id, lower=value)
+    def lower(self, value): self._assembly.set_joint_limit(self.id, "lower", value)
     @property
     def upper(self):
         if self.kind in ("fixed", "spherical"):
@@ -604,7 +604,7 @@ class _JointProjection:
         key = "distance" if self.kind == "prismatic" else "angle"
         return self._raw()["limits"].get(key, [None, None])[1]
     @upper.setter
-    def upper(self, value): self._assembly.set_limits(self.id, upper=value)
+    def upper(self, value): self._assembly.set_joint_limit(self.id, "upper", value)
     @property
     def target(self):
         coords = self._raw()["coordinates"]
@@ -755,6 +755,10 @@ class Assembly:
              "ratio": row["ratio"], "offset": row["offset"]}
             for row in self._engine.links.values()
         ]
+
+    @motion_links.setter
+    def motion_links(self, links):
+        self.replace_motion_links(links)
 
     @property
     def model(self): return self._engine.model
@@ -1168,12 +1172,30 @@ class Assembly:
             raise JointError(f"unknown joint {jid!r}")
         if joint.kind == "fixed":
             raise JointError("rigid joint has no limits")
+        old_lower, old_upper = self.joint_limits(jid)
+        new_lower = old_lower if lower is None else _finite_number(lower, "joint lower limit")
+        new_upper = old_upper if upper is None else _finite_number(upper, "joint upper limit")
+        return self._set_joint_limits(jid, joint, new_lower, new_upper)
+
+    @_transactional_mutation
+    def set_joint_limit(self, jid, side, value):
+        joint = self.joints.get(jid)
+        if joint is None:
+            raise JointError(f"unknown joint {jid!r}")
+        if joint.kind == "fixed":
+            raise JointError("rigid joint has no limits")
+        if side not in ("lower", "upper"):
+            raise JointError("joint limit side must be lower or upper")
+        current_lower, current_upper = self.joint_limits(jid)
+        bound = None if value is None else _finite_number(value, f"joint {side} limit")
+        new_lower = bound if side == "lower" else current_lower
+        new_upper = bound if side == "upper" else current_upper
+        return self._set_joint_limits(jid, joint, new_lower, new_upper)
+
+    def _set_joint_limits(self, jid, joint, new_lower, new_upper):
+        if new_lower is not None and new_upper is not None and new_lower > new_upper:
+            raise JointError(f"joint {jid} lower > upper")
         if joint.kind == "spherical":
-            old_lower, old_upper = joint.lower, joint.upper
-            new_lower = old_lower if lower is None else _finite_number(lower, "joint lower limit")
-            new_upper = old_upper if upper is None else _finite_number(upper, "joint upper limit")
-            if new_lower is not None and new_upper is not None and new_lower > new_upper:
-                raise JointError(f"joint {jid} lower > upper")
             candidate = self._engine._candidate()
             raw = candidate.joints[jid]
             raw["coordinates"]["rz"] = 0.0
@@ -1184,11 +1206,6 @@ class Assembly:
             candidate._rebuild()
             self._commit(candidate)
             return self.snapshot()
-        old_lower, old_upper = self._limit(jid)
-        new_lower = old_lower if lower is None else _finite_number(lower, "joint lower limit")
-        new_upper = old_upper if upper is None else _finite_number(upper, "joint upper limit")
-        if new_lower is not None and new_upper is not None and new_lower > new_upper:
-            raise JointError(f"joint {jid} lower > upper")
         candidate = self._engine._candidate()
         raw = candidate.joints[jid]
         coordinate = "distance" if raw["kind"] == "prismatic" else "angle"
@@ -1296,19 +1313,49 @@ class Assembly:
         return self.snapshot()
 
     def add_motion_link(self, driver, driven, ratio=1.0, *, offset=0.0):
-        if driver not in self._engine.joints or driven not in self._engine.joints:
+        candidate = self._engine._candidate()
+        self._add_owner_motion_link_candidate(candidate, driver, driven, ratio, offset)
+        candidate._rebuild()
+        self._commit(candidate)
+        return next(dict(link) for link in self.motion_links if link["driven"] == driven)
+
+    @_transactional_mutation
+    def replace_motion_links(self, links):
+        if not isinstance(links, (list, tuple)):
+            raise JointError("motion links must be a list or tuple")
+        candidate = self._engine._candidate()
+        candidate.links.clear()
+        for link in links:
+            if type(link) is not dict or set(link) - {"driver", "driven", "ratio", "offset"}:
+                raise JointError("motion link state is invalid")
+            self._add_owner_motion_link_candidate(
+                candidate,
+                link.get("driver"),
+                link.get("driven"),
+                ratio=link.get("ratio", 1.0),
+                offset=link.get("offset", 0.0),
+            )
+        candidate._rebuild()
+        self._commit(candidate)
+        return self.motion_links
+
+    def _add_owner_motion_link_candidate(self, candidate, driver, driven, ratio, offset):
+        if (not isinstance(driver, str) or not isinstance(driven, str)
+                or driver not in candidate.joints or driven not in candidate.joints):
             raise JointError("motion link needs existing driver and driven joints")
-        source, target = self.joints[driver], self.joints[driven]
-        if driver == driven or source.kind in ("fixed", "spherical") or target.kind in ("fixed", "spherical"):
+        source, target = candidate.joints[driver], candidate.joints[driven]
+        if (driver == driven or source["kind"] in ("fixed", "spherical")
+                or target["kind"] in ("fixed", "spherical")):
             raise JointError("motion link needs distinct non-rigid scalar joints")
         ratio = _finite_number(ratio, "motion-link ratio")
         offset = _finite_number(offset, "motion-link offset")
-        links = self.motion_links
-        if any(link["driven"] == driven for link in links):
+        if any(link["target"] == driven for link in candidate.links.values()):
             raise JointError(f"joint {driven!r} already has a motion link")
         graph = {}
-        for link in [*links, {"driver": driver, "driven": driven}]:
-            graph.setdefault(link["driver"], []).append(link["driven"])
+        for link in candidate.links.values():
+            graph.setdefault(link["source"], []).append(link["target"])
+        graph.setdefault(driver, []).append(driven)
+
         def reaches(start, goal, seen=None):
             seen = set() if seen is None else seen
             if start == goal:
@@ -1317,20 +1364,17 @@ class Assembly:
                 return False
             seen.add(start)
             return any(reaches(child, goal, seen) for child in graph.get(start, ()))
+
         if reaches(driven, driver):
             raise JointError("motion link would cycle")
         token = hashlib.sha256(f"{driver}\0{driven}".encode()).hexdigest()[:20]
         lid = f"owner_link_{token}"
-        coordinate = lambda item: "distance" if item.kind == "prismatic" else "angle"
-        candidate = self._engine._candidate()
+        coordinate = lambda item: "distance" if item["kind"] == "prismatic" else "angle"
         candidate.links[lid] = {
             "source": driver, "target": driven, "ratio": ratio, "offset": offset,
             "source_coordinate": coordinate(source), "target_coordinate": coordinate(target),
             "owner_compatible_clamp": True,
         }
-        candidate._rebuild()
-        self._commit(candidate)
-        return dict(self.motion_links[-1])
 
     def _apply_motion_links(self, source_jid, visiting=None):
         if source_jid in self._engine.joints:

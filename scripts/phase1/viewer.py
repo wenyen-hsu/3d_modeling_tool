@@ -5583,43 +5583,54 @@ def check_interference() -> int:
                     raise AssertionError(f"unexpected joint error for {joint}: {exc}") from exc
             else:
                 raise AssertionError(f"invalid joint {joint!r} was accepted")
-        original_limits = (invalid.assembly.joints["travel"].lower, invalid.assembly.joints["travel"].upper)
-        invalid.assembly.joints["travel"].lower = None
+        joint = invalid.assembly.joints["travel"]
+        original_limits = (joint.lower, joint.upper)
+        joint.lower = None
         try:
             invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
         except JointError:
             pass
         else:
-            raise AssertionError("missing joint limits were accepted")
-        invalid.assembly.joints["travel"].lower = 2.0
-        invalid.assembly.joints["travel"].upper = 0.0
+            raise AssertionError("missing lower joint limit was accepted")
+        joint.lower = original_limits[0]
+        joint.upper = None
         try:
             invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
+        except JointError:
+            pass
+        else:
+            raise AssertionError("missing upper joint limit was accepted")
+        joint.upper = original_limits[1]
+        joint.lower = original_limits[1]
+        try:
+            joint.upper = original_limits[0]
         except JointError:
             pass
         else:
             raise AssertionError("reversed joint limits were accepted")
-        invalid.assembly.joints["travel"].lower = float("nan")
-        invalid.assembly.joints["travel"].upper = 2.0
-        try:
-            invalid.assembly_action("check_interference", {"joint": "travel", "samples": 3})
-        except JointError:
-            pass
-        else:
-            raise AssertionError("non-finite joint limits were accepted")
-        invalid.assembly.joints["travel"].lower = -1.7e308
-        invalid.assembly.joints["travel"].upper = 1.7e308
+        joint.lower = original_limits[0]
+        for side, value in (("lower", float("nan")), ("upper", float("inf"))):
+            try:
+                setattr(joint, side, value)
+            except JointError:
+                pass
+            else:
+                raise AssertionError("non-finite joint limits were accepted")
+        joint.lower = -1.7e308
+        joint.upper = 1.7e308
         try:
             invalid.assembly_action("check_interference", {"joint": "travel", "samples": 2})
         except JointError:
             pass
         else:
             raise AssertionError("unrepresentable sample spacing was accepted")
-        invalid.assembly.joints["travel"].lower, invalid.assembly.joints["travel"].upper = original_limits
+        joint.lower, joint.upper = original_limits
 
         budget = make_session()
         for index in range(47):
-            budget.assembly.parts[f"unused_{index}"] = None
+            part_id = f"unused_{index}"
+            budget.assembly.add_part(part_id, body=None, mesh={})
+            budget.component_bodies[part_id] = None
         budget_safe = budget.dag.safe
         original_validate = budget_safe.validate_native_solid
         kernel_called = False

@@ -1489,70 +1489,96 @@ class ScopedAssemblyAuthority:
         return mapped, internal_names
 
     @classmethod
-    def _unmap_definition(cls, definition, aliases, name, orders, internal_names):
+    def _unmap_definition(cls, definition, aliases, name, orders, internal_names, only=None):
+        if only is not None and only not in (*cls._KINDS, "contacts"):
+            raise ValueError(f"invalid scoped projection field {only!r}")
+        reverse_kinds = {
+            None: cls._KINDS,
+            "components": ("components",),
+            "origins": ("components",),
+            "joints": ("components", "origins"),
+            "groups": ("components", "joints"),
+            "links": ("joints",),
+            "constraints": ("components",),
+            "contacts": ("components",),
+        }[only]
         reverse = {kind: {internal: old for old, internal in aliases[kind].items()}
-                   for kind in cls._KINDS}
+                   for kind in reverse_kinds}
         projected = {"name": name}
-        components = {}
-        for old in orders["components"]:
-            internal = aliases["components"][old]
-            row = copy.deepcopy(definition["components"][internal])
-            if row.get("kind") == "internal" and row["parent"] != "ROOT":
+        if only in (None, "components"):
+            components = {}
+            for old in orders["components"]:
+                internal = aliases["components"][old]
+                row = copy.deepcopy(definition["components"][internal])
+                if row.get("kind") == "internal" and row["parent"] != "ROOT":
+                    row["parent"] = reverse["components"][row["parent"]]
+                if row.get("kind") == "internal":
+                    row["name"] = internal_names[old]
+                components[old] = row
+            cls._component_paths(components)
+            projected["components"] = components
+
+        if only in (None, "origins"):
+            origins = {}
+            for old in orders["origins"]:
+                internal = aliases["origins"][old]
+                row = copy.deepcopy(definition["origins"][internal])
+                row["component"] = reverse["components"][row["component"]]
+                origins[old] = row
+            projected["origins"] = origins
+
+        if only in (None, "joints"):
+            joints = {}
+            for old in orders["joints"]:
+                internal = aliases["joints"][old]
+                row = copy.deepcopy(definition["joints"][internal])
                 row["parent"] = reverse["components"][row["parent"]]
-            if row.get("kind") == "internal":
-                row["name"] = internal_names[old]
-            components[old] = row
-        cls._component_paths(components)
+                row["child"] = reverse["components"][row["child"]]
+                row["parent_origin"] = reverse["origins"][row["parent_origin"]]
+                row["child_origin"] = reverse["origins"][row["child_origin"]]
+                joints[old] = row
+            projected["joints"] = joints
 
-        origins = {}
-        for old in orders["origins"]:
-            internal = aliases["origins"][old]
-            row = copy.deepcopy(definition["origins"][internal])
-            row["component"] = reverse["components"][row["component"]]
-            origins[old] = row
+        if only in (None, "groups"):
+            groups = {}
+            for old in orders["groups"]:
+                internal = aliases["groups"][old]
+                row = copy.deepcopy(definition["groups"][internal])
+                row["members"] = [reverse["components"][cid] for cid in row["members"]]
+                row["leader"] = reverse["components"][row["leader"]]
+                row["joints"] = [reverse["joints"][jid] for jid in row["joints"]]
+                groups[old] = row
+            projected["groups"] = groups
 
-        joints = {}
-        for old in orders["joints"]:
-            internal = aliases["joints"][old]
-            row = copy.deepcopy(definition["joints"][internal])
-            row["parent"] = reverse["components"][row["parent"]]
-            row["child"] = reverse["components"][row["child"]]
-            row["parent_origin"] = reverse["origins"][row["parent_origin"]]
-            row["child_origin"] = reverse["origins"][row["child_origin"]]
-            joints[old] = row
+        if only in (None, "links"):
+            links = {}
+            for old in orders["links"]:
+                internal = aliases["links"][old]
+                row = copy.deepcopy(definition["links"][internal])
+                row["source"] = reverse["joints"][row["source"]]
+                row["target"] = reverse["joints"][row["target"]]
+                links[old] = row
+            projected["links"] = links
 
-        groups = {}
-        for old in orders["groups"]:
-            internal = aliases["groups"][old]
-            row = copy.deepcopy(definition["groups"][internal])
-            row["members"] = [reverse["components"][cid] for cid in row["members"]]
-            row["leader"] = reverse["components"][row["leader"]]
-            row["joints"] = [reverse["joints"][jid] for jid in row["joints"]]
-            groups[old] = row
+        if only in (None, "constraints"):
+            constraints = {}
+            for old in orders["constraints"]:
+                internal = aliases["constraints"][old]
+                row = copy.deepcopy(definition["constraints"][internal])
+                row["parent"] = reverse["components"][row["parent"]]
+                row["child"] = reverse["components"][row["child"]]
+                constraints[old] = row
+            projected["constraints"] = constraints
 
-        links = {}
-        for old in orders["links"]:
-            internal = aliases["links"][old]
-            row = copy.deepcopy(definition["links"][internal])
-            row["source"] = reverse["joints"][row["source"]]
-            row["target"] = reverse["joints"][row["target"]]
-            links[old] = row
+        if only in (None, "contacts"):
+            selected = set(aliases["components"].values())
+            actual_contacts = {tuple(pair) for pair in definition["contacts"] if set(pair) <= selected}
+            contacts = [copy.deepcopy(pair) for pair in orders["contacts"]
+                        if tuple(sorted(aliases["components"][cid] for cid in pair)) in actual_contacts]
+            projected["contacts"] = contacts
 
-        constraints = {}
-        for old in orders["constraints"]:
-            internal = aliases["constraints"][old]
-            row = copy.deepcopy(definition["constraints"][internal])
-            row["parent"] = reverse["components"][row["parent"]]
-            row["child"] = reverse["components"][row["child"]]
-            constraints[old] = row
-
-        selected = set(aliases["components"].values())
-        actual_contacts = {tuple(pair) for pair in definition["contacts"] if set(pair) <= selected}
-        contacts = [copy.deepcopy(pair) for pair in orders["contacts"]
-                    if tuple(sorted(aliases["components"][cid] for cid in pair)) in actual_contacts]
-        projected.update(components=components, origins=origins, joints=joints,
-                         groups=groups, links=links, constraints=constraints,
-                         contacts=contacts)
+        if only is not None:
+            return projected[only]
         return projected
 
     def _allocate_aliases(self, scope, definition, excluded):
@@ -1695,6 +1721,20 @@ class ScopedAssemblyAuthority:
         bodies = {old: self.engine.bodies[record["aliases"]["components"][old]]
                   for old in record["orders"]["components"]}
         return definition, bodies
+
+    def project_scope_field(self, scope, field):
+        if scope not in self._scopes:
+            raise KeyError(scope)
+        record = self._scopes[scope]
+        if field == "bodies":
+            return {old: self.engine.bodies[record["aliases"]["components"][old]]
+                    for old in record["orders"]["components"]}
+        if field not in (*self._KINDS, "contacts"):
+            raise ValueError(f"invalid scoped projection field {field!r}")
+        return self._unmap_definition(
+            {field: getattr(self.engine, field)}, record["aliases"], record["name"],
+            record["orders"], record["internal_names"], only=field,
+        )
 
     def project_snapshot(self, scope):
         definition, bodies = self.project_scope(scope)
@@ -1908,6 +1948,38 @@ class ScopedAssemblyAdapter:
     @property
     def data(self):
         return self._authority.engine.data
+
+    @property
+    def components(self):
+        return self._authority.project_scope_field(self._scope, "components")
+
+    @property
+    def origins(self):
+        return self._authority.project_scope_field(self._scope, "origins")
+
+    @property
+    def joints(self):
+        return self._authority.project_scope_field(self._scope, "joints")
+
+    @property
+    def groups(self):
+        return self._authority.project_scope_field(self._scope, "groups")
+
+    @property
+    def links(self):
+        return self._authority.project_scope_field(self._scope, "links")
+
+    @property
+    def constraints(self):
+        return self._authority.project_scope_field(self._scope, "constraints")
+
+    @property
+    def bodies(self):
+        return self._authority.project_scope_field(self._scope, "bodies")
+
+    @property
+    def contacts(self):
+        return self._authority.project_scope_field(self._scope, "contacts")
 
     @property
     def stage(self):

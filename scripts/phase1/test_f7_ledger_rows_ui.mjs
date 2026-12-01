@@ -525,6 +525,22 @@ test(insertPrefix + "MESH", async () => {
     assert.deepEqual(h.requests.at(-1), { method: "POST", path: `/api/mesh/import?filename=open.${extension}&units=${h.get("mesh-units").value}&scale=1`, body: file, headers: { "Content-Type": "application/octet-stream" } });
     assert.deepEqual(h.shown.at(-1), response); assert.deepEqual(statuses.at(-1), ["workbench.mesh_imported", { name: file.name, triangles: 1 }]);
   }
+  const replacement = new File([readFileSync(new URL("./fixtures/legal-import/obj-open.obj", import.meta.url))], "replacement.OBJ");
+  const units = h.get("mesh-units"), apply = h.get("mesh-import-apply");
+  assert.equal(units.value, "file");
+  h.get("mesh-file-input").files = [replacement];
+  const requestCount = h.requests.length;
+  await h.get("mesh-file-input").emit("change");
+  assert.equal(h.get("mesh-use-file-units").disabled, true);
+  assert.equal(units.value, "");
+  assert.equal(apply.disabled, true);
+  assert.equal(h.requests.length, requestCount);
+  units.value = "cm"; await units.emit("change");
+  assert.equal(apply.disabled, false);
+  h.response({ ...payload(), imported_mesh_id: "M2", mesh_bodies: { M2: { source_name: replacement.name, triangle_count: 12 } } });
+  await apply.click();
+  assert.deepEqual(h.requests.at(-1), { method: "POST", path: "/api/mesh/import?filename=replacement.OBJ&units=cm&scale=1", body: replacement, headers: { "Content-Type": "application/octet-stream" } });
+  assert.equal(h.get("mesh-use-file-units").disabled, false);
   const invalidFile = new File(["v 0 0 0\nf 1 2 99\n"], "bad.obj");
   h.get("mesh-units").value = "mm"; h.get("mesh-file-input").files = [invalidFile];
   const before = snapshot(h), shown = h.shown.length; h.fail("Face index out of range"); await h.get("mesh-file-input").emit("change");

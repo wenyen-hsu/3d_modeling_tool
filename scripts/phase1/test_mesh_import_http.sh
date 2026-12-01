@@ -79,6 +79,12 @@ status, error_raw = request(
 )
 error = json.loads(error_raw)
 assert status == 400 and error["code"] == "invalid_mesh"
+obj_fixture = fixture.parent / "legal-import" / "obj-open.obj"
+bad_units = urlencode({"filename": obj_fixture.name, "units": "file", "scale": "1"})
+status, error_raw = request(f"/api/mesh/import?{bad_units}", obj_fixture.read_bytes(), "POST", "application/octet-stream")
+error = json.loads(error_raw)
+assert status == 400 and error["code"] == "invalid_mesh"
+assert error["error"] == "select mm, cm, m, in, ft, or file units for a 3MF"
 after_doc = json.loads(request("/api/document")[1])
 after_session = json.loads(request("/api/session")[1])
 assert before_doc == after_doc
