@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "scripts" / "phase1"))
 
 import sketch
+import solver
 from viewer import HistoryDAG, HistoryReplayError, Session
 
 
@@ -376,6 +377,320 @@ class SketchConstraintTests(unittest.TestCase):
         result = self.solve(redundant)
         self.assertIn("d1", result["redundant_constraint_ids"])
         self.assertEqual(result["conflict_constraint_ids"], [])
+
+    def test_refinement_preserves_acceptance_and_diagnostics(self):
+        near_inconsistent = solver.ConstraintSystem()
+        near_inconsistent.add_point("p0", 0, 0)
+        near_inconsistent.add_point("p1", 10, 0)
+        near_inconsistent.add_line("line", "p0", "p1")
+        near_inconsistent.add_constraint(
+            id="fixed_start", kind="fix", a="p0",
+            snapshot={"points": {"p0": [0, 0]}, "radii": {}},
+        )
+        near_inconsistent.add_constraint(
+            id="fixed_end", kind="fix", a="p1",
+            snapshot={"points": {"p1": [10, 0]}, "radii": {}},
+        )
+        near_inconsistent.add_constraint(
+            id="near_length", kind="distance", a="line", value=10.0000002,
+        )
+        initial_residuals, _ = near_inconsistent._residuals(
+            near_inconsistent._pack(), include_pins=False,
+        )
+        initial_max = max(abs(value) for value in initial_residuals)
+        guarded = copy.deepcopy(near_inconsistent)
+        accepted_points = copy.deepcopy(guarded.points)
+        result = near_inconsistent.solve(refine_accepted=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "solved")
+        self.assertEqual(result["dof"], 0)
+        self.assertEqual(result["rank"], 4)
+        self.assertLessEqual(result["residual"], solver.SOLVE_TOL)
+        self.assertLessEqual(result["residual"], initial_max)
+
+        original_jacobian = guarded._jacobian
+        refinement_calls = 0
+
+        def fail_first_refinement(*args, **kwargs):
+            nonlocal refinement_calls
+            refinement_calls += 1
+            if refinement_calls == 2:
+                raise solver.SolverError("degenerate trial")
+            return original_jacobian(*args, **kwargs)
+
+        with patch.object(guarded, "_jacobian", side_effect=fail_first_refinement):
+            guarded_result = guarded.solve(refine_accepted=True)
+        self.assertTrue(guarded_result["ok"], guarded_result)
+        self.assertEqual(guarded_result["status"], "solved")
+        self.assertLessEqual(guarded_result["residual"], solver.SOLVE_TOL)
+        self.assertEqual(guarded.points, accepted_points)
+
+    def test_native_rectangle_fixture_geometry_is_refined_below_acceptance_tolerance(self):
+        system = solver.ConstraintSystem()
+        for point_id, coordinates in (
+            ("p0", (-7.327762355208807e-08, -2.1983212336747736e-07)),
+            ("p1", (9.999999887917417, -2.697974393502372e-07)),
+            ("p2", (9.999999864602652, 9.999999580826161)),
+            ("p3", (-8.993359688577209e-08, 9.999999650770187)),
+        ):
+            system.add_point(point_id, *coordinates)
+        for line_id, first, second in (
+            ("l0", "p0", "p1"), ("l1", "p1", "p2"),
+            ("l2", "p2", "p3"), ("l3", "p3", "p0"),
+        ):
+            system.add_line(line_id, first, second)
+        for constraint_id, kind, line_id in (
+            ("c_h0", "horizontal", "l0"), ("c_v1", "vertical", "l1"),
+            ("c_h2", "horizontal", "l2"), ("c_v3", "vertical", "l3"),
+        ):
+            system.add_constraint(id=constraint_id, kind=kind, a=line_id)
+        system.add_constraint(id="c_w", kind="distance", a="p0", b="p1", value=10.0)
+        system.add_constraint(id="c_h", kind="distance", a="p0", b="p3", value=10.0)
+        system.add_constraint(
+            id="c1", kind="fix", a="p0",
+            snapshot={"points": {"p0": [0.0, 0.0]}, "radii": {}},
+        )
+
+        initial_residuals, _ = system._residuals(system._pack(), include_pins=False)
+        self.assertAlmostEqual(max(abs(value) for value in initial_residuals), 2.1983212336747736e-07)
+        legacy_result = system.solve()
+        self.assertLessEqual(legacy_result["residual"], solver.SOLVE_TOL)
+        self.assertGreater(legacy_result["residual"], solver.REFINE_TOL)
+        result = system.solve(refine_accepted=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual((result["status"], result["dof"], result["rank"]), ("solved", 0, 8))
+        self.assertLess(result["residual"], solver.REFINE_TOL)
+
+        free = solver.ConstraintSystem()
+        free.add_point("p", 2, 3)
+        free_result = free.solve(refine_accepted=True)
+        self.assertEqual((free_result["status"], free_result["dof"]), ("underconstrained", 2))
+
+        fixed = solver.ConstraintSystem()
+        fixed.add_point("p", 2, 3)
+        fixed.add_constraint(
+            id="fixed", kind="fix", a="p",
+            snapshot={"points": {"p": [2, 3]}, "radii": {}},
+        )
+        fixed_result = fixed.solve(refine_accepted=True)
+        self.assertEqual((fixed_result["status"], fixed_result["dof"]), ("solved", 0))
+        self.assertEqual(fixed_result["rank"], 2)
+
+    def test_refinement_rejects_trial_that_degenerates_unrelated_line(self):
+        system = solver.ConstraintSystem()
+        system.add_point("origin", 0, 0)
+        system.add_point("end", 10, 0)
+        system.add_point("anchor", 10.0000005, 0)
+        system.add_line("dimensioned", "origin", "end")
+        system.add_line("unrelated", "end", "anchor")
+        system.add_constraint(id="horizontal", kind="horizontal", a="dimensioned")
+        system.add_constraint(
+            id="origin_fixed", kind="fix", a="origin",
+            snapshot={"points": {"origin": [0, 0]}, "radii": {}},
+        )
+        system.add_constraint(
+            id="anchor_fixed", kind="fix", a="anchor",
+            snapshot={"points": {"anchor": [10.0000005, 0]}, "radii": {}},
+        )
+        system.add_constraint(id="length", kind="distance", a="dimensioned", value=10.0000005)
+
+        accepted = system.solve()
+        self.assertTrue(accepted["ok"], accepted)
+        self.assertEqual(accepted["status"], "solved")
+        self.assertLessEqual(accepted["residual"], solver.SOLVE_TOL)
+        accepted_points = copy.deepcopy(system.points)
+        guard_length = math.dist(
+            system.points["end"], system.points["anchor"],
+        )
+        self.assertGreater(guard_length, solver.GEOMETRY_TOL)
+
+        refined = system.solve(refine_accepted=True)
+        self.assertTrue(refined["ok"], refined)
+        self.assertEqual(refined["status"], "solved")
+        self.assertLessEqual(refined["residual"], solver.SOLVE_TOL)
+        system.validate()
+        self.assertGreater(
+            math.dist(system.points["end"], system.points["anchor"]),
+            solver.GEOMETRY_TOL,
+        )
+        self.assertLessEqual(refined["residual"], accepted["residual"])
+
+    def test_same_value_explicit_edit_refines_after_warm_rebuild(self):
+        profile = sketch.rectangle(0, 0, 10, 10, constrained=False)
+        profile["points"] = {
+            "p0": [-7.327762355208807e-08, -2.1983212336747736e-07],
+            "p1": [9.999999887917417, -2.697974393502372e-07],
+            "p2": [9.999999864602652, 9.999999580826161],
+            "p3": [-8.993359688577209e-08, 9.999999650770187],
+        }
+        for line_id, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                              ("l2", "horizontal"), ("l3", "vertical")):
+            sketch.add_constraint(profile, kind, a=line_id)
+        sketch.add_constraint(profile, "distance", a="p0", b="p1", value=10.0, id="width")
+        sketch.add_constraint(profile, "distance", a="p0", b="p3", value=10.0, id="height")
+        sketch.add_constraint(profile, "fix", a="p0", target=[0.0, 0.0], id="origin")
+
+        dag = HistoryDAG()
+        node = dag.add("sketch", profile)
+        dag.rebuild()
+        residual = dag.nodes[node.id].params["_solved"]["residual"]
+        self.assertGreater(residual, solver.REFINE_TOL)
+        self.assertLessEqual(residual, solver.SOLVE_TOL)
+        evaluations = dag.node_evaluations[node.id]
+        same_points = copy.deepcopy(dag.nodes[node.id].params["points"])
+
+        dag.edit(node.id, {"points": same_points}, refine_sketch=True)
+
+        self.assertGreater(dag.node_evaluations[node.id], evaluations)
+        self.assertLess(dag.nodes[node.id].params["_solved"]["residual"], solver.REFINE_TOL)
+
+    def test_low_level_sketch_add_and_edit_keep_legacy_sync_scope(self):
+        dag = HistoryDAG()
+        profile = sketch.rectangle(0, 0, 10, 10, constrained=False)
+        with patch.object(dag, "rebuild", wraps=dag.rebuild) as rebuild:
+            node = dag.add("sketch", profile)
+        self.assertIsNone(rebuild.call_args.kwargs["sync_sketch_ids"])
+
+        sync = dag._sync_downstream_sketches
+        with patch.object(dag, "_sync_downstream_sketches", wraps=sync) as sync_call:
+            dag.edit(node.id, {"points": copy.deepcopy(dag.nodes[node.id].params["points"])})
+        self.assertEqual(sync_call.call_count, 1)
+
+    def test_session_sketch_action_refines_only_its_authoring_commit(self):
+        profile = sketch.rectangle(0, 0, 10, 10, constrained=False)
+        profile["points"] = {
+            "p0": [-7.327762355208807e-08, -2.1983212336747736e-07],
+            "p1": [9.999999887917417, -2.697974393502372e-07],
+            "p2": [9.999999864602652, 9.999999580826161],
+            "p3": [-8.993359688577209e-08, 9.999999650770187],
+        }
+        for line_id, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                              ("l2", "horizontal"), ("l3", "vertical")):
+            sketch.add_constraint(profile, kind, a=line_id)
+        sketch.add_constraint(profile, "distance", a="p0", b="p1", value=10.0, id="width")
+        sketch.add_constraint(profile, "distance", a="p0", b="p3", value=10.0, id="height")
+        sketch.add_constraint(profile, "fix", a="p0", target=[0.0, 0.0], id="origin")
+
+        session = Session()
+        node = session.dag.add("sketch", profile)
+        legacy_residual = session.dag.nodes[node.id].params["_solved"]["residual"]
+        self.assertGreater(legacy_residual, solver.REFINE_TOL)
+        self.assertLessEqual(legacy_residual, solver.SOLVE_TOL)
+
+        result = session.sketch_action("constrain", {"kind": "horizontal", "a": "l0"})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertLess(
+            session.dag.nodes[node.id].params["_solved"]["residual"],
+            solver.REFINE_TOL,
+        )
+
+    def test_document_parameter_and_configuration_refine_only_affected_sketches(self):
+        dag = HistoryDAG()
+        dag.set_parameter("doc_width", 10.0000002, rebuild=False)
+        profile = sketch.rectangle(0, 0, 10, 10, constrained=False)
+        profile["_document_parameters"] = dag.document_parameters()
+        for line_id, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                              ("l2", "horizontal"), ("l3", "vertical")):
+            sketch.add_constraint(profile, kind, a=line_id)
+        sketch.add_constraint(profile, "distance", a="l0", expression="doc_width", id="doc_width")
+        sketch.add_constraint(profile, "distance", a="l1", value=10.0, id="height")
+        sketch.add_constraint(profile, "fix", a="p0", target=[0.0, 0.0], id="origin")
+        profile.pop("_document_parameters", None)
+
+        affected_node = dag.add("sketch", profile)
+        other_node = dag.add("sketch", parameterized_rectangle(10.0))
+        legacy_residual = dag.nodes[affected_node.id].params["_solved"]["residual"]
+        self.assertGreater(legacy_residual, solver.REFINE_TOL)
+        self.assertLessEqual(legacy_residual, solver.SOLVE_TOL)
+        before_other_points = copy.deepcopy(dag.nodes[other_node.id].params["points"])
+        before = dag.document_parameters()
+        after = copy.deepcopy(before)
+        after["doc_width"]["value"] = 10.0000004
+        self.assertEqual(dag._affected_sketch_ids(before, after), {affected_node.id})
+
+        dag.rebuild()
+        self.assertGreater(
+            dag.nodes[affected_node.id].params["_solved"]["residual"],
+            solver.REFINE_TOL,
+        )
+        dag.set_parameter("doc_width", 10.0000004)
+        self.assertLess(
+            dag.nodes[affected_node.id].params["_solved"]["residual"],
+            solver.REFINE_TOL,
+        )
+        self.assertEqual(dag.nodes[other_node.id].params["points"], before_other_points)
+
+        dag.add_configuration("WIDE", [{
+            "name": "doc_width", "type": "number", "unit": "mm", "expression": 10.0000006,
+        }])
+        dag.activate_configuration("WIDE")
+        self.assertLess(
+            dag.nodes[affected_node.id].params["_solved"]["residual"],
+            solver.REFINE_TOL,
+        )
+        dag.configure_column("user", "doc_width", "mm", {"WIDE": "10.0000008"})
+        self.assertLess(
+            dag.nodes[affected_node.id].params["_solved"]["residual"],
+            solver.REFINE_TOL,
+        )
+
+    def test_refinement_is_idempotent_across_scale_and_translation(self):
+        for width, height, x, y in (
+            (0.001, 0.002, -1000.0, 500.0),
+            (10.0, 10.0, 0.0, 0.0),
+            (100000.0, 250000.0, 300000.0, -400000.0),
+        ):
+            with self.subTest(width=width, height=height, x=x, y=y):
+                profile = sketch.rectangle(x, y, width, height, constrained=False)
+                for line_id, kind in (("l0", "horizontal"), ("l1", "vertical"),
+                                      ("l2", "horizontal"), ("l3", "vertical")):
+                    sketch.add_constraint(profile, kind, a=line_id)
+                sketch.add_constraint(profile, "distance", a="l0", value=width, id="width")
+                sketch.add_constraint(profile, "distance", a="l1", value=height, id="height")
+                sketch.add_constraint(
+                    profile, "fix", a="p0", target=[x, y], id="origin",
+                )
+                for index, (pid, point) in enumerate(profile["points"].items()):
+                    point[0] += width * (0.03 + index * 0.01)
+                    point[1] -= height * (0.02 + index * 0.015)
+                perturbed_system = sketch.to_system(profile)
+                perturbed_residuals, _ = perturbed_system._residuals(
+                    perturbed_system._pack(), include_pins=False,
+                )
+                self.assertGreater(
+                    max(abs(value) for value in perturbed_residuals),
+                    solver.SOLVE_TOL,
+                )
+                first = sketch.solve(profile, refine_accepted=True)
+                self.assertTrue(first["ok"], first)
+                self.assertLessEqual(first["residual"], solver.SOLVE_TOL)
+                points = copy.deepcopy(profile["points"])
+                second = sketch.solve(profile, refine_accepted=True)
+                self.assertTrue(second["ok"], second)
+                self.assertEqual(second["status"], first["status"])
+                self.assertEqual(second["dof"], first["dof"])
+                self.assertEqual(profile["points"], points)
+                self.assertLessEqual(second["residual"], solver.SOLVE_TOL)
+
+    def test_original_descent_budget_remains_eighty_iterations(self):
+        system = solver.ConstraintSystem()
+        system.add_point("p", 0, 0)
+        step_calls = 0
+
+        def residuals(x, *, include_pins):
+            return [1.0 - 0.001 * x[0]], ["synthetic"]
+
+        def lm_step(jacobian, residuals, lam):
+            nonlocal step_calls
+            step_calls += 1
+            return [0.01, 0.0]
+
+        with patch.object(system, "_residuals", side_effect=residuals):
+            with patch.object(system, "_jacobian", return_value=[[1.0, 0.0]]):
+                with patch.object(solver, "_lm_step", side_effect=lm_step):
+                    result = system._descend([0.0, 0.0], include_pins=False)
+        self.assertEqual(step_calls, solver.MAX_ITER)
+        self.assertAlmostEqual(result[0], 0.8, places=12)
 
     def test_fix_snapshots_and_exact_dof_progression_and_drag(self):
         sk = sketch.empty_sketch()

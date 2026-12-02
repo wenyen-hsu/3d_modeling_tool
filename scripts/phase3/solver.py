@@ -8,9 +8,11 @@ import math
 from typing import Any
 
 SOLVE_TOL = 1e-6
+REFINE_TOL = 1e-12
 RANK_TOL = 1e-8
 GEOMETRY_TOL = 1e-10
 MAX_ITER = 80
+REFINE_MAX_ITER = 40
 
 SUPPORTED_CONSTRAINTS = {
     "coincident", "horizontal", "vertical", "parallel", "perpendicular",
@@ -662,13 +664,15 @@ class ConstraintSystem:
             "residual": max((abs(value) for value in residuals), default=0.0),
         }
 
-    def _descend(self, x, *, include_pins):
+    def _descend(self, x, *, include_pins, refine_accepted=False):
         lam = 1e-4
         for _ in range(MAX_ITER):
             residuals, owners = self._residuals(x, include_pins=include_pins)
             jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
             current_norm = _norm(residuals)
             if max((abs(value) for value in residuals), default=0.0) <= SOLVE_TOL:
+                if refine_accepted:
+                    return self._refine_accepted(x, include_pins=include_pins)
                 break
             step = _lm_step(jacobian, residuals, lam)
             if step is None:
@@ -694,6 +698,61 @@ class ConstraintSystem:
                 if lam >= 1e12:
                     break
         return x
+
+    def _refine_accepted(self, x, *, include_pins):
+        """Best-effort polish below REFINE_TOL after the original SOLVE_TOL acceptance."""
+        step_accepted = list(x)
+        best = list(step_accepted)
+        try:
+            self._validate_vector(best)
+            best_residuals, _ = self._residuals(best, include_pins=include_pins)
+        except Exception:
+            return step_accepted
+        best_max = max((abs(value) for value in best_residuals), default=0.0)
+        best_norm = _norm(best_residuals)
+        lam = 1e-4
+        for _ in range(REFINE_MAX_ITER):
+            try:
+                residuals, owners = self._residuals(x, include_pins=include_pins)
+                jacobian = self._jacobian(x, residuals, owners, include_pins=include_pins)
+                current_norm = _norm(residuals)
+                if max((abs(value) for value in residuals), default=0.0) <= REFINE_TOL:
+                    break
+                step = _lm_step(jacobian, residuals, lam)
+            except Exception:
+                break
+            if step is None:
+                lam = min(lam * 8.0, 1e12)
+                continue
+            accepted = False
+            scale = 1.0
+            while scale > 1e-5:
+                trial = [x[i] + scale * step[i] for i in range(len(x))]
+                if self._valid_state(trial):
+                    try:
+                        self._validate_vector(trial)
+                        trial_residuals, _ = self._residuals(trial, include_pins=include_pins)
+                    except Exception:
+                        trial_residuals = None
+                    if trial_residuals is not None and _norm(trial_residuals) < current_norm:
+                        x = trial
+                        trial_max = max((abs(value) for value in trial_residuals), default=0.0)
+                        trial_norm = _norm(trial_residuals)
+                        if trial_max < best_max or (
+                            trial_max == best_max and trial_norm < best_norm
+                        ):
+                            best = list(trial)
+                            best_max = trial_max
+                            best_norm = trial_norm
+                        lam = max(lam / 3.0, 1e-10)
+                        accepted = True
+                        break
+                scale *= 0.5
+            if not accepted:
+                lam = min(lam * 8.0, 1e12)
+                if lam >= 1e12:
+                    break
+        return best
 
     def _tangent_side_seeds(self, x):
         """Restart points that place each unsatisfied line-circle tangent on its persisted side."""
@@ -730,14 +789,14 @@ class ConstraintSystem:
             seeds.append(seed)
         return seeds
 
-    def _optimize(self, initial=None, *, include_pins=True, detect_conflicts=True):
+    def _optimize(self, initial=None, *, include_pins=True, detect_conflicts=True, refine_accepted=False):
         x = list(initial if initial is not None else self._pack())
         if not self._valid_state(x):
             return self._failure("degenerate", "Sketch contains non-finite coordinates or a non-positive radius")
         start = list(x)
         try:
             self._validate_vector(x)
-            x = self._descend(x, include_pins=include_pins)
+            x = self._descend(x, include_pins=include_pins, refine_accepted=refine_accepted)
             if not self._valid_state(x):
                 return self._failure("degenerate", "Solver produced invalid geometry")
             self._validate_vector(x)
@@ -747,7 +806,9 @@ class ConstraintSystem:
                     if not self._valid_state(seed):
                         continue
                     try:
-                        candidate = self._descend(seed, include_pins=include_pins)
+                        candidate = self._descend(
+                            seed, include_pins=include_pins, refine_accepted=refine_accepted,
+                        )
                         if not self._valid_state(candidate):
                             continue
                         candidate_analysis = self._analyze(candidate, include_pins=include_pins)
@@ -886,8 +947,8 @@ class ConstraintSystem:
             "lines": {lid: [a, b] for lid, (a, b) in self.lines.items()},
         }
 
-    def solve(self) -> dict:
-        out = self._optimize()
+    def solve(self, *, refine_accepted=False) -> dict:
+        out = self._optimize(refine_accepted=refine_accepted)
         if out.get("ok"):
             for pid, xy in out["points"].items():
                 self.points[pid] = list(xy)
@@ -895,13 +956,13 @@ class ConstraintSystem:
                 self.circles[cid]["r"] = circle["r"]
         return out
 
-    def drag(self, pid: str, u: float, v: float) -> dict:
+    def drag(self, pid: str, u: float, v: float, *, refine_accepted=False) -> dict:
         """Temporarily pin one point, solve, then report persistent DOF."""
         if pid not in self.points:
             raise SolverError(f"drag missing point {pid}")
         probe = self._copy_for_probe()
         probe.pin(pid, u, v)
-        dragged = probe._optimize(include_pins=True)
+        dragged = probe._optimize(include_pins=True, refine_accepted=refine_accepted)
         if not dragged.get("ok"):
             dragged["dragged"] = pid
             return dragged

@@ -1224,18 +1224,18 @@ def _reject_collapsed_lines(sk: dict, out: dict) -> dict:
     return out
 
 
-def solve(sk: dict) -> dict:
+def solve(sk: dict, *, refine_accepted=False) -> dict:
     sys_ = to_system(sk, allow_degenerate_lines=True)
-    out = _reject_collapsed_lines(sk, sys_.solve())
+    out = _reject_collapsed_lines(sk, sys_.solve(refine_accepted=refine_accepted))
     if out["ok"]:
         apply_solved(sk, out)
         _refresh_driven(sk)
     return out
 
 
-def drag(sk: dict, pid: str, u: float, v: float) -> dict:
+def drag(sk: dict, pid: str, u: float, v: float, *, refine_accepted=False) -> dict:
     sys_ = to_system(sk)
-    out = _reject_collapsed_lines(sk, sys_.drag(pid, u, v))
+    out = _reject_collapsed_lines(sk, sys_.drag(pid, u, v, refine_accepted=refine_accepted))
     if out["ok"]:
         apply_solved(sk, out)
         _refresh_driven(sk)
