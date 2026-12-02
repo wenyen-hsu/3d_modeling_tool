@@ -1543,7 +1543,7 @@ class Session:
             and axis_name not in ("world-z", "z")
         ):
             extra.setdefault("axis_ref", axis_name)
-        self.dag.add(op, extra, query)
+        self.dag.add(op, extra, query, refine_sketch=op in _hist.PLANAR_SKETCH_OPS)
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
@@ -1559,6 +1559,7 @@ class Session:
         )
 
     def _edit(self, node_id: str, params: dict, rebind_face: bool = False) -> dict:
+        node = self.dag.nodes.get(node_id)
         query = None
         if rebind_face:
             node = self.dag.nodes.get(node_id)
@@ -1575,7 +1576,10 @@ class Session:
             query = query_from_selection(self.dag.selection, self.dag.mesh)
             if not query or query.get("kind") != "face":
                 raise HistoryReplayError("select a face on the captured body before rebinding")
-        self.dag.edit(node_id, params, query=query)
+        self.dag.edit(
+            node_id, params, query=query,
+            refine_sketch=node is not None and node.op in _hist.PLANAR_SKETCH_OPS,
+        )
         self._surface_measurement = None
         self._measurement_cache = {}
         return self.payload()
@@ -4871,13 +4875,13 @@ class Session:
             )
             extra = {key: data[key] for key in allowed if key in data and data[key] is not None}
             skmod.add_constraint(sk, kind, **extra)
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "fix_origin":
             skmod.add_constraint(sk, "fix", a=data.get("id"), target=[0.0, 0.0])
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "unfix":
             skmod.remove_constraints(sk, entity=str(data.get("id")), kind="fix")
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "update_constraint":
             cid = str(data.get("id") or "")
             updates = {key: data[key] for key in (
@@ -4885,19 +4889,19 @@ class Session:
                 "endpoint", "other_endpoint", "driven"
             ) if key in data}
             skmod.update_constraint(sk, cid, updates)
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "delete_constraint":
             skmod.remove_constraints(sk, cid=str(data.get("id") or ""))
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "delete_entities":
             skmod._tools().delete_entities(sk, data.get("ids"))
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action in ("set_parameter", "update_parameter"):
             skmod.set_parameter(sk, str(data.get("name") or ""), data.get("expression"))
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "delete_parameter":
             skmod.remove_parameter(sk, str(data.get("name") or ""))
-            return commit(skmod.solve(sk))
+            return commit(skmod.solve(sk, refine_accepted=True))
         elif action == "set_text_labels":
             sk["text_labels"] = data.get("labels")
             _hist.resolve_sketch_text(sk, self.dag.document_parameters())
@@ -4927,11 +4931,14 @@ class Session:
                         projection.request(sk, action, group, skmod, tool_arguments.get("linked", True), body_id)
             return self.edit(nid, sk)
         elif action == "drag":
-            solved = skmod.drag(sk, str(data.get("id")), float(data.get("u")), float(data.get("v")))
+            solved = skmod.drag(
+                sk, str(data.get("id")), float(data.get("u")), float(data.get("v")),
+                refine_accepted=True,
+            )
             return commit(solved)
         else:
             raise ValueError(f"unknown sketch action {action!r}")
-        solved = skmod.solve(sk)
+        solved = skmod.solve(sk, refine_accepted=True)
         return commit(solved)
 
     @_session_locked

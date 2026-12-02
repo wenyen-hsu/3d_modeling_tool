@@ -1324,7 +1324,10 @@ def _legacy_sketch_feature(safe, op, params, sk, used, works, resolved):
     return result, None
 
 
-def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook, bodies=None, env=None):
+def run_node(
+    safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works: WorkBook,
+    bodies=None, env=None, *, refine_sketch=False,
+):
     """Execute one node through safe.py only. Work features update ``works``."""
     env = env or {}
     op = node.op
@@ -1977,7 +1980,7 @@ def run_node(safe, node: "HistoryNode", resolved: dict, body, pre_fillet, works:
             if p.get("plane_ref"):
                 node.params["plane"] = copy.deepcopy(plane)
             _sketch._tools()._projection().refresh(sk, resolved["projection_context"], _sketch)
-        solved = _sketch.solve(sk)
+        solved = _sketch.solve(sk, refine_accepted=refine_sketch)
         if not solved.get("ok"):
             raise HistoryReplayError(solved.get("diagnosis") or "sketch solve failed")
         keys = (*_sketch.ENTITY_COLLECTIONS, "construction", "centerlines", "tool_parameters", "constraints", "parameters")
@@ -2572,18 +2575,23 @@ class HistoryDAG:
         except (TypeError, ValueError):
             return None
 
-    def rebuild(self) -> dict:
+    def rebuild(self, *, refine_sketch_ids=None, sync_sketch_ids=None) -> dict:
         memo, evaluations = dict(self._node_memo), dict(self.node_evaluations)
         recomputed = list(getattr(self, "recomputed", []))
         try:
-            result = self._rebuild_nodes()
+            result = self._rebuild_nodes(
+                refine_sketch_ids=refine_sketch_ids,
+                sync_sketch_ids=sync_sketch_ids,
+            )
         except Exception:
             self._node_memo, self.node_evaluations, self.recomputed = memo, evaluations, recomputed
             raise
         self._node_memo = {nid: entry for nid, entry in self._node_memo.items() if nid in self.nodes}
         return result
 
-    def _rebuild_nodes(self) -> dict:
+    def _rebuild_nodes(self, *, refine_sketch_ids=None, sync_sketch_ids=None) -> dict:
+        refine_sketch_ids = set(refine_sketch_ids or ())
+        sync_sketch_ids = set(sync_sketch_ids or ())
         self._validate_source_sketch_references()
         self.recomputed = []
         parameters = self.document_parameters()
@@ -2613,6 +2621,7 @@ class HistoryDAG:
             node = self.nodes[nid]
             if node.op == PARAMETER_NODE or nid in suppressed:
                 continue
+            original_sketch = copy.deepcopy(node.params) if nid in sync_sketch_ids else None
             resolved: dict = {}
             try:
                 replay_node = copy.copy(node)
@@ -2826,7 +2835,10 @@ class HistoryDAG:
                         raise HistoryReplayError("projection references a missing sketch line")
                     used = sk.get("plane") or works.plane
                     resolved["project_points"] = [self.safe.plane_point_uv(used, *sk["points"][pid]) for pid in endpoints]
-                memo_key = self._node_memo_key(replay_node, resolved, target_body)
+                memo_key = (
+                    None if nid in refine_sketch_ids
+                    else self._node_memo_key(replay_node, resolved, target_body)
+                )
                 memo = self._node_memo.get(nid)
                 if self.incremental_rebuild and memo_key is not None and memo is not None and memo[0] == memo_key:
                     # Reuse the node's cached exact result, decoded fresh so no display mesh carries over.
@@ -2842,6 +2854,7 @@ class HistoryDAG:
                         works,
                         bodies=bodies,
                         env=env,
+                        refine_sketch=nid in refine_sketch_ids,
                     )
                     self.recomputed.append(nid)
                     self.node_evaluations[nid] = self.node_evaluations.get(nid, 0) + 1
@@ -2852,6 +2865,8 @@ class HistoryDAG:
                 if node.op in PLANAR_SKETCH_OPS:
                     replay_node.params.pop("_document_parameters", None)
                     node.params = replay_node.params
+                    if nid in sync_sketch_ids:
+                        self._sync_downstream_sketches(nid, original_sketch, node.params)
                 elif node.op in ("sketch_extrude", "sketch_revolve"):
                     source = sketches.get(node.params.get("source_sketch_id"))
                     if source and any("mode" in row for row in source.get("projected", {}).values()):
@@ -3103,7 +3118,14 @@ class HistoryDAG:
         self.failed_at = None
         return self.mesh or empty_mesh()
 
-    def add(self, op: str, params: dict | None = None, query: dict | None = None) -> HistoryNode:
+    def add(
+        self, op: str, params: dict | None = None, query: dict | None = None, *,
+        refine_sketch=False,
+    ) -> HistoryNode:
+        if type(refine_sketch) is not bool:
+            raise HistoryReplayError("refine_sketch must be a boolean")
+        if refine_sketch and op not in PLANAR_SKETCH_OPS:
+            raise HistoryReplayError("only a planar sketch can be refined during authoring")
         if op not in ALL_OPS:
             raise HistoryReplayError(f"unknown op {op!r}")
         if op == "thread" and (type(query) is not dict or query.get("kind") != "cylindrical_face"):
@@ -3254,7 +3276,11 @@ class HistoryDAG:
         elif op in BODY_TARGET_OPS + MODIFY_OPS and node.params.get("body_id"):
             self.active_body_id = node.params["body_id"]
         try:
-            self.rebuild()
+            sketch_ids = {node.id} if node.op in PLANAR_SKETCH_OPS else set()
+            self.rebuild(
+                refine_sketch_ids=sketch_ids if refine_sketch else None,
+                sync_sketch_ids=sketch_ids if refine_sketch else None,
+            )
             if direct:
                 self.freeze_geometry("direct_model", retain_checkpoint_id=True)
         except Exception as exc:
@@ -3358,12 +3384,16 @@ class HistoryDAG:
             raise
         return None
 
-    def edit(self, node_id: str, params: dict, query: dict | None = None) -> dict:
+    def edit(self, node_id: str, params: dict, query: dict | None = None, *, refine_sketch=False) -> dict:
+        if type(refine_sketch) is not bool:
+            raise HistoryReplayError("refine_sketch must be a boolean")
         if node_id not in self.nodes or node_id == PARAMETER_NODE:
             raise HistoryReplayError(f"unknown history node {node_id!r}")
         if self.nodes[node_id].op in SNAPSHOT_OPS:
             raise HistoryReplayError("frozen geometry has no editable feature parameters")
         node = self.nodes[node_id]
+        if refine_sketch and node.op not in PLANAR_SKETCH_OPS:
+            raise HistoryReplayError("only a planar sketch can be refined during authoring")
         if node.op in ("plane_offset", "plane_perpendicular", "plane_tangent") and (
             node.query is not None or query is not None
         ):
@@ -3393,7 +3423,10 @@ class HistoryDAG:
                 self.nodes[node_id].query = copy.deepcopy(query)
             if self.nodes[node_id].op in PLANAR_SKETCH_OPS:
                 self._sync_downstream_sketches(node_id, original, merged)
-            self.rebuild()
+            self.rebuild(
+                refine_sketch_ids={node_id} if refine_sketch else None,
+                sync_sketch_ids={node_id} if refine_sketch else None,
+            )
         except Exception as exc:
             failed_at = self.failed_at
             err = _exc_text(exc, f"edit {node_id} failed")
@@ -3417,6 +3450,28 @@ class HistoryDAG:
         if configurations and configurations["active_id"] is not None:
             return parameter_rows(configurations["rows"][configurations["active_id"]])
         return parameter_rows(table["rows"])
+
+    def _affected_sketch_ids(self, before_parameters: dict, after_parameters: dict) -> set[str]:
+        """Select document-parameter-dependent dimensions; sketch edits refine at authoring boundaries."""
+        affected = set()
+        for node_id in self.order:
+            node = self.nodes[node_id]
+            if node.op not in PLANAR_SKETCH_OPS:
+                continue
+
+            def dimensions(parameters):
+                resolved = resolve_sketch_inputs(node.params, parameters)
+                return tuple(
+                    (row.get("id"), _sketch._resolved_dimension(resolved, row))
+                    for row in resolved.get("constraints", [])
+                    if row.get("kind") in _sketch.DIMENSION_KINDS
+                    and not row.get("driven")
+                    and (isinstance(row.get("expression"), str) or isinstance(row.get("value"), str))
+                )
+
+            if dimensions(before_parameters) != dimensions(after_parameters):
+                affected.add(node_id)
+        return affected
 
     def configurations(self) -> dict:
         table = self._configuration_table()
@@ -3552,6 +3607,7 @@ class HistoryDAG:
     def configure_column(self, kind, target, unit, values):
         table = self._configuration_table()
         original_rows = table["rows"]
+        before_parameters = self.document_parameters()
         if kind == "user":
             column = next((col for col in _columns.user_columns(original_rows) if col["name"] == target), None)
             if column is None or unit != column["unit"]:
@@ -3585,7 +3641,8 @@ class HistoryDAG:
         try:
             self._set_configuration_table(candidate)
             if table["active_id"] in values:
-                self.rebuild()
+                affected = self._affected_sketch_ids(before_parameters, self.document_parameters())
+                self.rebuild(refine_sketch_ids=affected, sync_sketch_ids=affected)
                 self.selection = None
         except Exception:
             self._restore(snapshot)
@@ -3628,11 +3685,13 @@ class HistoryDAG:
         configurations = table.get("configurations", {"active_id": None, "rows": {}})
         if configurations["active_id"] == configuration_id:
             return
+        before_parameters = self.document_parameters()
         candidate = _configurations.activate(configurations, configuration_id)
         snapshot = self._snapshot()
         try:
             self._set_parameter_table({**table, "configurations": candidate})
-            self.rebuild()
+            affected = self._affected_sketch_ids(before_parameters, self.document_parameters())
+            self.rebuild(refine_sketch_ids=affected, sync_sketch_ids=affected)
             self.selection = None
         except Exception:
             self._restore(snapshot)
@@ -3641,6 +3700,7 @@ class HistoryDAG:
     def update_parameters(self, rows: list | None = None, model_edits: list | None = None) -> None:
         snap = self._snapshot()
         try:
+            before_parameters = self.document_parameters()
             if rows is not None:
                 if self.configurations()["active_id"] is not None:
                     raise ConfigurationError("read_only", "switch to Default to edit the document parameter table")
@@ -3648,7 +3708,8 @@ class HistoryDAG:
             parameters = self.document_parameters()
             if model_edits is not None:
                 self._stage_model_parameters(model_edits, parameters)
-            self.rebuild()
+            affected = self._affected_sketch_ids(before_parameters, self.document_parameters())
+            self.rebuild(refine_sketch_ids=affected, sync_sketch_ids=affected)
         except Exception:
             self._restore(snap)
             raise
