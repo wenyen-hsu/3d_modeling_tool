@@ -278,6 +278,8 @@
     .workbench-panel .interference-sample-controls #check-interference { min-width: 0; white-space: normal; }
     .workbench-panel .static-interference-controls { grid-template-columns: minmax(0, 1fr); }
     .workbench-panel .static-interference-controls button { width: 100%; min-width: 0; white-space: normal; }
+    .interference-parts { display: grid; gap: 3px; max-height: 8rem; overflow-y: auto; }
+    .workbench-panel .interference-parts label { grid-template-columns: auto minmax(0, 1fr); overflow-wrap: anywhere; }
     .workbench-panel .press-pull-distance { grid-template-columns: minmax(0, 1fr); gap: 3px; }
     .workbench-panel .press-pull-distance input { box-sizing: border-box; min-width: 0; }
     .workbench-panel .press-pull-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1250,7 +1252,13 @@
         <div class="field-row interference-sample-controls"><label><span data-i18n="workbench.interference_samples">Sample poses</span><input id="interference-samples" type="number" min="2" max="101" step="1" value="21" data-i18n-aria-label="workbench.interference_samples" aria-label="Sample poses" /></label><button id="check-interference" type="button"><span data-i18n="workbench.check_interference">Check sampled travel</span></button></div>
         <div class="hint"><span data-i18n="workbench.interference_controls_hint">Samples authored travel limits for Slider/Revolute only. Sampled poses only; continuous travel is not guaranteed and face/edge contact is excluded.</span></div>
         <div id="interference-readout" class="readout" aria-live="polite"><span id="interference-result-summary" data-i18n="workbench.interference_result_empty">No sampled travel result.</span></div>
-        <div class="field-row static-interference-controls"><button id="check-static-interference" type="button"><span data-i18n="workbench.static_interference_button">Check current pose</span></button></div>
+        <div class="field-row static-interference-controls"><button id="check-static-interference" type="button"><span data-i18n="workbench.static_interference_button">Check all at current pose</span></button></div>
+        <span id="static-interference-parts-label" class="hint" data-i18n="workbench.static_interference_parts">Captured components for a selected check</span>
+        <div id="static-interference-parts" class="interference-parts" role="group" aria-labelledby="static-interference-parts-label"></div>
+        <div class="field-row static-interference-controls">
+          <button id="add-interference-pick" type="button" disabled><span data-i18n="workbench.static_interference_add_pick">Add component picked in viewport</span></button>
+          <button id="check-selected-interference" type="button"><span data-i18n="workbench.static_interference_check_selected">Check selected at current pose</span></button>
+        </div>
         <div class="hint"><span data-i18n="workbench.static_interference_hint">Checks current pose only for volumetric overlap; face/edge contact is excluded. No clearance or dynamics guarantee.</span></div>
         <div id="static-interference-readout" class="readout" aria-live="polite"><span id="static-interference-result-summary" data-i18n="workbench.static_interference_result_empty">No current-pose result.</span></div>
         <button id="clear-assembly" type="button"><span data-i18n="workbench.clear_assembly">Clear assembly (keep part)</span></button>
@@ -1654,6 +1662,7 @@
       const key = (filteredError || "").replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
       document.getElementById("filtered-selection-error").textContent = filteredError
         ? workbenchUI.t("selectionFilters.rejected", { reason: workbenchUI.t(`selectionFilters.${key}`) }) : "";
+      updateInterferenceSelectionControls();
     }
 
     function renderFilterControls() {
@@ -1733,6 +1742,7 @@
     let interferenceError = null;
     let staticInterferenceResult = null;
     let staticInterferenceError = null;
+    let staticInterferenceScope = null;
     let pressPullPending = false;
     let pressPullSelectionInFlight = false;
     let pressPullOperationInFlight = false;
@@ -1881,6 +1891,38 @@
       renderInterferenceResult();
     }
 
+    function interferencePartInputs() {
+      return [...document.querySelectorAll("#static-interference-parts input")];
+    }
+
+    function interferenceViewportPick() {
+      if (filteredSelection?.kind !== "component") return null;
+      return interferencePartInputs().find((input) => input.value === filteredSelection.id) || null;
+    }
+
+    function updateInterferenceSelectionControls() {
+      interferencePartInputs().forEach((input) => { input.disabled = workbenchBusy; });
+      const picked = interferenceViewportPick();
+      document.getElementById("add-interference-pick").disabled = workbenchBusy || filterBusy || !picked || picked.checked;
+    }
+
+    function renderInterferenceParts(mesh) {
+      const selected = new Set(interferencePartInputs().filter((input) => input.checked).map((input) => input.value));
+      const names = new Map((mesh.document?.components || []).map((part) => [part.id, part.name]));
+      const list = document.getElementById("static-interference-parts");
+      list.replaceChildren(...(mesh.assembly?.parts || []).map(({ id }) => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = id;
+        input.checked = selected.has(id);
+        const name = names.get(id);
+        label.append(input, document.createTextNode(name && name !== id ? `${name} [${id}]` : id));
+        return label;
+      }));
+      updateInterferenceSelectionControls();
+    }
+
     function renderStaticInterferenceResult() {
       const readout = document.getElementById("static-interference-readout");
       if (!readout) return;
@@ -1900,6 +1942,13 @@
 
       const result = staticInterferenceResult;
       const format = (value) => Number(value).toPrecision(5);
+      if (staticInterferenceScope) {
+        const scope = document.createElement("div");
+        const label = document.createElement("span");
+        setText(label, "workbench.static_interference_selection_scope", { ids: staticInterferenceScope.join(", ") });
+        scope.appendChild(label);
+        readout.appendChild(scope);
+      }
       if (result.status === "no_pairs") {
         setText(summary, "workbench.static_interference_no_pairs", {
           threshold: format(result.threshold_mm3),
@@ -1930,6 +1979,14 @@
           volume: format(pair.volume_mm3),
         });
         row.appendChild(detail);
+        if (pair.common_bounds_mm) {
+          const bounds = document.createElement("span");
+          const { min, max } = pair.common_bounds_mm;
+          const extent = (axis) => `${Number(format(min[axis]))}–${Number(format(max[axis]))}`;
+          setText(bounds, "workbench.static_interference_common_bounds", { x: extent(0), y: extent(1), z: extent(2) });
+          row.appendChild(document.createElement("br"));
+          row.appendChild(bounds);
+        }
         readout.appendChild(row);
       });
     }
@@ -1937,6 +1994,7 @@
     function clearStaticInterferenceResult() {
       staticInterferenceResult = null;
       staticInterferenceError = null;
+      staticInterferenceScope = null;
       renderStaticInterferenceResult();
     }
 
@@ -1993,6 +2051,7 @@
       }
       if (current) renderMeshTools(current);
       document.getElementById("document-name").disabled = workbenchBusy;
+      updateInterferenceSelectionControls();
       const selectedJoint = ((current && current.assembly && current.assembly.joints) || [])
         .find((item) => item.id === document.getElementById("drive-joint").value);
       updateJointControlDisabledState(selectedJoint);
@@ -3548,6 +3607,7 @@
       }
 
       const componentList = document.getElementById("component-list");
+      renderInterferenceParts(mesh);
       componentList.replaceChildren();
       (doc.components || []).forEach((component) => {
         const row = document.createElement("div");
@@ -4568,6 +4628,7 @@
       userParameterSignature = undefined;
       modelParameterSignature = undefined;
       sketchTextSignature = undefined;
+      document.getElementById("static-interference-parts").replaceChildren();
       show(mesh);
     }
 
@@ -7024,14 +7085,40 @@
         interferenceSamples.disabled = wereSamplesDisabled;
       }
     });
-    document.getElementById("check-static-interference").addEventListener("click", async () => {
+    function interferenceSelectionChanged() {
       clearStaticInterferenceResult();
+      updateInterferenceSelectionControls();
+    }
+
+    document.getElementById("static-interference-parts").addEventListener("change", interferenceSelectionChanged);
+    document.getElementById("add-interference-pick").addEventListener("click", () => {
+      if (workbenchBusy || filterBusy) return;
+      const picked = interferenceViewportPick();
+      if (!picked) return;
+      picked.checked = true;
+      interferenceSelectionChanged();
+    });
+
+    async function checkCurrentInterference(selectedOnly) {
+      if (workbenchBusy) return;
+      clearStaticInterferenceResult();
+      const request = { action: "check_static_interference" };
+      if (selectedOnly) {
+        request.component_ids = interferencePartInputs().filter((input) => input.checked).map((input) => input.value);
+        if (request.component_ids.length < 2) {
+          staticInterferenceError = { key: "workbench.static_interference_pick_two" };
+          renderStaticInterferenceResult();
+          setStatus("workbench.status_static_interference_failed");
+          return;
+        }
+      }
       setWorkbenchBusy(true);
       setStatus("workbench.status_checking_static_interference");
       try {
-        const result = await post("/api/assembly", { action: "check_static_interference" });
+        const result = await post("/api/assembly", request);
         if (!result || result.ok !== true) throw new Error("current-pose result was unavailable");
         staticInterferenceResult = result;
+        staticInterferenceScope = request.component_ids || null;
         renderStaticInterferenceResult();
         setStatus("workbench.status_static_interference_complete");
       } catch (err) {
@@ -7039,7 +7126,9 @@
         staticInterferenceError = {
           key: payload.status === "too_complex"
             ? "workbench.static_interference_too_complex"
-            : "workbench.static_interference_unavailable",
+            : payload.status === "invalid_selection"
+              ? "workbench.static_interference_invalid_selection"
+              : "workbench.static_interference_unavailable",
           params: { reason: payload.error || err.message },
         };
         renderStaticInterferenceResult();
@@ -7047,7 +7136,10 @@
       } finally {
         setWorkbenchBusy(false);
       }
-    });
+    }
+
+    document.getElementById("check-static-interference").addEventListener("click", () => checkCurrentInterference(false));
+    document.getElementById("check-selected-interference").addEventListener("click", () => checkCurrentInterference(true));
 
     document.querySelectorAll("button[data-op]").forEach((b) => {
       if (solidPatternOps.has(b.dataset.op)) {
