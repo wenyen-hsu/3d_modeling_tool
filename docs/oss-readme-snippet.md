@@ -1,6 +1,10 @@
 # Draft for the README on pull request #56
 
-Do not paste this file into `README.md` from this branch. The owner adds it on #56.
+Do not paste this file into `README.md` from this branch. The owner adds it on #56. Paste from "Vision" downward.
+
+## Vision
+
+The goal of this project is to build open-source 3D modeling software that is easier for everyone to use. Anyone should be able to go from a 2D sketch and a timeline replay to STEP, STL, and USD export on their own machine, without a closed CAD account.
 
 ## Ecosystem impact
 

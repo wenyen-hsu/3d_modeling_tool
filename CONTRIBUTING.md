@@ -1,5 +1,9 @@
 # Contributing
 
+The goal of this project is to build open-source 3D modeling software that is easier for everyone to use. Anyone should be able to go from a 2D sketch and a timeline replay to STEP, STL, and USD export on their own machine, without a closed CAD account.
+
+Outside contributions are welcome when they make that path easier to set up, run, or understand. The setup, tests, and boundaries below are the way in.
+
 This tree is a local solid modeler. Solids go through `scripts/phase0/safe.py` only. Do not switch the kernel, and do not import `usd_brep` from the viewer, history, sketch, or joint modules.
 
 ## Setup
