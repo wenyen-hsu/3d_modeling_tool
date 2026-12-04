@@ -138,7 +138,7 @@ def _restore_state(dag, state: dict, *, portable: bool = False) -> bool:
         "replay_active_body_id": canonical_active,
         "plane": works["plane"], "axis": works["axis"], "point": works["point"],
         "mesh": meshes[active], "selection": None,
-        "topology_revision": os.urandom(16).hex() if dag.checkpoint is not None else None,
+        "topology_revision": os.urandom(16).hex(),
         "pre_fillet": pre_fillets.get(active), "pre_fillets": pre_fillets,
         "works": works, "last_error": None,
     })

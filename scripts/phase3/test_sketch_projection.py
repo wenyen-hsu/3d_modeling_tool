@@ -28,6 +28,8 @@ class ProjectionTests(unittest.TestCase):
         self.assertTrue(result["ok"], result.get("error"))
 
     def call(self, session, mode, **args):
+        if mode == "project" and (args.get("edge_ids") or any(s["kind"] == "edge" for s in args.get("sources", ()))):
+            args.setdefault("topology_revision", session.dag.topology_revision)
         result = session.sketch_action(mode, {"action": mode, **args})
         self.assertTrue(result["ok"], result.get("error"))
         return result["sketch"]
@@ -178,8 +180,8 @@ class ProjectionTests(unittest.TestCase):
         self.assertAlmostEqual(session.dag.body.volume(), 18*math.pi, places=8)
 
     def test_legacy_project_action_keeps_per_edge_metadata(self):
-        session, _ = self.fresh()
-        sk = self.call(session, "project", edge_ids=[0, 1])
+        session, bid = self.fresh()
+        sk = self.call(session, "project", edge_ids=[0, 1], body_id=bid)
         rows = list(sk["projected"].values())
         self.assertEqual([row["edge_id"] for row in rows], [0, 1])
         self.assertTrue(all(row["source"] == "body-edge" and "lines" in row for row in rows))

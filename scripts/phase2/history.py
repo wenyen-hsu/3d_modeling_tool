@@ -3111,9 +3111,7 @@ class HistoryDAG:
         self.sheet_metal_payload = sheet_payload
         if self.checkpoint is not None:
             self.selection = None
-            self.topology_revision = uuid.uuid4().hex
-        else:
-            self.topology_revision = None
+        self.topology_revision = uuid.uuid4().hex
         self.last_error = None
         self.failed_at = None
         return self.mesh or empty_mesh()

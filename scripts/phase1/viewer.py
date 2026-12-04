@@ -74,7 +74,8 @@ _hist = _load_history()
 
 # A trailing '?' marks an optional argument. HTTP angles are degrees.
 SKETCH_TOOL_ACTIONS = {
-    "project": {"sources": "projection_sources?", "edge_ids": "indices?", "linked": "bool?", "unlink": "ids?"},
+    "project": {"sources": "projection_sources?", "edge_ids": "indices?", "linked": "bool?", "unlink": "ids?",
+                "body_id": "id?", "topology_revision": "id?"},
     "intersect": {"sources": "projection_sources?", "linked": "bool?"},
     "midpoint_line": {"center": "point", "end": "point"},
     "sketch_point": {"p": "point"},
@@ -4774,6 +4775,26 @@ class Session:
             if self.assembly is not None or self.dag.sketch_node_id() is None:
                 raise ValueError("sketch patterns and arcs require an active sketch outside assembly display")
         tool_arguments = _sketch_tool_arguments(action, data) if action in SKETCH_TOOL_ACTIONS and not legacy_sketch_pattern else None
+        if action == "project":
+            if "unlink" in tool_arguments and set(tool_arguments) != {"unlink"}:
+                raise ValueError("unlink cannot be combined with source arguments")
+            revision = tool_arguments.pop("topology_revision", None)
+            picked_body = tool_arguments.pop("body_id", None)
+            refs = tool_arguments.get("sources")
+            if refs is not None and "edge_ids" in tool_arguments:
+                raise ValueError("use sources or edge_ids, not both")
+            if picked_body is not None and "edge_ids" not in tool_arguments:
+                raise ValueError("specify body_id in each explicit Project source")
+            picked_bodies = [ref.get("body_id") for ref in refs or () if ref["kind"] == "edge"]
+            if tool_arguments.get("edge_ids"):
+                picked_bodies.append(picked_body)
+                if picked_body is not None:
+                    tool_arguments["body_id"] = picked_body
+            if tool_arguments.get("linked", True) and picked_bodies:
+                if revision is None or revision != self.dag.topology_revision:
+                    raise ValueError("Project edge pick is stale or missing its topology revision; pick the edge again")
+                if self.dag.active_body_id is None or any(bid != self.dag.active_body_id for bid in picked_bodies):
+                    raise ValueError("Project edge pick must reference the active body; pick the edge again")
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -4908,14 +4929,10 @@ class Session:
         elif action in ("project", "intersect"):
             projection = skmod._tools()._projection()
             if "unlink" in tool_arguments:
-                if set(tool_arguments) != {"unlink"}:
-                    raise ValueError("unlink cannot be combined with source arguments")
                 projection.unlink(sk, tool_arguments["unlink"])
             else:
                 refs = tool_arguments.get("sources")
-                if refs is not None and "edge_ids" in tool_arguments:
-                    raise ValueError("use sources or edge_ids, not both")
-                body_id = sk.get("body_id")
+                body_id = tool_arguments.get("body_id", sk.get("body_id"))
                 if refs is None and action == "project":
                     ids = tool_arguments.get("edge_ids")
                     if ids is None:
@@ -6617,7 +6634,8 @@ def check_demos() -> int:
     session.apply("box")
     session.apply("sketch")
     session.sketch_action("spline", {"points": [[0, 2], [3, 0], [6, 2], [3, 4]], "closed": True})
-    session.sketch_action("project", {"edge_ids": [0, 1]})
+    session.sketch_action("project", {"edge_ids": [0, 1], "body_id": session.dag.active_body_id,
+                                       "topology_revision": session.dag.topology_revision})
     sk = session.payload().get("sketch") or {}
     if not sk.get("splines") or not sk.get("projected"):
         print(f"FAIL  sketch spline/project missing {sk.keys()}")

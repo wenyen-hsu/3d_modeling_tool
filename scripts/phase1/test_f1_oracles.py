@@ -495,7 +495,8 @@ class F1ProjectionRows(SavedBytesHarness):
         source = self.source_state()
         self.assertAlmostEqual(source[0], 1000.0, places=9)
         before = self.current()
-        self.call("project", sources=[{"kind": "edge", "body_id": self.body_id, "id": edge_id}], linked=True)
+        self.call("project", sources=[{"kind": "edge", "body_id": self.body_id, "id": edge_id}], linked=True,
+                  topology_revision=self.session.payload()["topology_revision"])
         sk = self.saved_sketch()
         (lid,) = self.new_ids(before, sk, "lines")
         ends = sorted(tuple(sk["points"][p]) for p in sk["lines"][lid])
@@ -507,15 +508,90 @@ class F1ProjectionRows(SavedBytesHarness):
         self.assertEqual(self.source_state(), source)
         (link,) = sk["projected"].values()
         self.assertIs(link["linked"], True)
+        self.assertEqual(link["sources"], [{"kind": "edge", "body_id": self.body_id, "id": edge_id}])
+        self.assertNotIn("topology_revision", link)
         params = copy.deepcopy(self.session.dag.nodes[self.box_node].params)
         params["length"] = 20
-        self.session.edit(self.box_node, params)
+        self.assertTrue(self.session.edit(self.box_node, params)["ok"])
         moved = self.current()
         self.assertEqual(sorted(tuple(moved["points"][p]) for lid2 in self.new_ids(before, moved, "lines")
                                 for p in moved["lines"][lid2]), [(0.0, 0.0), (20.0, 0.0)])
-        self.session.undo()
+        self.assertTrue(self.session.undo()["ok"])
         self.assertEqual(sorted(tuple(self.current()["points"][p]) for p in self.current()["lines"][lid]), ends)
-        self.reject("project", {"sources": [{"kind": "edge", "body_id": self.body_id, "id": 9999}]}, "source edge 9999 no longer exists")
+        _, document = self.saved_document()
+        reopened = Session()
+        self.assertTrue(reopened.load_document(document)["ok"])
+        self.assertEqual(reopened.payload()["sketch"]["projected"], self.current()["projected"])
+        self.assertTrue(reopened.edit(self.box_node, params)["ok"])
+        sk = reopened.payload()["sketch"]
+        self.assertEqual(sorted(tuple(sk["points"][p]) for p in sk["lines"][lid]), [(0.0, 0.0), (20.0, 0.0)])
+
+    def test_project_rejects_stale_pick_at_reused_ordinal(self):
+        def endpoints(edge):
+            return {tuple(round(c, 9) for c in edge[name]) for name in ("start", "end")}
+
+        before = self.session.payload()
+        removed = {(10, 0, 10), (10, 10, 10)}
+        surviving = {(0, 10, 10), (10, 10, 10)}
+        source = next(f for f in before["edge_frames"] if endpoints(f) == removed)
+        old_survivor = next(f for f in before["edge_frames"] if endpoints(f) == surviving)
+        self.assertNotEqual(source["id"], old_survivor["id"])
+        pick = {"kind": "edge", "body_id": self.body_id, "id": source["id"]}
+        token = before["topology_revision"]
+        self.assertTrue(token)
+        self.assertEqual(self.http_post("/api/session/select", {**pick, "topology_revision": token})["status"], 200)
+        result = self.session.apply("chamfer", {
+            "query": {"kind": "edge", "near": [10, 5, 10], "direction": [0, 1, 0]}, "distance": 1,
+        })
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["active_body_id"], self.body_id)
+        self.assertNotEqual(result["topology_revision"], token)
+        self.assertFalse(any(endpoints(f) == removed for f in result["edge_frames"]))
+        self.assertEqual(endpoints(next(f for f in result["edge_frames"] if f["id"] == pick["id"])), surviving)
+
+        project = {"action": "project", "sources": [pick], "linked": True}
+        stale = {**project, "topology_revision": token}
+        self.assertIsNone(self.session.dag.sketch_node_id())
+        failure = self.http_post("/api/sketch", stale)
+        self.assertEqual(failure["status"], 400)
+        self.assertIn("stale", failure["error"])
+        self.assertIsNone(self.session.dag.sketch_node_id())
+
+        self.start_sketch(XY)
+        self.add_line([24, 24], [30, 30])
+        self.add_line([35, 35], [38, 38])
+        self.assertTrue(self.session.undo()["ok"])
+        current_token = self.session.dag.topology_revision
+        self.assertEqual(self.http_post("/api/session/select", {**pick, "topology_revision": current_token})["status"], 200)
+        raw = self.session.save_document_to_backup()
+        native = self.session.save_document()
+        active = copy.deepcopy(self.session.payload())
+        old_undo, old_redo = copy.deepcopy((self.session.undo_stack, self.session.redo_stack))
+
+        for request, reason in (
+            (stale, "stale"),
+            ({"action": "project", "edge_ids": [pick["id"]], "body_id": self.body_id,
+              "topology_revision": token}, "stale"),
+            (project, "missing its topology revision"),
+            ({**project, "topology_revision": current_token, "sources": [{**pick, "body_id": "n999"}]}, "active body"),
+            ({**project, "topology_revision": current_token, "sources": [{"kind": "edge", "id": pick["id"]}]}, "active body"),
+        ):
+            with self.subTest(request=request):
+                failure = self.http_post("/api/sketch", request)
+                self.assertEqual(failure["status"], 400)
+                self.assertIn(reason, failure["error"])
+                self.assertEqual(self.session.payload(), active)
+                self.assertEqual(self.session.save_document(), native)
+                self.assertEqual((self.session.undo_stack, self.session.redo_stack), (old_undo, old_redo))
+                self.assertEqual(self.backup.read_bytes(), raw)
+        self.assertEqual(self.session.save_document_to_backup(), raw)
+
+        fresh = self.http_post("/api/sketch", {**project, "topology_revision": current_token})
+        self.assertEqual(fresh["status"], 200, fresh.get("error"))
+        sketch = fresh["sketch"]
+        (line,) = self.new_ids(active["sketch"], sketch, "lines")
+        self.assertEqual(sorted(tuple(round(v, 9) for v in sketch["points"][p]) for p in sketch["lines"][line]),
+                         [(0.0, 10.0), (10.0, 10.0)])
 
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_PROJECT_INCLUDE_INTERSECT_INTERSECT(self):
         plane = self.session.dag.safe.offset_work_plane(self.session.dag.safe.work_plane("xy"), 5)

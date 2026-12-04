@@ -162,6 +162,8 @@ curves sharing endpoints; non-affine topology/geometry changes can conservativel
 
 **Sketch** lives on the current work plane. New sketch is a replay node (keeps the solid so Project Edges can see the part). Line / circle / **arc** / **rectangle** / **polygon** / **closed spline** / **projected body edges**. **Construction** lines/circles/arcs constrain only (excluded from solid contours). **Equation variables** (`d1`, `d2 = d1/2`) drive named dims; changing a var replays dependent `sketch_extrude` / `sketch_revolve`. Because the sketch is a history node, the left-hand list is labeled **時間軸**. Failed replay keeps the last-good body.
 
+When creating a linked Project from picked edges with `POST /api/sketch`, send the pick-time `topology_revision` with `sources` entries containing `kind:"edge"`, `id`, and the active `body_id` (or `edge_ids` with a top-level `body_id`). If the body or revision no longer matches, pick the edge again. The revision is not saved; existing links still replay under their original ordinal-based contract.
+
 **Design-modeling v3 (sketch edit):** Toolbar Trim / Extend / Offset / Sk fillet / Mirror. `/api/sketch` actions `trim`, `extend`, `offset`, `fillet`, `mirror`. Constraints **concentric** and **equal** (radii or line lengths). Trim/extend lines to a cutter; offset a closed loop; fillet a shared corner with an arc; mirror across a construction line (axis points weld so halves close). All solvable and extrudable through `safe.py`.
 
 **Design-modeling v2 (sketch deepen):** `/api/sketch` actions `arc`, `rectangle`, `polygon`, `construction`, `variable` (plus existing line/circle/spline/project/constrain/drag). Toolbar: Arc / Rect / Polygon / Constr / Vars.

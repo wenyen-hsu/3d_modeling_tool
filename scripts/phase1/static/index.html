@@ -2449,6 +2449,8 @@
     });
     const combineToolSelection = new Set();
     let sketchTool = null;
+    let projectViewportEdge = null;
+    let projectToolRevision = null;
     let sketchPending = [];
     let arcPreview = null;
     let arcEditNode = null;
@@ -5344,11 +5346,15 @@
       renderThreadPanel();
       setWorkbenchBusy(true);
       try {
+        const bodyId = current && current.active_body_id;
+        const revision = current && current.topology_revision;
         const selected = await post("/api/session/select", {
           ...pick,
-          body_id: current && current.active_body_id,
-          topology_revision: current && current.topology_revision,
+          body_id: bodyId,
+          topology_revision: revision,
         });
+        projectViewportEdge = pick.kind === "edge" ? { id: pick.id, bodyId, revision } : null;
+        if (projectViewportEdge && sketchTool === "project") prefillProjectEdge(projectViewportEdge);
         updateSelectionOnly(selected);
         constructionEdgePair = pick.kind === "edge" && previousPick?.kind === "edge" && previousPick.id !== pick.id
           ? [previousPick.id, pick.id] : null;
@@ -7706,6 +7712,12 @@
         [input.dataset.sketchParam, input.type === "checkbox" ? input.checked : input.value]));
     }
 
+    function prefillProjectEdge({ id, bodyId, revision }) {
+      toolFields.querySelector('[data-sketch-param="sources"]').value =
+        JSON.stringify([{ kind: "edge", id, body_id: bodyId }]);
+      projectToolRevision = revision;
+    }
+
     function prefillSketchToolEntities() {
       if (!sketchTool) return;
       const ids = document.getElementById("sketch-entity-ids").value.split(/[\s,]+/).filter(Boolean);
@@ -7803,6 +7815,11 @@
           if (current.active_body_id) source.body_id = current.active_body_id;
           if (source.kind !== "body") source.id = selection.id;
           toolFields.querySelector('[data-sketch-param="sources"]').value = JSON.stringify([source]);
+          if (sketchTool === "project") {
+            projectToolRevision = source.kind === "edge" ? null : current.topology_revision;
+            if (source.kind === "edge" && projectViewportEdge?.id === source.id &&
+                projectViewportEdge.bodyId === source.body_id) prefillProjectEdge(projectViewportEdge);
+          }
         }
         prefillSketchToolEntities();
         updateSketchToolPreview();
@@ -7828,6 +7845,10 @@
         const points = toolPoints.value.trim() ? JSON.parse(toolPoints.value) : sketchPending;
         if (!Array.isArray(points)) throw new Error("workbench.sketch_invalid_points");
         const command = sketchTools.buildCommand(sketchTool, points, sketchToolValues());
+        if (action === "project" && command.linked !== false &&
+            command.sources?.some((source) => source.kind === "edge") && projectToolRevision) {
+          command.topology_revision = projectToolRevision;
+        }
         if (await sketchPost(command) && sketchTool === action) {
           sketchPending = [];
           toolPoints.value = "";

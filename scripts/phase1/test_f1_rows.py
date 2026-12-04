@@ -80,6 +80,28 @@ class RowHarness(unittest.TestCase):
     def saved_hash(self) -> str:
         return hashlib.sha256(self.backup.read_bytes()).hexdigest()
 
+    def http_post(self, path: str, body: dict) -> dict:
+        import threading
+        import urllib.error
+        import urllib.request
+        import viewer
+
+        with mock.patch.object(viewer, "SESSION", self.session):
+            server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_port}{path}", data=json.dumps(body).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as response:
+                        return {"status": response.status, **json.loads(response.read())}
+                except urllib.error.HTTPError as error:
+                    return {"status": error.code, "ok": False, **json.loads(error.read())}
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def assert_rejected_unchanged(self, action) -> str:
         self.session.save_document_to_backup()
         saved, before = self.saved_hash(), self.signature()
@@ -1059,28 +1081,6 @@ class F1LedgerSketchToolRows(RowHarness):
         "symmetry": ("constrain", {"kind": "symmetry", "a": "P", "b": "Q", "line": "ZX"}, "line 'ZX' is degenerate"),
         "text": ("text_on_path", {"text": "AB", "path": "ZX", "height": 1}, "path length must be finite and positive"),
     }
-
-    def http_post(self, path: str, body: dict) -> dict:
-        import threading
-        import urllib.error
-        import urllib.request
-        import viewer
-
-        with mock.patch.object(viewer, "SESSION", self.session):
-            server = viewer.ThreadingHTTPServer(("127.0.0.1", 0), viewer.Handler)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            try:
-                request = urllib.request.Request(
-                    f"http://127.0.0.1:{server.server_port}{path}", data=json.dumps(body).encode(),
-                    headers={"Content-Type": "application/json"}, method="POST")
-                try:
-                    with urllib.request.urlopen(request, timeout=60) as response:
-                        return {"status": response.status, **json.loads(response.read())}
-                except urllib.error.HTTPError as error:
-                    return {"status": error.code, "ok": False, **json.loads(error.read())}
-            finally:
-                server.shutdown()
-                server.server_close()
 
     def assert_zero_length_entry_points(self, op: str):
         """Every route to a zero-length line/axis/path is rejected with the document and saved bytes unchanged."""
