@@ -1,10 +1,12 @@
-# 下一步計畫（Design-modeling v3 — 完成）
+# Owner 下一步計畫（Design-modeling v3 — historical snapshot）
 
 **版本：** 3.4  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；**v3 completed + tested**）  
+**Owner report date:** 2026-11-24 (Asia/Taipei); repository state/branch and completion claims are historical.
 **對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)、[`v3-test-report.md`](v3-test-report.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
+
+> **Historical owner provenance, not current acceptance.** The v3 plan, status tables, exclusions, and manual-test claims below describe the owner's dated 2026-11-24 work only. They do not define current product scope or prove this reconciliation candidate passed its gate. Current documented capabilities are in [`usage.md`](../usage.md); current candidate checks must be read from the named test modules and their latest run output. [`v3-test-report.md`](v3-test-report.md) and its screenshots remain historical evidence.
 
 ---
 
@@ -26,9 +28,9 @@
 | 閘門：`harness.py` 綠、`viewer.py --check` 綠 | 完成 |
 | **Hands-on 重測（live viewer HTTP＋UI）** | 完成：見 [`v3-test-report.md`](v3-test-report.md) |
 
-**維持排除：** SURFACE／MESH／鈑金、CAM／工程圖、完整 Fusion 特徵樹 UI、閉環機構、接觸／PhysX／FEA、`remove_fillet` 按鈕、rollback 分支合併、完整 `.f3d`。
+**Owner v3 scope at that date (not current exclusions):** SURFACE／MESH／鈑金、CAM／工程圖、完整 Fusion 特徵樹 UI、閉環機構、接觸／PhysX／FEA、`remove_fillet` 按鈕、rollback 分支合併、完整 `.f3d`。 Consult [`usage.md`](../usage.md) for current documented capabilities.
 
-**v3 completed + tested：** 2026-11-24 對 D／G／E／F 完成筆記中每一條「What to test manually」在本機跑過 live `viewer.py`；發現並修復組裝網格無 vertex color 時 `paintSelection` 崩潰。細節與截圖路徑見 [`v3-test-report.md`](v3-test-report.md)。
+**Historical owner v3 report (2026-11-24):** the owner recorded local live-viewer checks for D／G／E／F and a fix for colorless assembly meshes. This is not current candidate acceptance; details and screenshot paths are preserved in [`v3-test-report.md`](v3-test-report.md).
 
 ---
 
@@ -56,7 +58,7 @@
 1. `usd-brep==1.0.0`，單執行緒；固體只經 `safe.py`；草圖只經 `phase3`；關節只經 `phase5`。  
 2. UI 固體只准呼叫包裝 API；合入前 `harness.py` 與 `viewer.py --check` 必須綠。  
 3. 工作樹：編輯用 `/tmp` worktree；push 後只留 `~/Documents/3d_modeling_tool`。  
-4. 不開：完整特徵樹 UI、閉環、接觸、PhysX、FEA、SURFACE／MESH／鈑金／CAM／工程圖、完整 `.f3d`。
+4. Owner v3 plan's historical exclusions (not current scope): complete feature-tree UI, closed-loop mechanisms, contact/PhysX/FEA, SURFACE/MESH/sheet metal/CAM/drawings, and full `.f3d`. See [`usage.md`](../usage.md) for current documented capabilities.
 
 ---
 

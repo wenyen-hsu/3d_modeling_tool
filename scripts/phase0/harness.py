@@ -547,6 +547,7 @@ def user_op_remove_recognized_fillets() -> str:
 
 def user_op_viewport_gate() -> str:
     import ast
+    import re
 
     root = Path(__file__).resolve().parents[2]
     viewer_path = root / "scripts" / "phase1" / "viewer.py"
@@ -584,18 +585,26 @@ def user_op_viewport_gate() -> str:
         "unfillet_recognized",
         "unfillet_replay",
         "plane_xy",
-        "plane_offset",
         "sketch",
         "sketch_extrude",
         "sketch_revolve",
         "press_pull",
         "axis_x",
         "point_origin",
-        "plane_points",
         "plane_mid",
+        "plane_xz",
+        "plane_yz",
     ):
         if f'data-op="{needed}"' not in html:
             raise RegressionFail(f"viewport missing {needed}")
+    if 'id="construction-plane-panel"' not in html or 'id="construction-plane-select-next"' not in html:
+        raise RegressionFail("viewport missing construction-plane panel or next-sketch selector")
+    for needed in (
+        "plane_offset", "plane_angle", "plane_tangent", "plane_midplane",
+        "plane_perpendicular", "plane_two_edges", "plane_points", "plane_along_path",
+    ):
+        if not re.search(rf'\["{re.escape(needed)}",\s*"workbench\.[^"]+"\]', html):
+            raise RegressionFail(f"construction-plane panel missing method {needed}")
     for needed in (
         "revolute",
         "slider",
@@ -614,14 +623,15 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing create/modify op {needed}")
     if 'id="sk-spline"' not in html or 'id="sk-project"' not in html:
         raise RegressionFail("viewport missing sketch spline/project tools")
-    for sk_id in ("sk-arc", "sk-rect", "sk-polygon", "sk-construction", "sk-variable"):
+    for sk_id in ("sk-arc-three", "sk-arc-center"):
         if f'id="{sk_id}"' not in html:
-            raise RegressionFail(f"viewport missing sketch deepen tool {sk_id}")
-    for sk_id in ("sk-trim", "sk-extend", "sk-offset", "sk-fillet", "sk-mirror"):
-        if f'id="{sk_id}"' not in html:
-            raise RegressionFail(f"viewport missing sketch edit tool {sk_id}")
+            raise RegressionFail(f"viewport missing sketch arc tool {sk_id}")
+    for sk_tool in ("rectangle_two_point", "polygon_inscribed", "construction_toggle", "change_parameters",
+                    "trim", "extend", "offset", "fillet", "mirror"):
+        if f'data-sketch-tool="{sk_tool}"' not in html:
+            raise RegressionFail(f"viewport missing sketch tool {sk_tool}")
     for kind in ("concentric", "equal"):
-        if f'data-constrain="{kind}"' not in html:
+        if f'<option value="{kind}"' not in html:
             raise RegressionFail(f"viewport missing constraint {kind}")
     if "replay-one" not in html or "collectParams" not in html:
         raise RegressionFail("viewport missing timeline parameter edit controls")
@@ -636,7 +646,8 @@ def user_op_viewport_gate() -> str:
             raise RegressionFail(f"viewport missing export control {sid}")
     if "if (colors)" not in html or "paintSelection" not in html:
         raise RegressionFail("viewport paintSelection must null-guard vertex colors")
-    for sid in ("param-list", "param-add", "sketch-status"):
+    for sid in ("parameters-panel", "user-parameter-rows", "parameter-add", "joint-dof-readout",
+                "sketch-parameter-name", "sketch-set-parameter"):
         if f'id="{sid}"' not in html:
             raise RegressionFail(f"viewport missing parameter/DOF control {sid}")
     safe = _load_safe()
@@ -1117,7 +1128,19 @@ def user_op_joints() -> str:
         raise RegressionFail("planar USDA missing PhysicsJoint")
     planar.set_q("plane", 45.0, slide=2.0, slide_y=1.0)
     plate = planar.world_mesh("plate")["bbox"]
-    if abs(plate["min"][0] - 12.0) > 0.5:
+    plate_pose = planar.parts["plate"].xform
+    root2 = math.sqrt(0.5)
+    expected_min = [12.0 - 3.0 * root2, 6.0, 2.0]
+    expected_max = [12.0 + 4.0 * root2, 6.0 + 7.0 * root2, 3.0]
+    if (
+        any(abs(plate["min"][axis] - expected_min[axis]) > 1e-6 for axis in range(3))
+        or any(abs(plate["max"][axis] - expected_max[axis]) > 1e-6 for axis in range(3))
+        or abs(plate_pose.rotation[0, 0] - root2) > 1e-6
+        or abs(plate_pose.rotation[0, 1] + root2) > 1e-6
+        or abs(plate_pose.rotation[1, 0] - root2) > 1e-6
+        or abs(plate_pose.rotation[1, 1] - root2) > 1e-6
+        or any(abs(plate_pose.translation[axis] - [12.0, 6.0, 2.0][axis]) > 1e-6 for axis in range(3))
+    ):
         raise RegressionFail(f"planar bbox {plate}")
     notes.append("Planar")
 

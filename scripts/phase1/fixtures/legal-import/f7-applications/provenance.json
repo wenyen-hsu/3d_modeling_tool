@@ -1,0 +1,40 @@
+{
+  "files": {
+    "maya-cube.fbx": {
+      "repository": "https://github.com/ufbx/ufbx",
+      "commit": "5955c5c0b042ac2dc6f32955ab206aaec0620cfc",
+      "source_path": "data/maya_cube_7500_ascii.fbx",
+      "source_url": "https://github.com/ufbx/ufbx/blob/5955c5c0b042ac2dc6f32955ab206aaec0620cfc/data/maya_cube_7500_ascii.fbx",
+      "sha256": "00a26466be678131f143a1fa29804eab09a7520f40787c7dc51f5b4bb9e6b98c",
+      "modifications": "None; unmodified upstream bytes, including whitespace",
+      "license": "MIT OR Unlicense",
+      "license_file": "LICENSE-ufbx.txt",
+      "license_url": "https://github.com/ufbx/ufbx/blob/5955c5c0b042ac2dc6f32955ab206aaec0620cfc/LICENSE",
+      "creator": "FBX SDK/FBX Plugins version 2019.2",
+      "application_vendor": "Autodesk",
+      "application_name": "Maya",
+      "application_version": "201900",
+      "native_version": 7500,
+      "units": "centimeters; UnitScaleFactor=1",
+      "scale_mm_per_unit": 10,
+      "geometry": {
+        "kind": "one identity-node cube mesh",
+        "bounds_mm": [[-5, -5, -5], [5, 5, 5]],
+        "volume_mm3": 1000,
+        "vertices": 8,
+        "source_quad_faces": 6,
+        "triangles_after_triangulation": 12
+      }
+    },
+    "rhino-native-extrusion.3dm": {
+      "sha256": "d9fe18ed3026e8a63b74f5fac09e31604b4b80fd9c8b328644d1d3cf985f2647",
+      "path": "../../open-formats/rhino-native-extrusion.3dm",
+      "source_url": "https://github.com/mcneel/rhino-developer-samples/blob/8462fc3487f8b7a58595ef73f6a5c09f92717f60/rhino.inside/dotnet-netcore/BatchOperation/files/01.3dm",
+      "commit": "8462fc3487f8b7a58595ef73f6a5c09f92717f60",
+      "application_build": "Rhinoceros 8.18 - Commercial, build 2025-04-10 - (compiled Apr 10 2025)",
+      "license_file": "../../open-formats/LICENSE-McNeel.txt",
+      "geometry": "One capped rectangular extrusion, not the origin 10 mm cube; actual bounds and eight swept corners independently measured",
+      "bounds_mm": [[-3.246634926293533, 7.788436453029977, 0], [27.571272238194595, 26.367123577779594, 9.48573685526484]]
+    }
+  }
+}

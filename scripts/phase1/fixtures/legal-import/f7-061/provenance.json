@@ -1,0 +1,38 @@
+{
+  "filename": "two-entities-dxf-open.dxf",
+  "sha256": "88251e9e067ce25594ab87553ad5445ba49b9954a4c8efc96fee6dcc7662a4db",
+  "license": "CC0-1.0",
+  "rights": "The original drawing geometry and generated fixture bytes are dedicated to the public domain under CC0-1.0.",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "author_tool": {
+    "name": "ezdxf",
+    "version": "1.4.3",
+    "license": "MIT",
+    "role": "reference-library-authored original; not a commercial CAD GUI export"
+  },
+  "native_version": "AC1015",
+  "units": "mm",
+  "entities": [
+    {
+      "type": "LINE",
+      "layer": "LINE",
+      "start": [
+        0,
+        0
+      ],
+      "end": [
+        20,
+        0
+      ]
+    },
+    {
+      "type": "CIRCLE",
+      "layer": "CIRCLE",
+      "center": [
+        5,
+        5
+      ],
+      "radius": 2
+    }
+  ]
+}

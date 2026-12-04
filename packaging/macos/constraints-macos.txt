@@ -1,0 +1,1 @@
+rhino3dm @ https://files.pythonhosted.org/packages/52/71/9638368f0b404099a6a10bf7aa2b33c60e5c69061ff3002d29b685f6244e/rhino3dm-8.35.0-cp312-cp312-macosx_14_0_universal2.whl#sha256=b94beb50307693d28d958c02373d71610680bdc39e1a70f0c982df95597109db

@@ -1,0 +1,92 @@
+{
+  "fixture": "cumulative-modeling-v1.cadworkbench.json",
+  "source_version": 1,
+  "units": "mm",
+  "material_density_kg_m3": 7850,
+  "body_ids": {
+    "unrelated_root": "n1",
+    "sketch": "n2",
+    "extrusion": "n3",
+    "cut_tool": "n4"
+  },
+  "independent_geometry": {
+    "rectangle": {
+      "origin_xy": [0, 0],
+      "width": 10,
+      "height": 4
+    },
+    "extrusion_depth": 2,
+    "cut_tool": {
+      "origin": [1, 1, 0],
+      "size": [2, 2, 2]
+    },
+    "unrelated_root": {
+      "origin": [20, 0, 0],
+      "size": [2, 2, 2]
+    }
+  },
+  "expected_states": {
+    "fixture_open": {
+      "volumes_mm3": {
+        "n1": 8,
+        "n3": 80,
+        "n4": 8
+      }
+    },
+    "width_parameter_12": {
+      "volumes_mm3": {
+        "n1": 8,
+        "n3": 96,
+        "n4": 8
+      },
+      "retained_body_id": "n3"
+    },
+    "difference_keep_tools_false": {
+      "volumes_mm3": {
+        "n1": 8,
+        "n3": 88
+      },
+      "retained_body_ids": ["n1", "n3"],
+      "centroids_mm": {
+        "n1": [21, 1, 1],
+        "n3": [6.363636363636363, 2, 1]
+      }
+    },
+    "undo_combine": {
+      "volumes_mm3": {
+        "n1": 8,
+        "n3": 96,
+        "n4": 8
+      }
+    },
+    "redo_combine": {
+      "volumes_mm3": {
+        "n1": 8,
+        "n3": 88
+      }
+    },
+    "saved_reopened": {
+      "live_body_ids": ["n1", "n3"],
+      "document_version": 3
+    },
+    "assembly_slider_plus_z_3": {
+      "joint_origin_mm": [0, 0, 0],
+      "joint_axis": [0, 0, 1],
+      "slide_mm": 3,
+      "limits_mm": [-5, 5],
+      "volume_mm3": 96,
+      "mass_kg": 0.0007536,
+      "center_of_mass_mm": [7.583333333333333, 1.9166666666666667, 3.75],
+      "component_centroids_mm": {
+        "combined_child": [6.363636363636363, 2, 4],
+        "unrelated_root": [21, 1, 1]
+      }
+    }
+  },
+  "independent_calculation": [
+    "The target is a 12 x 4 x 2 rectangular prism after the width edit: 96 mm^3.",
+    "The cut tool lies fully inside it and removes 2 x 2 x 2 = 8 mm^3, leaving 88 mm^3.",
+    "The cut result centroid is (96*(6,2,1) - 8*(2,2,1))/88 = (70/11,2,1) mm.",
+    "After the +Z 3 mm slider, the child centroid is (70/11,2,4) mm; combine 88 mm^3 with root 8 mm^3 for the assembly values above."
+  ]
+}

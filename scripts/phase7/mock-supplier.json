@@ -1,0 +1,15 @@
+{
+  "catalog_id": "local-mock-parts",
+  "version": "1",
+  "source": "local mock",
+  "label": "Local mock geometry only, not a manufacturer or supplier catalog. Real supplier insertion requires a traceable catalog source, id and version.",
+  "entries": {
+    "SUP-PLATE-001": {
+      "kind": "mock",
+      "label": "SUP-PLATE-001 — local mock plate, 30 × 20 × 3 mm",
+      "units": "mm",
+      "fixture": "mock-SUP-PLATE-001.igs",
+      "fixture_sha256": "86c0aa360b74041151f224b9ea41773b5eb00799f2a221526a3597e3f4531eb0"
+    }
+  }
+}

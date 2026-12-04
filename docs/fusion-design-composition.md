@@ -1,5 +1,7 @@
 # Fusion Design 工作區組成對照（僅公開 Autodesk API／Help）
 
+> **Historical owner comparison (2026-11-24), not current product scope or acceptance.** The repository-parity and exclusion notes below are the owner's dated v3 comparison. They do not establish that SURFACE, MESH, or sheet-metal capabilities are currently excluded. See [`usage.md`](../usage.md) for current documented capabilities and the named current candidate checks for acceptance status.
+
 **版本：** 1.4  
 **日期：** 2026-11-24（Asia/Taipei）  
 **依據（公開文件，非 REA、非 Fusion binary）：**
@@ -42,9 +44,9 @@ Application
 | 分頁 | Fusion 公開意義 | 本倉庫對標 |
 |---|---|---|
 | **SOLID** | 實體建立／修改（擠出、倒圓、倒角、布林、抽殼…） | 主路徑：`safe.py` + 歷史／草圖／關節 |
-| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | 未對標（排除） |
-| **MESH** | 網格修復／減面／轉換等 | 排除（鑲嵌僅顯示） |
-| **SHEET METAL** | 鈑金 | 排除 |
+| **SURFACE** | 曲面補面／修剪／縫合／加厚等 | Historical v3 comparison did not map full Fusion parity; current documented support is in [`usage.md`](../usage.md) |
+| **MESH** | 網格修復／減面／轉換等 | Historical v3 comparison was limited; current documented mesh workflows are in [`usage.md`](../usage.md) |
+| **SHEET METAL** | 鈑金 | Not assessed as a current exclusion by this historical comparison; consult [`usage.md`](../usage.md) |
 | **TOOLS** | 外掛／公用工具 | 排除 |
 
 ---
@@ -69,13 +71,13 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 
 | Fusion Design 能力 | 公開 API／Help 說法 | 本倉庫現況（`safe.py`／phase1–5） | 落差 |
 |---|---|---|---|
-| SOLID 實體原語／擠出／旋轉／掃掠 | `boxFeatures`／`extrudeFeatures`／`revolveFeatures`／`sweepFeatures` | 已有（含斜向擠出）；**Sweep 路徑預設** L／U／straight／zigzag／round_elbow＋圓剖面 | **掃掠路徑變體已清** |
-| 布林 Combine | `combineFeatures` | `boolean_*`（OCCT 優先以利後續倒圓辨識） | 無重大落差 |
+| SOLID 實體原語／擠出／旋轉／簡單掃掠 | `boxFeatures`／`extrudeFeatures`／`revolveFeatures`／`sweepFeatures` | 已有（含斜向擠出包裝） | 無重大落差 |
+| 布林 Combine | `combineFeatures` | Viewer SO-006：穩定建立節點 body ID、明確 target + 一或多個 tool、Join／Cut／Intersect、Keep tools；底層使用 `boolean_*` | 一般用途的多實體流程已接；複合實體不拆成可分別編輯片段，仍非 Fusion 等同或原生 Mac 驗證 |
 | Fillet | `filletFeatures` | `fillet_own_edges`／`fillet_by_ids` | 無重大落差 |
 | **Chamfer** | `chamferFeatures` | **`chamfer_own_edges`／`chamfer_by_ids`（已接）** | **已清** |
 | Shell／平面切割／Press Pull／Mirror | shell／split／move／mirror Features | 已有；usd→OCCT 以面重建／原語捷徑補橋 | 已清 silent cut／轉換缺口 |
 | **Loft／Hole／Pattern** | `loftFeatures`／`holeFeatures`／pattern Features | **`loft`／`hole`／`pattern_rectangular`／`pattern_circular`（已接）** | **已清** |
-| SURFACE／MESH 工具 | 對應分頁 panels | 無 | 排除 |
+| SURFACE／MESH 工具 | 對應分頁 panels | Historical v3 comparison only; consult `usage.md` for current workflows | No current-scope claim |
 | **草圖＋約束** | `Sketches`＋幾何／尺寸約束 | phase3：線／圓／弧／矩形／多邊形／樣條／投影／建構；重合／水平垂直／平行／相切／線性／徑向／**同心**／**相等**；等式變數；剩餘 DOF／衝突約束 | **草圖約束已清** |
 | **草圖編輯** | Trim／Extend／Offset／Fillet／Mirror | **Trim／Extend** 線段至交點；**Offset** 封閉輪廓；**草圖倒圓**；**Mirror** 跨建構線（軸上點焊接） | **草圖編輯已清** |
 | **參數表／特徵運算式** | User Parameters / 特徵參數引用 | 文件級參數表（新增／改名／改值重播）；擠出距離／倒圓半徑／Pattern 數量等可填 `d1*2` | **參數化加深已清**（跨零件變數／完整 Fusion 參數 UI 仍不做） |
@@ -89,7 +91,7 @@ SOLID 分頁常見面板（名稱依 UI 本地化；API 以 panel `id` 為準）
 | **Planar** | 平面內兩平移＋法向旋轉 | **`planar`：`JointModelPlanar`（已接）** | **已清** |
 | 閉環／Contact Set／PhysX／FEA | Drive／Contact 另述 | 閉環拒絕；無接觸／PhysX／FEA | 維持不做 |
 
-一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本倉庫 SOLID 主路徑已補上倒角、Loft／Hole／Pattern、掃掠路徑變體；草圖已補樣條／投影／弧／矩形／多邊形／建構幾何／等式變數／Trim／Extend／Offset／倒圓／Mirror／同心／相等，並顯示剩餘 DOF／衝突約束；文件參數表可驅動特徵運算式並整條時間軸重播；時間軸可編輯參數並穩定重找面／邊、失敗停步，且可 Save／Open session JSON（非 `.f3d`）；關節有 Ball 三自由度、Pin-Slot／Planar、多關節 Drive 序列，以及多元件／關節限制／Motion link；實體可 STEP／STL 匯出（OCCT 體積 round-trip），組裝可 USD＋UsdPhysics 匯出。曲面／網格／鈑金／CAM／工程圖與完整 Fusion 特徵樹 UI 仍不在範圍。
+一句話：公開 API 的 Design 組成是 **Workspace → Tab → Panel → Command → Sketch／Feature／Joint 物件**。本文件記錄的是 2026-11-24 的 owner 比較，不是目前倉庫能力或驗收範圍的權威來源；請以 [`usage.md`](../usage.md) 為準。本倉庫不宣稱 Fusion 等同。
 
 ---
 
