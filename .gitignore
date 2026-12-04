@@ -6,3 +6,8 @@ __pycache__/
 # Viewer session JSON (command-log save/open; not .f3d)
 scripts/phase1/sessions/*.json
 scripts/phase1/exports/*
+
+# Secrets and credentials
+.env
+*.pem
+id_rsa
