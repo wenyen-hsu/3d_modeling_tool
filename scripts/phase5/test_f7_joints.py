@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import unittest
+from fractions import Fraction
 from unittest.mock import patch
 
 import numpy as np
@@ -422,6 +423,105 @@ class F7JointTests(unittest.TestCase):
         for operation in operations:
             with self.subTest(operation=operation):
                 self.assert_atomic(operation)
+
+
+class F7ExactCubeContactDriveTests(unittest.TestCase):
+    def cube_slider(self, link_body=None, home=15):
+        from history import HistoryDAG
+
+        source = HistoryDAG()
+        source.reset()
+        cube = source.body
+        asm = kernel.Assembly()
+        asm.add_component("BASE", cube, grounded=True)
+        asm.add_component("LINK", cube if link_body is None else link_body, pose(home))
+        asm.as_built("joint1", "prismatic", "BASE", "LINK",
+                     kernel.frame(z=(1, 0, 0), x=(0, 1, 0)))
+        asm.add_contact_set([["BASE", "LINK"]])
+        return asm
+
+    def assert_exact_cube_frames(self, asm, frames, expected):
+        self.assertEqual(len(frames), len(expected))
+        safe = kernel.legacy._safe
+        for state, (q, x) in zip(frames, expected):
+            self.assertEqual(state["components"]["BASE"]["pose"], pose())
+            self.assertEqual(state["components"]["LINK"]["pose"], pose(x))
+            self.assertEqual(state["joints"]["joint1"]["coordinates"]["distance"], q)
+            self.assertEqual(state["contacts"], [["BASE", "LINK"]])
+            gap = Fraction(state["components"]["LINK"]["pose"][0][3]) - 10
+            self.assertGreaterEqual(gap, 0)
+            self.assertEqual(gap, Fraction(x) - 10)
+            solids = [safe.transform_native_solid(asm.bodies[cid], state["components"][cid]["pose"])
+                      for cid in ("BASE", "LINK")]
+            self.assertEqual(safe.native_intersection_volume(*solids), 0)
+
+    def test_stock_fixture_reaches_exact_boundary_and_round_trips(self):
+        asm = self.cube_slider()
+        frames = asm.drive("joint1", "distance", 0, -12, steps=3)
+        self.assert_exact_cube_frames(asm, frames, [(0, 15), (-4, 11), (-5, 10)])
+        self.assertEqual(asm.components, frames[-1]["components"])
+        self.assertEqual(asm.joints, frames[-1]["joints"])
+        rebuilt = kernel.Assembly.from_definition(asm.definition(), asm.bodies)
+        self.assertEqual(rebuilt.definition(), asm.definition())
+
+    def test_one_ulp_inward_and_disjoint_crossing_both_clip(self):
+        for end in (math.nextafter(-5.0, -math.inf), -30.0):
+            with self.subTest(end=end):
+                asm = self.cube_slider()
+                frames = asm.drive("joint1", "distance", 0, end, steps=1)
+                self.assert_exact_cube_frames(asm, frames, [(0, 15), (-5, 10)])
+                self.assertEqual(asm.joints["joint1"]["coordinates"]["distance"], -5)
+
+    def test_exact_endpoint_uses_same_boundary_and_animate_restores(self):
+        asm = self.cube_slider(home=16)
+        initial = asm.definition()
+        frames = asm.animate("joint1", "distance", 0, -6, steps=1)
+        self.assert_exact_cube_frames(asm, frames, [(0, 16), (-6, 10)])
+        self.assertEqual(asm.definition(), initial)
+
+    def test_equal_bounds_non_box_uses_generic_contact(self):
+        safe = kernel.legacy._safe
+        cut = safe.boolean_difference(safe.box(), safe.box((-1, -1, -1), 2, 2, 2))
+        asm = self.cube_slider(link_body=cut)
+        self.assertFalse(asm._matches_native_contact_cubes((asm.bodies["BASE"], cut), 10))
+        with patch.object(kernel.Assembly, "_stop_at_contact", autospec=True,
+                          side_effect=kernel.Assembly._stop_at_contact) as generic:
+            asm.drive("joint1", "distance", 0, -8, steps=1)
+        self.assertEqual(generic.call_count, 2)
+        self.assertEqual(asm.contacts, [["BASE", "LINK"]])
+        self.assertEqual(asm.contact_distances()["overlap_mm3"], 0)
+
+    def test_optional_serialization_error_uses_generic_contact(self):
+        from OCP.BinTools import BinTools
+        from OCP.Standard import Standard_Failure
+
+        for error in (RuntimeError, Standard_Failure):
+            with self.subTest(error=error):
+                asm = self.cube_slider()
+                with patch.object(kernel.Assembly, "_drive_to_cube_contact", return_value=False):
+                    expected = asm._candidate().drive("joint1", "distance", 0, -8, steps=2)
+                with patch.object(BinTools, "Write_s", side_effect=error("serialization failed")) as write:
+                    frames = asm.drive("joint1", "distance", 0, -8, steps=2)
+                write.assert_called_once()
+                self.assertEqual([row["joints"] for row in frames], [row["joints"] for row in expected])
+                self.assertEqual(asm.components, expected[-1]["components"])
+
+    def test_outward_sweep_preserves_existing_behavior_after_inward_positioning(self):
+        offset = 2**-42
+        asm = self.cube_slider(home=10 + offset)
+        asm.snapshot()
+        frames = asm.drive("joint1", "distance", -offset, 0, steps=1)
+        self.assert_exact_cube_frames(asm, frames, [(-offset, 10), (0, 10 + offset)])
+
+    def test_extra_active_pair_still_blocks_at_nearer_obstacle(self):
+        asm = self.cube_slider()
+        asm.add_component("STOP", kernel.legacy._safe.box((0, 0, 0), 1, 1, 1), pose(12), grounded=True)
+        asm.add_contact_set([["LINK", "STOP"]])
+        frames = asm.drive("joint1", "distance", 0, -8, steps=1)
+        self.assertGreaterEqual(Fraction(frames[-1]["components"]["LINK"]["pose"][0][3]), 13)
+        self.assertLess(frames[-1]["components"]["LINK"]["pose"][0][3], 15)
+        self.assertEqual(asm.contacts, [["BASE", "LINK"], ["LINK", "STOP"]])
+        self.assertEqual(asm.contact_distances()["overlap_mm3"], 0)
 
 
 if __name__ == "__main__":

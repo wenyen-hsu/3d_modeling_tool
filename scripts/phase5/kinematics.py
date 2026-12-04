@@ -15,7 +15,9 @@ import math
 import os
 import re
 import tempfile
+from fractions import Fraction
 from functools import wraps
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -858,6 +860,72 @@ class Assembly:
                            "target_coordinate": target_coordinate}
         self._propagate_link(source)
 
+    @staticmethod
+    def _matches_native_contact_cubes(bodies, size):
+        if any(body is None or body.backend != "occt" for body in bodies):
+            return False
+        try:
+            from OCP.BinTools import BinTools, BinTools_FormatVersion
+            from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+            from OCP.gp import gp_Pnt
+            from OCP.Standard import Standard_Failure
+        except ImportError:
+            return False
+
+        def binary_brep(shape):
+            stream = BytesIO()
+            BinTools.Write_s(shape, stream, False, False, BinTools_FormatVersion.BinTools_FormatVersion_VERSION_4)
+            return stream.getvalue()
+
+        # Match the full native shape of the known primitive, not a bounding box or tessellation.
+        try:
+            expected = binary_brep(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), size, size, size).Shape())
+            return bool(expected) and all(binary_brep(body.raw) == expected for body in bodies)
+        except (AttributeError, TypeError, RuntimeError, Standard_Failure):
+            return False
+
+    def _drive_to_cube_contact(self, jid, coordinate, requested):
+        joint = self.joints[jid]
+        if (coordinate != "distance" or joint["kind"] != "prismatic" or joint["limits"]
+                or self.groups or self.links or self.constraints or len(self.components) != 2
+                or len(self.joints) != 1 or len(self.contacts) != 1):
+            return False
+        parent, child = joint["parent"], joint["child"]
+        base, slider = self.components[parent], self.components[child]
+        current = joint["coordinates"]["distance"]
+        if (requested >= current or set(self.contacts[0]) != {parent, child}
+                or not base["grounded"] or slider["grounded"]
+                or any(part.get("parent", "ROOT") != "ROOT" or part.get("kind") for part in (base, slider))
+                or base["pose"] != frame()):
+            return False
+
+        parent_origin = self.origins[joint["parent_origin"]]["frame"]
+        child_origin = self.origins[joint["child_origin"]]["frame"]
+        axial_frame = frame(z=(1, 0, 0), x=(0, 1, 0))
+        offset = child_origin[0][3]
+        if parent_origin != axial_frame or child_origin != frame((offset, 0, 0), z=(1, 0, 0), x=(0, 1, 0)):
+            return False
+
+        size = 10.0
+        boundary = Fraction(size) + Fraction(offset)
+        target = float(boundary)
+        x = slider["pose"][0][3]
+        # Here X = q - offset. The inward segment to the first face has X >= size throughout.
+        if (Fraction(requested) > boundary or Fraction(current) < boundary or Fraction(target) != boundary
+                or Fraction(x) != Fraction(current) - Fraction(offset)
+                or slider["pose"] != frame((x, 0, 0))):
+            return False
+        if not self._matches_native_contact_cubes((self.bodies[parent], self.bodies[child]), size):
+            return False
+
+        stopped = self._candidate()
+        stopped._set(jid, {"distance": target})
+        if (stopped.components[parent]["pose"] != frame()
+                or stopped.components[child]["pose"] != frame((size, 0, 0))):
+            return False
+        self.__dict__.update(stopped.__dict__)
+        return True
+
     @transaction
     def drive(self, jid, coordinate, start, end, steps=2, restore=False):
         if type(steps) is not int or not 1 <= steps <= 100 or type(restore) is not bool:
@@ -869,6 +937,9 @@ class Assembly:
         initial = self._candidate()
         frames = []
         for value in np.linspace(start, end, steps + 1):
+            if end <= start and self._drive_to_cube_contact(jid, coordinate, float(value)):
+                frames.append(self.snapshot())
+                break
             before = self._candidate()
             self._set(jid, {coordinate: float(value)})
             self._stop_at_contact(before, lambda candidate, t: candidate._set(jid, {
