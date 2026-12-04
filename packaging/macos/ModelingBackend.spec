@@ -107,6 +107,10 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
+analyzed_modules = {entry[0] for entry in a.pure}
+for package in manifest["python_packages"]:
+    if "wheel_license_files" in package and package["distribution"] not in analyzed_modules:
+        raise RuntimeError(f"attributed distribution is absent from frozen modules: {package['distribution']}")
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

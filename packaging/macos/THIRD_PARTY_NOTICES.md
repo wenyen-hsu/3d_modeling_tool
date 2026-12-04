@@ -26,6 +26,10 @@ The source copies are maintained in `packaging/macos/licenses/`.
 | NumPy, audited macosx_11_0_arm64 OpenBLAS wheel | 2.5.5 | `NumPy/LICENSE.txt` and all nested files under `NumPy/numpy/`; BSD/MIT/0BSD/Zlib/CC0 and bundled OpenBLAS/GCC runtime notices |
 | SciPy | 1.16.3 | `SciPy/LICENSE.txt` (BSD 3-Clause and bundled-library notices) |
 | PyInstaller bootloader | 6.22.3 | `PyInstaller/COPYING.txt` (GPL with the PyInstaller bootloader exception) |
+| altgraph | 0.17.5 | `PyInstaller/altgraph-0.17.5_LICENSE` (MIT) |
+| macholib | 1.16.4 | `PyInstaller/macholib-1.16.4_LICENSE` (MIT) |
+| packaging | 26.4 | `PyInstaller/packaging-26.4_LICENSE`, `PyInstaller/packaging-26.4_LICENSE.APACHE`, and `PyInstaller/packaging-26.4_LICENSE.BSD` (Apache 2.0 or BSD 2-Clause) |
+| setuptools | 84.2.1 | `PyInstaller/setuptools-84.2.1_LICENSE` (MIT) |
 | Three.js and OrbitControls | 0.170.0 | `Three.js/LICENSE` (MIT License) |
 
 ## Exchange readers and redistribution
@@ -76,7 +80,7 @@ this candidate's Mac requirements.
 
 The macOS requirements pin `mcp==1.30.0`. The dependency versions below are the
 arm64 CPython 3.12 resolution observed in the managed build environment; the
-SDK's transitive requirements are not individually version-pinned. Their
+SDK's transitive requirements are not all individually version-pinned. Their
 distribution license files are retained under `licenses/MCP/` and copied to
 `Contents/Resources/ThirdPartyLicenses/MCP/`.
 
@@ -92,7 +96,7 @@ distribution license files are retained under `licenses/MCP/` and copied to
 | cryptography | 50.0.2 | `MCP/cryptography-50.0.2_LICENSE`, `MCP/cryptography-50.0.2_LICENSE.APACHE`, and `MCP/cryptography-50.0.2_LICENSE.BSD` (Apache 2.0 or BSD 3-Clause) |
 | h11 | 0.16.0 | `MCP/h11-0.16.0_LICENSE.txt` (MIT) |
 | httpcore | 1.0.9 | `MCP/httpcore-1.0.9_LICENSE.md` (BSD 3-Clause) |
-| httpx | 0.28.1 | `MCP/httpx-0.28.1_LICENSE.md` (BSD 3-Clause) |
+| httpx | 0.29.0 | `MCP/httpx-0.29.0_LICENSE.md` (BSD 3-Clause) |
 | httpx-sse | 0.4.3 | `MCP/httpx-sse-0.4.3_LICENSE` (MIT) |
 | idna | 3.20 | `MCP/idna-3.20_LICENSE.md` (BSD 3-Clause) |
 | jsonschema | 4.26.0 | `MCP/jsonschema-4.26.0_COPYING` (MIT) |
@@ -110,7 +114,7 @@ distribution license files are retained under `licenses/MCP/` and copied to
 | Starlette | 1.10.0 | `MCP/starlette-1.10.0_LICENSE.md` (BSD 3-Clause) |
 | typing-extensions | 4.16.0 | `MCP/typing-extensions-4.16.0_LICENSE` (PSF 2.0) |
 | typing-inspection | 0.4.5 | `MCP/typing-inspection-0.4.5_LICENSE` (MIT) |
-| Uvicorn | 0.54.0 | `MCP/uvicorn-0.54.0_LICENSE.md` (BSD 3-Clause) |
+| Uvicorn | 0.55.0 | `MCP/uvicorn-0.55.0_LICENSE.md` (BSD 3-Clause) |
 
 `vtk` and `matplotlib` are explicitly excluded from the frozen app. The pinned
 OCP distribution does not require VTK.

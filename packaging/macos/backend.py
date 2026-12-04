@@ -70,6 +70,51 @@ def _project_modules(project_root: Path) -> list[str]:
     return modules
 
 
+def _check_wheel_attribution(
+    packages: list[dict], licenses: Path, notices: Path, *, metadata_path: Path | None = None,
+) -> None:
+    rows = {}
+    for line in notices.read_text(encoding="utf-8").splitlines():
+        if line.startswith("|"):
+            fields = [field.strip() for field in line.strip().strip("|").split("|")]
+            if len(fields) == 3:
+                rows.setdefault(fields[0].casefold(), []).append(fields[1:])
+
+    for package in packages:
+        if "wheel_license_files" not in package:
+            continue
+        name, version = package["distribution"], package["version"]
+        wheel_licenses = package["wheel_license_files"]
+        if metadata_path is None:
+            distributions = [importlib.metadata.distribution(name)]
+        else:
+            distributions = list(importlib.metadata.Distribution.discover(
+                name=name, path=[str(metadata_path)],
+            ))
+        if len(distributions) != 1 or distributions[0].version != version:
+            raise RuntimeError(f"wheel metadata version does not match attribution: {name} {version}")
+        distribution, = distributions
+        license_paths = set(package["license_files"])
+        notice_rows = rows.get(name.casefold(), [])
+        if (len(notice_rows) != 1 or notice_rows[0][0] != version
+                or set(notice_rows[0][1].split("`")[1::2]) != license_paths):
+            raise RuntimeError(f"stale or missing wheel notice: {name} {version}")
+        declared = distribution.metadata.get_all("License-File", [])
+        # Newer wheels place declared paths under .dist-info/licenses; older wheels use .dist-info.
+        if (not wheel_licenses or set(wheel_licenses.values()) != license_paths
+                or {path.removeprefix("licenses/") for path in wheel_licenses} != set(declared)):
+            raise RuntimeError(f"wheel license declarations do not match attribution: {name} {version}")
+        records = {"/".join(path.parts[1:]): path for path in distribution.files or ()
+                   if len(path.parts) > 1 and path.parts[0].endswith(".dist-info")}
+        for wheel_path, packaged_path in wheel_licenses.items():
+            record = records.get(wheel_path)
+            upstream = record.locate() if record is not None else None
+            text = licenses / packaged_path
+            if (not text.is_file() or not text.stat().st_size or upstream is None
+                    or not upstream.is_file() or upstream.read_bytes() != text.read_bytes()):
+                raise RuntimeError(f"missing or mismatched wheel license text: {name} {packaged_path}")
+
+
 def _runtime_info(viewer) -> dict:
     safe = viewer.SESSION.dag.safe
     if _usd_brep_present() or safe.usd_brep_available() or not safe.occt_available():
@@ -78,7 +123,7 @@ def _runtime_info(viewer) -> dict:
     manifest_path = (Path(sys._MEIPASS) / "metadata" / "THIRD_PARTY_MANIFEST.json"
                      if frozen else Path(__file__).with_name("THIRD_PARTY_MANIFEST.json"))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    resources = Path(sys.executable).resolve().parent.parent
+    resources = Path(sys.executable).resolve().parent.parent if frozen else manifest_path.parent
     if frozen:
         packaged = json.loads((resources / "THIRD_PARTY_MANIFEST.json").read_text(encoding="utf-8"))
         template = dict(packaged)
@@ -89,8 +134,7 @@ def _runtime_info(viewer) -> dict:
     packages = manifest.get("python_packages")
     if not isinstance(packages, list) or not packages:
         raise RuntimeError("third-party manifest must list runtime packages")
-    licenses = (resources / "ThirdPartyLicenses"
-                if frozen else Path(__file__).with_name("licenses"))
+    licenses = resources / ("ThirdPartyLicenses" if frozen else "licenses")
     for package in packages:
         name = package["distribution"]
         if importlib.metadata.version(name) != package["version"]:
@@ -105,6 +149,10 @@ def _runtime_info(viewer) -> dict:
             path = licenses / relative
             if not path.is_file() or path.stat().st_size == 0:
                 raise RuntimeError(f"runtime license file is missing: {relative}")
+    _check_wheel_attribution(
+        packages, licenses, resources / "THIRD_PARTY_NOTICES.md",
+        metadata_path=Path(sys._MEIPASS) if frozen else None,
+    )
     numpy = importlib.import_module("numpy")
     blas = numpy.__config__.CONFIG["Build Dependencies"]["blas"]
     if "openblas" not in blas.get("name", "").lower():
