@@ -73,6 +73,22 @@ groups, links, constraints, contact pairs, and a DOF summary. `kin_measure_dof`
 returns the independent numerical six-twist oracle in `result`; it is read-only.
 Rejected actions return HTTP 400 without committing any candidate state.
 
+## Selected-component interference
+
+`POST /api/assembly` with
+`{"action":"check_static_interference","component_ids":["A","B"]}` checks only
+pairs within those captured assembly occurrence IDs, using their current world
+poses and native solids. For each reported pair, `common_bounds_mm` contains
+world-space `min` and `max` XYZ vectors of the common solid region, alongside
+`part_ids`, `part_names` and `volume_mm3`. The current-pose check is read-only,
+excludes face/edge-only contact, and does not guarantee clearance over motion.
+
+Omit `component_ids` for the existing all-pairs behavior and response shape.
+An explicit empty list, null, unknown ID, or duplicate ID returns HTTP 400
+with `status: "invalid_selection"`. A valid singleton returns `no_pairs`.
+This selects captured assembly occurrences, not document body IDs or
+components from the separate `kin_*` API.
+
 ## Persistence and rejection signatures
 
 All saves are v3. The optional top-level `kinematics` block contains `sources`

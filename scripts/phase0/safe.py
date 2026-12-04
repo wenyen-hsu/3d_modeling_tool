@@ -1017,6 +1017,26 @@ def transform_native_solid(body: Solid, world_pose) -> Solid:
 
 def native_intersection_volume(left: Solid, right: Solid) -> float:
     """Return the native OCCT common volume; empty and lower-dimensional results are zero."""
+    return _native_common(left, right)[1]
+
+
+def native_intersection_region(left: Solid, right: Solid) -> dict:
+    """Measure the volume and tight bounds of the native common solid(s)."""
+    shape, volume = _native_common(left, right)
+    bounds = None
+    if volume > 0.0:
+        try:
+            bounds = Solid("occt", shape).bounding_box()
+        except Exception as exc:
+            raise MeasurementUnavailable("native common bounds are unavailable") from exc
+        if not all(math.isfinite(value) for corner in bounds for value in corner):
+            raise MeasurementUnavailable("native common bounds are not finite")
+    return {"volume_mm3": volume, "common_bounds_mm": (
+        {"min": list(bounds[0]), "max": list(bounds[1])} if bounds is not None else None
+    )}
+
+
+def _native_common(left: Solid, right: Solid):
     validate_native_solid(left)
     validate_native_solid(right)
     try:
@@ -1031,11 +1051,11 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
             raise MeasurementUnavailable("OCCT common operation did not complete")
         shape = common.Shape()
         if shape.IsNull():
-            return 0.0
+            return None, 0.0
         if not BRepCheck_Analyzer(shape).IsValid():
             raise MeasurementUnavailable("OCCT common operation returned an invalid shape")
         if not TopExp_Explorer(shape, TopAbs_SOLID).More():
-            return 0.0
+            return None, 0.0
         volume = float(_mass_properties(shape).Mass())
     except MeasurementUnavailable:
         raise
@@ -1043,7 +1063,7 @@ def native_intersection_volume(left: Solid, right: Solid) -> float:
         raise MeasurementUnavailable("native OCCT common operation failed") from exc
     if not math.isfinite(volume):
         raise MeasurementUnavailable("OCCT common volume is not finite")
-    return abs(volume)
+    return shape, abs(volume)
 
 
 def native_fastener_stack(bolt: Solid, layers: dict[str, Solid], diameter: float) -> dict:

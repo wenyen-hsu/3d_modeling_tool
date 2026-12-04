@@ -630,6 +630,75 @@ class F7AssemblySessionTests(unittest.TestCase):
             with self.subTest(action=action, arguments=arguments):
                 self.reject(action, **arguments)
 
+    def selected_interference_fixture(self):
+        for cid, name, x in (("A", "Stock A", 0), ("B", "Stock B", 5), ("C", "Unselected", -5)):
+            self.request("/api/session/apply", {"op": "box", "args": {
+                "origin": [0, 0, 0], "length": 10, "width": 10, "height": 10,
+            }})
+            placement = ({"parent": "A", "kind": "fixed", "origin": [x, 0, 0]}
+                         if cid != "A" else {"assembly_name": "FX-F7-INSPECTION"})
+            self.request("/api/assembly", {"action": "capture_component", "id": cid,
+                                           "name": name, **placement})
+        self.request("/api/document/save", {})
+
+    def interference_readback(self):
+        safe = self.session.dag.safe
+        return (
+            self.session.document_signature(),
+            self.session.assembly.snapshot(),
+            {cid: safe.freeze_solid(body) for cid, body in self.session.component_bodies.items()},
+            self.backup.read_bytes(),
+        )
+
+    def test_selected_component_interference_reports_canonical_world_region(self):
+        self.selected_interference_fixture()
+        before = self.interference_readback()
+        parts = self.session.assembly.parts
+        for cid, x in (("A", 0), ("B", 5)):
+            body = self.session.component_bodies[cid]
+            self.assertEqual(body.bounding_box(), ((0, 0, 0), (10, 10, 10)))
+            np.testing.assert_array_equal(parts[cid].xform.homogeneous, pose(x))
+
+        action = {"action": "check_static_interference"}
+        result = self.request("/api/assembly", {**action, "component_ids": ["B", "A"]})
+        self.assertEqual(result["status"], "interference_at_current_pose")
+        self.assertEqual(result["pair_count"], 1)
+        self.assertEqual(result["overlapping_pair_count"], 1)
+        pair, = result["pairs"]
+        self.assertEqual(pair["part_ids"], ["A", "B"])
+        self.assertEqual(pair["part_names"], ["Stock A", "Stock B"])
+        # Closed-form intersection of the two placed 10 mm stock intervals.
+        self.assertAlmostEqual(pair["volume_mm3"], (10 - 5) * 10 * 10, places=7)
+        np.testing.assert_allclose(pair["common_bounds_mm"]["min"], [5, 0, 0], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(pair["common_bounds_mm"]["max"], [10, 10, 10], rtol=0, atol=1e-9)
+
+        singleton = self.request("/api/assembly", {**action, "component_ids": ["A"]})
+        self.assertEqual((singleton["status"], singleton["pair_count"]), ("no_pairs", 0))
+        self.assertEqual(singleton["pairs"], [])
+        default = self.request("/api/assembly", action)
+        self.assertEqual(default["pair_count"], 3)
+        self.assertEqual([item["part_ids"] for item in default["pairs"]], [["A", "B"], ["A", "C"]])
+        self.assertTrue(all(set(item) == {"part_ids", "part_names", "volume_mm3"}
+                            for item in default["pairs"]))
+        self.assertEqual(self.interference_readback(), before)
+
+    def test_explicit_empty_and_invalid_component_selection_preserve_native_state(self):
+        self.selected_interference_fixture()
+        before = self.interference_readback()
+        self.assertEqual(before[0]["backup_bytes_sha256"], hashlib.sha256(before[3]).hexdigest())
+        for ids in ([], None, "A", [False], ["A", "A"], ["A", "missing"]):
+            with self.subTest(ids=ids), patch.object(
+                self.session.dag.safe, "transform_native_solid",
+                side_effect=AssertionError("invalid selection reached native overlap evaluation"),
+            ) as transform:
+                result = self.request("/api/assembly", {"action": "check_static_interference",
+                                                       "component_ids": ids}, status=400)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "invalid_selection")
+                self.assertEqual(result["pairs"], [])
+                transform.assert_not_called()
+                self.assertEqual(self.interference_readback(), before)
+
     def test_legacy_demo_capture_drive_interference_and_coexistence(self):
         before = self.session.kinematics.definition()
         self.request("/api/assembly", {"action": "revolute"})

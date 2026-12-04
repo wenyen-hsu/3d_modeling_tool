@@ -2002,7 +2002,7 @@ class Session:
         if self.assembly is None:
             raise JointError("capture at least one part before creating or driving joints")
         if action == "check_static_interference":
-            return self._check_static_interference()
+            return self._check_static_interference(data)
         if action == "fastener_stack":
             return self._fastener_stack(data)
         if action == "check_interference":
@@ -2329,7 +2329,8 @@ class Session:
         report = safe.native_fastener_stack(bodies.pop(bolt), bodies, diameter)
         return {**self.payload(), "fastener_stack": {"bolt": bolt, **report}}
 
-    def _check_static_interference(self) -> dict:
+    def _check_static_interference(self, data: dict) -> dict:
+        selected = "component_ids" in data
         try:
             self.assembly.validate()
         except Exception as exc:
@@ -2341,7 +2342,22 @@ class Session:
                 "pairs": [],
             }
 
-        part_ids = list(self.assembly.parts)
+        parts = self.assembly.parts
+        part_ids = list(parts)
+        if selected:
+            ids = data["component_ids"]
+            if (not isinstance(ids, list) or not ids
+                    or any(not isinstance(cid, str) or cid not in parts for cid in ids)
+                    or len(set(ids)) != len(ids)):
+                return {
+                    "ok": False,
+                    "status": "invalid_selection",
+                    "error": "component_ids must be a nonempty list of distinct assembly component IDs",
+                    "pairs": [],
+                }
+            selection = set(ids)
+            part_ids = [pid for pid in part_ids if pid in selection]
+
         pair_count = len(part_ids) * (len(part_ids) - 1) // 2
         if pair_count > MAX_INTERFERENCE_OPERATIONS:
             return {
@@ -2380,16 +2396,18 @@ class Session:
 
             world_bodies = {
                 part_id: safe.transform_native_solid(
-                    bodies[part_id], _joints.se3_to_list(self.assembly.parts[part_id].xform)
+                    bodies[part_id], _joints.se3_to_list(parts[part_id].xform)
                 )
                 for part_id in part_ids
             }
             pairs = []
             for left_id, right_id in combinations(part_ids, 2):
-                volume = safe.native_intersection_volume(
-                    world_bodies[left_id], world_bodies[right_id]
-                )
-                if volume <= INTERFERENCE_VOLUME_THRESHOLD_MM3:
+                left, right = world_bodies[left_id], world_bodies[right_id]
+                if selected:
+                    measurement = safe.native_intersection_region(left, right)
+                else:
+                    measurement = {"volume_mm3": safe.native_intersection_volume(left, right)}
+                if measurement["volume_mm3"] <= INTERFERENCE_VOLUME_THRESHOLD_MM3:
                     continue
                 left_name = self.components.get(left_id, {}).get("name") or left_id
                 right_name = self.components.get(right_id, {}).get("name") or right_id
@@ -2397,7 +2415,7 @@ class Session:
                     {
                         "part_ids": [left_id, right_id],
                         "part_names": [left_name, right_name],
-                        "volume_mm3": volume,
+                        **measurement,
                     }
                 )
         except Exception as exc:
