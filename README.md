@@ -1,5 +1,7 @@
 # 3D Modeling Tool
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 A local open-source solid modeler for sketching a part, replaying a timeline, driving an open-chain assembly, and exporting STEP, STL, or USD, so more people can model without a closed CAD account.
 
 Work in progress. The commands below are what `main` runs today. This repository does not call the Grok or xAI API.
@@ -106,10 +108,23 @@ Easier local modeling that is already on `main` is listed under Features. Items 
 | Item | Status |
 |---|---|
 | Grok integration, so a person can ask for a modeling step in plain language. Nothing in this tree calls the Grok or xAI API. | 規劃中 |
-| Choose an OSI license, MIT or Apache-2.0, and add a `LICENSE` file so other people can reuse the code. | 規劃中 |
 
 Still out of scope for this tree, per [`docs/next-plan.md`](docs/next-plan.md): contact, PhysX, FEA, sheet metal, CAM, drawings, and Fusion `.f3d`.
 
 ## License
 
-TODO: this repository has no `LICENSE` file. The owner still needs to choose an OSI license: MIT or Apache-2.0. Until that file is added, do not treat the code as openly licensed.
+Apache License, Version 2.0. The full text is in [LICENSE](LICENSE).
+
+Copyright 2026 Wen-Yen Hsu
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

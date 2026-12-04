@@ -1,6 +1,6 @@
 # Usage
 
-Public overview: `README.md` (what this is, install, quick start, roadmap). This file is the operator guide.
+Public overview: `README.md` (what this is, install, quick start, roadmap). This file is the operator guide. License: Apache-2.0 (`LICENSE`).
 
 Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through `scripts/phase0/safe.py` only. **Do not switch the kernel.**
 
