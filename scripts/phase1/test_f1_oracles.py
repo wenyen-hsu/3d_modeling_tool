@@ -29,8 +29,10 @@ from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
 from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.GProp import GProp_GProps
+from OCP.IFSelect import IFSelect_RetDone
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
-from OCP.TopAbs import TopAbs_VERTEX
+from OCP.STEPControl import STEPControl_Reader
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.BRep import BRep_Tool
@@ -592,6 +594,106 @@ class F1ProjectionRows(SavedBytesHarness):
         (line,) = self.new_ids(active["sketch"], sketch, "lines")
         self.assertEqual(sorted(tuple(round(v, 9) for v in sketch["points"][p]) for p in sketch["lines"][line]),
                          [(0.0, 10.0), (10.0, 10.0)])
+
+    def test_project_current_repick_binds_at_earlier_sketch(self):
+        def endpoints(frame):
+            return {tuple(round(c, 9) for c in frame[key]) for key in ("start", "end")}
+
+        def pick_id(payload, points):
+            (frame,) = [f for f in payload["edge_frames"] if endpoints(f) == points]
+            return frame["id"]
+
+        def assert_projected(sketch, line):
+            curve = BRepAdaptor_Curve(self.edge(sketch, line))
+            actual = {tuple(round(c, 9) for c in curve.Value(t).Coord())
+                      for t in (curve.FirstParameter(), curve.LastParameter())}
+            self.assertEqual(actual, {(0, 10, 0), (10, 10, 0)})
+            self.assertAlmostEqual(GCPnts_AbscissaPoint.Length_s(curve), 10, places=9)
+
+        self.assertTrue(self.session.apply("sketch", {})["ok"])
+        sketch_id = self.session.dag.sketch_node_id()
+        before = self.session.payload()
+        removed = {(10, 0, 10), (10, 10, 10)}
+        survivor = {(0, 10, 10), (10, 10, 10)}
+        old_id = pick_id(before, removed)
+        sketch_edge_id = pick_id(before, survivor)
+        self.assertNotEqual(old_id, sketch_edge_id)
+        source = {"kind": "edge", "id": old_id, "body_id": self.body_id}
+        self.assertEqual(self.http_post("/api/session/select", {
+            **source, "topology_revision": before["topology_revision"],
+        })["status"], 200)
+
+        changed = self.session.apply("chamfer", {
+            "query": {"kind": "edge", "near": [10, 5, 10], "direction": [0, 1, 0]}, "distance": 1,
+        })
+        self.assertTrue(changed["ok"], changed.get("error"))
+        self.assertEqual(self.session.dag.order[-2], sketch_id)
+        self.assertEqual(pick_id(changed, survivor), old_id)
+        step = self.backup.with_name("chamfer-source.step")
+        step.write_bytes(self.session.export_step())
+        reader = STEPControl_Reader()
+        self.assertEqual(reader.ReadFile(str(step)), IFSelect_RetDone)
+        self.assertEqual(reader.TransferRoots(), 1)
+        shape = reader.OneShape()
+        self.assertAlmostEqual(occt_volume(shape), 995, places=9)
+        explorer = TopExp_Explorer(shape, TopAbs_EDGE)
+        step_edges = []
+        while explorer.More():
+            a, b = edge_samples(TopoDS.Edge_s(explorer.Current()), 2)
+            step_edges.append({tuple(round(c, 9) for c in p) for p in (a, b)})
+            explorer.Next()
+        self.assertIn(survivor, step_edges)
+        self.assertNotIn(removed, step_edges)
+
+        token = changed["topology_revision"]
+        req = {"action": "project", "sources": [source], "linked": True, "topology_revision": token}
+        self.assertEqual(self.http_post("/api/session/select", {**source, "topology_revision": token})["status"], 200)
+
+        def assert_rejected(request, message):
+            raw = self.session.save_document_to_backup()
+            active, native = self.session.payload(), self.session.save_document()
+            stacks = copy.deepcopy((self.session.undo_stack, self.session.redo_stack))
+            rejected = self.http_post("/api/sketch", request)
+            self.assertEqual(rejected["status"], 400)
+            self.assertIn(message, rejected["error"])
+            self.assertEqual(self.session.payload(), active)
+            self.assertEqual(self.session.save_document(), native)
+            self.assertEqual((self.session.undo_stack, self.session.redo_stack), stacks)
+            self.assertEqual(self.backup.read_bytes(), raw)
+            self.assertEqual(self.session.save_document_to_backup(), raw)
+
+        assert_rejected({**req, "topology_revision": before["topology_revision"]}, "stale")
+        fresh = self.http_post("/api/sketch", req)
+        self.assertEqual(fresh["status"], 200, fresh.get("error"))
+        sk = fresh["sketch"]
+        (line,) = self.new_ids(before["sketch"], sk, "lines")
+        assert_projected(sk, line)
+        self.assertAlmostEqual(self.source_state()[0], 995, places=9)
+        saved = self.saved_sketch()
+        assert_projected(saved, line)
+        (row,) = saved["projected"].values()
+        self.assertEqual(row["sources"], [{**source, "id": sketch_edge_id}])
+        self.assertEqual(row["edge_id"], sketch_edge_id)
+        self.assertNotIn("topology_revision", row)
+
+        _, document = self.saved_document()
+        reopened = Session()
+        self.assertTrue(reopened.load_document(document)["ok"])
+        reopened.dag.rebuild()
+        assert_projected(reopened.payload()["sketch"], line)
+
+        current = self.session.payload()
+        shortened = pick_id(current, {(0, 0, 10), (9, 0, 10)})
+        assert_rejected({**req, "sources": [{**source, "id": shortened}],
+                         "topology_revision": current["topology_revision"]}, "sketch history position")
+
+        legacy_pick = self.http_post("/api/sketch", {
+            "action": "project", "edge_ids": [old_id], "body_id": self.body_id,
+            "topology_revision": current["topology_revision"],
+        })
+        self.assertEqual(legacy_pick["status"], 200, legacy_pick.get("error"))
+        (second_line,) = self.new_ids(saved, legacy_pick["sketch"], "lines")
+        assert_projected(legacy_pick["sketch"], second_line)
 
     def test_CMD_SK_CMDP_SK_SKETCH_CREATE_MODIFY_PROJECT_INCLUDE_INTERSECT_INTERSECT(self):
         plane = self.session.dag.safe.offset_work_plane(self.session.dag.safe.work_plane("xy"), 5)

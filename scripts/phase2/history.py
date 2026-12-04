@@ -719,6 +719,10 @@ class HistoryReplayError(RuntimeError):
     """Replay from the root failed; the last good graph was restored."""
 
 
+class ProjectEdgeBindingError(HistoryReplayError):
+    """A current Project pick has no unambiguous edge before its sketch."""
+
+
 def validate_mesh_operation_params(op: str, params: dict) -> dict:
     if op not in MESH_OPERATION_SPECS:
         raise HistoryReplayError(f"unknown mesh operation: {op!r}")
@@ -2575,13 +2579,14 @@ class HistoryDAG:
         except (TypeError, ValueError):
             return None
 
-    def rebuild(self, *, refine_sketch_ids=None, sync_sketch_ids=None) -> dict:
+    def rebuild(self, *, refine_sketch_ids=None, sync_sketch_ids=None, project_picks=None) -> dict:
         memo, evaluations = dict(self._node_memo), dict(self.node_evaluations)
         recomputed = list(getattr(self, "recomputed", []))
         try:
             result = self._rebuild_nodes(
                 refine_sketch_ids=refine_sketch_ids,
                 sync_sketch_ids=sync_sketch_ids,
+                project_picks=project_picks,
             )
         except Exception:
             self._node_memo, self.node_evaluations, self.recomputed = memo, evaluations, recomputed
@@ -2589,7 +2594,7 @@ class HistoryDAG:
         self._node_memo = {nid: entry for nid, entry in self._node_memo.items() if nid in self.nodes}
         return result
 
-    def _rebuild_nodes(self, *, refine_sketch_ids=None, sync_sketch_ids=None) -> dict:
+    def _rebuild_nodes(self, *, refine_sketch_ids=None, sync_sketch_ids=None, project_picks=None) -> dict:
         refine_sketch_ids = set(refine_sketch_ids or ())
         sync_sketch_ids = set(sync_sketch_ids or ())
         self._validate_source_sketch_references()
@@ -2599,6 +2604,8 @@ class HistoryDAG:
         overrides = self._feature_overrides()
         aspects = self.active_aspects()
         suppressed = set(aspects["suppressed"])
+        if project_picks is not None and project_picks[0] in suppressed:
+            raise ProjectEdgeBindingError("Project requires an unsuppressed sketch")
         requested_active = self.active_body_id
         bodies: dict[str, Any] = {}
         body_ops: dict[str, str] = {}
@@ -2634,6 +2641,14 @@ class HistoryDAG:
                         replay_node.params[field] = self._model_value(field, expression, parameters)
                 if node.op in PLANAR_SKETCH_OPS:
                     replay_node.params = resolve_sketch_inputs(node.params, parameters)
+                    if project_picks is not None and nid == project_picks[0]:
+                        _, viewport_bodies, projection_ids = project_picks
+                        try:
+                            _sketch._tools()._projection().bind_edge_picks(
+                                replay_node.params, projection_ids, self.safe, viewport_bodies, bodies,
+                            )
+                        except ValueError as exc:
+                            raise ProjectEdgeBindingError(str(exc)) from exc
                     resolve_sketch_text(replay_node.params, parameters)
                 elif node.op in ("sketch_extrude", "sketch_revolve"):
                     if isinstance(node.params.get("sketch"), dict):
@@ -3382,7 +3397,7 @@ class HistoryDAG:
             raise
         return None
 
-    def edit(self, node_id: str, params: dict, query: dict | None = None, *, refine_sketch=False) -> dict:
+    def edit(self, node_id: str, params: dict, query: dict | None = None, *, refine_sketch=False, project_picks=None) -> dict:
         if type(refine_sketch) is not bool:
             raise HistoryReplayError("refine_sketch must be a boolean")
         if node_id not in self.nodes or node_id == PARAMETER_NODE:
@@ -3424,11 +3439,14 @@ class HistoryDAG:
             self.rebuild(
                 refine_sketch_ids={node_id} if refine_sketch else None,
                 sync_sketch_ids={node_id} if refine_sketch else None,
+                project_picks=(node_id, *project_picks) if project_picks is not None else None,
             )
         except Exception as exc:
             failed_at = self.failed_at
             err = _exc_text(exc, f"edit {node_id} failed")
             self._restore(snap)
+            if isinstance(exc, ProjectEdgeBindingError):
+                raise
             self.last_error = err
             self.failed_at = failed_at or {"id": node_id, "op": node.op}
             raise HistoryReplayError(self.last_error) from exc

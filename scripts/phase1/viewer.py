@@ -1559,7 +1559,7 @@ class Session:
             require_saveable=node is not None and node.op in _hist.MESH_OPS,
         )
 
-    def _edit(self, node_id: str, params: dict, rebind_face: bool = False) -> dict:
+    def _edit(self, node_id: str, params: dict, rebind_face: bool = False, *, project_picks=None) -> dict:
         node = self.dag.nodes.get(node_id)
         query = None
         if rebind_face:
@@ -1580,6 +1580,7 @@ class Session:
         self.dag.edit(
             node_id, params, query=query,
             refine_sketch=node is not None and node.op in _hist.PLANAR_SKETCH_OPS,
+            project_picks=project_picks,
         )
         self._surface_measurement = None
         self._measurement_cache = {}
@@ -4793,6 +4794,7 @@ class Session:
             if self.assembly is not None or self.dag.sketch_node_id() is None:
                 raise ValueError("sketch patterns and arcs require an active sketch outside assembly display")
         tool_arguments = _sketch_tool_arguments(action, data) if action in SKETCH_TOOL_ACTIONS and not legacy_sketch_pattern else None
+        project_view_bodies = None
         if action == "project":
             if "unlink" in tool_arguments and set(tool_arguments) != {"unlink"}:
                 raise ValueError("unlink cannot be combined with source arguments")
@@ -4813,6 +4815,7 @@ class Session:
                     raise ValueError("Project edge pick is stale or missing its topology revision; pick the edge again")
                 if self.dag.active_body_id is None or any(bid != self.dag.active_body_id for bid in picked_bodies):
                     raise ValueError("Project edge pick must reference the active body; pick the edge again")
+                project_view_bodies = dict(self.dag.bodies)
         if action == "new":
             args = {"plane": dict(self.dag.plane)}
             if self.dag.plane.get("name"):
@@ -4946,6 +4949,7 @@ class Session:
             _hist.resolve_sketch_text(sk, self.dag.document_parameters())
         elif action in ("project", "intersect"):
             projection = skmod._tools()._projection()
+            new_projections = []
             if "unlink" in tool_arguments:
                 projection.unlink(sk, tool_arguments["unlink"])
             else:
@@ -4963,7 +4967,10 @@ class Session:
                 if refs:
                     groups = [[ref] for ref in refs] if action == "project" and "sources" not in tool_arguments else [refs]
                     for group in groups:
-                        projection.request(sk, action, group, skmod, tool_arguments.get("linked", True), body_id)
+                        ident = projection.request(sk, action, group, skmod, tool_arguments.get("linked", True), body_id)
+                        new_projections.append(ident)
+            if project_view_bodies is not None:
+                return self._edit(nid, sk, project_picks=(project_view_bodies, new_projections))
             return self.edit(nid, sk)
         elif action == "drag":
             solved = skmod.drag(

@@ -9,10 +9,12 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+from OCP.GCPnts import GCPnts_AbscissaPoint
 from OCP.Geom import Geom_Plane, Geom_TrimmedCurve
 from OCP.GeomAbs import GeomAbs_Line, GeomAbs_Circle, GeomAbs_Ellipse
 from OCP.GeomConvert import GeomConvert
 from OCP.GeomProjLib import GeomProjLib
+from OCP.IntTools import IntTools_EdgeEdge
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_VERTEX
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
@@ -86,9 +88,67 @@ def _subshapes(shape, kind, cast):
 
 
 def _selected(values, index, kind):
-    if index >= len(values):
+    if not 0 <= index < len(values):
         raise ValueError(f"source {kind} {index} no longer exists")
     return values[index]
+
+
+def _body_edges(safe, body):
+    return safe._unique_edge_polylines(safe._as_occt(body).raw, safe.TESSELLATION_DEFLECTION)[1]
+
+
+def _same_trimmed_edge(picked, candidate, picked_curve, picked_length):
+    curve = BRepAdaptor_Curve(candidate)
+    if curve.GetType() != picked_curve.GetType():
+        return False
+    first, last = curve.FirstParameter(), curve.LastParameter()
+    if not math.isclose(GCPnts_AbscissaPoint.Length_s(curve), picked_length, rel_tol=0, abs_tol=1e-7):
+        return False
+    overlap = IntTools_EdgeEdge(picked, candidate)
+    overlap.Perform()
+    if not overlap.IsDone():
+        return False
+
+    def covers(start, end, bounds):
+        eps = min(1e-7, (end - start) * 1e-8)
+        return bounds[0] <= start + eps and bounds[1] >= end - eps
+
+    parts = overlap.CommonParts()
+    for i in range(1, parts.Size() + 1):
+        part = parts.Value(i)
+        if part.Type() == TopAbs_EDGE and covers(
+            picked_curve.FirstParameter(), picked_curve.LastParameter(), part.Range1(),
+        ) and any(covers(first, last, (r.First(), r.Last())) for r in part.Ranges2()):
+            return True
+    return False
+
+
+def bind_edge_picks(sk, projection_ids, safe, viewport_bodies, sketch_bodies):
+    """Bind only new picks to sketch-history ordinals; no pick data is persisted."""
+    edge_tables = {}
+    for ident in projection_ids:
+        row = sk["projected"][ident]
+        for ref in row["sources"]:
+            if ref["kind"] != "edge":
+                continue
+            body_id = ref["body_id"]
+            if body_id not in sketch_bodies:
+                raise ValueError("Project source body does not exist at this sketch history position; create a later sketch")
+            if body_id not in edge_tables:
+                edge_tables[body_id] = (_body_edges(safe, viewport_bodies[body_id]),
+                                        _body_edges(safe, sketch_bodies[body_id]))
+            viewport_edges, sketch_edges = edge_tables[body_id]
+            picked = _selected(viewport_edges, ref["id"], "edge")
+            matches = [i for i, edge in enumerate(sketch_edges) if picked.IsSame(edge)]
+            if not matches:
+                curve = BRepAdaptor_Curve(picked)
+                length = GCPnts_AbscissaPoint.Length_s(curve)
+                matches = [i for i, edge in enumerate(sketch_edges) if _same_trimmed_edge(picked, edge, curve, length)]
+            if len(matches) != 1:
+                raise ValueError("Project edge has no unique match at this sketch history position; create a later sketch")
+            ref["id"] = matches[0]
+        if "edge_id" in row:
+            row["edge_id"] = row["sources"][0]["id"]
 
 
 def _geometry(ref, context, plane, mode, sketch_module):
@@ -117,6 +177,8 @@ def _geometry(ref, context, plane, mode, sketch_module):
     body = context["bodies"].get(ref["body_id"])
     if body is None:
         raise ValueError(f"source body {ref['body_id']} is not available before this sketch")
+    if kind == "edge":
+        return [_selected(_body_edges(safe, body), ref["id"], kind)], [], False
     shape = safe._as_occt(body).raw
     if kind == "vertex":
         vertex = _selected(_subshapes(shape, TopAbs_VERTEX, TopoDS.Vertex_s), ref["id"], kind)
@@ -131,10 +193,6 @@ def _geometry(ref, context, plane, mode, sketch_module):
         if not section.IsDone():
             raise ValueError("sketch section failed")
         return _subshapes(section.Shape(), TopAbs_EDGE, TopoDS.Edge_s), [], False
-    if kind == "edge":
-        # Match the existing viewport edge IDs, but never construct geometry from display samples.
-        edge = _selected(safe._unique_edge_polylines(shape, .2)[1], ref["id"], kind)
-        return [edge], [], False
     return _subshapes(shape, TopAbs_EDGE, TopoDS.Edge_s), [], False
 
 
