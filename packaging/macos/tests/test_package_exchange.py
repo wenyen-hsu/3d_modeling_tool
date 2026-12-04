@@ -40,14 +40,34 @@ class PackageExchangeTests(unittest.TestCase):
         self.assertIn("openblas", info["numpy_blas"]["name"].lower())
         manifest = json.loads((PACKAGE / "THIRD_PARTY_MANIFEST.json").read_text())
         self.assertEqual(info["third_party"], manifest)
-        required = {"cadquery-ocp-novtk", "numpy", "ezdxf", "rhino3dm", "trimesh", "cmeel-assimp",
-                    "cmeel", "cmeel-zlib", "fonttools", "pyparsing", "typing_extensions"}
-        self.assertEqual({row["distribution"] for row in manifest["python_packages"]}, required)
-        requirements = (PACKAGE / "requirements-macos.txt").read_text()
-        for row in manifest["python_packages"]:
-            if row["distribution"] != "numpy":
-                self.assertIn(f'{row["distribution"]}=={row["version"]}', requirements)
-        self.assertIn("numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl#sha256=b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4", requirements)
+        direct = {
+            "cadquery-ocp-novtk": "7.9.3.1.1", "numpy": "2.5.5", "ezdxf": "1.4.3",
+            "rhino3dm": "8.35.0", "trimesh": "4.10.1", "cmeel-assimp": "6.0.5",
+            "cmeel": "0.62.0", "cmeel-zlib": "1.3.2", "fonttools": "4.68.0",
+            "pyparsing": "3.3.3", "typing_extensions": "4.16.0",
+        }
+        constrained = {
+            "altgraph": "0.17.5", "macholib": "1.16.4", "packaging": "26.4",
+            "setuptools": "84.2.1", "httpx": "0.29.0", "uvicorn": "0.55.0",
+        }
+        self.assertCountEqual(
+            [(row["distribution"], row["version"]) for row in manifest["python_packages"]],
+            (direct | constrained).items(),
+        )
+        requirements = (PACKAGE / "requirements-macos.txt").read_text().splitlines()
+        constraints = (PACKAGE / "constraints-macos.txt").read_text().splitlines()
+        self.assertIn("-c constraints-macos.txt", requirements)
+        for name, version in direct.items():
+            if name != "numpy":
+                self.assertIn(f"{name}=={version}", requirements)
+        for name, version in constrained.items():
+            self.assertIn(f"{name}=={version}", constraints)
+        numpy_wheels = [line for line in requirements if line.startswith("numpy @ ")]
+        self.assertEqual(len(numpy_wheels), 1)
+        self.assertTrue(numpy_wheels[0].endswith(
+            "/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl"
+            "#sha256=b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4"
+        ))
         for notice in ("OpenBLAS", "GPL-3.0-or-later WITH GCC-exception-3.1", "GCC RUNTIME LIBRARY EXCEPTION", "Version 3.1, 31 March 2009"):
             self.assertIn(notice, (PACKAGE / "licenses/NumPy/LICENSE.txt").read_text())
 
