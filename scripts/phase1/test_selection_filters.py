@@ -250,6 +250,20 @@ class SelectionFilterTests(unittest.TestCase):
         self.reject("component", self.face_top)
         self.reject("component", "missing:mesh_face:0")
 
+    def test_reset_clears_selection_but_preserves_filters(self):
+        self.assembly_fixture()
+        self.enable("component", through=True)
+        selected = self.pick("component", "C_LINK")
+        filters_before = self.session.selection_filter_payload()
+        self.assertEqual(filters_before["selection"], selected)
+
+        reset = self.session.reset()
+
+        self.assertIsNone(self.session.assembly)
+        self.assertIsNone(reset["filtered_selection"])
+        self.assertEqual(self.session.selection_filter_payload(), {**filters_before, "selection": None})
+        self.assertEqual(self.backup_hash(), self.saved_hash)
+
     def test_assembly_ray_respects_occlusion_kind(self):
         self.assembly_fixture()
         ray = {"ray": {"origin": [5, 5, 30], "direction": [0, 0, -1]}}
