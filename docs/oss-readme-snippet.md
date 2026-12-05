@@ -1,6 +1,6 @@
-# Draft for the README on pull request #56
+# README draft
 
-Do not paste this file into `README.md` from this branch. The owner adds it on #56. Paste from "Vision" downward.
+The public README is already on `main`. Do not paste this file over `README.md`.
 
 ## Vision
 
@@ -16,12 +16,12 @@ What that adds to the open modeling stack:
 - Files other tools already read. STEP and STL go through OCCT, with a volume round-trip in `safe.export_roundtrip`. The USD export writes UsdPhysics joints from `scripts/phase5/joints.py`. Motion is Pinocchio forward kinematics, not a physics engine.
 - A stated boundary. Closed loops, contact, PhysX, FEA, sheet metal, CAM, drawings, and Fusion `.f3d` files are not in this tree (`docs/next-plan.md`).
 
-The license chosen for reuse is Apache-2.0. The `LICENSE` file is added in pull request #56.
+The license chosen for reuse is Apache-2.0. The `LICENSE` file is already on `main`.
 
 ## CI badge
 
 The badge stays empty until `.github/workflows/ci.yml` is on the default branch.
 
 ```markdown
-[![CI](https://github.com/wenyen-hsu/3d_modeling_tool/actions/workflows/ci.yml/badge.svg)](https://github.com/wenyen-hsu/3d_modeling_tool/actions/workflows/ci.yml)
+[![CI](https://github.com/wenyen-hsu/formade/actions/workflows/ci.yml/badge.svg)](https://github.com/wenyen-hsu/formade/actions/workflows/ci.yml)
 ```

@@ -4,7 +4,7 @@
 
 Report vulnerabilities privately with GitHub private vulnerability reporting:
 
-https://github.com/wenyen-hsu/3d_modeling_tool/security/advisories/new
+https://github.com/wenyen-hsu/formade/security/advisories/new
 
 Use that form. Do not open a public issue, pull request, or commit for an unfixed vulnerability.
 

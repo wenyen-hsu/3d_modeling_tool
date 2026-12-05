@@ -1,12 +1,12 @@
 # Package metadata only. This project is not published to PyPI.
-# The Apache-2.0 LICENSE file is added on pull request #56, not in this branch.
+# The Apache-2.0 LICENSE file is already on main.
 
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "3d-modeling-tool"
+name = "formade"
 version = "0.0.0"
 description = "Local open-source solid modeler for sketching a part, replaying a timeline, and exporting STEP, STL, or USD."
 readme = "README.md"
@@ -27,8 +27,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/wenyen-hsu/3d_modeling_tool"
-Repository = "https://github.com/wenyen-hsu/3d_modeling_tool"
+Homepage = "https://github.com/wenyen-hsu/formade"
+Repository = "https://github.com/wenyen-hsu/formade"
 
 [tool.setuptools]
 packages = []

@@ -104,4 +104,4 @@ After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*`
 `CHANGELOG.md` — `[Unreleased]` records the current v3 baseline.  
 `.github/workflows/ci.yml` — the same gates on push and pull request.  
 `pyproject.toml` — package metadata and dependencies. Not published to PyPI.  
-`docs/oss-readme-snippet.md` — draft README text for pull request #56. Do not paste it from this branch.
+`docs/oss-readme-snippet.md` — README draft. The public README is already on `main`. Do not paste this file over it.
