@@ -1,5 +1,7 @@
 # Usage
 
+Public overview: `README.md` (what this is, install, quick start, roadmap). This file is the operator guide. License: Apache-2.0 (`LICENSE`).
+
 Start here: `docs/project-plan.md`. Phase 0–5 are in. Solids still go through `scripts/phase0/safe.py` only. **Do not switch the kernel.**
 
 ## Safe script API
@@ -16,7 +18,7 @@ python3 scripts/phase0/harness.py
 
 `--kernel-bugs` reproduces raw usd-brep defects (needs the 1.0.0 wheel). `--refusals-only` needs no kernel.
 
-Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` and `usd-core==26.8` (UsdPhysics author + Pinocchio FK). Broken B-Rep ops (or no usd-brep wheel) use OCCT/OCP. Manifold + volume after every destructive call. `copy()` before booleans.
+Pins `usd-brep==1.0.0` when that wheel exists. Phase 5 also needs `pin==4.1.0` and `usd-core==26.8` (UsdPhysics author + Pinocchio FK). Broken B-Rep ops (or no usd-brep wheel) use OCCT/OCP. `requirements.txt` does not pin the OCCT bindings. On Python 3.12, `python3 -m pip install -r requirements.txt` and `python3 -m pip install 'cadquery-ocp==7.8.1.1.post1'` (`import OCP`) were enough for `harness.py` and `viewer.py --check`. Manifold + volume after every destructive call. `copy()` before booleans.
 
 ## Viewport + history + sketch + work features + joints
 
@@ -96,3 +98,12 @@ After a push, run `scripts/cleanup-worktrees.sh` so sibling `3d_modeling_tool-*`
 `docs/fusion-modeling-scope.md`  
 `docs/fusion360-feasibility-plan.md`  
 `docs/phase-0-kernel-validation.md`
+
+## Maintenance
+
+`CONTRIBUTING.md` — Python 3.12 install, `harness.py`, `viewer.py --check`, pull requests, style.  
+`SECURITY.md` — private vulnerability reports.  
+`CHANGELOG.md` — `[Unreleased]` records the current v3 baseline.  
+`.github/workflows/ci.yml` — the same gates on push and pull request.  
+`pyproject.toml` — package metadata and dependencies. Not published to PyPI.  
+`docs/oss-readme-snippet.md` — README draft. The public README is already on `main`. Do not paste this file over it.

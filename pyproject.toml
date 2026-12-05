@@ -1,0 +1,35 @@
+# Package metadata only. This project is not published to PyPI.
+# The Apache-2.0 LICENSE file is already on main.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "formade"
+version = "0.0.0"
+description = "Local open-source solid modeler for sketching a part, replaying a timeline, and exporting STEP, STL, or USD."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+authors = [{ name = "Wen-Yen Hsu" }]
+keywords = ["cad", "3d-modeling", "openusd", "brep"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = [
+  "usd-brep==1.0.0",
+  "pin==4.1.0",
+  "usd-core==26.8",
+  "cadquery-ocp==7.8.1.1.post1",
+]
+
+[project.urls]
+Homepage = "https://github.com/wenyen-hsu/formade"
+Repository = "https://github.com/wenyen-hsu/formade"
+
+[tool.setuptools]
+packages = []
+py-modules = []
