@@ -2495,6 +2495,7 @@
     let constructionPlaneSize = 40;
     let workGroup = null;
     let sketchGroup = null;
+    let sketch3dGroup = null;
     let selectionOverlayGroup = new THREE.Group();
     let current = null;
     let editingConstructionPlaneId = null;
@@ -2528,7 +2529,11 @@
     let viewStorage;
     try { viewStorage = window.localStorage; } catch (_) { /* Optional local view preferences. */ }
     function visibleViewBounds() {
-      return window.ViewDisplay.visibleBounds(current);
+      const box = new THREE.Box3();
+      if (sketchGroup) box.expandByObject(sketchGroup);
+      if (sketch3dGroup) box.expandByObject(sketch3dGroup);
+      const sketchBounds = box.isEmpty() ? null : {min: box.min.toArray(), max: box.max.toArray()};
+      return window.ViewDisplay.visibleBounds(current, sketchBounds);
     }
     const displayUI = window.ViewDisplay.mount({document,ui:workbenchUI,storage:viewStorage,camera,controls,
       getObjects:()=>({grid:[grid],planes:[axes,planeHelper,workGroup,...selectionOverlayGroup.children.filter(o=>o.userData.selectionKind==="work_geometry"&&o.userData.selectionId?.startsWith("planes:"))].filter(Boolean),cage:formUI.overlays()}),getBounds:visibleViewBounds,setCageVisible:formUI.setOverlayVisible});
@@ -7978,7 +7983,6 @@
     const SK3D_FIELDS = {"point": ["point"], "line": ["start", "end"], "arc": ["center", "radius", "normal", "start", "end"], "circle": ["center", "radius", "normal"], "ellipse": ["center", "major", "minor"], "rectangle": ["origin", "u", "v"], "spline": ["points"], "conic": ["start", "end", "shoulder", "rho"], "text": ["text", "anchor", "u", "v", "height"], "include": ["element", "edge_id"], "intersection": ["plane_origin", "plane_normal", "face_id"]};
     const SK3D_KIND_KEYS = { point: "workbench.sk3d_kind_point", line: "workbench.sk3d_kind_line", arc: "workbench.sk3d_kind_arc", circle: "workbench.sk3d_kind_circle", ellipse: "workbench.sk3d_kind_ellipse", rectangle: "workbench.sk3d_kind_rectangle", spline: "workbench.sk3d_kind_spline", conic: "workbench.sk3d_kind_conic", text: "workbench.sk3d_kind_text", include: "workbench.sk3d_kind_include", intersection: "workbench.sk3d_kind_intersection" };
     const SK3D_SCALARS = new Set(["radius", "rho", "height", "edge_id", "face_id"]);
-    let sketch3dGroup = null;
     let sketch3dEntityFocus = null;
 
     function sk3dVector(text) {

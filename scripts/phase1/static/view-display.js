@@ -13,7 +13,7 @@
   };
   const DIRECTIONS = {front:[0,0,1], top:[0,1,0], right:[1,0,0], iso:[1,.7,1.15]};
   const finite3 = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
-  function visibleBounds(model) {
+  function visibleBounds(model, sketchBounds) {
     const points = [];
     const hidden = new Set(model?.configuration_aspects?.active?.hidden || []);
     const selection=model?.filtered_selection;
@@ -43,6 +43,7 @@
       for(const body of Object.values(model?.mesh_bodies || {}))if(!hidden.has(body.id))points.push(...(body.bbox?[body.bbox.min,body.bbox.max]:body.vertices));
       for(const body of model?.assembly?.parts || [])if(!hidden.has(body.id)&&body.bbox)points.push(body.bbox.min,body.bbox.max);
       for(const form of model?.forms || [])points.push(...form.cage.vertices);
+      if (sketchBounds) points.push(sketchBounds.min, sketchBounds.max);
     }
     if(!points.length)return {min:[-1,-1,-1],max:[1,1,1]};
     return points.reduce((b,p)=>({min:b.min.map((v,i)=>Math.min(v,p[i])),max:b.max.map((v,i)=>Math.max(v,p[i]))}),{min:[...points[0]],max:[...points[0]]});
