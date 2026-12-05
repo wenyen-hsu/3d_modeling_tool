@@ -101,7 +101,7 @@ flowchart LR
 
 ![STEP 匯出狀態](media/v3-test/07-export-step-status.png)
 
-待辦：補一支工具列操作的短 GIF。這個 repo 只有 PNG 靜態圖，沒有收進 GIF。
+![工具列操作示範](media/formade-demo.gif)
 
 ## 路線圖
 
