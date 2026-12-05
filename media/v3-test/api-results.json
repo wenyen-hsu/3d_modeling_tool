@@ -139,7 +139,7 @@
     "suite": "F",
     "step": "1 STEP export + roundtrip",
     "expected": "roundtrip_ok file exists",
-    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-box.step', 'format': 'step', 'volume': 999.9999999999998, 'bytes': 15416, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
+    "actual": "ex={'path': 'scripts/phase1/exports/v3-test-box.step', 'format': 'step', 'volume': 999.9999999999998, 'bytes': 15416, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
     "pass": true,
     "notes": ""
   },
@@ -155,7 +155,7 @@
     "suite": "F",
     "step": "2 STL export + roundtrip",
     "expected": "roundtrip_ok file exists",
-    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-box.stl', 'format': 'stl', 'volume': 999.9999999999998, 'bytes': 684, 'deflection': 0.1, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
+    "actual": "ex={'path': 'scripts/phase1/exports/v3-test-box.stl', 'format': 'stl', 'volume': 999.9999999999998, 'bytes': 684, 'deflection': 0.1, 'volume_src': 999.9999999999998, 'volume_back': 999.9999999999998, 'volume_delta': 0.0, 'roundtrip_ok': True}",
     "pass": true,
     "notes": ""
   },
@@ -171,7 +171,7 @@
     "suite": "F",
     "step": "3 USD export PhysicsRevoluteJoint",
     "expected": "has PhysicsRevoluteJoint + reopen",
-    "actual": "ex={'path': '/Users/wenhsu/Documents/3d_modeling_tool/scripts/phase1/exports/v3-test-revolute.usda', 'format': 'usd', 'bytes': 1250, 'has_physics_joint': True, 'reopened': True, 'prim_count': 5} has_joint=True",
+    "actual": "ex={'path': 'scripts/phase1/exports/v3-test-revolute.usda', 'format': 'usd', 'bytes': 1250, 'has_physics_joint': True, 'reopened': True, 'prim_count': 5} has_joint=True",
     "pass": true,
     "notes": ""
   },
