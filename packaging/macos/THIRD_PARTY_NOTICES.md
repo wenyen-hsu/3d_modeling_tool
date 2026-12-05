@@ -1,0 +1,89 @@
+# Third-party notices
+
+The app bundle contains the components below. Their full license texts are in
+the adjacent `ThirdPartyLicenses` directory in the app's `Contents/Resources`.
+The source copies are maintained in `packaging/macos/licenses/`.
+
+| Component | Version | License text |
+| --- | --- | --- |
+| CadQuery OCP Python bindings | 7.8.1.1.post1 | `OCP/LICENSE` (Apache License 2.0) |
+| Open CASCADE Technology (OCCT) | 7.8.1 | `OCCT/LICENSE_LGPL_21.txt` and `OCCT/OCCT_LGPL_EXCEPTION.txt` (LGPL 2.1 with OCCT exception) |
+| OpenUSD (`usd-core`) | 26.8 | `OpenUSD/LICENSE.txt` (Tomorrow Open Source Technology License 1.0) |
+| Pinocchio (`pin`, `libpinocchio`) | 4.1.0 | `Pinocchio/LICENSE` (license text distributed with the wheels) |
+| Coal (`coal`, `libcoal`) | 3.0.3 | `Coal/LICENSE` |
+| eigenpy | 3.13.0 | `Eigenpy/LICENSE` |
+| cmeel | 0.62.0 | `cmeel/LICENSE` |
+| cmeel-assimp | 6.0.5 | `cmeel/Assimp/LICENSE` |
+| cmeel-boost | 1.90.0 | `cmeel/Boost/LICENSE_1_0.txt` |
+| cmeel-console-bridge | 1.0.2.3 | `cmeel/ConsoleBridge/LICENSE` |
+| cmeel-octomap | 1.10.0 | `cmeel/Octomap/` (OctoMap, dynamicEDT3D, octovis and icon notices) |
+| cmeel-qhull | 8.0.2.1 | `cmeel/Qhull/COPYING.txt` |
+| cmeel-tinyxml2 | 11.0.0 | `cmeel/TinyXML2/LICENSE.txt` |
+| cmeel-urdfdom | 6.0.0 | `cmeel/Urdfdom/LICENSE` |
+| cmeel-zlib | 1.3.2 | `cmeel/Zlib/LICENSE` |
+| CPython | 3.12.16 | `Python/LICENSE` (Python Software Foundation License 2.0) |
+| OpenSSL | 3.5.9 | `OpenSSL/LICENSE.txt` (Apache License 2.0; linked by the bundled Python runtime) |
+| NumPy | 2.5.5 | `NumPy/LICENSE.txt` and all nested files under `NumPy/numpy/` |
+| PyInstaller bootloader | 6.22.3 | `PyInstaller/COPYING.txt` (GPL with the PyInstaller bootloader exception) |
+| Three.js and OrbitControls | 0.170.0 | `Three.js/LICENSE` (MIT License) |
+
+## MCP SDK runtime dependencies
+
+The macOS requirements pin `mcp==1.30.0`. The dependency versions below are the
+arm64 CPython 3.12 resolution observed in the managed build environment; the
+SDK's transitive requirements are not individually version-pinned. Their
+distribution license files are retained under `licenses/MCP/` and copied to
+`Contents/Resources/ThirdPartyLicenses/MCP/`.
+
+| Component | Resolved version | License text |
+| --- | --- | --- |
+| MCP Python SDK | 1.30.0 | `MCP/mcp-1.30.0_LICENSE` (MIT) |
+| annotated-types | 0.8.0 | `MCP/annotated-types-0.8.0_LICENSE` (MIT) |
+| AnyIO | 4.16.0 | `MCP/anyio-4.16.0_LICENSE` (MIT) |
+| attrs | 26.1.0 | `MCP/attrs-26.1.0_LICENSE` (MIT) |
+| certifi | 2026.10.23 | `MCP/certifi-2026.10.23_LICENSE` (MPL 2.0) |
+| cffi | 2.1.1 | `MCP/cffi-2.1.1_LICENSE` (MIT-0) |
+| click | 8.5.1 | `MCP/click-8.5.1_LICENSE.txt` (BSD 3-Clause) |
+| cryptography | 50.0.2 | `MCP/cryptography-50.0.2_LICENSE`, `MCP/cryptography-50.0.2_LICENSE.APACHE`, and `MCP/cryptography-50.0.2_LICENSE.BSD` (Apache 2.0 or BSD 3-Clause) |
+| h11 | 0.16.0 | `MCP/h11-0.16.0_LICENSE.txt` (MIT) |
+| httpcore | 1.0.9 | `MCP/httpcore-1.0.9_LICENSE.md` (BSD 3-Clause) |
+| httpx | 0.28.1 | `MCP/httpx-0.28.1_LICENSE.md` (BSD 3-Clause) |
+| httpx-sse | 0.4.3 | `MCP/httpx-sse-0.4.3_LICENSE` (MIT) |
+| idna | 3.20 | `MCP/idna-3.20_LICENSE.md` (BSD 3-Clause) |
+| jsonschema | 4.26.0 | `MCP/jsonschema-4.26.0_COPYING` (MIT) |
+| jsonschema-specifications | 2025.9.1 | `MCP/jsonschema-specifications-2025.9.1_COPYING` (MIT) |
+| pycparser | 3.12 | `MCP/pycparser-3.12_LICENSE` (BSD 3-Clause) |
+| pydantic | 2.14.4 | `MCP/pydantic-2.14.4_LICENSE` (MIT) |
+| pydantic-core | 2.50.5 | `MCP/pydantic-core-2.50.5_LICENSE` (MIT) |
+| pydantic-settings | 2.16.3 | `MCP/pydantic-settings-2.16.3_LICENSE` (MIT) |
+| PyJWT | 2.15.1 | `MCP/pyjwt-2.15.1_LICENSE` (MIT) |
+| python-dotenv | 1.2.4 | `MCP/python-dotenv-1.2.4_LICENSE` (BSD 3-Clause) |
+| python-multipart | 0.0.34 | `MCP/python-multipart-0.0.34_LICENSE.txt` (Apache 2.0) |
+| referencing | 0.37.0 | `MCP/referencing-0.37.0_COPYING` (MIT) |
+| rpds-py | 2026.9.1 | `MCP/rpds-py-2026.9.1_LICENSE` (MIT) |
+| sse-starlette | 3.7.0 | `MCP/sse-starlette-3.7.0_LICENSE` (BSD 3-Clause) |
+| Starlette | 1.10.0 | `MCP/starlette-1.10.0_LICENSE.md` (BSD 3-Clause) |
+| typing-extensions | 4.16.0 | `MCP/typing-extensions-4.16.0_LICENSE` (PSF 2.0) |
+| typing-inspection | 0.4.5 | `MCP/typing-inspection-0.4.5_LICENSE` (MIT) |
+| Uvicorn | 0.54.0 | `MCP/uvicorn-0.54.0_LICENSE.md` (BSD 3-Clause) |
+
+`vtk` and `matplotlib` are build-environment dependencies and are explicitly
+excluded from the frozen app.
+
+## Three.js source provenance
+
+The vendored JavaScript and license are unmodified files from the official npm
+release archive:
+
+`https://registry.npmjs.org/three/-/three-0.170.0.tgz`
+
+The npm registry reports SHA-1 `6087f97aab79e9e9312f9c89fcef6808642dfbb7`
+and SHA-512 integrity
+`FQK+LEpYc0fBD+J8g6oSEyyNzjp+Q7Ks1C568WWaoMRLW+TkNNWmenWeGgJjV105Gd+p/2ql1ZcjYvNiPZBhuQ==`.
+The files were compared byte-for-byte against that archive:
+
+| File | SHA-256 |
+| --- | --- |
+| `vendor/three/build/three.module.js` | `ce1fa418de16a19495a9f72495580e3015d7745c296d3ce0485897f902ddedfb` |
+| `vendor/three/examples/jsm/controls/OrbitControls.js` | `80efaadea4f8a636a65fb0bd08bfef62f3d93a0bb94e2e7500f23176c5c07f4e` |
+| `vendor/three/LICENSE` | `4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454` |
