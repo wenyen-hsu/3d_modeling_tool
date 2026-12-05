@@ -86,6 +86,19 @@ test("malformed or unavailable browser storage falls back safely without documen
   assert.doesNotThrow(()=>f.nodes["view-fit"].listeners.click());assert.equal(f.ui.snapshot().grid,true);
 });
 
+test("sketch Fit frames rendered geometry without changing Look at selection precedence", () => {
+  const sketch = {min:[-20,-12,0],max:[60,24,0]};
+  const solid = {id:"body", bbox:{min:[0,0,1],max:[10,10,10]}};
+  const empty = {bodies:[]};
+  assert.deepEqual(View.visibleBounds(empty, sketch), sketch);
+  assert.deepEqual(View.pose(View.visibleBounds(empty, sketch), "front").target, [20,6,0]);
+  assert.deepEqual(View.visibleBounds({bodies:[solid]}, sketch), {min:sketch.min,max:[60,24,10]});
+  assert.deepEqual(View.visibleBounds({bodies:[solid],filtered_selection:{kind:"body",id:solid.id}}, sketch), solid.bbox);
+  assert.deepEqual(View.visibleBounds({filtered_selection:{points3:[[35,5,0],[40,5,0]]}}, sketch),
+    {min:[35,5,0],max:[40,5,0]});
+  assert.deepEqual(View.visibleBounds(empty, null), {min:[-1,-1,-1],max:[1,1,1]});
+});
+
 test("creased surface normals split into fans without changing triangle coordinates or input mesh",()=>{
   const cage={vertices:[[0,0,0],[0,1,0],[1,1,0],[1,0,0],[0,0,1],[0,1,1]],faces:[[0,1,2,3],[1,0,4,5]],creases:[[0,1]]};
   const mesh={positions:cage.vertices.flat(),indices:[0,1,2,0,2,3,1,0,4,1,4,5]},copy=JSON.stringify(mesh);
