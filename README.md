@@ -1,3 +1,5 @@
+English｜[繁體中文](README.zh-TW.md)
+
 # Formade
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -99,7 +101,7 @@ Stills from the 2026-11-24 hands-on check. Notes are in [`docs/v3-test-report.md
 
 ![STEP export status](media/v3-test/07-export-step-status.png)
 
-TODO: add a short GIF of the toolbar flow. This repository has PNG stills only. No GIF is checked in.
+![Toolbar flow demo](media/formade-demo.gif)
 
 ## Roadmap
 
