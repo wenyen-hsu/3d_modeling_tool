@@ -1,8 +1,8 @@
 # Design-modeling v3 — hands-on test report
 
 **Date:** 2026-11-24 (Asia/Taipei)  
-**Repo tip at test start:** [`b344593`](https://github.com/wenyen-hsu/3d_modeling_tool/commit/b344593105079ee4b81e5a40396454d33b9eeb6e) (Option F)  
-**Fix commit:** [`3556a9c`](https://github.com/wenyen-hsu/3d_modeling_tool/commit/3556a9cf5cf1d9c9356550f8c7b55d3924116d0b) — `paintSelection` null-guard + status harden  
+**Repo tip at test start:** [`b344593`](https://github.com/wenyen-hsu/formade/commit/b344593105079ee4b81e5a40396454d33b9eeb6e) (Option F)  
+**Fix commit:** [`3556a9c`](https://github.com/wenyen-hsu/formade/commit/3556a9cf5cf1d9c9356550f8c7b55d3924116d0b) — `paintSelection` null-guard + status harden  
 **Method:** live `python3 scripts/phase1/viewer.py --host 127.0.0.1 --port 8765` + HTTP API for every “What to test manually” step in the four v3 completion notes; Playwright (system Chrome) + chrome-devtools for browser UI screenshots.  
 **Screenshots:** Project Agent Store `media/v3-test/` (also under repo `media/v3-test/`)  
 **API log:** `media/v3-test/api-results.json`

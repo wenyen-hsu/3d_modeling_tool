@@ -2,7 +2,7 @@
 
 **版本：** 3.4  
 **日期：** 2026-11-24（Asia/Taipei）  
-**Repo：** https://github.com/wenyen-hsu/3d_modeling_tool（private `main`；**v3 completed + tested**）  
+**Repo：** https://github.com/wenyen-hsu/formade（private `main`；**v3 completed + tested**）  
 **對照：** [`fusion-design-composition.md`](fusion-design-composition.md)、[`usage.md`](../usage.md)、[`project-plan.md`](project-plan.md)、[`v3-test-report.md`](v3-test-report.md)  
 **核：** 仍是 `usd-brep==1.0.0`。固體只經 `scripts/phase0/safe.py`。不換核、不向上游提 PR。
 
