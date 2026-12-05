@@ -1,6 +1,6 @@
 [English](README.md)｜繁體中文
 
-# 3D 建模工具
+# Formade
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -18,10 +18,10 @@
 
 Commit 與 pull request 裡沒有出現「Grok Build」這幾個字。Repo 裡看得到的紀錄如下：
 
-- `main` 上 26 個 commit 裡，25 個作者是 wenyen-hsu。另一個作者是 Cursor Agent：[8a7c418](https://github.com/wenyen-hsu/3d_modeling_tool/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) 加入倒角、Pin-Slot、Planar 關節，以及 `docs/fusion-design-composition.md`。這個 commit 就是分支 `cursor/fusion-design-match-c7ab`。
-- 其他 `cursor/*` 分支指向已經在 `main` 上、作者仍是 wenyen-hsu 的 commit。例子：[61ef925](https://github.com/wenyen-hsu/3d_modeling_tool/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) 在 `cursor/design-modeling-v1-7e84`（放樣、孔、陣列、spline、球關節）。
-- Devin AI 撰寫 `devin/*` 上的 commit（453 個）。這些 commit 不在 `main`。例子：[57460e9](https://github.com/wenyen-hsu/3d_modeling_tool/commit/57460e928966d3b98b94cb8fc41707496d562cf8)，分支 `devin/1795190551-cad-workbench`。從這些分支開出的 pull request 包含 [#1](https://github.com/wenyen-hsu/3d_modeling_tool/pull/1)。[#6](https://github.com/wenyen-hsu/3d_modeling_tool/pull/6) 與 [#7](https://github.com/wenyen-hsu/3d_modeling_tool/pull/7) 合進 `devin/1795193440-macos-integration`，沒有合進 `main`。
-- 初始 commit [119e0d9](https://github.com/wenyen-hsu/3d_modeling_tool/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) 記錄 Claude 為共同作者。這與 Grok Build、Devin 是分開的紀錄。
+- `main` 上 26 個 commit 裡，25 個作者是 wenyen-hsu。另一個作者是 Cursor Agent：[8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) 加入倒角、Pin-Slot、Planar 關節，以及 `docs/fusion-design-composition.md`。這個 commit 就是分支 `cursor/fusion-design-match-c7ab`。
+- 其他 `cursor/*` 分支指向已經在 `main` 上、作者仍是 wenyen-hsu 的 commit。例子：[61ef925](https://github.com/wenyen-hsu/formade/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) 在 `cursor/design-modeling-v1-7e84`（放樣、孔、陣列、spline、球關節）。
+- Devin AI 撰寫 `devin/*` 上的 commit（453 個）。這些 commit 不在 `main`。例子：[57460e9](https://github.com/wenyen-hsu/formade/commit/57460e928966d3b98b94cb8fc41707496d562cf8)，分支 `devin/1795190551-cad-workbench`。從這些分支開出的 pull request 包含 [#1](https://github.com/wenyen-hsu/formade/pull/1)。[#6](https://github.com/wenyen-hsu/formade/pull/6) 與 [#7](https://github.com/wenyen-hsu/formade/pull/7) 合進 `devin/1795193440-macos-integration`，沒有合進 `main`。
+- 初始 commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) 記錄 Claude 為共同作者。這與 Grok Build、Devin 是分開的紀錄。
 
 ## 安裝
 
