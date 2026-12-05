@@ -1,4 +1,4 @@
-# 3D Modeling Tool
+# Formade
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
@@ -16,10 +16,10 @@ Built with Grok Build and Devin. Grok Build is the main partner on this project;
 
 Commits and pull requests do not contain the name "Grok Build". These are the records in the repository:
 
-- Of the 26 commits on `main`, 25 list wenyen-hsu as the author. One is authored by Cursor Agent: [8a7c418](https://github.com/wenyen-hsu/3d_modeling_tool/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) adds chamfer, Pin-Slot, and Planar joints, plus `docs/fusion-design-composition.md`. That commit is also `cursor/fusion-design-match-c7ab`.
-- Other `cursor/*` branches point at commits that are already on `main` and list wenyen-hsu as the author. Example: [61ef925](https://github.com/wenyen-hsu/3d_modeling_tool/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) on `cursor/design-modeling-v1-7e84` (loft, hole, patterns, spline, ball joint).
-- Devin AI authored the commits on `devin/*` (453 commits). Those commits are not on `main`. Example: [57460e9](https://github.com/wenyen-hsu/3d_modeling_tool/commit/57460e928966d3b98b94cb8fc41707496d562cf8) on `devin/1795190551-cad-workbench`. Open pull requests from those branches include [#1](https://github.com/wenyen-hsu/3d_modeling_tool/pull/1). [#6](https://github.com/wenyen-hsu/3d_modeling_tool/pull/6) and [#7](https://github.com/wenyen-hsu/3d_modeling_tool/pull/7) merged into `devin/1795193440-macos-integration`, not into `main`.
-- The initial commit [119e0d9](https://github.com/wenyen-hsu/3d_modeling_tool/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) records Claude as a co-author. That is separate from Grok Build and Devin.
+- Of the 26 commits on `main`, 25 list wenyen-hsu as the author. One is authored by Cursor Agent: [8a7c418](https://github.com/wenyen-hsu/formade/commit/8a7c418ee81bb722a731b7d76476ac8faf6a864b) adds chamfer, Pin-Slot, and Planar joints, plus `docs/fusion-design-composition.md`. That commit is also `cursor/fusion-design-match-c7ab`.
+- Other `cursor/*` branches point at commits that are already on `main` and list wenyen-hsu as the author. Example: [61ef925](https://github.com/wenyen-hsu/formade/commit/61ef925cfd7a6e30ac4b687663d0f62277cd7c81) on `cursor/design-modeling-v1-7e84` (loft, hole, patterns, spline, ball joint).
+- Devin AI authored the commits on `devin/*` (453 commits). Those commits are not on `main`. Example: [57460e9](https://github.com/wenyen-hsu/formade/commit/57460e928966d3b98b94cb8fc41707496d562cf8) on `devin/1795190551-cad-workbench`. Open pull requests from those branches include [#1](https://github.com/wenyen-hsu/formade/pull/1). [#6](https://github.com/wenyen-hsu/formade/pull/6) and [#7](https://github.com/wenyen-hsu/formade/pull/7) merged into `devin/1795193440-macos-integration`, not into `main`.
+- The initial commit [119e0d9](https://github.com/wenyen-hsu/formade/commit/119e0d9ccd755956bfb40a1c334d797067cf4b55) records Claude as a co-author. That is separate from Grok Build and Devin.
 
 ## Install
 
